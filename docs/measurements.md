@@ -814,3 +814,111 @@ parse of section 3.4 (22.2 us, first pass, a quieter host). The before
 figures here (227 us and 1,326 us) are higher than section 4's (206 us and
 1,324 us) because this was a different run on a host under a different load;
 only the before and after of this run compare.
+
+## 11. R1.1: the plane under a bgateway load (devnet, 2026-09-28)
+
+Run on devnet with the owner's approval, per `docs/r1.1-runbook.md`, from
+22:39:54 to 22:53:00 UTC. Hosts by role: the **publisher** is the lab host,
+writing BRC-149 submission records to the US ingress door (an edge in the US
+fabric, open class, port 8725); the plane sequenced them there and delivered
+them across the fabric to a **second US edge**, which wrote delivery records
+to the **sink** on an app-tier consumer's BEEF lane, on a landing VM. Same
+region. Binaries from commit `9160459`, `CGO_ENABLED=0`, sink verifying with
+`spv-anyroot` on the decred backend. Clocks: both hosts on systemd-timesyncd
+(no chrony on either); offsets at the last sync were -0.9 ms and +0.7 ms
+before and +0.6 ms and -1.0 ms after, so every cross-host latency carries
+about +/-2 ms. The consumer's election was the owner's topic plus
+`tm_bgw_lab` for the window and restored after; no consumer on devnet held
+the all-topics opt-in. Repair was on throughout at its standing settings
+(NACK jitter up to 200 ms, backoff 400 ms to 5 s, 8 retries, gap TTL 10 min;
+retry endpoints caching the BEEF band at width 0).
+
+Loss was injected on the delivery edge only: an ingress filter on both
+spine-facing tunnels redirected the BEEF band's multicast group (and nothing
+else: NACK repairs, routing and every other group were untouched) through a
+netem qdisc, for the 1,280-byte plan at each step, 30 s settled before and
+after, removed and read back after each step.
+
+| Window | Packets per batch | Delivered / sent | Lost | Refused (all `tree_miss`) | p50 | p99 | Max |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| clean, 64 B | 1 | 8000 / 8000 | 0 | 0 | 4182us | 11.32ms | 26.39ms |
+| clean, 64 B | 8 | 2500 / 2500 | 0 | 0 | 4515us | 11.13ms | 37.08ms |
+| clean, 64 B | 16 | 1250 / 1250 | 0 | 0 | 6002us | 19.99ms | 34.54ms |
+| clean, 64 B | 64 | 313 / 313 | 0 | 0 | 8062us | 26.84ms | 42.47ms |
+| clean, 512 B | 1 | 8000 / 8000 | 0 | 1 | 4271us | 26.75ms | 56.25ms |
+| clean, 512 B | 8 | 2500 / 2500 | 0 | 0 | 6395us | 797.17ms | 961.63ms |
+| clean, 512 B | 16 | 1250 / 1250 | 0 | 0 | 9930us | 542.80ms | 635.61ms |
+| clean, 512 B | 64 | 313 / 313 | 0 | 0 | 22.24ms | 33.06ms | 33.83ms |
+| clean, 1,280 B | 1 | 8000 / 8000 | 0 | 0 | 5283us | 19.30ms | 39.34ms |
+| clean, 1,280 B | 8 | 2500 / 2500 | 0 | 0 | 9448us | 44.97ms | 61.97ms |
+| clean, 1,280 B | 16 | 1250 / 1250 | 0 | 0 | 14.65ms | 35.65ms | 58.23ms |
+| clean, 1,280 B | 64 | 313 / 313 | 0 | 0 | 41.98ms | 73.27ms | 81.31ms |
+| 0.1 % loss, 1,280 B | 1 | 8000 / 8000 | 0 | 146 | 4804us | 18.44ms | 430.61ms |
+| 0.1 % loss, 1,280 B | 8 | 2500 / 2500 | 0 | 0 | 8892us | 30.10ms | 471.72ms |
+| 0.1 % loss, 1,280 B | 16 | 1250 / 1250 | 0 | 0 | 14.63ms | 343.85ms | 462.68ms |
+| 0.1 % loss, 1,280 B | 64 | 313 / 313 | 0 | 0 | 43.12ms | 449.24ms | 507.76ms |
+| 1 % loss, 1,280 B | 1 | 8000 / 8000 | 0 | 1008 | 5066us | 370.32ms | 514.45ms |
+| 1 % loss, 1,280 B | 8 | 2500 / 2500 | 0 | 85 | 9582us | 432.98ms | 500.46ms |
+| 1 % loss, 1,280 B | 16 | 1250 / 1250 | 0 | 0 | 15.42ms | 3583.47ms | 4002.82ms |
+| 1 % loss, 1,280 B | 64 | 313 / 313 | 0 | 0 | 260.44ms | 2038.10ms | 3120.37ms |
+| 5 % loss, 1,280 B | 1 | 6834 / 8000 | 1166 | 2941 | 8520us | 5989.74ms | 6344.24ms |
+| 5 % loss, 1,280 B | 8 | 1852 / 2500 | 648 | 1443 | 11.64ms | 9021.80ms | 9937.37ms |
+| 5 % loss, 1,280 B | 16 | 467 / 1250 | 783 | 328 | 18.40ms | 176.44ms | 239.40ms |
+| 5 % loss, 1,280 B | 64 | 10 / 313 | 303 | 7 | 47.55ms | 55.79ms | 55.79ms |
+
+Latency runs from the batch's creation on the publisher to its arrival at
+the sink. At 5 % the 16 and 64-packet latencies describe the few batches that
+arrived, not the population.
+
+**Repair counters at the delivery edge** (Prometheus `increase()` over each
+window, BEEF band; counts to about one scrape interval):
+
+| Window | Gaps detected | NACKs sent | Gaps closed | Unrecovered | Reassemblies abandoned | Tier-3 sheds |
+| --- | --- | --- | --- | --- | --- | --- |
+| baseline (5 min before, no bgateway traffic) | 0 | 32 | 0 | 0 | 0 | 0 |
+| clean (all three sizes) | 364 | 26 | 364 | 0 | 0 | 0 |
+| 0.1 % | 192 | 147 | 192 | 0 | 0 | 0 |
+| 1 % | 823 | 2,100 | 815 | 0 | 0 | 0 |
+| 5 % | 4,404 | 15,158 | 2,018 | 384 | 983 | 0 |
+
+**What it shows:**
+
+1. **The plane carries bgateway batches losslessly at 0 %, 0.1 % and 1 %
+   injected loss**: 12,063 of 12,063 batches at every step, every one
+   verified or refused only for `tree_miss` (item 3). Reconciliation holds:
+   the sink's loss equals the edge's unrecovered gaps plus sheds (all zero).
+2. **Repair shapes the tail, as the design expected.** At 0.1 % the p99 is
+   unchanged and the max rises to about 0.5 s (one NACK round). At 1 % the
+   p99 of the 16 and 64-packet rows rises to 2 to 3.6 s and the max to 4 s:
+   a 60-fragment object needs every fragment, so large batches hit the
+   backoff ladder more often. A router's age policy (design section 3.2)
+   must be sized against this tail, never against a disabled repair.
+3. **`tree_miss` is the dominant effect on verifiability, and it is a
+   design finding.** Only the first batch of each funding tree carries the
+   tree (Atomic BEEF); the rest reference it by txid (BEEF V2). When repair
+   delays that one batch, the V2 batches behind it arrive first and a router
+   without the tree cannot verify them: 146, 1,093 and 4,719 batches at the
+   three steps. When the tree-carrying batch is lost, up to 255 later
+   batches become unverifiable. Section 3.2's "fetch the tree by txid on a
+   miss" is therefore required, not optional, and a router should also park
+   txid-only batches for a bounded time before refusing them; a publisher
+   can reduce the exposure by carrying the tree in more than one batch per
+   tree. None of this is built yet.
+4. **At 5 % the plane cannot keep large objects**: 97 % of 64-packet
+   batches and 63 % of 16-packet batches were lost; 983 reassemblies were
+   abandoned before repair filled them and 384 gaps exhausted their retries.
+   The sink's loss (2,900 batches) is larger than the edge's unrecovered plus
+   abandoned counts (about 1,367); the counters count frames and objects
+   differently and a gap closed by a bare ACK is not proof of repair, so the
+   residual is recorded, not explained. The retry endpoints answered about
+   6,000 NACKs from cache and missed about 3,900 in that window.
+5. **A transient in the clean run.** The 512-byte 8 and 16-packet rows show
+   a p99 of 0.5 to 0.8 s with no loss injected; the edge saw 364 gaps in the
+   clean window, all closed on their own with only 26 NACKs, which fits
+   frames reordered across the two spine paths. Not investigated further.
+6. **Latency grows with object size on a clean plane**: p50 about 4 ms at 64
+   bytes and 1 packet, 42 ms at 64 x 1,280 bytes (an 82 KB object in about 60
+   fragments).
+
+Raw logs, reports and counter JSON are kept outside this repository (they
+name hosts); the tables above are complete.
