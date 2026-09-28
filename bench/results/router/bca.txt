@@ -1,0 +1,69 @@
+# settings mode=full benchtime=2s count=5 tags=bdk pattern=.
+# 2026-09-28T20:31:05Z loadavg 33.07 38.91 45.27 busy_cpus 19.8 of 72
+goos: linux
+goarch: amd64
+pkg: github.com/lightwebinc/bgateway/internal/bca
+cpu: Intel(R) Xeon(R) CPU E5-2699 v3 @ 2.30GHz
+BenchmarkBCAVerifyColdM256-72    	    8530	    267529 ns/op	  48.08 MB/s	    8408 B/op	      53 allocs/op
+BenchmarkBCAVerifyColdM256-72    	    9838	    330787 ns/op	  38.88 MB/s	    8408 B/op	      53 allocs/op
+BenchmarkBCAVerifyColdM256-72    	    8449	    286810 ns/op	  44.84 MB/s	    8408 B/op	      53 allocs/op
+BenchmarkBCAVerifyColdM256-72    	    8079	    275579 ns/op	  46.67 MB/s	    8408 B/op	      53 allocs/op
+BenchmarkBCAVerifyColdM256-72    	    5451	    386850 ns/op	  33.25 MB/s	    8408 B/op	      53 allocs/op
+BenchmarkBCACheckerCold-72       	    6486	    441959 ns/op	  29.10 MB/s	    8555 B/op	      55 allocs/op
+BenchmarkBCACheckerCold-72       	    6268	    439269 ns/op	  29.28 MB/s	    8555 B/op	      55 allocs/op
+BenchmarkBCACheckerCold-72       	    6194	    431815 ns/op	  29.79 MB/s	    8555 B/op	      55 allocs/op
+BenchmarkBCACheckerCold-72       	    5584	    442140 ns/op	  29.09 MB/s	    8554 B/op	      55 allocs/op
+BenchmarkBCACheckerCold-72       	    5397	    448312 ns/op	  28.69 MB/s	    8554 B/op	      55 allocs/op
+BenchmarkBCACheckerCertHit-72    	   40694	     56686 ns/op	 226.90 MB/s	       0 B/op	       0 allocs/op
+BenchmarkBCACheckerCertHit-72    	   40921	     70605 ns/op	 182.17 MB/s	       0 B/op	       0 allocs/op
+BenchmarkBCACheckerCertHit-72    	   36180	     60411 ns/op	 212.91 MB/s	       0 B/op	       0 allocs/op
+BenchmarkBCACheckerCertHit-72    	   40966	     56449 ns/op	 227.85 MB/s	       0 B/op	       0 allocs/op
+BenchmarkBCACheckerCertHit-72    	   42595	     56765 ns/op	 226.58 MB/s	       0 B/op	       0 allocs/op
+BenchmarkBCACheckerCached-72     	17657044	       120.5 ns/op	       0 B/op	       0 allocs/op
+BenchmarkBCACheckerCached-72     	17458069	       126.5 ns/op	       0 B/op	       0 allocs/op
+BenchmarkBCACheckerCached-72     	16942308	       125.7 ns/op	       0 B/op	       0 allocs/op
+BenchmarkBCACheckerCached-72     	17814792	       126.6 ns/op	       0 B/op	       0 allocs/op
+BenchmarkBCACheckerCached-72     	19738232	       120.5 ns/op	       0 B/op	       0 allocs/op
+BenchmarkVerifyColdM16-72        	   19081	    129508 ns/op	   8.50 MB/s	    2328 B/op	      53 allocs/op
+BenchmarkVerifyColdM16-72        	   19503	    123462 ns/op	   8.92 MB/s	    2328 B/op	      53 allocs/op
+BenchmarkVerifyColdM16-72        	   19034	    124037 ns/op	   8.88 MB/s	    2328 B/op	      53 allocs/op
+BenchmarkVerifyColdM16-72        	   18903	    124128 ns/op	   8.87 MB/s	    2328 B/op	      53 allocs/op
+BenchmarkVerifyColdM16-72        	   19837	    123919 ns/op	   8.88 MB/s	    2328 B/op	      53 allocs/op
+BenchmarkVerifyColdM1024-72      	    3148	    761555 ns/op	  66.31 MB/s	   29144 B/op	      53 allocs/op
+BenchmarkVerifyColdM1024-72      	    2620	    766866 ns/op	  65.85 MB/s	   29144 B/op	      53 allocs/op
+BenchmarkVerifyColdM1024-72      	    2808	    788363 ns/op	  64.05 MB/s	   29144 B/op	      53 allocs/op
+BenchmarkVerifyColdM1024-72      	    3175	    757932 ns/op	  66.62 MB/s	   29144 B/op	      53 allocs/op
+BenchmarkVerifyColdM1024-72      	    3153	    759206 ns/op	  66.51 MB/s	   29144 B/op	      53 allocs/op
+BenchmarkVerifyColdM65536-72     	      72	  36350752 ns/op	  88.35 MB/s	 1582936 B/op	      53 allocs/op
+BenchmarkVerifyColdM65536-72     	      72	  37706851 ns/op	  85.17 MB/s	 1582939 B/op	      53 allocs/op
+BenchmarkVerifyColdM65536-72     	      60	  36812999 ns/op	  87.24 MB/s	 1582936 B/op	      53 allocs/op
+BenchmarkVerifyColdM65536-72     	      60	  36142184 ns/op	  88.86 MB/s	 1582936 B/op	      53 allocs/op
+BenchmarkVerifyColdM65536-72     	      80	  41214044 ns/op	  77.92 MB/s	 1582943 B/op	      53 allocs/op
+BenchmarkCheckCached-72          	18216151	       124.9 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCheckCached-72          	17483874	       127.9 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCheckCached-72          	19414650	       125.7 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCheckCached-72          	19454247	       121.6 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCheckCached-72          	18535822	       128.7 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCheckMissM65536-72      	     146	  14337263 ns/op	 224.00 MB/s	     235 B/op	       4 allocs/op
+BenchmarkCheckMissM65536-72      	     160	  15572045 ns/op	 206.24 MB/s	     234 B/op	       4 allocs/op
+BenchmarkCheckMissM65536-72      	     153	  15024243 ns/op	 213.76 MB/s	     232 B/op	       4 allocs/op
+BenchmarkCheckMissM65536-72      	     165	  14521123 ns/op	 221.17 MB/s	     227 B/op	       4 allocs/op
+BenchmarkCheckMissM65536-72      	     100	  22239071 ns/op	 144.41 MB/s	     274 B/op	       4 allocs/op
+BenchmarkCheckMissMaxTx-72       	      46	  44573056 ns/op	 188.20 MB/s	     396 B/op	       4 allocs/op
+BenchmarkCheckMissMaxTx-72       	      63	  39971642 ns/op	 209.86 MB/s	     324 B/op	       4 allocs/op
+BenchmarkCheckMissMaxTx-72       	      61	  53920700 ns/op	 155.57 MB/s	     341 B/op	       4 allocs/op
+BenchmarkCheckMissMaxTx-72       	      55	  42601164 ns/op	 196.91 MB/s	     346 B/op	       4 allocs/op
+BenchmarkCheckMissMaxTx-72       	      61	  41654419 ns/op	 201.39 MB/s	     328 B/op	       4 allocs/op
+BenchmarkVerifyColdMaxTx-72      	      24	  84708254 ns/op	  99.03 MB/s	 1582936 B/op	      53 allocs/op
+BenchmarkVerifyColdMaxTx-72      	      30	  83354350 ns/op	 100.64 MB/s	 1582936 B/op	      53 allocs/op
+BenchmarkVerifyColdMaxTx-72      	      27	 103332340 ns/op	  81.18 MB/s	 1582936 B/op	      53 allocs/op
+BenchmarkVerifyColdMaxTx-72      	      25	  90275848 ns/op	  92.92 MB/s	 1582936 B/op	      53 allocs/op
+BenchmarkVerifyColdMaxTx-72      	      26	  91529512 ns/op	  91.65 MB/s	 1582936 B/op	      53 allocs/op
+BenchmarkCheckLimited-72         	 6812692	       333.1 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCheckLimited-72         	 7826624	       366.5 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCheckLimited-72         	 6431100	       322.3 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCheckLimited-72         	 6684433	       356.7 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCheckLimited-72         	 6673989	       313.1 ns/op	       0 B/op	       0 allocs/op
+PASS
+ok  	github.com/lightwebinc/bgateway/internal/bca	219.488s
+# 2026-09-28T20:34:46Z loadavg 37.34 35.42 42.45 busy_cpus 17.9 of 72

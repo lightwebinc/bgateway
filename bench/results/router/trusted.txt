@@ -1,0 +1,90 @@
+# settings mode=full benchtime=2s count=5 tags=bdk binary=verify-before.test pass=1 pattern=^BenchmarkBatch$/^direct$/^bdk$/^(1x1280|64x1280)$/^steady$
+# 2026-09-28T21:26:02Z loadavg 41.95 49.03 39.57 busy_cpus 26.2 of 72
+goos: linux
+goarch: amd64
+pkg: github.com/lightwebinc/bgateway/internal/verify
+cpu: Intel(R) Xeon(R) CPU E5-2699 v3 @ 2.30GHz
+BenchmarkBatch/direct/bdk/1x1280/steady-72         	   10363	    234279 ns/op	   5.46 MB/s	    234279 ns/pkt	      1577 obj-B	      1724 plane-B	   13455 B/op	     105 allocs/op
+BenchmarkBatch/direct/bdk/1x1280/steady-72         	   10293	    217346 ns/op	   5.89 MB/s	    217346 ns/pkt	      1577 obj-B	      1724 plane-B	   13444 B/op	     105 allocs/op
+BenchmarkBatch/direct/bdk/1x1280/steady-72         	   10000	    227142 ns/op	   5.64 MB/s	    227142 ns/pkt	      1577 obj-B	      1724 plane-B	   13449 B/op	     105 allocs/op
+BenchmarkBatch/direct/bdk/1x1280/steady-72         	   11119	    227375 ns/op	   5.63 MB/s	    227375 ns/pkt	      1577 obj-B	      1724 plane-B	   13452 B/op	     105 allocs/op
+BenchmarkBatch/direct/bdk/1x1280/steady-72         	   10837	    214563 ns/op	   5.97 MB/s	    214563 ns/pkt	      1577 obj-B	      1724 plane-B	   13450 B/op	     105 allocs/op
+BenchmarkBatch/direct/bdk/64x1280/steady-72        	    1767	   1283425 ns/op	  63.83 MB/s	     20054 ns/pkt	     82411 obj-B	     82558 plane-B	  541619 B/op	     168 allocs/op
+BenchmarkBatch/direct/bdk/64x1280/steady-72        	    1855	   1317492 ns/op	  62.18 MB/s	     20586 ns/pkt	     82411 obj-B	     82558 plane-B	  541270 B/op	     168 allocs/op
+BenchmarkBatch/direct/bdk/64x1280/steady-72        	    1756	   1274200 ns/op	  64.29 MB/s	     19909 ns/pkt	     82411 obj-B	     82558 plane-B	  542307 B/op	     168 allocs/op
+BenchmarkBatch/direct/bdk/64x1280/steady-72        	    1755	   1300169 ns/op	  63.01 MB/s	     20315 ns/pkt	     82411 obj-B	     82558 plane-B	  542532 B/op	     168 allocs/op
+BenchmarkBatch/direct/bdk/64x1280/steady-72        	    1486	   1391234 ns/op	  58.88 MB/s	     21738 ns/pkt	     82411 obj-B	     82558 plane-B	  542643 B/op	     168 allocs/op
+PASS
+# 2026-09-28T21:26:40Z loadavg 29.00 44.83 38.55 busy_cpus 18.3 of 72
+# settings mode=full benchtime=2s count=5 tags=bdk binary=verify-after.test pass=1 pattern=^BenchmarkBatch$/^direct$/^bdk$/^(1x1280|64x1280)$/^steady$
+# 2026-09-28T21:26:41Z loadavg 29.00 44.83 38.55 busy_cpus 23.9 of 72
+goos: linux
+goarch: amd64
+pkg: github.com/lightwebinc/bgateway/internal/verify
+cpu: Intel(R) Xeon(R) CPU E5-2699 v3 @ 2.30GHz
+BenchmarkBatch/direct/bdk/1x1280/steady-72         	   12886	    188977 ns/op	   6.77 MB/s	    188977 ns/pkt	      1577 obj-B	      1724 plane-B	   13364 B/op	     104 allocs/op
+BenchmarkBatch/direct/bdk/1x1280/steady-72         	   13084	    188662 ns/op	   6.78 MB/s	    188662 ns/pkt	      1577 obj-B	      1724 plane-B	   13368 B/op	     104 allocs/op
+BenchmarkBatch/direct/bdk/1x1280/steady-72         	   12937	    191644 ns/op	   6.68 MB/s	    191644 ns/pkt	      1577 obj-B	      1724 plane-B	   13367 B/op	     104 allocs/op
+BenchmarkBatch/direct/bdk/1x1280/steady-72         	   12980	    181869 ns/op	   7.04 MB/s	    181869 ns/pkt	      1577 obj-B	      1724 plane-B	   13367 B/op	     104 allocs/op
+BenchmarkBatch/direct/bdk/1x1280/steady-72         	   12555	    189113 ns/op	   6.77 MB/s	    189113 ns/pkt	      1577 obj-B	      1724 plane-B	   13371 B/op	     104 allocs/op
+BenchmarkBatch/direct/bdk/64x1280/steady-72        	    1694	   1202995 ns/op	  68.10 MB/s	     18797 ns/pkt	     82411 obj-B	     82558 plane-B	  542104 B/op	     167 allocs/op
+BenchmarkBatch/direct/bdk/64x1280/steady-72        	    1928	   1224189 ns/op	  66.92 MB/s	     19128 ns/pkt	     82411 obj-B	     82558 plane-B	  541926 B/op	     167 allocs/op
+BenchmarkBatch/direct/bdk/64x1280/steady-72        	    1906	   1267342 ns/op	  64.64 MB/s	     19802 ns/pkt	     82411 obj-B	     82558 plane-B	  541963 B/op	     167 allocs/op
+BenchmarkBatch/direct/bdk/64x1280/steady-72        	    1926	   1224789 ns/op	  66.88 MB/s	     19137 ns/pkt	     82411 obj-B	     82558 plane-B	  541523 B/op	     167 allocs/op
+BenchmarkBatch/direct/bdk/64x1280/steady-72        	    1768	   1175691 ns/op	  69.68 MB/s	     18370 ns/pkt	     82411 obj-B	     82558 plane-B	  541759 B/op	     167 allocs/op
+PASS
+# 2026-09-28T21:27:25Z loadavg 25.04 41.52 37.72 busy_cpus 21.6 of 72
+# settings mode=full benchtime=2s count=5 tags=bdk binary=verify-before.test pass=2 pattern=^BenchmarkBatch$/^direct$/^bdk$/^(1x1280|64x1280)$/^steady$
+# 2026-09-28T21:27:26Z loadavg 25.04 41.52 37.72 busy_cpus 18.6 of 72
+goos: linux
+goarch: amd64
+pkg: github.com/lightwebinc/bgateway/internal/verify
+cpu: Intel(R) Xeon(R) CPU E5-2699 v3 @ 2.30GHz
+BenchmarkBatch/direct/bdk/1x1280/steady-72         	   11164	    219012 ns/op	   5.84 MB/s	    219012 ns/pkt	      1577 obj-B	      1724 plane-B	   13448 B/op	     105 allocs/op
+BenchmarkBatch/direct/bdk/1x1280/steady-72         	    9694	    211521 ns/op	   6.05 MB/s	    211521 ns/pkt	      1577 obj-B	      1724 plane-B	   13445 B/op	     105 allocs/op
+BenchmarkBatch/direct/bdk/1x1280/steady-72         	   10000	    230665 ns/op	   5.55 MB/s	    230665 ns/pkt	      1577 obj-B	      1724 plane-B	   13461 B/op	     105 allocs/op
+BenchmarkBatch/direct/bdk/1x1280/steady-72         	    9885	    232726 ns/op	   5.50 MB/s	    232726 ns/pkt	      1577 obj-B	      1724 plane-B	   13452 B/op	     105 allocs/op
+BenchmarkBatch/direct/bdk/1x1280/steady-72         	   10000	    231471 ns/op	   5.53 MB/s	    231471 ns/pkt	      1577 obj-B	      1724 plane-B	   13447 B/op	     105 allocs/op
+BenchmarkBatch/direct/bdk/64x1280/steady-72        	    1650	   1374686 ns/op	  59.59 MB/s	     21479 ns/pkt	     82411 obj-B	     82558 plane-B	  541801 B/op	     168 allocs/op
+BenchmarkBatch/direct/bdk/64x1280/steady-72        	    1758	   1419073 ns/op	  57.73 MB/s	     22173 ns/pkt	     82411 obj-B	     82558 plane-B	  540742 B/op	     168 allocs/op
+BenchmarkBatch/direct/bdk/64x1280/steady-72        	    1546	   1352346 ns/op	  60.58 MB/s	     21130 ns/pkt	     82411 obj-B	     82558 plane-B	  541731 B/op	     168 allocs/op
+BenchmarkBatch/direct/bdk/64x1280/steady-72        	    1659	   1260610 ns/op	  64.98 MB/s	     19697 ns/pkt	     82411 obj-B	     82558 plane-B	  541548 B/op	     168 allocs/op
+BenchmarkBatch/direct/bdk/64x1280/steady-72        	    1627	   1334659 ns/op	  61.38 MB/s	     20854 ns/pkt	     82411 obj-B	     82558 plane-B	  542327 B/op	     168 allocs/op
+PASS
+# 2026-09-28T21:27:58Z loadavg 33.56 41.66 37.90 busy_cpus 20.4 of 72
+# settings mode=full benchtime=2s count=5 tags=bdk binary=verify-after.test pass=2 pattern=^BenchmarkBatch$/^direct$/^bdk$/^(1x1280|64x1280)$/^steady$
+# 2026-09-28T21:27:59Z loadavg 33.56 41.66 37.90 busy_cpus 19.2 of 72
+goos: linux
+goarch: amd64
+pkg: github.com/lightwebinc/bgateway/internal/verify
+cpu: Intel(R) Xeon(R) CPU E5-2699 v3 @ 2.30GHz
+BenchmarkBatch/direct/bdk/1x1280/steady-72         	   11884	    183909 ns/op	   6.96 MB/s	    183909 ns/pkt	      1577 obj-B	      1724 plane-B	   13365 B/op	     104 allocs/op
+BenchmarkBatch/direct/bdk/1x1280/steady-72         	   11998	    194409 ns/op	   6.58 MB/s	    194409 ns/pkt	      1577 obj-B	      1724 plane-B	   13364 B/op	     104 allocs/op
+BenchmarkBatch/direct/bdk/1x1280/steady-72         	   12252	    248722 ns/op	   5.15 MB/s	    248722 ns/pkt	      1577 obj-B	      1724 plane-B	   13377 B/op	     104 allocs/op
+BenchmarkBatch/direct/bdk/1x1280/steady-72         	   11576	    208565 ns/op	   6.14 MB/s	    208565 ns/pkt	      1577 obj-B	      1724 plane-B	   13371 B/op	     104 allocs/op
+BenchmarkBatch/direct/bdk/1x1280/steady-72         	   12357	    242242 ns/op	   5.28 MB/s	    242242 ns/pkt	      1577 obj-B	      1724 plane-B	   13375 B/op	     104 allocs/op
+BenchmarkBatch/direct/bdk/64x1280/steady-72        	    1628	   1265274 ns/op	  64.74 MB/s	     19770 ns/pkt	     82411 obj-B	     82558 plane-B	  541763 B/op	     167 allocs/op
+BenchmarkBatch/direct/bdk/64x1280/steady-72        	    1525	   1592820 ns/op	  51.43 MB/s	     24888 ns/pkt	     82411 obj-B	     82558 plane-B	  542206 B/op	     167 allocs/op
+BenchmarkBatch/direct/bdk/64x1280/steady-72        	    1828	   1322136 ns/op	  61.96 MB/s	     20658 ns/pkt	     82411 obj-B	     82558 plane-B	  541656 B/op	     167 allocs/op
+BenchmarkBatch/direct/bdk/64x1280/steady-72        	    1843	   1834293 ns/op	  44.66 MB/s	     28661 ns/pkt	     82411 obj-B	     82558 plane-B	  543121 B/op	     167 allocs/op
+BenchmarkBatch/direct/bdk/64x1280/steady-72        	    1690	   1327416 ns/op	  61.71 MB/s	     20741 ns/pkt	     82411 obj-B	     82558 plane-B	  542112 B/op	     167 allocs/op
+PASS
+# 2026-09-28T21:28:46Z loadavg 32.07 40.48 37.70 busy_cpus 21.6 of 72
+# settings mode=full benchtime=2s count=5 binary=record-after.test pattern=^BenchmarkDecode(Trusted)?8x1280$
+# 2026-09-28T21:28:47Z loadavg 30.79 40.08 37.58 busy_cpus 21.5 of 72
+goos: linux
+goarch: amd64
+pkg: github.com/lightwebinc/bgateway/internal/record
+cpu: Intel(R) Xeon(R) CPU E5-2699 v3 @ 2.30GHz
+BenchmarkDecodeTrusted8x1280-72    	   43616	     83005 ns/op	 124.64 MB/s	   34506 B/op	      43 allocs/op
+BenchmarkDecodeTrusted8x1280-72    	   43291	     55174 ns/op	 187.51 MB/s	   34573 B/op	      43 allocs/op
+BenchmarkDecodeTrusted8x1280-72    	   40858	     55584 ns/op	 186.13 MB/s	   34657 B/op	      43 allocs/op
+BenchmarkDecodeTrusted8x1280-72    	   44005	     58621 ns/op	 176.49 MB/s	   34654 B/op	      43 allocs/op
+BenchmarkDecodeTrusted8x1280-72    	   41438	     58444 ns/op	 177.02 MB/s	   34647 B/op	      43 allocs/op
+BenchmarkDecode8x1280-72           	   25587	     95363 ns/op	 108.49 MB/s	   34886 B/op	      44 allocs/op
+BenchmarkDecode8x1280-72           	   27688	     89764 ns/op	 115.26 MB/s	   34800 B/op	      44 allocs/op
+BenchmarkDecode8x1280-72           	   26149	     92817 ns/op	 111.47 MB/s	   34914 B/op	      44 allocs/op
+BenchmarkDecode8x1280-72           	   26028	     91393 ns/op	 113.20 MB/s	   34820 B/op	      44 allocs/op
+BenchmarkDecode8x1280-72           	   24912	     94305 ns/op	 109.71 MB/s	   34837 B/op	      44 allocs/op
+PASS
+# 2026-09-28T21:29:14Z loadavg 26.68 38.38 37.09 busy_cpus 19.9 of 72

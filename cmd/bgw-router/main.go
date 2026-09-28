@@ -1,0 +1,519 @@
+// Command bgw-router is the bgateway router (design sections 3.2, 3.3, 5 and
+// 6): it reads BRC-149 delivery records for tm_bgw_<network>, verifies each
+// batch (tree BUMP and derivation once per tree, the spent set, the carrier's
+// non-finality, ONE input signature), applies policy B, and emits the inner
+// packets: strip-and-emit onto a TUN device, or as UDP datagram payloads to a
+// fixed address for tests and the lab. BEEF-through is an interface only and
+// answers "not built".
+//
+// Input is a TCP listener (a plane consumer's delivery stream, back-to-back
+// delivery records) or a file of records. Counters are served in Prometheus
+// text format on -metrics.
+//
+// Usage:
+//
+//	bgw-router -policy router.json -headers headers.txt -listen 127.0.0.1:8740 \
+//	           -emit udp:127.0.0.1:9000 -metrics 127.0.0.1:9740
+//
+// Flags:
+//
+//	-policy         policy B document (JSON, design section 3.3); required
+//	-listen         TCP address to read delivery streams from
+//	-in             file of delivery records to read instead ("-" = stdin)
+//	-emit           udp:HOST:PORT, tun:NAME (Linux) or discard
+//	-metrics        address to serve /metrics on (empty = off)
+//	-headers        file of lines the router trusts: "HEIGHT MERKLE_ROOT_HEX", or
+//	                "HEIGHT HEADER_HEX" (the whole 80-byte header, which binds a
+//	                certified address's header as well as its root)
+//	-flows          flow descriptor file, or directory of *.json descriptors:
+//	                the publishers' BCA parameters; needed by a policy with a
+//	                certified inner_src rule
+//	-bca-lab-bits   LAB ONLY: certify under the lab proof-of-work rule with this
+//	                minimum (0 = the paper's rule, 16*(sec+2) zero bits)
+//	-trust-any-root lab measurement only: accept every Merkle root (SPV cost is
+//	                still paid, trust is not anchored)
+//	-sig-path       direct (sighash plus one ECDSA verify) or interpreter
+//	-backend        ECDSA backend: default, decred, or bdk (with -tags bdk)
+//	-limit          object bound: open (1 MiB) or authenticated (8 MiB)
+//	-max-trees      tree cache size (evicted trees are retired, not re-verified;
+//	                at most 1048576)
+//	-max-trees-per-publisher
+//	                trees one publisher may hold; past it, its own least recently
+//	                used tree is evicted
+//	-max-pending    pending trees (verified, no signed carrier yet) held (at
+//	                most 1048576)
+//	-max-pending-bytes
+//	                estimated bytes the pending trees may hold (at most 1 GiB)
+//	-max-pending-per-publisher
+//	                pending trees one publisher may hold; past it, its own least
+//	                recently used pending tree is evicted (the three pending
+//	                bounds: 0 = the default)
+//	-meter-publishers
+//	                publishers metered under their own label (the rest are
+//	                "other"; 0 meters every publisher as "other"; at most 1024)
+//	-max-conns      concurrent delivery connections
+//	-idle-timeout   wait for a record header before closing a connection (0 = none)
+//	-record-timeout read the rest of a record within this (0 = none)
+//	-max-inflight   bytes held by records in flight across connections
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/hex"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/netip"
+	"os"
+	"os/signal"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/bsv-blockchain/go-sdk/block"
+	"github.com/bsv-blockchain/go-sdk/chainhash"
+	"github.com/bsv-blockchain/go-sdk/transaction/chaintracker"
+
+	"github.com/lightwebinc/bgateway/internal/backends"
+	"github.com/lightwebinc/bgateway/internal/bca"
+	"github.com/lightwebinc/bgateway/internal/carrier"
+	"github.com/lightwebinc/bgateway/internal/emit"
+	"github.com/lightwebinc/bgateway/internal/flowdesc"
+	"github.com/lightwebinc/bgateway/internal/lab"
+	"github.com/lightwebinc/bgateway/internal/policy"
+	"github.com/lightwebinc/bgateway/internal/verify"
+)
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	os.Exit(run(ctx, os.Args[1:], os.Stdin, os.Stderr))
+}
+
+type config struct {
+	policy, listen, in, emit, metrics, headers, sigPath, backend, limit string
+	flows                                                               string
+	trustAny                                                            bool
+	maxTrees, maxTreesPerPub, maxConns, bcaLabBits                      int
+	maxPending, maxPendingPerPub, meterPublishers                       int
+	idleTimeout, recordTimeout                                          time.Duration
+	maxInFlight, maxPendingBytes                                        int64
+}
+
+// defaults is the configuration the flags start from: every bound at its
+// package default. Tests build on it so a zero field never means "none".
+func defaults() config {
+	return config{
+		emit: "discard", sigPath: "direct", backend: "default", limit: "open",
+		maxTrees: verify.DefaultMaxTrees, maxTreesPerPub: verify.DefaultMaxPerPublisher,
+		maxPending: verify.DefaultMaxPending, maxPendingPerPub: verify.DefaultMaxPendingPerPublisher,
+		maxPendingBytes: verify.DefaultMaxPendingBytes, meterPublishers: DefaultMeterPublishers,
+		maxConns: DefaultMaxConns, idleTimeout: DefaultIdleTimeout, recordTimeout: DefaultRecordTimeout,
+		maxInFlight: DefaultMaxInFlight,
+	}
+}
+
+const usageHead = `bgw-router: verify bgateway batches from the BEEF plane and emit their inner packets.
+
+It reads BRC-149 delivery records (from -listen or -in), verifies each batch
+(the tree's BUMP and derivation once per tree, the per-tree spent set, the
+carrier's non-finality and ONE input signature), applies the policy B
+document, rewrites (NPTv6, DSCP, hop limit) and emits. A policy whose
+inner_src rule is certified needs -flows: each inner source must then be a
+Bitcoin-Certified Address its publisher's flow descriptor names under the
+batch's own funding tree. BEEF-through is not
+built; a policy that selects it counts the batch under
+bgw_router_beef_through_errors_total.
+
+Flags:
+`
+
+func run(ctx context.Context, args []string, stdin io.Reader, stderr io.Writer) int {
+	c, err := parseArgs(args, stderr)
+	if err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	if err := serve(ctx, c, stdin, stderr); err != nil {
+		fmt.Fprintln(stderr, "bgw-router:", err)
+		return 1
+	}
+	return 0
+}
+
+// parseArgs reads the flags into a configuration (flag.ErrHelp for -h).
+func parseArgs(args []string, stderr io.Writer) (config, error) {
+	fs := flag.NewFlagSet("bgw-router", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	c := defaults()
+	fs.StringVar(&c.policy, "policy", "", "policy B document (JSON, design section 3.3); required")
+	fs.StringVar(&c.listen, "listen", "", "TCP address to read delivery-record streams from")
+	fs.StringVar(&c.in, "in", "", "file of back-to-back delivery records to read instead of -listen (\"-\" = stdin)")
+	fs.StringVar(&c.emit, "emit", "discard", "where inner packets go: udp:HOST:PORT, tun:NAME (Linux), or discard")
+	fs.StringVar(&c.metrics, "metrics", "", "address to serve Prometheus text on at /metrics (empty = off)")
+	fs.StringVar(&c.headers, "headers", "", "file of \"HEIGHT MERKLE_ROOT_HEX\" or \"HEIGHT HEADER_HEX\" lines: the blocks this router trusts (whole headers bind certified addresses)")
+	fs.StringVar(&c.flows, "flows", "", "flow descriptor file, or directory of *.json descriptors: the publishers' BCA parameters, for certified inner_src rules (needs -headers)")
+	fs.IntVar(&c.bcaLabBits, "bca-lab-bits", 0, "LAB ONLY: certify addresses under the lab proof-of-work rule with this minimum of leading zero header bits (0 = the paper's rule)")
+	fs.BoolVar(&c.trustAny, "trust-any-root", false, "LAB MEASUREMENT ONLY: accept every Merkle root; SPV cost is paid but trust is not anchored")
+	fs.StringVar(&c.sigPath, "sig-path", "direct", "signature path: direct (FORKID sighash plus one ECDSA verify) or interpreter (go-sdk script engine)")
+	fs.StringVar(&c.backend, "backend", "default", "ECDSA backend: default, decred, or bdk (built with -tags bdk)")
+	fs.StringVar(&c.limit, "limit", "open", "object bound: open (1 MiB) or authenticated (8 MiB)")
+	fs.IntVar(&c.maxTrees, "max-trees", verify.DefaultMaxTrees, fmt.Sprintf("funding trees held; an evicted tree is retired and its carriers refused (at most %d)", capMaxTrees))
+	fs.IntVar(&c.maxTreesPerPub, "max-trees-per-publisher", verify.DefaultMaxPerPublisher, "funding trees one publisher may hold; past it, that publisher's least recently used tree is evicted")
+	fs.IntVar(&c.maxConns, "max-conns", DefaultMaxConns, "concurrent delivery connections; one past it is closed at once")
+	fs.DurationVar(&c.idleTimeout, "idle-timeout", DefaultIdleTimeout, "close a delivery connection that sends no record header for this long (0 = never)")
+	fs.DurationVar(&c.recordTimeout, "record-timeout", DefaultRecordTimeout, "close a delivery connection that does not finish a record this long after its header (0 = never)")
+	fs.Int64Var(&c.maxInFlight, "max-inflight", DefaultMaxInFlight, "bytes held by records being read or handled, across every connection (raised to one whole record)")
+	fs.IntVar(&c.maxPending, "max-pending", verify.DefaultMaxPending, "pending trees held: trees whose BUMP and derivation verified but that no signed carrier has spent yet (0 = the default, at most "+strconv.Itoa(capMaxPending)+")")
+	fs.Int64Var(&c.maxPendingBytes, "max-pending-bytes", verify.DefaultMaxPendingBytes, fmt.Sprintf("estimated bytes the pending trees may hold; a tree larger than this is never held pending (0 = the default, at most %d)", capMaxPendingBytes))
+	fs.IntVar(&c.maxPendingPerPub, "max-pending-per-publisher", verify.DefaultMaxPendingPerPublisher, "pending trees one publisher may hold (at most -max-pending); past it, that publisher's least recently used pending tree is evicted (0 = the default)")
+	fs.IntVar(&c.meterPublishers, "meter-publishers", DefaultMeterPublishers, fmt.Sprintf("publishers metered under their own label, by verified bytes; the rest are \"other\" (0 = every publisher is \"other\", at most %d)", maxMeterPublishers))
+	fs.Usage = func() {
+		fmt.Fprint(stderr, usageHead)
+		fs.PrintDefaults()
+	}
+	err := fs.Parse(args)
+	return c, err
+}
+
+// build assembles a Router from the configuration.
+func build(c config, stderr io.Writer) (*Router, error) {
+	r, _, err := assemble(c, stderr)
+	return r, err
+}
+
+// assemble is build, also returning the BCA adapter (nil without -flows).
+func assemble(c config, stderr io.Writer) (*Router, *bca.Adapter, error) {
+	if c.policy == "" {
+		return nil, nil, errors.New("-policy is required")
+	}
+	if !backends.Install(backends.Name(c.backend)) {
+		return nil, nil, fmt.Errorf("-backend %q is not compiled in (have %v)", c.backend, backends.Available())
+	}
+	path, err := verify.ParsePath(c.sigPath)
+	if err != nil {
+		return nil, nil, err
+	}
+	var maxObj int
+	switch c.limit {
+	case "open":
+		maxObj = carrier.MaxObjectOpen
+	case "authenticated":
+		maxObj = carrier.MaxObjectAuthenticated
+	default:
+		return nil, nil, fmt.Errorf("-limit %q is not open or authenticated", c.limit)
+	}
+	var tracker chaintracker.ChainTracker
+	switch {
+	case c.trustAny && c.headers != "":
+		return nil, nil, errors.New("-trust-any-root and -headers are exclusive")
+	case c.trustAny:
+		fmt.Fprintln(stderr, "bgw-router: WARNING: -trust-any-root accepts every Merkle root; for lab measurement only")
+		tracker = anyRoot{}
+	case c.headers != "":
+		if tracker, err = loadHeaders(c.headers); err != nil {
+			return nil, nil, err
+		}
+	default:
+		return nil, nil, errors.New("one of -headers or -trust-any-root is required")
+	}
+	var store *lab.HeaderStore
+	if s, ok := tracker.(*lab.HeaderStore); ok {
+		store = s
+	}
+	adapter, err := loadFlows(c, store, stderr)
+	if err != nil {
+		return nil, nil, err
+	}
+	pol, err := loadPolicy(c.policy, adapter)
+	if err != nil {
+		return nil, nil, err
+	}
+	rw, err := emit.NewRewriter(pol.Config().Rewrite)
+	if err != nil {
+		return nil, nil, err
+	}
+	if c.maxConns < 0 || c.maxTrees < 0 || c.maxTreesPerPub < 0 || c.maxInFlight < 0 || c.idleTimeout < 0 || c.recordTimeout < 0 ||
+		c.maxPending < 0 || c.maxPendingBytes < 0 || c.maxPendingPerPub < 0 || c.meterPublishers < 0 {
+		return nil, nil, errors.New("limits must not be negative")
+	}
+	if c.meterPublishers > maxMeterPublishers {
+		return nil, nil, fmt.Errorf("-meter-publishers %d is above %d", c.meterPublishers, maxMeterPublishers)
+	}
+	for _, b := range []struct {
+		flag     string
+		val, cap int64
+	}{
+		{"-max-trees", int64(c.maxTrees), capMaxTrees},
+		{"-max-pending", int64(c.maxPending), capMaxPending},
+		{"-max-pending-bytes", c.maxPendingBytes, capMaxPendingBytes},
+	} {
+		if b.val > b.cap {
+			return nil, nil, fmt.Errorf("%s %d is above %d", b.flag, b.val, b.cap)
+		}
+	}
+	cache := verify.NewTreeCache(c.maxTrees, 0)
+	cache.SetMaxPerPublisher(c.maxTreesPerPub)
+	v, err := verify.New(verify.Options{
+		Tracker:   tracker,
+		Path:      path,
+		MaxObject: maxObj,
+		Cache:     cache,
+		Pending:   verify.NewPendingCache(c.maxPending, c.maxPendingPerPub, c.maxPendingBytes),
+		Admit:     pol.AdmitPublisher,
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	out, err := openEmitter(c.emit)
+	if err != nil {
+		return nil, nil, err
+	}
+	r := NewRouter(v, pol, rw, out, nil)
+	r.SetMeterPublishers(c.meterPublishers)
+	r.SetLimits(Limits{MaxConns: c.maxConns, IdleTimeout: c.idleTimeout, RecordTimeout: c.recordTimeout, MaxInFlight: c.maxInFlight})
+	return r, adapter, nil
+}
+
+func serve(ctx context.Context, c config, stdin io.Reader, stderr io.Writer) error {
+	if (c.listen == "") == (c.in == "") {
+		return errors.New("exactly one of -listen or -in is required")
+	}
+	r, adapter, err := assemble(c, stderr)
+	if err != nil {
+		return err
+	}
+	defer r.out.Close()
+	var extra []func(io.Writer)
+	if adapter != nil {
+		extra = append(extra, func(w io.Writer) { writeBCAMetrics(w, adapter) })
+	}
+	if c.metrics != "" {
+		ln, err := net.Listen("tcp", c.metrics)
+		if err != nil {
+			return err
+		}
+		srv := metricsServer(r, extra...)
+		go func() { _ = srv.Serve(ln) }()
+		defer srv.Close()
+	}
+	if c.in != "" {
+		var rd io.Reader = stdin
+		if c.in != "-" {
+			f, err := os.Open(c.in)
+			if err != nil {
+				return err
+			}
+			defer f.Close()
+			rd = f
+		}
+		err := r.ReadStream(ctx, rd)
+		r.WriteMetrics(stderr)
+		for _, f := range extra {
+			f(stderr)
+		}
+		return err
+	}
+	ln, err := net.Listen("tcp", c.listen)
+	if err != nil {
+		return err
+	}
+	return r.Serve(ctx, ln)
+}
+
+// metricsServer serves the router's counters, then each extra writer's.
+func metricsServer(r *Router, extra ...func(io.Writer)) *http.Server {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/metrics", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+		r.WriteMetrics(w)
+		for _, f := range extra {
+			f(w)
+		}
+	})
+	return &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+}
+
+func openEmitter(spec string) (emit.Emitter, error) {
+	kind, arg, _ := strings.Cut(spec, ":")
+	switch kind {
+	case "discard":
+		return &emit.Discard{}, nil
+	case "udp":
+		return emit.NewUDP(arg)
+	case "tun":
+		return emit.OpenTUN(arg)
+	}
+	return nil, fmt.Errorf("-emit %q is not udp:HOST:PORT, tun:NAME or discard", spec)
+}
+
+// loadPolicy loads the policy with the BCA adapter as its CertChecker. With
+// no adapter (no -flows), a policy with a certified inner_src rule is refused
+// with a message naming -flows.
+func loadPolicy(path string, adapter *bca.Adapter) (*policy.Policy, error) {
+	if adapter != nil {
+		return policy.Load(path, adapter)
+	}
+	pol, err := policy.Load(path, nil)
+	if err == nil {
+		return pol, nil
+	}
+	// A certified rule is the only thing a checker changes: when the policy
+	// loads with one, that rule was the refusal.
+	if _, cerr := policy.Load(path, refuseAll{}); cerr == nil {
+		return nil, fmt.Errorf("policy %s has a certified inner_src rule, which needs -flows (the publishers' flow descriptors, with -headers) to check inner sources against: %w", path, err)
+	}
+	return nil, err
+}
+
+// refuseAll certifies nothing; loadPolicy uses it only to classify an error.
+type refuseAll struct{}
+
+func (refuseAll) Certified([33]byte, chainhash.Hash, carrier.Registration, netip.Addr) bool {
+	return false
+}
+
+// loadFlows reads -flows into a BCA adapter whose checker binds every
+// certified header to the router's own -headers (bca.Params.Chain). It is
+// nil without -flows.
+func loadFlows(c config, store *lab.HeaderStore, stderr io.Writer) (*bca.Adapter, error) {
+	if c.flows == "" {
+		if c.bcaLabBits != 0 {
+			return nil, errors.New("-bca-lab-bits needs -flows")
+		}
+		return nil, nil
+	}
+	if store == nil {
+		return nil, errors.New("-flows needs -headers: a certified address's header is checked against the headers this router trusts, which -trust-any-root does not hold")
+	}
+	params := bca.Mainnet
+	if c.bcaLabBits != 0 {
+		params = bca.Lab(c.bcaLabBits)
+		if _, err := params.RequiredZeroBits(0); err != nil {
+			return nil, fmt.Errorf("-bca-lab-bits: %w", err)
+		}
+		fmt.Fprintln(stderr, "bgw-router: WARNING: -bca-lab-bits certifies under the lab proof-of-work rule; an address then costs a registering tree mined on this router's header chain, not the paper's work")
+	}
+	params.Chain = store
+	fs, err := flowdesc.Load(c.flows)
+	if err != nil {
+		return nil, fmt.Errorf("-flows: %w", err)
+	}
+	for _, d := range fs.Descriptors() {
+		for _, reg := range d.Registrations {
+			h, ok := store.Header(reg.BUMP.BlockHeight)
+			switch {
+			case !ok:
+				fmt.Fprintf(stderr, "bgw-router: WARNING: -headers holds no whole header at height %d, where publisher %x registered tree %s; its addresses will be refused\n", reg.BUMP.BlockHeight, d.Publisher, reg.Txid)
+			case !bytes.Equal(h.Bytes(), reg.Header):
+				fmt.Fprintf(stderr, "bgw-router: WARNING: -headers holds another header at height %d than publisher %x's descriptor for tree %s; its addresses will be refused\n", reg.BUMP.BlockHeight, d.Publisher, reg.Txid)
+			}
+		}
+	}
+	a, err := bca.NewAdapter(fs, bca.NewCertChecker(params, 0))
+	if err != nil {
+		return nil, fmt.Errorf("-flows: %w", err)
+	}
+	return a, nil
+}
+
+// writeBCAMetrics writes the adapter's counters in Prometheus text format.
+func writeBCAMetrics(w io.Writer, a *bca.Adapter) {
+	bw := bufio.NewWriter(w)
+	defer bw.Flush()
+	counter := func(name, help string, v uint64) {
+		fmt.Fprintf(bw, "# HELP %s %s\n# TYPE %s counter\n%s %d\n", name, help, name, name, v)
+	}
+	certified, cached := a.CertifiedCount()
+	st := a.Checker().Stats()
+	counter("bgw_router_bca_certified_total", "Inner sources certified under a flow descriptor's BCA parameters.", certified)
+	counter("bgw_router_bca_certified_cached_total", "Certified inner sources answered from the certified-address cache, with no hashing.", cached)
+	counter("bgw_router_bca_full_verifies_total", "Registering transactions parsed and every BCA proof checked.", st.FullVerifies)
+	counter("bgw_router_bca_cert_cache_hits_total", "Cold checks answered by a cert verified before (one SHA-256 pass).", st.CertHits)
+	fmt.Fprintf(bw, "# HELP bgw_router_bca_refused_total Inner sources a certified rule refused, per reason.\n# TYPE bgw_router_bca_refused_total counter\n")
+	for _, rs := range bca.AdapterReasons() {
+		fmt.Fprintf(bw, "bgw_router_bca_refused_total{reason=%q} %d\n", rs.String(), a.Refused(rs))
+	}
+	fmt.Fprintf(bw, "# HELP bgw_router_bca_addresses Certified addresses the flow descriptors name.\n# TYPE bgw_router_bca_addresses gauge\nbgw_router_bca_addresses %d\n", a.Len())
+}
+
+// maxHeadersFile bounds the -headers file.
+const maxHeadersFile = 64 << 20
+
+// Upper bounds on the cache flags, so that no invocation makes a cache
+// unbounded in practice.
+const (
+	capMaxTrees        = 1 << 20
+	capMaxPending      = 1 << 20
+	capMaxPendingBytes = 1 << 30
+)
+
+// loadHeaders reads "HEIGHT ROOT" lines (the root in the usual reversed hex
+// of chainhash) or "HEIGHT HEADER" lines (the whole 80-byte header in wire
+// order, 160 hex characters, which also registers its root) into a header
+// store. Blank lines and lines starting with # are skipped. A second line
+// for a height is refused: the store would keep the last root but, after a
+// root line, the earlier whole header, trusting two blocks at one height.
+func loadHeaders(path string) (*lab.HeaderStore, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	st := lab.NewHeaderStore()
+	seen := map[uint64]int{}
+	sc := bufio.NewScanner(io.LimitReader(f, maxHeadersFile))
+	for n := 1; sc.Scan(); n++ {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) != 2 {
+			return nil, fmt.Errorf("%s:%d: want HEIGHT ROOT or HEIGHT HEADER", path, n)
+		}
+		h, err := strconv.ParseUint(fields[0], 10, 32)
+		if err != nil {
+			return nil, fmt.Errorf("%s:%d: height: %w", path, n, err)
+		}
+		if first, dup := seen[h]; dup {
+			return nil, fmt.Errorf("%s:%d: height %d already given on line %d", path, n, h, first)
+		}
+		seen[h] = n
+		if len(fields[1]) == 2*block.HeaderSize {
+			raw, err := hex.DecodeString(fields[1])
+			if err != nil {
+				return nil, fmt.Errorf("%s:%d: header: %w", path, n, err)
+			}
+			hdr, err := block.NewHeaderFromBytes(raw)
+			if err != nil {
+				return nil, fmt.Errorf("%s:%d: header: %w", path, n, err)
+			}
+			st.RegisterHeader(uint32(h), hdr)
+			continue
+		}
+		root, err := chainhash.NewHashFromHex(fields[1])
+		if err != nil || len(fields[1]) != 64 {
+			return nil, fmt.Errorf("%s:%d: root is not 64 hex characters (nor a header of %d)", path, n, 2*block.HeaderSize)
+		}
+		st.Register(uint32(h), *root)
+	}
+	return st, sc.Err()
+}
+
+// anyRoot accepts every root: lab measurement only.
+type anyRoot struct{}
+
+func (anyRoot) IsValidRootForHeight(context.Context, *chainhash.Hash, uint32) (bool, error) {
+	return true, nil
+}
+
+func (anyRoot) CurrentHeight(context.Context) (uint32, error) { return 0, nil }

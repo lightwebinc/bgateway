@@ -1,0 +1,19 @@
+# settings mode=full benchtime=2s count=5 module=bench/gobdkraw pattern=^Benchmark(Raw|SDK)$
+# 2026-09-28T21:50:06Z loadavg 25.09 31.33 41.22 busy_cpus 25.6 of 72
+goos: linux
+goarch: amd64
+pkg: github.com/lightwebinc/bgateway/bench/gobdkraw
+cpu: Intel(R) Xeon(R) CPU E5-2699 v3 @ 2.30GHz
+BenchmarkRaw-72    	   24732	     97501 ns/op	     192 B/op	       3 allocs/op
+BenchmarkRaw-72    	   24141	     94107 ns/op	     192 B/op	       3 allocs/op
+BenchmarkRaw-72    	   26989	     89823 ns/op	     192 B/op	       3 allocs/op
+BenchmarkRaw-72    	   25426	     92179 ns/op	     192 B/op	       3 allocs/op
+BenchmarkRaw-72    	   24530	     94850 ns/op	     192 B/op	       3 allocs/op
+BenchmarkSDK-72    	   23300	     96976 ns/op	     576 B/op	      12 allocs/op
+BenchmarkSDK-72    	   26587	     93491 ns/op	     576 B/op	      12 allocs/op
+BenchmarkSDK-72    	   25716	     96481 ns/op	     576 B/op	      12 allocs/op
+BenchmarkSDK-72    	   24655	     97911 ns/op	     576 B/op	      12 allocs/op
+BenchmarkSDK-72    	   24462	     97596 ns/op	     576 B/op	      12 allocs/op
+PASS
+ok  	github.com/lightwebinc/bgateway/bench/gobdkraw	23.898s
+# 2026-09-28T21:50:33Z loadavg 23.87 30.49 40.63 busy_cpus 22.2 of 72

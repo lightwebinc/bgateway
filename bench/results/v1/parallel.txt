@@ -1,0 +1,308 @@
+# 2026-09-28T17:46:18Z loadavg 24.31 25.84 27.22
+goos: linux
+goarch: amd64
+pkg: github.com/lightwebinc/bgateway/internal/verify
+cpu: Intel(R) Xeon(R) CPU E5-2699 v3 @ 2.30GHz
+BenchmarkBatchParallel/direct/default/1x1280            	    2929	    770649 ns/op	      1298 batches/s	    770649 ns/pkt	      1298 pkts/s	   19999 B/op	     208 allocs/op
+BenchmarkBatchParallel/direct/default/1x1280            	    3349	    757313 ns/op	      1320 batches/s	    757313 ns/pkt	      1320 pkts/s	   20136 B/op	     211 allocs/op
+BenchmarkBatchParallel/direct/default/1x1280            	    2991	    796917 ns/op	      1255 batches/s	    796917 ns/pkt	      1255 pkts/s	   20253 B/op	     213 allocs/op
+BenchmarkBatchParallel/direct/default/1x1280            	    2810	    820574 ns/op	      1219 batches/s	    820574 ns/pkt	      1219 pkts/s	   20034 B/op	     209 allocs/op
+BenchmarkBatchParallel/direct/default/1x1280            	    3082	    761256 ns/op	      1314 batches/s	    761256 ns/pkt	      1314 pkts/s	   20220 B/op	     213 allocs/op
+BenchmarkBatchParallel/direct/default/1x1280-2          	    5194	    411425 ns/op	      2431 batches/s	    411425 ns/pkt	      2431 pkts/s	   20108 B/op	     210 allocs/op
+BenchmarkBatchParallel/direct/default/1x1280-2          	    5020	    407229 ns/op	      2456 batches/s	    407229 ns/pkt	      2456 pkts/s	   20140 B/op	     211 allocs/op
+BenchmarkBatchParallel/direct/default/1x1280-2          	    5455	    422800 ns/op	      2365 batches/s	    422800 ns/pkt	      2365 pkts/s	   20064 B/op	     210 allocs/op
+BenchmarkBatchParallel/direct/default/1x1280-2          	    5510	    389505 ns/op	      2567 batches/s	    389505 ns/pkt	      2567 pkts/s	   20057 B/op	     209 allocs/op
+BenchmarkBatchParallel/direct/default/1x1280-2          	    5484	    392905 ns/op	      2545 batches/s	    392905 ns/pkt	      2545 pkts/s	   20060 B/op	     209 allocs/op
+BenchmarkBatchParallel/direct/default/1x1280-4          	   11546	    221524 ns/op	      4514 batches/s	    221524 ns/pkt	      4514 pkts/s	   20305 B/op	     214 allocs/op
+BenchmarkBatchParallel/direct/default/1x1280-4          	   11737	    213435 ns/op	      4685 batches/s	    213435 ns/pkt	      4685 pkts/s	   20287 B/op	     214 allocs/op
+BenchmarkBatchParallel/direct/default/1x1280-4          	   11389	    216928 ns/op	      4610 batches/s	    216928 ns/pkt	      4610 pkts/s	   20321 B/op	     215 allocs/op
+BenchmarkBatchParallel/direct/default/1x1280-4          	   11188	    216575 ns/op	      4617 batches/s	    216575 ns/pkt	      4617 pkts/s	   20345 B/op	     215 allocs/op
+BenchmarkBatchParallel/direct/default/1x1280-4          	   11493	    209042 ns/op	      4784 batches/s	    209042 ns/pkt	      4784 pkts/s	   20310 B/op	     214 allocs/op
+BenchmarkBatchParallel/direct/default/1x1280-8          	   19012	    120790 ns/op	      8279 batches/s	    120790 ns/pkt	      8279 pkts/s	   20382 B/op	     215 allocs/op
+BenchmarkBatchParallel/direct/default/1x1280-8          	   18958	    121623 ns/op	      8222 batches/s	    121623 ns/pkt	      8222 pkts/s	   20383 B/op	     215 allocs/op
+BenchmarkBatchParallel/direct/default/1x1280-8          	   19417	    118232 ns/op	      8458 batches/s	    118232 ns/pkt	      8458 pkts/s	   20355 B/op	     214 allocs/op
+BenchmarkBatchParallel/direct/default/1x1280-8          	   17509	    128177 ns/op	      7802 batches/s	    128177 ns/pkt	      7802 pkts/s	   20394 B/op	     215 allocs/op
+BenchmarkBatchParallel/direct/default/1x1280-8          	   15829	    133097 ns/op	      7513 batches/s	    133097 ns/pkt	      7513 pkts/s	   20458 B/op	     216 allocs/op
+BenchmarkBatchParallel/direct/default/1x1280-16         	   24770	     95978 ns/op	     10419 batches/s	     95978 ns/pkt	     10419 pkts/s	   20692 B/op	     218 allocs/op
+BenchmarkBatchParallel/direct/default/1x1280-16         	   25958	     81995 ns/op	     12196 batches/s	     81995 ns/pkt	     12196 pkts/s	   20691 B/op	     218 allocs/op
+BenchmarkBatchParallel/direct/default/1x1280-16         	   26643	     81460 ns/op	     12276 batches/s	     81460 ns/pkt	     12276 pkts/s	   20666 B/op	     218 allocs/op
+BenchmarkBatchParallel/direct/default/1x1280-16         	   29416	     78587 ns/op	     12725 batches/s	     78587 ns/pkt	     12725 pkts/s	   20684 B/op	     218 allocs/op
+BenchmarkBatchParallel/direct/default/1x1280-16         	   30915	     77587 ns/op	     12889 batches/s	     77587 ns/pkt	     12889 pkts/s	   20650 B/op	     217 allocs/op
+BenchmarkBatchParallel/direct/default/1x1280-32         	   14791	    188193 ns/op	      5314 batches/s	    188193 ns/pkt	      5314 pkts/s	   22078 B/op	     245 allocs/op
+BenchmarkBatchParallel/direct/default/1x1280-32         	   35190	     67583 ns/op	     14797 batches/s	     67583 ns/pkt	     14797 pkts/s	   20976 B/op	     223 allocs/op
+BenchmarkBatchParallel/direct/default/1x1280-32         	   34892	     65588 ns/op	     15247 batches/s	     65588 ns/pkt	     15247 pkts/s	   21059 B/op	     223 allocs/op
+BenchmarkBatchParallel/direct/default/1x1280-32         	   40803	     69292 ns/op	     14432 batches/s	     69292 ns/pkt	     14432 pkts/s	   20951 B/op	     221 allocs/op
+BenchmarkBatchParallel/direct/default/1x1280-32         	   32910	     64877 ns/op	     15414 batches/s	     64877 ns/pkt	     15414 pkts/s	   21127 B/op	     224 allocs/op
+BenchmarkBatchParallel/direct/default/16x1280           	    1932	   1191532 ns/op	       839.3 batches/s	     74471 ns/pkt	     13428 pkts/s	  161205 B/op	     232 allocs/op
+BenchmarkBatchParallel/direct/default/16x1280           	    1987	   1126406 ns/op	       887.8 batches/s	     70400 ns/pkt	     14204 pkts/s	  161170 B/op	     231 allocs/op
+BenchmarkBatchParallel/direct/default/16x1280           	    2163	   1099537 ns/op	       909.5 batches/s	     68721 ns/pkt	     14552 pkts/s	  161069 B/op	     229 allocs/op
+BenchmarkBatchParallel/direct/default/16x1280           	    2180	   1100811 ns/op	       908.4 batches/s	     68801 ns/pkt	     14535 pkts/s	  161060 B/op	     229 allocs/op
+BenchmarkBatchParallel/direct/default/16x1280           	    1941	   1092666 ns/op	       915.2 batches/s	     68292 ns/pkt	     14643 pkts/s	  161199 B/op	     232 allocs/op
+BenchmarkBatchParallel/direct/default/16x1280-2         	    3751	    591549 ns/op	      1690 batches/s	     36972 ns/pkt	     27048 pkts/s	  161031 B/op	     228 allocs/op
+BenchmarkBatchParallel/direct/default/16x1280-2         	    3759	    559916 ns/op	      1786 batches/s	     34995 ns/pkt	     28576 pkts/s	  161029 B/op	     228 allocs/op
+BenchmarkBatchParallel/direct/default/16x1280-2         	    3901	    577918 ns/op	      1730 batches/s	     36120 ns/pkt	     27686 pkts/s	  161222 B/op	     232 allocs/op
+BenchmarkBatchParallel/direct/default/16x1280-2         	    3711	    597420 ns/op	      1674 batches/s	     37339 ns/pkt	     26782 pkts/s	  161043 B/op	     229 allocs/op
+BenchmarkBatchParallel/direct/default/16x1280-2         	    3603	    607763 ns/op	      1645 batches/s	     37985 ns/pkt	     26326 pkts/s	  161075 B/op	     229 allocs/op
+BenchmarkBatchParallel/direct/default/16x1280-4         	    6133	    326943 ns/op	      3059 batches/s	     20434 ns/pkt	     48938 pkts/s	  161418 B/op	     231 allocs/op
+BenchmarkBatchParallel/direct/default/16x1280-4         	    7634	    494868 ns/op	      2021 batches/s	     30929 ns/pkt	     32332 pkts/s	  161412 B/op	     232 allocs/op
+BenchmarkBatchParallel/direct/default/16x1280-4         	    5852	    490357 ns/op	      2039 batches/s	     30647 ns/pkt	     32629 pkts/s	  161183 B/op	     229 allocs/op
+BenchmarkBatchParallel/direct/default/16x1280-4         	    5536	    415815 ns/op	      2405 batches/s	     25988 ns/pkt	     38479 pkts/s	  161253 B/op	     230 allocs/op
+BenchmarkBatchParallel/direct/default/16x1280-4         	    5737	    417232 ns/op	      2397 batches/s	     26077 ns/pkt	     38348 pkts/s	  161276 B/op	     229 allocs/op
+BenchmarkBatchParallel/direct/default/16x1280-8         	    8377	    274660 ns/op	      3641 batches/s	     17166 ns/pkt	     58254 pkts/s	  162652 B/op	     238 allocs/op
+BenchmarkBatchParallel/direct/default/16x1280-8         	    6182	    345495 ns/op	      2894 batches/s	     21593 ns/pkt	     46310 pkts/s	  162713 B/op	     244 allocs/op
+BenchmarkBatchParallel/direct/default/16x1280-8         	    7653	    389737 ns/op	      2566 batches/s	     24359 ns/pkt	     41053 pkts/s	  162437 B/op	     241 allocs/op
+BenchmarkBatchParallel/direct/default/16x1280-8         	    7386	    363833 ns/op	      2749 batches/s	     22740 ns/pkt	     43976 pkts/s	  162947 B/op	     242 allocs/op
+BenchmarkBatchParallel/direct/default/16x1280-8         	    7214	    373909 ns/op	      2674 batches/s	     23369 ns/pkt	     42791 pkts/s	  163108 B/op	     241 allocs/op
+BenchmarkBatchParallel/direct/default/16x1280-16        	    8401	    342246 ns/op	      2922 batches/s	     21390 ns/pkt	     46750 pkts/s	  164434 B/op	     254 allocs/op
+BenchmarkBatchParallel/direct/default/16x1280-16        	    8806	    255413 ns/op	      3915 batches/s	     15963 ns/pkt	     62644 pkts/s	  164041 B/op	     252 allocs/op
+BenchmarkBatchParallel/direct/default/16x1280-16        	    8488	    302497 ns/op	      3306 batches/s	     18906 ns/pkt	     52893 pkts/s	  164339 B/op	     253 allocs/op
+BenchmarkBatchParallel/direct/default/16x1280-16        	   10287	    299138 ns/op	      3343 batches/s	     18696 ns/pkt	     53487 pkts/s	  164267 B/op	     249 allocs/op
+BenchmarkBatchParallel/direct/default/16x1280-16        	    9360	    325683 ns/op	      3070 batches/s	     20355 ns/pkt	     49127 pkts/s	  163767 B/op	     251 allocs/op
+BenchmarkBatchParallel/direct/default/16x1280-32        	    7106	    294921 ns/op	      3391 batches/s	     18433 ns/pkt	     54252 pkts/s	  167270 B/op	     298 allocs/op
+BenchmarkBatchParallel/direct/default/16x1280-32        	    3141	    708972 ns/op	      1410 batches/s	     44311 ns/pkt	     22568 pkts/s	  172188 B/op	     397 allocs/op
+BenchmarkBatchParallel/direct/default/16x1280-32        	   16459	    151924 ns/op	      6582 batches/s	      9495 ns/pkt	    105316 pkts/s	  165713 B/op	     254 allocs/op
+BenchmarkBatchParallel/direct/default/16x1280-32        	   12589	    167427 ns/op	      5973 batches/s	     10464 ns/pkt	     95564 pkts/s	  166257 B/op	     266 allocs/op
+BenchmarkBatchParallel/direct/default/16x1280-32        	   15385	    158104 ns/op	      6325 batches/s	      9881 ns/pkt	    101199 pkts/s	  165963 B/op	     257 allocs/op
+BenchmarkBatchParallel/direct/default/64x1280           	     663	   3328906 ns/op	       300.4 batches/s	     52014 ns/pkt	     19226 pkts/s	  634129 B/op	     279 allocs/op
+BenchmarkBatchParallel/direct/default/64x1280           	     700	   2877045 ns/op	       347.6 batches/s	     44954 ns/pkt	     22245 pkts/s	  634064 B/op	     278 allocs/op
+BenchmarkBatchParallel/direct/default/64x1280           	     805	   2549827 ns/op	       392.2 batches/s	     39841 ns/pkt	     25100 pkts/s	  633914 B/op	     275 allocs/op
+BenchmarkBatchParallel/direct/default/64x1280           	    1167	   2223688 ns/op	       449.7 batches/s	     34745 ns/pkt	     28781 pkts/s	  634294 B/op	     283 allocs/op
+BenchmarkBatchParallel/direct/default/64x1280           	    1027	   2199555 ns/op	       454.6 batches/s	     34368 ns/pkt	     29097 pkts/s	  634484 B/op	     287 allocs/op
+BenchmarkBatchParallel/direct/default/64x1280-2         	    1893	   1190480 ns/op	       840.0 batches/s	     18601 ns/pkt	     53760 pkts/s	  634623 B/op	     289 allocs/op
+BenchmarkBatchParallel/direct/default/64x1280-2         	    1957	   1251849 ns/op	       798.8 batches/s	     19560 ns/pkt	     51124 pkts/s	  634567 B/op	     288 allocs/op
+BenchmarkBatchParallel/direct/default/64x1280-2         	    2065	   1146512 ns/op	       872.2 batches/s	     17914 ns/pkt	     55822 pkts/s	  634479 B/op	     286 allocs/op
+BenchmarkBatchParallel/direct/default/64x1280-2         	    1936	   1246801 ns/op	       802.1 batches/s	     19481 ns/pkt	     51331 pkts/s	  634788 B/op	     289 allocs/op
+BenchmarkBatchParallel/direct/default/64x1280-2         	    1909	   1435971 ns/op	       696.4 batches/s	     22437 ns/pkt	     44569 pkts/s	  634814 B/op	     289 allocs/op
+BenchmarkBatchParallel/direct/default/64x1280-4         	    3406	    709224 ns/op	      1410 batches/s	     11082 ns/pkt	     90239 pkts/s	  635745 B/op	     293 allocs/op
+BenchmarkBatchParallel/direct/default/64x1280-4         	    2906	    861081 ns/op	      1161 batches/s	     13454 ns/pkt	     74325 pkts/s	  634998 B/op	     289 allocs/op
+BenchmarkBatchParallel/direct/default/64x1280-4         	    3135	    650299 ns/op	      1538 batches/s	     10161 ns/pkt	     98416 pkts/s	  635104 B/op	     291 allocs/op
+BenchmarkBatchParallel/direct/default/64x1280-4         	    3387	    650617 ns/op	      1537 batches/s	     10166 ns/pkt	     98368 pkts/s	  635288 B/op	     289 allocs/op
+BenchmarkBatchParallel/direct/default/64x1280-4         	    3051	    822730 ns/op	      1215 batches/s	     12855 ns/pkt	     77790 pkts/s	  635035 B/op	     292 allocs/op
+BenchmarkBatchParallel/direct/default/64x1280-8         	    4915	    443615 ns/op	      2254 batches/s	      6931 ns/pkt	    144269 pkts/s	  640984 B/op	     298 allocs/op
+BenchmarkBatchParallel/direct/default/64x1280-8         	    5126	    455757 ns/op	      2194 batches/s	      7121 ns/pkt	    140426 pkts/s	  640118 B/op	     296 allocs/op
+BenchmarkBatchParallel/direct/default/64x1280-8         	    5394	    603603 ns/op	      1657 batches/s	      9431 ns/pkt	    106030 pkts/s	  639472 B/op	     294 allocs/op
+BenchmarkBatchParallel/direct/default/64x1280-8         	    5048	    413861 ns/op	      2416 batches/s	      6467 ns/pkt	    154641 pkts/s	  640537 B/op	     297 allocs/op
+BenchmarkBatchParallel/direct/default/64x1280-8         	    5413	    403843 ns/op	      2476 batches/s	      6310 ns/pkt	    158477 pkts/s	  639590 B/op	     294 allocs/op
+BenchmarkBatchParallel/direct/default/64x1280-16        	    7526	    337785 ns/op	      2960 batches/s	      5278 ns/pkt	    189469 pkts/s	  650768 B/op	     306 allocs/op
+BenchmarkBatchParallel/direct/default/64x1280-16        	    8578	    414263 ns/op	      2414 batches/s	      6473 ns/pkt	    154491 pkts/s	  648404 B/op	     301 allocs/op
+BenchmarkBatchParallel/direct/default/64x1280-16        	    5881	    436558 ns/op	      2291 batches/s	      6821 ns/pkt	    146601 pkts/s	  649473 B/op	     317 allocs/op
+BenchmarkBatchParallel/direct/default/64x1280-16        	    7099	    333767 ns/op	      2996 batches/s	      5215 ns/pkt	    191750 pkts/s	  650122 B/op	     306 allocs/op
+BenchmarkBatchParallel/direct/default/64x1280-16        	    7479	    333293 ns/op	      3000 batches/s	      5208 ns/pkt	    192023 pkts/s	  649464 B/op	     306 allocs/op
+BenchmarkBatchParallel/direct/default/64x1280-32        	    6555	    393776 ns/op	      2540 batches/s	      6153 ns/pkt	    162529 pkts/s	  653239 B/op	     351 allocs/op
+BenchmarkBatchParallel/direct/default/64x1280-32        	    5816	    417706 ns/op	      2394 batches/s	      6527 ns/pkt	    153218 pkts/s	  655817 B/op	     358 allocs/op
+BenchmarkBatchParallel/direct/default/64x1280-32        	    6212	    323240 ns/op	      3094 batches/s	      5051 ns/pkt	    197995 pkts/s	  657777 B/op	     354 allocs/op
+BenchmarkBatchParallel/direct/default/64x1280-32        	    8643	    311924 ns/op	      3206 batches/s	      4874 ns/pkt	    205178 pkts/s	  654450 B/op	     332 allocs/op
+BenchmarkBatchParallel/direct/default/64x1280-32        	    6442	    323060 ns/op	      3095 batches/s	      5048 ns/pkt	    198106 pkts/s	  656411 B/op	     353 allocs/op
+BenchmarkBatchParallel/direct/decred/1x1280             	    3518	    666347 ns/op	      1501 batches/s	    666347 ns/pkt	      1501 pkts/s	   17518 B/op	     161 allocs/op
+BenchmarkBatchParallel/direct/decred/1x1280             	    3608	    681041 ns/op	      1468 batches/s	    681041 ns/pkt	      1468 pkts/s	   17495 B/op	     160 allocs/op
+BenchmarkBatchParallel/direct/decred/1x1280             	    3391	    684103 ns/op	      1462 batches/s	    684103 ns/pkt	      1462 pkts/s	   17553 B/op	     161 allocs/op
+BenchmarkBatchParallel/direct/decred/1x1280             	    3090	    695439 ns/op	      1438 batches/s	    695439 ns/pkt	      1438 pkts/s	   17646 B/op	     163 allocs/op
+BenchmarkBatchParallel/direct/decred/1x1280             	    3432	    693599 ns/op	      1442 batches/s	    693599 ns/pkt	      1442 pkts/s	   17541 B/op	     161 allocs/op
+BenchmarkBatchParallel/direct/decred/1x1280-2           	    5922	    374855 ns/op	      2668 batches/s	    374855 ns/pkt	      2668 pkts/s	   17692 B/op	     164 allocs/op
+BenchmarkBatchParallel/direct/decred/1x1280-2           	    5682	    384134 ns/op	      2603 batches/s	    384134 ns/pkt	      2603 pkts/s	   17454 B/op	     159 allocs/op
+BenchmarkBatchParallel/direct/decred/1x1280-2           	    4970	    414543 ns/op	      2412 batches/s	    414543 ns/pkt	      2412 pkts/s	   17576 B/op	     162 allocs/op
+BenchmarkBatchParallel/direct/decred/1x1280-2           	    5968	    374187 ns/op	      2672 batches/s	    374187 ns/pkt	      2672 pkts/s	   17684 B/op	     164 allocs/op
+BenchmarkBatchParallel/direct/decred/1x1280-2           	    5134	    402656 ns/op	      2484 batches/s	    402656 ns/pkt	      2484 pkts/s	   17544 B/op	     161 allocs/op
+BenchmarkBatchParallel/direct/decred/1x1280-4           	   12061	    179156 ns/op	      5582 batches/s	    179156 ns/pkt	      5582 pkts/s	   17673 B/op	     164 allocs/op
+BenchmarkBatchParallel/direct/decred/1x1280-4           	   12118	    176582 ns/op	      5663 batches/s	    176582 ns/pkt	      5663 pkts/s	   17667 B/op	     164 allocs/op
+BenchmarkBatchParallel/direct/decred/1x1280-4           	   13298	    180272 ns/op	      5547 batches/s	    180272 ns/pkt	      5547 pkts/s	   17573 B/op	     162 allocs/op
+BenchmarkBatchParallel/direct/decred/1x1280-4           	   13090	    176887 ns/op	      5653 batches/s	    176887 ns/pkt	      5653 pkts/s	   17588 B/op	     162 allocs/op
+BenchmarkBatchParallel/direct/decred/1x1280-4           	   12854	    181999 ns/op	      5495 batches/s	    181999 ns/pkt	      5495 pkts/s	   17606 B/op	     162 allocs/op
+BenchmarkBatchParallel/direct/decred/1x1280-8           	   21704	     99582 ns/op	     10042 batches/s	     99582 ns/pkt	     10042 pkts/s	   17681 B/op	     164 allocs/op
+BenchmarkBatchParallel/direct/decred/1x1280-8           	   23818	     99265 ns/op	     10074 batches/s	     99265 ns/pkt	     10074 pkts/s	   17688 B/op	     164 allocs/op
+BenchmarkBatchParallel/direct/decred/1x1280-8           	   23445	     92717 ns/op	     10785 batches/s	     92717 ns/pkt	     10785 pkts/s	   17670 B/op	     164 allocs/op
+BenchmarkBatchParallel/direct/decred/1x1280-8           	   21302	    102768 ns/op	      9731 batches/s	    102768 ns/pkt	      9731 pkts/s	   17702 B/op	     164 allocs/op
+BenchmarkBatchParallel/direct/decred/1x1280-8           	   21327	    113142 ns/op	      8838 batches/s	    113142 ns/pkt	      8838 pkts/s	   17701 B/op	     164 allocs/op
+BenchmarkBatchParallel/direct/decred/1x1280-16          	   35235	     69065 ns/op	     14479 batches/s	     69065 ns/pkt	     14479 pkts/s	   17755 B/op	     165 allocs/op
+BenchmarkBatchParallel/direct/decred/1x1280-16          	   30196	     67781 ns/op	     14754 batches/s	     67781 ns/pkt	     14754 pkts/s	   17838 B/op	     167 allocs/op
+BenchmarkBatchParallel/direct/decred/1x1280-16          	   37924	     60042 ns/op	     16655 batches/s	     60042 ns/pkt	     16655 pkts/s	   17737 B/op	     165 allocs/op
+BenchmarkBatchParallel/direct/decred/1x1280-16          	   35206	     65407 ns/op	     15289 batches/s	     65407 ns/pkt	     15289 pkts/s	   17754 B/op	     165 allocs/op
+BenchmarkBatchParallel/direct/decred/1x1280-16          	   33637	     64202 ns/op	     15576 batches/s	     64202 ns/pkt	     15576 pkts/s	   17758 B/op	     165 allocs/op
+BenchmarkBatchParallel/direct/decred/1x1280-32          	   48434	     57324 ns/op	     17445 batches/s	     57324 ns/pkt	     17445 pkts/s	   17971 B/op	     169 allocs/op
+BenchmarkBatchParallel/direct/decred/1x1280-32          	   45478	     70609 ns/op	     14162 batches/s	     70609 ns/pkt	     14162 pkts/s	   17966 B/op	     169 allocs/op
+BenchmarkBatchParallel/direct/decred/1x1280-32          	   37916	     69573 ns/op	     14373 batches/s	     69573 ns/pkt	     14373 pkts/s	   18087 B/op	     172 allocs/op
+BenchmarkBatchParallel/direct/decred/1x1280-32          	   29300	     83638 ns/op	     11956 batches/s	     83638 ns/pkt	     11956 pkts/s	   18361 B/op	     177 allocs/op
+BenchmarkBatchParallel/direct/decred/1x1280-32          	   33838	     60485 ns/op	     16533 batches/s	     60485 ns/pkt	     16533 pkts/s	   18144 B/op	     173 allocs/op
+BenchmarkBatchParallel/direct/decred/16x1280            	    1860	   1234673 ns/op	       809.9 batches/s	     77167 ns/pkt	     12959 pkts/s	  158246 B/op	     175 allocs/op
+BenchmarkBatchParallel/direct/decred/16x1280            	    1957	   1256741 ns/op	       795.7 batches/s	     78546 ns/pkt	     12731 pkts/s	  158617 B/op	     182 allocs/op
+BenchmarkBatchParallel/direct/decred/16x1280            	    2095	   1324537 ns/op	       755.0 batches/s	     82784 ns/pkt	     12080 pkts/s	  158534 B/op	     180 allocs/op
+BenchmarkBatchParallel/direct/decred/16x1280            	    1868	   1214577 ns/op	       823.3 batches/s	     75911 ns/pkt	     13173 pkts/s	  158242 B/op	     175 allocs/op
+BenchmarkBatchParallel/direct/decred/16x1280            	    1840	   1106713 ns/op	       903.6 batches/s	     69170 ns/pkt	     14457 pkts/s	  158256 B/op	     175 allocs/op
+BenchmarkBatchParallel/direct/decred/16x1280-2          	    3760	    579949 ns/op	      1724 batches/s	     36247 ns/pkt	     27589 pkts/s	  158670 B/op	     183 allocs/op
+BenchmarkBatchParallel/direct/decred/16x1280-2          	    4004	    675105 ns/op	      1481 batches/s	     42194 ns/pkt	     23700 pkts/s	  158590 B/op	     182 allocs/op
+BenchmarkBatchParallel/direct/decred/16x1280-2          	    3612	    595579 ns/op	      1679 batches/s	     37224 ns/pkt	     26865 pkts/s	  158301 B/op	     175 allocs/op
+BenchmarkBatchParallel/direct/decred/16x1280-2          	    3572	    579041 ns/op	      1727 batches/s	     36190 ns/pkt	     27632 pkts/s	  158283 B/op	     175 allocs/op
+BenchmarkBatchParallel/direct/decred/16x1280-2          	    3813	    628433 ns/op	      1591 batches/s	     39277 ns/pkt	     25460 pkts/s	  158652 B/op	     183 allocs/op
+BenchmarkBatchParallel/direct/decred/16x1280-4          	    6564	    334844 ns/op	      2986 batches/s	     20928 ns/pkt	     47783 pkts/s	  158643 B/op	     182 allocs/op
+BenchmarkBatchParallel/direct/decred/16x1280-4          	    7161	    317342 ns/op	      3151 batches/s	     19834 ns/pkt	     50419 pkts/s	  158623 B/op	     182 allocs/op
+BenchmarkBatchParallel/direct/decred/16x1280-4          	    7848	    317079 ns/op	      3154 batches/s	     19817 ns/pkt	     50461 pkts/s	  158666 B/op	     182 allocs/op
+BenchmarkBatchParallel/direct/decred/16x1280-4          	    7798	    300119 ns/op	      3332 batches/s	     18757 ns/pkt	     53312 pkts/s	  158650 B/op	     182 allocs/op
+BenchmarkBatchParallel/direct/decred/16x1280-4          	    8370	    311454 ns/op	      3211 batches/s	     19466 ns/pkt	     51372 pkts/s	  158551 B/op	     181 allocs/op
+BenchmarkBatchParallel/direct/decred/16x1280-8          	   14133	    172426 ns/op	      5800 batches/s	     10777 ns/pkt	     92794 pkts/s	  158871 B/op	     183 allocs/op
+BenchmarkBatchParallel/direct/decred/16x1280-8          	   13530	    164600 ns/op	      6075 batches/s	     10287 ns/pkt	     97205 pkts/s	  158741 B/op	     182 allocs/op
+BenchmarkBatchParallel/direct/decred/16x1280-8          	   15216	    170255 ns/op	      5874 batches/s	     10641 ns/pkt	     93977 pkts/s	  158742 B/op	     182 allocs/op
+BenchmarkBatchParallel/direct/decred/16x1280-8          	   14133	    179256 ns/op	      5579 batches/s	     11203 ns/pkt	     89258 pkts/s	  158836 B/op	     183 allocs/op
+BenchmarkBatchParallel/direct/decred/16x1280-8          	   11968	    175932 ns/op	      5684 batches/s	     10996 ns/pkt	     90944 pkts/s	  158843 B/op	     184 allocs/op
+BenchmarkBatchParallel/direct/decred/16x1280-16         	   15956	    128165 ns/op	      7802 batches/s	      8010 ns/pkt	    124839 pkts/s	  159879 B/op	     189 allocs/op
+BenchmarkBatchParallel/direct/decred/16x1280-16         	   17544	    116103 ns/op	      8613 batches/s	      7256 ns/pkt	    137809 pkts/s	  159700 B/op	     187 allocs/op
+BenchmarkBatchParallel/direct/decred/16x1280-16         	   20811	    108637 ns/op	      9205 batches/s	      6790 ns/pkt	    147280 pkts/s	  159693 B/op	     186 allocs/op
+BenchmarkBatchParallel/direct/decred/16x1280-16         	   25678	     96714 ns/op	     10340 batches/s	      6045 ns/pkt	    165437 pkts/s	  159272 B/op	     184 allocs/op
+BenchmarkBatchParallel/direct/decred/16x1280-16         	   22068	    109723 ns/op	      9114 batches/s	      6858 ns/pkt	    145822 pkts/s	  159485 B/op	     185 allocs/op
+BenchmarkBatchParallel/direct/decred/16x1280-32         	   25228	    100684 ns/op	      9932 batches/s	      6293 ns/pkt	    158914 pkts/s	  160822 B/op	     195 allocs/op
+BenchmarkBatchParallel/direct/decred/16x1280-32         	   19902	    117444 ns/op	      8515 batches/s	      7340 ns/pkt	    136235 pkts/s	  160701 B/op	     201 allocs/op
+BenchmarkBatchParallel/direct/decred/16x1280-32         	   21212	    101926 ns/op	      9811 batches/s	      6370 ns/pkt	    156977 pkts/s	  160912 B/op	     198 allocs/op
+BenchmarkBatchParallel/direct/decred/16x1280-32         	   21481	    128897 ns/op	      7758 batches/s	      8056 ns/pkt	    124130 pkts/s	  160731 B/op	     198 allocs/op
+BenchmarkBatchParallel/direct/decred/16x1280-32         	   19756	    167165 ns/op	      5982 batches/s	     10448 ns/pkt	     95714 pkts/s	  160982 B/op	     201 allocs/op
+BenchmarkBatchParallel/direct/decred/64x1280            	    1158	   1994330 ns/op	       501.4 batches/s	     31161 ns/pkt	     32091 pkts/s	  631735 B/op	     233 allocs/op
+BenchmarkBatchParallel/direct/decred/64x1280            	    1089	   2198486 ns/op	       454.9 batches/s	     34351 ns/pkt	     29111 pkts/s	  631825 B/op	     235 allocs/op
+BenchmarkBatchParallel/direct/decred/64x1280            	     976	   2400573 ns/op	       416.6 batches/s	     37509 ns/pkt	     26660 pkts/s	  631999 B/op	     239 allocs/op
+BenchmarkBatchParallel/direct/decred/64x1280            	    1023	   2277087 ns/op	       439.2 batches/s	     35579 ns/pkt	     28106 pkts/s	  631922 B/op	     237 allocs/op
+BenchmarkBatchParallel/direct/decred/64x1280            	    1014	   2329395 ns/op	       429.3 batches/s	     36397 ns/pkt	     27475 pkts/s	  631936 B/op	     237 allocs/op
+BenchmarkBatchParallel/direct/decred/64x1280-2          	    1723	   1211871 ns/op	       825.2 batches/s	     18935 ns/pkt	     52811 pkts/s	  631753 B/op	     234 allocs/op
+BenchmarkBatchParallel/direct/decred/64x1280-2          	    1891	   1286379 ns/op	       777.4 batches/s	     20100 ns/pkt	     49752 pkts/s	  632055 B/op	     240 allocs/op
+BenchmarkBatchParallel/direct/decred/64x1280-2          	    1915	   1177617 ns/op	       849.2 batches/s	     18400 ns/pkt	     54347 pkts/s	  632443 B/op	     239 allocs/op
+BenchmarkBatchParallel/direct/decred/64x1280-2          	    1897	   1253004 ns/op	       798.1 batches/s	     19578 ns/pkt	     51077 pkts/s	  632050 B/op	     240 allocs/op
+BenchmarkBatchParallel/direct/decred/64x1280-2          	    1857	   1174074 ns/op	       851.7 batches/s	     18345 ns/pkt	     54511 pkts/s	  632298 B/op	     241 allocs/op
+BenchmarkBatchParallel/direct/decred/64x1280-4          	    3027	    794911 ns/op	      1258 batches/s	     12420 ns/pkt	     80512 pkts/s	  632741 B/op	     243 allocs/op
+BenchmarkBatchParallel/direct/decred/64x1280-4          	    3428	    716778 ns/op	      1395 batches/s	     11200 ns/pkt	     89288 pkts/s	  633497 B/op	     244 allocs/op
+BenchmarkBatchParallel/direct/decred/64x1280-4          	    1850	   1129943 ns/op	       885.0 batches/s	     17655 ns/pkt	     56640 pkts/s	  632948 B/op	     241 allocs/op
+BenchmarkBatchParallel/direct/decred/64x1280-4          	    3333	    795491 ns/op	      1257 batches/s	     12430 ns/pkt	     80453 pkts/s	  632521 B/op	     240 allocs/op
+BenchmarkBatchParallel/direct/decred/64x1280-4          	    3444	    734990 ns/op	      1361 batches/s	     11484 ns/pkt	     87076 pkts/s	  633597 B/op	     243 allocs/op
+BenchmarkBatchParallel/direct/decred/64x1280-8          	    6187	    361843 ns/op	      2764 batches/s	      5654 ns/pkt	    176872 pkts/s	  637515 B/op	     240 allocs/op
+BenchmarkBatchParallel/direct/decred/64x1280-8          	    6613	    353607 ns/op	      2828 batches/s	      5525 ns/pkt	    180992 pkts/s	  636702 B/op	     240 allocs/op
+BenchmarkBatchParallel/direct/decred/64x1280-8          	    5935	    402622 ns/op	      2484 batches/s	      6291 ns/pkt	    158958 pkts/s	  636372 B/op	     244 allocs/op
+BenchmarkBatchParallel/direct/decred/64x1280-8          	    6434	    371286 ns/op	      2693 batches/s	      5801 ns/pkt	    172374 pkts/s	  637366 B/op	     241 allocs/op
+BenchmarkBatchParallel/direct/decred/64x1280-8          	    3620	    635337 ns/op	      1574 batches/s	      9927 ns/pkt	    100734 pkts/s	  638783 B/op	     255 allocs/op
+BenchmarkBatchParallel/direct/decred/64x1280-16         	    6172	    427230 ns/op	      2341 batches/s	      6675 ns/pkt	    149802 pkts/s	  647129 B/op	     264 allocs/op
+BenchmarkBatchParallel/direct/decred/64x1280-16         	   10930	    242485 ns/op	      4124 batches/s	      3789 ns/pkt	    263933 pkts/s	  648385 B/op	     245 allocs/op
+BenchmarkBatchParallel/direct/decred/64x1280-16         	   10299	    214221 ns/op	      4668 batches/s	      3347 ns/pkt	    298757 pkts/s	  647434 B/op	     247 allocs/op
+BenchmarkBatchParallel/direct/decred/64x1280-16         	   10220	    205969 ns/op	      4855 batches/s	      3218 ns/pkt	    310726 pkts/s	  648487 B/op	     248 allocs/op
+BenchmarkBatchParallel/direct/decred/64x1280-16         	    8850	    232036 ns/op	      4310 batches/s	      3626 ns/pkt	    275819 pkts/s	  645659 B/op	     250 allocs/op
+BenchmarkBatchParallel/direct/decred/64x1280-32         	   10960	    221628 ns/op	      4512 batches/s	      3463 ns/pkt	    288773 pkts/s	  654491 B/op	     271 allocs/op
+BenchmarkBatchParallel/direct/decred/64x1280-32         	   10618	    231336 ns/op	      4323 batches/s	      3615 ns/pkt	    276654 pkts/s	  656553 B/op	     271 allocs/op
+BenchmarkBatchParallel/direct/decred/64x1280-32         	   10968	    235418 ns/op	      4248 batches/s	      3678 ns/pkt	    271857 pkts/s	  657195 B/op	     271 allocs/op
+BenchmarkBatchParallel/direct/decred/64x1280-32         	   11860	    224112 ns/op	      4462 batches/s	      3502 ns/pkt	    285572 pkts/s	  654385 B/op	     267 allocs/op
+BenchmarkBatchParallel/direct/decred/64x1280-32         	    4425	    572938 ns/op	      1745 batches/s	      8952 ns/pkt	    111705 pkts/s	  657497 B/op	     340 allocs/op
+BenchmarkBatchParallel/direct/bdk/1x1280                	    5446	    443248 ns/op	      2256 batches/s	    443248 ns/pkt	      2256 pkts/s	   16966 B/op	     149 allocs/op
+BenchmarkBatchParallel/direct/bdk/1x1280                	    5179	    445370 ns/op	      2245 batches/s	    445370 ns/pkt	      2245 pkts/s	   17012 B/op	     150 allocs/op
+BenchmarkBatchParallel/direct/bdk/1x1280                	    5667	    443114 ns/op	      2257 batches/s	    443114 ns/pkt	      2257 pkts/s	   16931 B/op	     148 allocs/op
+BenchmarkBatchParallel/direct/bdk/1x1280                	    5179	    438232 ns/op	      2282 batches/s	    438232 ns/pkt	      2282 pkts/s	   17012 B/op	     150 allocs/op
+BenchmarkBatchParallel/direct/bdk/1x1280                	    5001	    469364 ns/op	      2131 batches/s	    469364 ns/pkt	      2131 pkts/s	   17045 B/op	     151 allocs/op
+BenchmarkBatchParallel/direct/bdk/1x1280-2              	   10308	    215503 ns/op	      4640 batches/s	    215503 ns/pkt	      4640 pkts/s	   17016 B/op	     150 allocs/op
+BenchmarkBatchParallel/direct/bdk/1x1280-2              	    9579	    215133 ns/op	      4648 batches/s	    215133 ns/pkt	      4648 pkts/s	   16919 B/op	     148 allocs/op
+BenchmarkBatchParallel/direct/bdk/1x1280-2              	   10917	    214534 ns/op	      4661 batches/s	    214534 ns/pkt	      4661 pkts/s	   16964 B/op	     149 allocs/op
+BenchmarkBatchParallel/direct/bdk/1x1280-2              	    8716	    234622 ns/op	      4262 batches/s	    234622 ns/pkt	      4262 pkts/s	   17003 B/op	     150 allocs/op
+BenchmarkBatchParallel/direct/bdk/1x1280-2              	    9291	    228279 ns/op	      4381 batches/s	    228279 ns/pkt	      4381 pkts/s	   16945 B/op	     149 allocs/op
+BenchmarkBatchParallel/direct/bdk/1x1280-4              	   21217	    112857 ns/op	      8861 batches/s	    112857 ns/pkt	      8861 pkts/s	   16990 B/op	     149 allocs/op
+BenchmarkBatchParallel/direct/bdk/1x1280-4              	   21248	    116683 ns/op	      8570 batches/s	    116683 ns/pkt	      8570 pkts/s	   16989 B/op	     149 allocs/op
+BenchmarkBatchParallel/direct/bdk/1x1280-4              	   20655	    114073 ns/op	      8766 batches/s	    114073 ns/pkt	      8766 pkts/s	   17015 B/op	     150 allocs/op
+BenchmarkBatchParallel/direct/bdk/1x1280-4              	   19646	    117612 ns/op	      8503 batches/s	    117612 ns/pkt	      8503 pkts/s	   17022 B/op	     150 allocs/op
+BenchmarkBatchParallel/direct/bdk/1x1280-4              	   20852	    113534 ns/op	      8808 batches/s	    113534 ns/pkt	      8808 pkts/s	   17007 B/op	     150 allocs/op
+BenchmarkBatchParallel/direct/bdk/1x1280-8              	   37050	     64011 ns/op	     15622 batches/s	     64011 ns/pkt	     15622 pkts/s	   17058 B/op	     151 allocs/op
+BenchmarkBatchParallel/direct/bdk/1x1280-8              	   34910	     62790 ns/op	     15926 batches/s	     62790 ns/pkt	     15926 pkts/s	   17049 B/op	     151 allocs/op
+BenchmarkBatchParallel/direct/bdk/1x1280-8              	   34477	     67247 ns/op	     14870 batches/s	     67247 ns/pkt	     14870 pkts/s	   17061 B/op	     151 allocs/op
+BenchmarkBatchParallel/direct/bdk/1x1280-8              	   34233	     78624 ns/op	     12719 batches/s	     78624 ns/pkt	     12719 pkts/s	   17068 B/op	     151 allocs/op
+BenchmarkBatchParallel/direct/bdk/1x1280-8              	   26340	     81894 ns/op	     12211 batches/s	     81894 ns/pkt	     12211 pkts/s	   17120 B/op	     152 allocs/op
+BenchmarkBatchParallel/direct/bdk/1x1280-16             	   42646	     64896 ns/op	     15409 batches/s	     64896 ns/pkt	     15409 pkts/s	   17181 B/op	     153 allocs/op
+BenchmarkBatchParallel/direct/bdk/1x1280-16             	   33720	     65636 ns/op	     15236 batches/s	     65636 ns/pkt	     15236 pkts/s	   17233 B/op	     154 allocs/op
+BenchmarkBatchParallel/direct/bdk/1x1280-16             	   28758	     80853 ns/op	     12368 batches/s	     80853 ns/pkt	     12368 pkts/s	   17322 B/op	     156 allocs/op
+BenchmarkBatchParallel/direct/bdk/1x1280-16             	   28908	     75420 ns/op	     13259 batches/s	     75420 ns/pkt	     13259 pkts/s	   17341 B/op	     157 allocs/op
+BenchmarkBatchParallel/direct/bdk/1x1280-16             	   39528	     74176 ns/op	     13481 batches/s	     74176 ns/pkt	     13481 pkts/s	   17204 B/op	     154 allocs/op
+BenchmarkBatchParallel/direct/bdk/1x1280-32             	   32410	     68537 ns/op	     14591 batches/s	     68537 ns/pkt	     14591 pkts/s	   17682 B/op	     163 allocs/op
+BenchmarkBatchParallel/direct/bdk/1x1280-32             	   41748	     56641 ns/op	     17655 batches/s	     56641 ns/pkt	     17655 pkts/s	   17481 B/op	     159 allocs/op
+BenchmarkBatchParallel/direct/bdk/1x1280-32             	   37312	     56087 ns/op	     17829 batches/s	     56087 ns/pkt	     17829 pkts/s	   17564 B/op	     161 allocs/op
+BenchmarkBatchParallel/direct/bdk/1x1280-32             	   38400	     63817 ns/op	     15670 batches/s	     63817 ns/pkt	     15670 pkts/s	   17566 B/op	     161 allocs/op
+BenchmarkBatchParallel/direct/bdk/1x1280-32             	   32245	     68116 ns/op	     14681 batches/s	     68116 ns/pkt	     14681 pkts/s	   17702 B/op	     164 allocs/op
+BenchmarkBatchParallel/direct/bdk/16x1280               	    2140	   1008886 ns/op	       991.2 batches/s	     63055 ns/pkt	     15859 pkts/s	  157987 B/op	     169 allocs/op
+BenchmarkBatchParallel/direct/bdk/16x1280               	    2413	   1024211 ns/op	       976.4 batches/s	     64013 ns/pkt	     15622 pkts/s	  157858 B/op	     166 allocs/op
+BenchmarkBatchParallel/direct/bdk/16x1280               	    2620	    855979 ns/op	      1168 batches/s	     53499 ns/pkt	     18692 pkts/s	  157778 B/op	     165 allocs/op
+BenchmarkBatchParallel/direct/bdk/16x1280               	    2842	    866638 ns/op	      1154 batches/s	     54165 ns/pkt	     18462 pkts/s	  157705 B/op	     163 allocs/op
+BenchmarkBatchParallel/direct/bdk/16x1280               	    2635	    891774 ns/op	      1121 batches/s	     55736 ns/pkt	     17942 pkts/s	  157773 B/op	     165 allocs/op
+BenchmarkBatchParallel/direct/bdk/16x1280-2             	    5176	    487339 ns/op	      2052 batches/s	     30459 ns/pkt	     32831 pkts/s	  157790 B/op	     165 allocs/op
+BenchmarkBatchParallel/direct/bdk/16x1280-2             	    3999	    508914 ns/op	      1965 batches/s	     31807 ns/pkt	     31440 pkts/s	  158067 B/op	     171 allocs/op
+BenchmarkBatchParallel/direct/bdk/16x1280-2             	    3763	    545555 ns/op	      1833 batches/s	     34097 ns/pkt	     29328 pkts/s	  158144 B/op	     172 allocs/op
+BenchmarkBatchParallel/direct/bdk/16x1280-2             	    4500	    451811 ns/op	      2213 batches/s	     28238 ns/pkt	     35413 pkts/s	  157932 B/op	     168 allocs/op
+BenchmarkBatchParallel/direct/bdk/16x1280-2             	    4568	    590436 ns/op	      1694 batches/s	     36902 ns/pkt	     27099 pkts/s	  157916 B/op	     168 allocs/op
+BenchmarkBatchParallel/direct/bdk/16x1280-4             	    8185	    270953 ns/op	      3691 batches/s	     16935 ns/pkt	     59051 pkts/s	  158101 B/op	     170 allocs/op
+BenchmarkBatchParallel/direct/bdk/16x1280-4             	    8911	    325445 ns/op	      3073 batches/s	     20340 ns/pkt	     49163 pkts/s	  157966 B/op	     168 allocs/op
+BenchmarkBatchParallel/direct/bdk/16x1280-4             	    6626	    352747 ns/op	      2835 batches/s	     22047 ns/pkt	     45358 pkts/s	  158135 B/op	     171 allocs/op
+BenchmarkBatchParallel/direct/bdk/16x1280-4             	    7252	    302094 ns/op	      3310 batches/s	     18881 ns/pkt	     52964 pkts/s	  158123 B/op	     171 allocs/op
+BenchmarkBatchParallel/direct/bdk/16x1280-4             	    5107	    425504 ns/op	      2350 batches/s	     26594 ns/pkt	     37603 pkts/s	  158161 B/op	     172 allocs/op
+BenchmarkBatchParallel/direct/bdk/16x1280-8             	   15760	    143353 ns/op	      6976 batches/s	      8960 ns/pkt	    111613 pkts/s	  158290 B/op	     171 allocs/op
+BenchmarkBatchParallel/direct/bdk/16x1280-8             	   17469	    149143 ns/op	      6705 batches/s	      9321 ns/pkt	    107280 pkts/s	  158146 B/op	     169 allocs/op
+BenchmarkBatchParallel/direct/bdk/16x1280-8             	   17115	    154318 ns/op	      6480 batches/s	      9645 ns/pkt	    103682 pkts/s	  158074 B/op	     169 allocs/op
+BenchmarkBatchParallel/direct/bdk/16x1280-8             	   17577	    136912 ns/op	      7304 batches/s	      8557 ns/pkt	    116863 pkts/s	  158337 B/op	     169 allocs/op
+BenchmarkBatchParallel/direct/bdk/16x1280-8             	   16465	    132369 ns/op	      7555 batches/s	      8273 ns/pkt	    120874 pkts/s	  158199 B/op	     170 allocs/op
+BenchmarkBatchParallel/direct/bdk/16x1280-16            	   17853	    134304 ns/op	      7446 batches/s	      8394 ns/pkt	    119133 pkts/s	  158938 B/op	     176 allocs/op
+BenchmarkBatchParallel/direct/bdk/16x1280-16            	   20629	    107773 ns/op	      9279 batches/s	      6736 ns/pkt	    148460 pkts/s	  159022 B/op	     175 allocs/op
+BenchmarkBatchParallel/direct/bdk/16x1280-16            	   21399	    105868 ns/op	      9446 batches/s	      6617 ns/pkt	    151131 pkts/s	  159008 B/op	     174 allocs/op
+BenchmarkBatchParallel/direct/bdk/16x1280-16            	   19363	    116251 ns/op	      8602 batches/s	      7266 ns/pkt	    137633 pkts/s	  159181 B/op	     176 allocs/op
+BenchmarkBatchParallel/direct/bdk/16x1280-16            	   25316	    102593 ns/op	      9747 batches/s	      6412 ns/pkt	    155956 pkts/s	  158845 B/op	     173 allocs/op
+BenchmarkBatchParallel/direct/bdk/16x1280-32            	   34700	     86622 ns/op	     11544 batches/s	      5414 ns/pkt	    184711 pkts/s	  159383 B/op	     177 allocs/op
+BenchmarkBatchParallel/direct/bdk/16x1280-32            	   25675	     81025 ns/op	     12342 batches/s	      5064 ns/pkt	    197469 pkts/s	  160126 B/op	     183 allocs/op
+BenchmarkBatchParallel/direct/bdk/16x1280-32            	   27352	     87495 ns/op	     11429 batches/s	      5468 ns/pkt	    182868 pkts/s	  160126 B/op	     182 allocs/op
+BenchmarkBatchParallel/direct/bdk/16x1280-32            	   29661	     81954 ns/op	     12202 batches/s	      5122 ns/pkt	    195231 pkts/s	  160121 B/op	     180 allocs/op
+BenchmarkBatchParallel/direct/bdk/16x1280-32            	   28639	     88261 ns/op	     11330 batches/s	      5516 ns/pkt	    181281 pkts/s	  160399 B/op	     181 allocs/op
+BenchmarkBatchParallel/direct/bdk/64x1280               	    1165	   2191099 ns/op	       456.4 batches/s	     34236 ns/pkt	     29209 pkts/s	  631205 B/op	     222 allocs/op
+BenchmarkBatchParallel/direct/bdk/64x1280               	    1009	   2155570 ns/op	       463.9 batches/s	     33681 ns/pkt	     29691 pkts/s	  631420 B/op	     227 allocs/op
+BenchmarkBatchParallel/direct/bdk/64x1280               	    1071	   2217869 ns/op	       450.9 batches/s	     34654 ns/pkt	     28857 pkts/s	  631327 B/op	     225 allocs/op
+BenchmarkBatchParallel/direct/bdk/64x1280               	    1050	   2029884 ns/op	       492.6 batches/s	     31717 ns/pkt	     31529 pkts/s	  631357 B/op	     225 allocs/op
+BenchmarkBatchParallel/direct/bdk/64x1280               	    1234	   2451698 ns/op	       407.9 batches/s	     38308 ns/pkt	     26104 pkts/s	  631126 B/op	     221 allocs/op
+BenchmarkBatchParallel/direct/bdk/64x1280-2             	    2040	   1080502 ns/op	       925.5 batches/s	     16883 ns/pkt	     59232 pkts/s	  631598 B/op	     226 allocs/op
+BenchmarkBatchParallel/direct/bdk/64x1280-2             	    2078	   1048207 ns/op	       954.0 batches/s	     16378 ns/pkt	     61057 pkts/s	  631376 B/op	     226 allocs/op
+BenchmarkBatchParallel/direct/bdk/64x1280-2             	    2175	   1018200 ns/op	       982.1 batches/s	     15909 ns/pkt	     62856 pkts/s	  631307 B/op	     224 allocs/op
+BenchmarkBatchParallel/direct/bdk/64x1280-2             	    2331	    967070 ns/op	      1034 batches/s	     15110 ns/pkt	     66179 pkts/s	  631206 B/op	     222 allocs/op
+BenchmarkBatchParallel/direct/bdk/64x1280-2             	    2254	    962461 ns/op	      1039 batches/s	     15038 ns/pkt	     66496 pkts/s	  631254 B/op	     223 allocs/op
+BenchmarkBatchParallel/direct/bdk/64x1280-4             	    3826	    563483 ns/op	      1775 batches/s	      8804 ns/pkt	    113579 pkts/s	  632645 B/op	     228 allocs/op
+BenchmarkBatchParallel/direct/bdk/64x1280-4             	    4576	    555672 ns/op	      1800 batches/s	      8682 ns/pkt	    115176 pkts/s	  632354 B/op	     223 allocs/op
+BenchmarkBatchParallel/direct/bdk/64x1280-4             	    4441	    559864 ns/op	      1786 batches/s	      8748 ns/pkt	    114314 pkts/s	  632165 B/op	     224 allocs/op
+BenchmarkBatchParallel/direct/bdk/64x1280-4             	    4434	    533107 ns/op	      1876 batches/s	      8330 ns/pkt	    120051 pkts/s	  632081 B/op	     224 allocs/op
+BenchmarkBatchParallel/direct/bdk/64x1280-4             	    4436	    527070 ns/op	      1897 batches/s	      8235 ns/pkt	    121426 pkts/s	  632080 B/op	     224 allocs/op
+BenchmarkBatchParallel/direct/bdk/64x1280-8             	    8024	    300505 ns/op	      3328 batches/s	      4695 ns/pkt	    212975 pkts/s	  635950 B/op	     227 allocs/op
+BenchmarkBatchParallel/direct/bdk/64x1280-8             	    7652	    306298 ns/op	      3265 batches/s	      4786 ns/pkt	    208947 pkts/s	  636607 B/op	     229 allocs/op
+BenchmarkBatchParallel/direct/bdk/64x1280-8             	    5714	    382495 ns/op	      2614 batches/s	      5976 ns/pkt	    167323 pkts/s	  637314 B/op	     235 allocs/op
+BenchmarkBatchParallel/direct/bdk/64x1280-8             	    7330	    325208 ns/op	      3075 batches/s	      5081 ns/pkt	    196797 pkts/s	  636632 B/op	     228 allocs/op
+BenchmarkBatchParallel/direct/bdk/64x1280-8             	    6715	    327435 ns/op	      3054 batches/s	      5116 ns/pkt	    195459 pkts/s	  636841 B/op	     229 allocs/op
+BenchmarkBatchParallel/direct/bdk/64x1280-16            	   11061	    286047 ns/op	      3496 batches/s	      4469 ns/pkt	    223740 pkts/s	  646766 B/op	     233 allocs/op
+BenchmarkBatchParallel/direct/bdk/64x1280-16            	   11948	    202303 ns/op	      4943 batches/s	      3161 ns/pkt	    316358 pkts/s	  645711 B/op	     233 allocs/op
+BenchmarkBatchParallel/direct/bdk/64x1280-16            	   11276	    201768 ns/op	      4956 batches/s	      3153 ns/pkt	    317195 pkts/s	  647555 B/op	     233 allocs/op
+BenchmarkBatchParallel/direct/bdk/64x1280-16            	   11956	    204418 ns/op	      4892 batches/s	      3194 ns/pkt	    313084 pkts/s	  646554 B/op	     233 allocs/op
+BenchmarkBatchParallel/direct/bdk/64x1280-16            	    9967	    221545 ns/op	      4514 batches/s	      3462 ns/pkt	    288880 pkts/s	  645868 B/op	     238 allocs/op
+BenchmarkBatchParallel/direct/bdk/64x1280-32            	   11112	    195524 ns/op	      5114 batches/s	      3055 ns/pkt	    327326 pkts/s	  656616 B/op	     260 allocs/op
+BenchmarkBatchParallel/direct/bdk/64x1280-32            	   11341	    204800 ns/op	      4883 batches/s	      3200 ns/pkt	    312500 pkts/s	  653404 B/op	     256 allocs/op
+BenchmarkBatchParallel/direct/bdk/64x1280-32            	   12331	    181139 ns/op	      5521 batches/s	      2830 ns/pkt	    353319 pkts/s	  653493 B/op	     254 allocs/op
+BenchmarkBatchParallel/direct/bdk/64x1280-32            	   11234	    213467 ns/op	      4685 batches/s	      3335 ns/pkt	    299813 pkts/s	  656774 B/op	     258 allocs/op
+BenchmarkBatchParallel/direct/bdk/64x1280-32            	   12424	    198827 ns/op	      5029 batches/s	      3107 ns/pkt	    321887 pkts/s	  652713 B/op	     253 allocs/op
+BenchmarkCacheShared                                    	11326054	       229.2 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCacheShared                                    	10748050	       221.2 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCacheShared                                    	10245108	       219.3 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCacheShared                                    	10555195	       231.0 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCacheShared                                    	11347789	       220.1 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCacheShared-2                                  	 6757191	       360.1 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCacheShared-2                                  	 6976512	       350.1 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCacheShared-2                                  	 7485490	       390.1 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCacheShared-2                                  	 7104338	       340.4 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCacheShared-2                                  	 7340089	       360.3 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCacheShared-4                                  	 4039087	       620.6 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCacheShared-4                                  	 4123182	       610.5 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCacheShared-4                                  	 4140663	       597.5 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCacheShared-4                                  	 4123530	       584.1 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCacheShared-4                                  	 4010161	       636.2 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCacheShared-8                                  	 3357235	       729.8 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCacheShared-8                                  	 3273355	       723.1 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCacheShared-8                                  	 3143227	       777.6 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCacheShared-8                                  	 3129397	       809.7 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCacheShared-8                                  	 3055256	       744.8 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCacheShared-16                                 	 3083084	       707.3 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCacheShared-16                                 	 3062774	       740.0 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCacheShared-16                                 	 2939912	       770.3 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCacheShared-16                                 	 3091755	       748.5 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCacheShared-16                                 	 3142978	       767.5 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCacheShared-32                                 	 3202996	       691.8 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCacheShared-32                                 	 3461936	       667.8 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCacheShared-32                                 	 3059060	       710.1 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCacheShared-32                                 	 3319533	       780.0 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCacheShared-32                                 	 3186043	       740.9 ns/op	       0 B/op	       0 allocs/op
+PASS
+ok  	github.com/lightwebinc/bgateway/internal/verify	1252.506s
+# 2026-09-28T18:07:12Z loadavg 35.81 51.45 47.50

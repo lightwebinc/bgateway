@@ -1,0 +1,165 @@
+package verify
+
+import (
+	"fmt"
+	"sync/atomic"
+)
+
+// Reason is why a batch was refused.
+type Reason uint8
+
+// Refusal reasons, in pipeline order.
+const (
+	ReasonNone Reason = iota
+	// ReasonDelivery: the delivery record's framing is malformed, or its
+	// TopicID names none of the submission record's topics.
+	ReasonDelivery
+	// ReasonOversize: the object exceeds the configured object bound.
+	ReasonOversize
+	// ReasonMalformed: the object is not a parseable BEEF object.
+	ReasonMalformed
+	// ReasonShape: the subject is not a one-input, one-output carrier, or it
+	// carries a Merkle proof of its own (a carrier is never mined).
+	ReasonShape
+	// ReasonTreeRetired: the tree was evicted from the cache; its spent set is
+	// gone, so its carriers are refused rather than replayable.
+	ReasonTreeRetired
+	// ReasonTreeUnknown: the tree is not cached and the BEEF carries it as a
+	// txid only. A real router fetches it by lookup and calls AddTree.
+	ReasonTreeUnknown
+	// ReasonUnproven: the tree came in full but without a BUMP.
+	ReasonUnproven
+	// ReasonBadProof: the tree's BUMP does not verify against the headers.
+	ReasonBadProof
+	// ReasonNotTree: the parent is not a funding tree (tags, one key, the
+	// registration output).
+	ReasonNotTree
+	// ReasonWrongPublisher: the claimed publisher does not derive the tree's
+	// key or its registration, or the record's publisher is not the tree's.
+	ReasonWrongPublisher
+	// ReasonNotFunding: input 0 spends an output that is not a funding
+	// output of its tree (the registration or change output, or past M).
+	ReasonNotFunding
+	// ReasonBlocked: the publisher is refused by the admission hook (policy
+	// B's publisher rule, run before any signature).
+	ReasonBlocked
+	// ReasonDoubleSpend: the tree output was already spent by an accepted
+	// carrier (a postage double spend).
+	ReasonDoubleSpend
+	// ReasonMineable: the carrier is final (nSequence) or its locktime is
+	// early, so it could be mined.
+	ReasonMineable
+	// ReasonNotRecord: output 0 is not a record PushDrop, or it is locked to
+	// a key other than the tree's.
+	ReasonNotRecord
+	// ReasonFee: output 0 does not carry the whole input value.
+	ReasonFee
+	// ReasonSignature: the unlocking script is not one canonical
+	// SIGHASH_ALL|FORKID signature, or the signature does not verify.
+	ReasonSignature
+	// ReasonRecord: the batch record does not decode.
+	ReasonRecord
+	// ReasonTopic: the record's topic is not the delivery's topic.
+	ReasonTopic
+	// ReasonPanic: a panic was recovered.
+	ReasonPanic
+	numReasons
+)
+
+var reasonNames = [numReasons]string{
+	ReasonNone:           "none",
+	ReasonDelivery:       "delivery",
+	ReasonOversize:       "oversize",
+	ReasonMalformed:      "malformed",
+	ReasonShape:          "shape",
+	ReasonTreeRetired:    "tree_retired",
+	ReasonTreeUnknown:    "tree_unknown",
+	ReasonUnproven:       "unproven",
+	ReasonBadProof:       "bad_proof",
+	ReasonNotTree:        "not_tree",
+	ReasonWrongPublisher: "wrong_publisher",
+	ReasonNotFunding:     "not_funding",
+	ReasonBlocked:        "blocked",
+	ReasonDoubleSpend:    "double_spend",
+	ReasonMineable:       "mineable",
+	ReasonNotRecord:      "not_record",
+	ReasonFee:            "fee",
+	ReasonSignature:      "signature",
+	ReasonRecord:         "record",
+	ReasonTopic:          "topic",
+	ReasonPanic:          "panic",
+}
+
+// String is the reason's metric label value.
+func (r Reason) String() string {
+	if r < numReasons {
+		return reasonNames[r]
+	}
+	return fmt.Sprintf("reason_%d", uint8(r))
+}
+
+// Reasons lists every refusal reason (not ReasonNone), for metrics.
+func Reasons() []Reason {
+	out := make([]Reason, 0, numReasons-1)
+	for r := ReasonNone + 1; r < numReasons; r++ {
+		out = append(out, r)
+	}
+	return out
+}
+
+// Refusal is a typed refusal.
+type Refusal struct {
+	Reason Reason
+	Err    error
+	// Publisher is the owner of the tree the carrier spends, set
+	// (HasPublisher) when the refusal came after the tree was known: held,
+	// pending, or verified for its claimed publisher. It is the tree's
+	// verified owner, not the record's claim; a forged carrier on a real
+	// tree is attributed to the tree's owner, whose tree it abuses.
+	Publisher    [33]byte
+	HasPublisher bool
+}
+
+func (r *Refusal) Error() string {
+	if r.Err == nil {
+		return "verify: refused: " + r.Reason.String()
+	}
+	return "verify: refused: " + r.Reason.String() + ": " + r.Err.Error()
+}
+
+func (r *Refusal) Unwrap() error { return r.Err }
+
+func refuse(reason Reason, err error) *Refusal { return &Refusal{Reason: reason, Err: err} }
+
+// Counters are the verifier's counters. Every field is safe to read while
+// the verifier runs.
+type Counters struct {
+	refused  [numReasons]atomic.Uint64
+	Accepted atomic.Uint64
+	// TreesVerified counts trees verified and newly held: a tree is inserted
+	// only once a carrier spending it verifies (or AddTree admits it), and a
+	// tree already held is not counted again.
+	TreesVerified atomic.Uint64
+	// TreeChecks counts tree verifications run (BUMP and derivation), after
+	// coalescing concurrent misses on one tree; it includes trees whose
+	// carrier then failed.
+	TreeChecks   atomic.Uint64
+	TreesEvicted atomic.Uint64
+	CacheHits    atomic.Uint64
+	// PendingHits counts batches whose tree was pending: verified on an
+	// earlier miss whose carrier did not verify, so no tree check ran.
+	PendingHits atomic.Uint64
+	// RefutedHits counts batches (and AddTree calls) whose publisher claim
+	// an earlier tree check on the same tree already refuted, so no tree
+	// check ran.
+	RefutedHits atomic.Uint64
+	Signatures  atomic.Uint64
+}
+
+// Refused returns the count for one reason.
+func (c *Counters) Refused(r Reason) uint64 {
+	if r >= numReasons {
+		return 0
+	}
+	return c.refused[r].Load()
+}

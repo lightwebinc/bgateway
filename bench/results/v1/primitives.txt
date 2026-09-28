@@ -1,0 +1,63 @@
+# 2026-09-28T17:10:52Z loadavg 19.08 24.49 29.64
+goos: linux
+goarch: amd64
+pkg: github.com/lightwebinc/bgateway/internal/lab
+cpu: Intel(R) Xeon(R) CPU E5-2699 v3 @ 2.30GHz
+BenchmarkSHA256dNode-72         	 2120137	      1135 ns/op	  56.41 MB/s	       0 B/op	       0 allocs/op
+BenchmarkSHA256dNode-72         	 2258456	      1056 ns/op	  60.58 MB/s	       0 B/op	       0 allocs/op
+BenchmarkSHA256dNode-72         	 2083495	      1120 ns/op	  57.12 MB/s	       0 B/op	       0 allocs/op
+BenchmarkSHA256dNode-72         	 2177529	      1116 ns/op	  57.37 MB/s	       0 B/op	       0 allocs/op
+BenchmarkSHA256dNode-72         	 2166204	      1069 ns/op	  59.85 MB/s	       0 B/op	       0 allocs/op
+BenchmarkSHA256d32-72           	 3170922	       775.4 ns/op	  41.27 MB/s	       0 B/op	       0 allocs/op
+BenchmarkSHA256d32-72           	 3040540	       776.6 ns/op	  41.20 MB/s	       0 B/op	       0 allocs/op
+BenchmarkSHA256d32-72           	 3029227	       783.5 ns/op	  40.84 MB/s	       0 B/op	       0 allocs/op
+BenchmarkSHA256d32-72           	 3012608	       773.1 ns/op	  41.39 MB/s	       0 B/op	       0 allocs/op
+BenchmarkSHA256d32-72           	 3107227	       770.0 ns/op	  41.56 MB/s	       0 B/op	       0 allocs/op
+BenchmarkMerkleTreeParent-72    	 1793989	      1321 ns/op	      32 B/op	       1 allocs/op
+BenchmarkMerkleTreeParent-72    	 1917692	      1257 ns/op	      32 B/op	       1 allocs/op
+BenchmarkMerkleTreeParent-72    	 1820533	      1304 ns/op	      32 B/op	       1 allocs/op
+BenchmarkMerkleTreeParent-72    	 1876935	      1285 ns/op	      32 B/op	       1 allocs/op
+BenchmarkMerkleTreeParent-72    	 1886262	      1271 ns/op	      32 B/op	       1 allocs/op
+BenchmarkSHA256Stream/1KiB-72   	  501188	      4812 ns/op	 212.78 MB/s	       0 B/op	       0 allocs/op
+BenchmarkSHA256Stream/1KiB-72   	  463674	      5123 ns/op	 199.86 MB/s	       0 B/op	       0 allocs/op
+BenchmarkSHA256Stream/1KiB-72   	  399714	      5072 ns/op	 201.87 MB/s	       0 B/op	       0 allocs/op
+BenchmarkSHA256Stream/1KiB-72   	  500115	      4793 ns/op	 213.66 MB/s	       0 B/op	       0 allocs/op
+BenchmarkSHA256Stream/1KiB-72   	  498524	      4763 ns/op	 215.00 MB/s	       0 B/op	       0 allocs/op
+BenchmarkSHA256Stream/64KiB-72  	    7658	    299149 ns/op	 219.07 MB/s	       0 B/op	       0 allocs/op
+BenchmarkSHA256Stream/64KiB-72  	    8145	    292091 ns/op	 224.37 MB/s	       0 B/op	       0 allocs/op
+BenchmarkSHA256Stream/64KiB-72  	    8259	    292319 ns/op	 224.19 MB/s	       0 B/op	       0 allocs/op
+BenchmarkSHA256Stream/64KiB-72  	    8448	    286442 ns/op	 228.79 MB/s	       0 B/op	       0 allocs/op
+BenchmarkSHA256Stream/64KiB-72  	    8066	    286999 ns/op	 228.35 MB/s	       0 B/op	       0 allocs/op
+BenchmarkSHA256dStream/1KiB-72  	  395738	      5242 ns/op	 195.33 MB/s	       0 B/op	       0 allocs/op
+BenchmarkSHA256dStream/1KiB-72  	  457219	      5201 ns/op	 196.88 MB/s	       0 B/op	       0 allocs/op
+BenchmarkSHA256dStream/1KiB-72  	  463550	      5206 ns/op	 196.70 MB/s	       0 B/op	       0 allocs/op
+BenchmarkSHA256dStream/1KiB-72  	  444067	      5380 ns/op	 190.32 MB/s	       0 B/op	       0 allocs/op
+BenchmarkSHA256dStream/1KiB-72  	  452991	      5205 ns/op	 196.73 MB/s	       0 B/op	       0 allocs/op
+BenchmarkSHA256dStream/64KiB-72 	    8205	    293417 ns/op	 223.35 MB/s	       0 B/op	       0 allocs/op
+BenchmarkSHA256dStream/64KiB-72 	    7920	    296967 ns/op	 220.68 MB/s	       0 B/op	       0 allocs/op
+BenchmarkSHA256dStream/64KiB-72 	    8227	    290491 ns/op	 225.60 MB/s	       0 B/op	       0 allocs/op
+BenchmarkSHA256dStream/64KiB-72 	    7086	    288687 ns/op	 227.01 MB/s	       0 B/op	       0 allocs/op
+BenchmarkSHA256dStream/64KiB-72 	    8096	    294435 ns/op	 222.58 MB/s	       0 B/op	       0 allocs/op
+BenchmarkBUMPRoot/depth20-72    	   96486	     26478 ns/op	      1324 ns/node	     640 B/op	      20 allocs/op
+BenchmarkBUMPRoot/depth20-72    	   88918	     25934 ns/op	      1297 ns/node	     640 B/op	      20 allocs/op
+BenchmarkBUMPRoot/depth20-72    	   98815	     26124 ns/op	      1306 ns/node	     640 B/op	      20 allocs/op
+BenchmarkBUMPRoot/depth20-72    	   93841	     25975 ns/op	      1299 ns/node	     640 B/op	      20 allocs/op
+BenchmarkBUMPRoot/depth20-72    	   88790	     25665 ns/op	      1283 ns/node	     640 B/op	      20 allocs/op
+BenchmarkBUMPRoot/depth24-72    	   79630	     31298 ns/op	      1304 ns/node	     768 B/op	      24 allocs/op
+BenchmarkBUMPRoot/depth24-72    	   75021	     31131 ns/op	      1297 ns/node	     768 B/op	      24 allocs/op
+BenchmarkBUMPRoot/depth24-72    	   85088	     29921 ns/op	      1247 ns/node	     768 B/op	      24 allocs/op
+BenchmarkBUMPRoot/depth24-72    	   76519	     31600 ns/op	      1317 ns/node	     768 B/op	      24 allocs/op
+BenchmarkBUMPRoot/depth24-72    	   75397	     31518 ns/op	      1313 ns/node	     768 B/op	      24 allocs/op
+BenchmarkBUMPVerify/depth20-72  	   92772	     26012 ns/op	     640 B/op	      20 allocs/op
+BenchmarkBUMPVerify/depth20-72  	   90194	     26886 ns/op	     640 B/op	      20 allocs/op
+BenchmarkBUMPVerify/depth20-72  	   94041	     31201 ns/op	     640 B/op	      20 allocs/op
+BenchmarkBUMPVerify/depth20-72  	   87504	     25197 ns/op	     640 B/op	      20 allocs/op
+BenchmarkBUMPVerify/depth20-72  	   93386	     26479 ns/op	     640 B/op	      20 allocs/op
+BenchmarkBUMPVerify/depth24-72  	   76476	     31139 ns/op	     768 B/op	      24 allocs/op
+BenchmarkBUMPVerify/depth24-72  	   76686	     31244 ns/op	     768 B/op	      24 allocs/op
+BenchmarkBUMPVerify/depth24-72  	   70977	     32335 ns/op	     768 B/op	      24 allocs/op
+BenchmarkBUMPVerify/depth24-72  	   74797	     33359 ns/op	     768 B/op	      24 allocs/op
+BenchmarkBUMPVerify/depth24-72  	   68299	     33580 ns/op	     768 B/op	      24 allocs/op
+PASS
+ok  	github.com/lightwebinc/bgateway/internal/lab	131.160s
+# 2026-09-28T17:13:04Z loadavg 21.25 24.53 29.07

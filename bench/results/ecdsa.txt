@@ -1,0 +1,28 @@
+# 2026-09-28T17:13:04Z loadavg 21.25 24.53 29.07
+goos: linux
+goarch: amd64
+pkg: github.com/lightwebinc/bgateway/internal/backends
+cpu: Intel(R) Xeon(R) CPU E5-2699 v3 @ 2.30GHz
+BenchmarkECDSAVerify/default-72         	    5352	    400764 ns/op	    388931 cpu-ns/op	    3706 B/op	      73 allocs/op
+BenchmarkECDSAVerify/default-72         	    5300	    403615 ns/op	    382502 cpu-ns/op	    3702 B/op	      73 allocs/op
+BenchmarkECDSAVerify/default-72         	    5961	    408265 ns/op	    389318 cpu-ns/op	    3702 B/op	      73 allocs/op
+BenchmarkECDSAVerify/default-72         	    5878	    430874 ns/op	    392452 cpu-ns/op	    3702 B/op	      73 allocs/op
+BenchmarkECDSAVerify/default-72         	    4826	    489274 ns/op	    407197 cpu-ns/op	    3702 B/op	      73 allocs/op
+BenchmarkECDSAVerify/decred-72          	    7854	    306644 ns/op	    284974 cpu-ns/op	    1443 B/op	      24 allocs/op
+BenchmarkECDSAVerify/decred-72          	    7789	    307949 ns/op	    283935 cpu-ns/op	    1144 B/op	      24 allocs/op
+BenchmarkECDSAVerify/decred-72          	    7371	    320609 ns/op	    288074 cpu-ns/op	    1144 B/op	      24 allocs/op
+BenchmarkECDSAVerify/decred-72          	    6283	    323502 ns/op	    294734 cpu-ns/op	    1144 B/op	      24 allocs/op
+BenchmarkECDSAVerify/decred-72          	    7191	    334713 ns/op	    297830 cpu-ns/op	    1144 B/op	      24 allocs/op
+BenchmarkECDSAVerify/bdk-72             	   24445	     94606 ns/op	     89811 cpu-ns/op	     624 B/op	      13 allocs/op
+BenchmarkECDSAVerify/bdk-72             	   20990	    105726 ns/op	     93099 cpu-ns/op	     624 B/op	      13 allocs/op
+BenchmarkECDSAVerify/bdk-72             	   24727	     97394 ns/op	     91851 cpu-ns/op	     624 B/op	      13 allocs/op
+BenchmarkECDSAVerify/bdk-72             	   21451	    104517 ns/op	     96667 cpu-ns/op	     624 B/op	      13 allocs/op
+BenchmarkECDSAVerify/bdk-72             	   24944	     94918 ns/op	     90082 cpu-ns/op	     624 B/op	      13 allocs/op
+BenchmarkDecredVerifyRaw-72             	    6558	    309092 ns/op	     712 B/op	      14 allocs/op
+BenchmarkDecredVerifyRaw-72             	    7705	    313780 ns/op	     712 B/op	      14 allocs/op
+BenchmarkDecredVerifyRaw-72             	    6657	    303855 ns/op	     712 B/op	      14 allocs/op
+BenchmarkDecredVerifyRaw-72             	    6897	    310065 ns/op	     712 B/op	      14 allocs/op
+BenchmarkDecredVerifyRaw-72             	    7845	    310922 ns/op	     712 B/op	      14 allocs/op
+PASS
+ok  	github.com/lightwebinc/bgateway/internal/backends	45.967s
+# 2026-09-28T17:13:52Z loadavg 22.92 24.54 28.83

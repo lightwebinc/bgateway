@@ -1,0 +1,84 @@
+# settings mode=full benchtime=2s count=5 tags=bdk pattern=^BenchmarkBatchCPU$
+# 2026-09-28T21:03:45Z loadavg 29.95 32.97 34.78 busy_cpus 25.7 of 72
+goos: linux
+goarch: amd64
+pkg: github.com/lightwebinc/bgateway/internal/verify
+cpu: Intel(R) Xeon(R) CPU E5-2699 v3 @ 2.30GHz
+BenchmarkBatchCPU/direct/default/1x1280-72         	    4663	    560569 ns/op	    524610 cpu-ns/op	    560569 ns/pkt	   16643 B/op	     165 allocs/op
+BenchmarkBatchCPU/direct/default/1x1280-72         	    4256	    584151 ns/op	    555279 cpu-ns/op	    584151 ns/pkt	   16642 B/op	     165 allocs/op
+BenchmarkBatchCPU/direct/default/1x1280-72         	    4671	    568059 ns/op	    559075 cpu-ns/op	    568059 ns/pkt	   16632 B/op	     165 allocs/op
+BenchmarkBatchCPU/direct/default/1x1280-72         	    3506	    582078 ns/op	    559291 cpu-ns/op	    582078 ns/pkt	   16646 B/op	     165 allocs/op
+BenchmarkBatchCPU/direct/default/1x1280-72         	    4610	    579515 ns/op	    557264 cpu-ns/op	    579515 ns/pkt	   16653 B/op	     165 allocs/op
+BenchmarkBatchCPU/direct/default/8x1280-72         	    3577	    684780 ns/op	    655340 cpu-ns/op	     85597 ns/pkt	   72901 B/op	     172 allocs/op
+BenchmarkBatchCPU/direct/default/8x1280-72         	    3046	    695634 ns/op	    690470 cpu-ns/op	     86954 ns/pkt	   72840 B/op	     172 allocs/op
+BenchmarkBatchCPU/direct/default/8x1280-72         	    3516	    693294 ns/op	    662429 cpu-ns/op	     86662 ns/pkt	   72910 B/op	     172 allocs/op
+BenchmarkBatchCPU/direct/default/8x1280-72         	    3693	    682131 ns/op	    653375 cpu-ns/op	     85266 ns/pkt	   72885 B/op	     172 allocs/op
+BenchmarkBatchCPU/direct/default/8x1280-72         	    2965	    706798 ns/op	    670254 cpu-ns/op	     88350 ns/pkt	   72965 B/op	     172 allocs/op
+BenchmarkBatchCPU/direct/default/16x1280-72        	    2568	    815154 ns/op	    812457 cpu-ns/op	     50947 ns/pkt	  137876 B/op	     180 allocs/op
+BenchmarkBatchCPU/direct/default/16x1280-72        	    2998	    841087 ns/op	    805070 cpu-ns/op	     52568 ns/pkt	  137941 B/op	     180 allocs/op
+BenchmarkBatchCPU/direct/default/16x1280-72        	    2719	    870971 ns/op	    818120 cpu-ns/op	     54436 ns/pkt	  138035 B/op	     180 allocs/op
+BenchmarkBatchCPU/direct/default/16x1280-72        	    2922	    835443 ns/op	    789477 cpu-ns/op	     52215 ns/pkt	  138027 B/op	     180 allocs/op
+BenchmarkBatchCPU/direct/default/16x1280-72        	    2457	    834406 ns/op	    787733 cpu-ns/op	     52150 ns/pkt	  137866 B/op	     180 allocs/op
+BenchmarkBatchCPU/direct/default/64x1280-72        	    1284	   1642014 ns/op	   1619387 cpu-ns/op	     25656 ns/pkt	  543592 B/op	     228 allocs/op
+BenchmarkBatchCPU/direct/default/64x1280-72        	    1305	   1675567 ns/op	   1633865 cpu-ns/op	     26181 ns/pkt	  544164 B/op	     228 allocs/op
+BenchmarkBatchCPU/direct/default/64x1280-72        	    1484	   1630997 ns/op	   1594715 cpu-ns/op	     25484 ns/pkt	  544177 B/op	     228 allocs/op
+BenchmarkBatchCPU/direct/default/64x1280-72        	    1142	   1754102 ns/op	   1657985 cpu-ns/op	     27408 ns/pkt	  545146 B/op	     228 allocs/op
+BenchmarkBatchCPU/direct/default/64x1280-72        	    1296	   1691981 ns/op	   1608883 cpu-ns/op	     26437 ns/pkt	  544786 B/op	     228 allocs/op
+BenchmarkBatchCPU/direct/default/64x64-72          	    3774	    602452 ns/op	    575810 cpu-ns/op	      9413 ns/pkt	   37807 B/op	     228 allocs/op
+BenchmarkBatchCPU/direct/default/64x64-72          	    3180	    644060 ns/op	    607561 cpu-ns/op	     10063 ns/pkt	   37813 B/op	     228 allocs/op
+BenchmarkBatchCPU/direct/default/64x64-72          	    3810	    613545 ns/op	    575371 cpu-ns/op	      9587 ns/pkt	   37832 B/op	     228 allocs/op
+BenchmarkBatchCPU/direct/default/64x64-72          	    3892	    585117 ns/op	    552031 cpu-ns/op	      9142 ns/pkt	   37856 B/op	     228 allocs/op
+BenchmarkBatchCPU/direct/default/64x64-72          	    4068	    568089 ns/op	    532987 cpu-ns/op	      8876 ns/pkt	   37827 B/op	     228 allocs/op
+BenchmarkBatchCPU/direct/decred/1x1280-72          	    5881	    430962 ns/op	    397968 cpu-ns/op	    430962 ns/pkt	   13874 B/op	     116 allocs/op
+BenchmarkBatchCPU/direct/decred/1x1280-72          	    5762	    438014 ns/op	    409038 cpu-ns/op	    438014 ns/pkt	   13872 B/op	     116 allocs/op
+BenchmarkBatchCPU/direct/decred/1x1280-72          	    5254	    425525 ns/op	    395768 cpu-ns/op	    425525 ns/pkt	   13878 B/op	     116 allocs/op
+BenchmarkBatchCPU/direct/decred/1x1280-72          	    5432	    408345 ns/op	    380788 cpu-ns/op	    408345 ns/pkt	   13876 B/op	     116 allocs/op
+BenchmarkBatchCPU/direct/decred/1x1280-72          	    5487	    419985 ns/op	    385143 cpu-ns/op	    419985 ns/pkt	   13876 B/op	     116 allocs/op
+BenchmarkBatchCPU/direct/decred/8x1280-72          	    3411	    587116 ns/op	    544410 cpu-ns/op	     73390 ns/pkt	   69932 B/op	     123 allocs/op
+BenchmarkBatchCPU/direct/decred/8x1280-72          	    3610	    582799 ns/op	    543969 cpu-ns/op	     72850 ns/pkt	   69912 B/op	     123 allocs/op
+BenchmarkBatchCPU/direct/decred/8x1280-72          	    4299	    526648 ns/op	    508306 cpu-ns/op	     65831 ns/pkt	   69924 B/op	     123 allocs/op
+BenchmarkBatchCPU/direct/decred/8x1280-72          	    4346	    537922 ns/op	    512752 cpu-ns/op	     67240 ns/pkt	   69934 B/op	     123 allocs/op
+BenchmarkBatchCPU/direct/decred/8x1280-72          	    4465	    521886 ns/op	    508183 cpu-ns/op	     65236 ns/pkt	   69919 B/op	     123 allocs/op
+BenchmarkBatchCPU/direct/decred/16x1280-72         	    3307	    748817 ns/op	    723002 cpu-ns/op	     46801 ns/pkt	  134897 B/op	     131 allocs/op
+BenchmarkBatchCPU/direct/decred/16x1280-72         	    2878	    728572 ns/op	    677837 cpu-ns/op	     45536 ns/pkt	  134841 B/op	     131 allocs/op
+BenchmarkBatchCPU/direct/decred/16x1280-72         	    3039	    765774 ns/op	    709045 cpu-ns/op	     47861 ns/pkt	  135034 B/op	     131 allocs/op
+BenchmarkBatchCPU/direct/decred/16x1280-72         	    3314	    750795 ns/op	    716543 cpu-ns/op	     46925 ns/pkt	  135043 B/op	     131 allocs/op
+BenchmarkBatchCPU/direct/decred/16x1280-72         	    3409	    700336 ns/op	    672567 cpu-ns/op	     43771 ns/pkt	  134946 B/op	     131 allocs/op
+BenchmarkBatchCPU/direct/decred/64x1280-72         	    1251	   1711352 ns/op	   1640699 cpu-ns/op	     26740 ns/pkt	  541965 B/op	     179 allocs/op
+BenchmarkBatchCPU/direct/decred/64x1280-72         	    1472	   1568532 ns/op	   1542240 cpu-ns/op	     24508 ns/pkt	  541024 B/op	     179 allocs/op
+BenchmarkBatchCPU/direct/decred/64x1280-72         	    1524	   1524653 ns/op	   1497211 cpu-ns/op	     23823 ns/pkt	  540732 B/op	     179 allocs/op
+BenchmarkBatchCPU/direct/decred/64x1280-72         	    1312	   1565549 ns/op	   1527930 cpu-ns/op	     24462 ns/pkt	  541540 B/op	     179 allocs/op
+BenchmarkBatchCPU/direct/decred/64x1280-72         	    1279	   1704242 ns/op	   1614454 cpu-ns/op	     26629 ns/pkt	  541293 B/op	     179 allocs/op
+BenchmarkBatchCPU/direct/decred/64x64-72           	    4621	    517021 ns/op	    477390 cpu-ns/op	      8078 ns/pkt	   35247 B/op	     179 allocs/op
+BenchmarkBatchCPU/direct/decred/64x64-72           	    4708	    498513 ns/op	    458143 cpu-ns/op	      7789 ns/pkt	   35260 B/op	     179 allocs/op
+BenchmarkBatchCPU/direct/decred/64x64-72           	    4059	    512291 ns/op	    483826 cpu-ns/op	      8005 ns/pkt	   35263 B/op	     179 allocs/op
+BenchmarkBatchCPU/direct/decred/64x64-72           	    5023	    502260 ns/op	    488627 cpu-ns/op	      7848 ns/pkt	   35256 B/op	     179 allocs/op
+BenchmarkBatchCPU/direct/decred/64x64-72           	    5082	    466997 ns/op	    453499 cpu-ns/op	      7297 ns/pkt	   35248 B/op	     179 allocs/op
+BenchmarkBatchCPU/direct/bdk/1x1280-72             	   12622	    188107 ns/op	    176985 cpu-ns/op	    188107 ns/pkt	   13353 B/op	     105 allocs/op
+BenchmarkBatchCPU/direct/bdk/1x1280-72             	   11440	    185961 ns/op	    182709 cpu-ns/op	    185961 ns/pkt	   13354 B/op	     105 allocs/op
+BenchmarkBatchCPU/direct/bdk/1x1280-72             	   12027	    200758 ns/op	    199884 cpu-ns/op	    200758 ns/pkt	   13351 B/op	     105 allocs/op
+BenchmarkBatchCPU/direct/bdk/1x1280-72             	   10000	    203420 ns/op	    195885 cpu-ns/op	    203420 ns/pkt	   13352 B/op	     105 allocs/op
+BenchmarkBatchCPU/direct/bdk/1x1280-72             	    9291	    223143 ns/op	    209278 cpu-ns/op	    223143 ns/pkt	   13351 B/op	     105 allocs/op
+BenchmarkBatchCPU/direct/bdk/8x1280-72             	    7149	    319735 ns/op	    312512 cpu-ns/op	     39967 ns/pkt	   69410 B/op	     112 allocs/op
+BenchmarkBatchCPU/direct/bdk/8x1280-72             	    6345	    354204 ns/op	    338644 cpu-ns/op	     44275 ns/pkt	   69404 B/op	     112 allocs/op
+BenchmarkBatchCPU/direct/bdk/8x1280-72             	    7531	    316716 ns/op	    306960 cpu-ns/op	     39590 ns/pkt	   69402 B/op	     112 allocs/op
+BenchmarkBatchCPU/direct/bdk/8x1280-72             	    6332	    331220 ns/op	    328100 cpu-ns/op	     41402 ns/pkt	   69426 B/op	     112 allocs/op
+BenchmarkBatchCPU/direct/bdk/8x1280-72             	    7804	    334392 ns/op	    309613 cpu-ns/op	     41799 ns/pkt	   69409 B/op	     112 allocs/op
+BenchmarkBatchCPU/direct/bdk/16x1280-72            	    5071	    443622 ns/op	    446575 cpu-ns/op	     27726 ns/pkt	  134479 B/op	     120 allocs/op
+BenchmarkBatchCPU/direct/bdk/16x1280-72            	    4612	    484592 ns/op	    478174 cpu-ns/op	     30287 ns/pkt	  134528 B/op	     120 allocs/op
+BenchmarkBatchCPU/direct/bdk/16x1280-72            	    5116	    455521 ns/op	    459341 cpu-ns/op	     28470 ns/pkt	  134342 B/op	     120 allocs/op
+BenchmarkBatchCPU/direct/bdk/16x1280-72            	    4796	    531387 ns/op	    481346 cpu-ns/op	     33212 ns/pkt	  134370 B/op	     120 allocs/op
+BenchmarkBatchCPU/direct/bdk/16x1280-72            	    4360	    509806 ns/op	    475720 cpu-ns/op	     31863 ns/pkt	  134463 B/op	     120 allocs/op
+BenchmarkBatchCPU/direct/bdk/64x1280-72            	    1311	   1554978 ns/op	   1397911 cpu-ns/op	     24297 ns/pkt	  542216 B/op	     168 allocs/op
+BenchmarkBatchCPU/direct/bdk/64x1280-72            	    1750	   1455441 ns/op	   1350574 cpu-ns/op	     22741 ns/pkt	  542279 B/op	     168 allocs/op
+BenchmarkBatchCPU/direct/bdk/64x1280-72            	    1783	   1413219 ns/op	   1348870 cpu-ns/op	     22082 ns/pkt	  541553 B/op	     168 allocs/op
+BenchmarkBatchCPU/direct/bdk/64x1280-72            	    1423	   1453603 ns/op	   1353524 cpu-ns/op	     22713 ns/pkt	  541665 B/op	     168 allocs/op
+BenchmarkBatchCPU/direct/bdk/64x1280-72            	    1562	   1542292 ns/op	   1415684 cpu-ns/op	     24098 ns/pkt	  541678 B/op	     168 allocs/op
+BenchmarkBatchCPU/direct/bdk/64x64-72              	    7850	    273408 ns/op	    253084 cpu-ns/op	      4272 ns/pkt	   34742 B/op	     168 allocs/op
+BenchmarkBatchCPU/direct/bdk/64x64-72              	    8199	    296878 ns/op	    276167 cpu-ns/op	      4639 ns/pkt	   34748 B/op	     168 allocs/op
+BenchmarkBatchCPU/direct/bdk/64x64-72              	    8366	    288891 ns/op	    264100 cpu-ns/op	      4514 ns/pkt	   34726 B/op	     168 allocs/op
+BenchmarkBatchCPU/direct/bdk/64x64-72              	    8613	    354917 ns/op	    297034 cpu-ns/op	      5546 ns/pkt	   34744 B/op	     168 allocs/op
+BenchmarkBatchCPU/direct/bdk/64x64-72              	    6549	    314302 ns/op	    294760 cpu-ns/op	      4911 ns/pkt	   34722 B/op	     168 allocs/op
+PASS
+ok  	github.com/lightwebinc/bgateway/internal/verify	251.491s
+# 2026-09-28T21:07:59Z loadavg 33.93 32.73 34.29 busy_cpus 24.3 of 72

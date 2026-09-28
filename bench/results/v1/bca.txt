@@ -1,0 +1,33 @@
+# 2026-09-28T17:17:04Z loadavg 18.62 23.08 27.60
+goos: linux
+goarch: amd64
+pkg: github.com/lightwebinc/bgateway/internal/bca
+cpu: Intel(R) Xeon(R) CPU E5-2699 v3 @ 2.30GHz
+BenchmarkBCAVerifyColdM256-72    	    8422	    271246 ns/op	  47.42 MB/s	    8408 B/op	      53 allocs/op
+BenchmarkBCAVerifyColdM256-72    	   10000	    265794 ns/op	  48.39 MB/s	    8408 B/op	      53 allocs/op
+BenchmarkBCAVerifyColdM256-72    	    7707	    266166 ns/op	  48.32 MB/s	    8408 B/op	      53 allocs/op
+BenchmarkBCAVerifyColdM256-72    	    8228	    268123 ns/op	  47.97 MB/s	    8408 B/op	      53 allocs/op
+BenchmarkBCAVerifyColdM256-72    	    8900	    260307 ns/op	  49.41 MB/s	    8408 B/op	      53 allocs/op
+BenchmarkBCACheckerCold-72       	    4818	    450880 ns/op	  28.53 MB/s	    8554 B/op	      55 allocs/op
+BenchmarkBCACheckerCold-72       	    5548	    441191 ns/op	  29.15 MB/s	    8554 B/op	      55 allocs/op
+BenchmarkBCACheckerCold-72       	    6391	    441814 ns/op	  29.11 MB/s	    8553 B/op	      55 allocs/op
+BenchmarkBCACheckerCold-72       	    6343	    426116 ns/op	  30.18 MB/s	    8553 B/op	      55 allocs/op
+BenchmarkBCACheckerCold-72       	    5120	    455409 ns/op	  28.24 MB/s	    8554 B/op	      55 allocs/op
+BenchmarkBCACheckerCertHit-72    	   42733	     56906 ns/op	 226.02 MB/s	       0 B/op	       0 allocs/op
+BenchmarkBCACheckerCertHit-72    	   39343	     59385 ns/op	 216.59 MB/s	       0 B/op	       0 allocs/op
+BenchmarkBCACheckerCertHit-72    	   41607	     60760 ns/op	 211.68 MB/s	       0 B/op	       0 allocs/op
+BenchmarkBCACheckerCertHit-72    	   39898	     57168 ns/op	 224.99 MB/s	       0 B/op	       0 allocs/op
+BenchmarkBCACheckerCertHit-72    	   39417	     59052 ns/op	 217.81 MB/s	       0 B/op	       0 allocs/op
+BenchmarkBCACheckerCached-72     	16951206	       125.4 ns/op	       0 B/op	       0 allocs/op
+BenchmarkBCACheckerCached-72     	17996470	       128.9 ns/op	       0 B/op	       0 allocs/op
+BenchmarkBCACheckerCached-72     	18774938	       123.4 ns/op	       0 B/op	       0 allocs/op
+BenchmarkBCACheckerCached-72     	18636355	       123.1 ns/op	       0 B/op	       0 allocs/op
+BenchmarkBCACheckerCached-72     	20529842	       121.2 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCheckCached-72          	18864331	       123.2 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCheckCached-72          	18703796	       122.6 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCheckCached-72          	19653222	       122.8 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCheckCached-72          	19968067	       127.6 ns/op	       0 B/op	       0 allocs/op
+BenchmarkCheckCached-72          	17705218	       126.8 ns/op	       0 B/op	       0 allocs/op
+PASS
+ok  	github.com/lightwebinc/bgateway/internal/bca	91.777s
+# 2026-09-28T17:18:36Z loadavg 27.65 25.16 27.90

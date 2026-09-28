@@ -1,0 +1,452 @@
+// Command bgw-pub is the R1 measurement publisher. It makes IPv6/UDP packets
+// (synthetic, or read from a classic pcap), batches them under the design's
+// section 3.1 window, mints one carrier per batch from a lab funding tree,
+// and writes each as a BRC-149 submission record under one topic to the
+// plane's TCP ingress (the open port 8725, or the BEEF lane 8728). It writes
+// one send log line per batch; bgw-sink writes the matching receive log and
+// "bgw-sink report" joins them.
+//
+// The funding trees live on a synthetic lab chain (internal/lab): their
+// BUMPs are real Merkle paths of -lab-depth levels to ground headers that no
+// node knows, so a receiver can measure SPV cost but cannot anchor trust.
+//
+// Usage:
+//
+//	bgw-pub -addr '[::1]:8725' -topic tm_bgw_lab -batch-packets 1,8,16,64 \
+//	        -packet-size 1280 -rate 2000 -count 20000 -log send.log
+//
+// Flags:
+//
+//	-addr           ingress TCP address: the open port (8725) or the BEEF lane (8728)
+//	-topic          the one topic every submission names (1 to 64 bytes)
+//	-batch-packets  batch size in packets (maxPackets); a comma list runs one phase per size
+//	-batch-bytes    batch packet-byte bound (maxBytes)
+//	-batch-wait     batch time bound from its first packet (maxWait)
+//	-packet-size    synthetic IPv6/UDP packet size in bytes (64, 512, 1280, or 56 to 9000)
+//	-pcap           read packets from this classic pcap instead (reopened per phase)
+//	-rate           packets per second offered to the batcher (0 = as fast as possible)
+//	-count          packets per phase (0 = until interrupted; one phase only)
+//	-log            send log path ("-" = stdout)
+//	-lab-depth      synthetic BUMP depth (Merkle path levels) of the lab trees
+//	-tree-outputs   funding outputs per lab tree (M)
+//	-mode           batch record mode: strip, beef or either
+//	-limit          object bound: open (1 MiB) or authenticated (8 MiB)
+//	-seq-start      first batch seq (0 = the current unix microseconds, unique across runs)
+//	-identity       label the lab identity key is derived from
+//	-seed           run seed for the lab chain and funder key (0 = random per run; the send
+//	                log header records it). Two runs with the same seed and -identity mint
+//	                the same trees and spend the same outpoints, which a router refuses
+//	                as double spends: never reuse a seed across runs a router will see.
+//	-phase-gap      pause between phases
+package main
+
+import (
+	"context"
+	crand "crypto/rand"
+	"encoding/binary"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"os"
+	"os/signal"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/lightwebinc/bgateway/internal/carrier"
+	"github.com/lightwebinc/bgateway/internal/lab"
+	"github.com/lightwebinc/bgateway/internal/pubsink"
+	"github.com/lightwebinc/bgateway/internal/record"
+)
+
+type config struct {
+	addr, topic, pcap, logPath, mode, limit, identity string
+	phases                                            []int
+	batchBytes, packetSize, count, labDepth, treeOuts int
+	batchWait, phaseGap                               time.Duration
+	rate                                              float64
+	seqStart, seed                                    uint64
+}
+
+func main() {
+	log.SetFlags(0)
+	log.SetPrefix("bgw-pub: ")
+	var c config
+	var phases string
+	flag.StringVar(&c.addr, "addr", "[::1]:8725", "ingress TCP address: the open port (8725) or the BEEF lane (8728)")
+	flag.StringVar(&c.topic, "topic", "tm_bgw_lab", "the one topic every submission names")
+	flag.StringVar(&phases, "batch-packets", "8", "batch size in packets (maxPackets); a comma list runs one phase per size, e.g. 1,8,16,64")
+	flag.IntVar(&c.batchBytes, "batch-bytes", pubsink.MaxBatchBytes, "batch packet-byte bound (maxBytes)")
+	flag.DurationVar(&c.batchWait, "batch-wait", 5*time.Millisecond, "batch time bound from its first packet (maxWait)")
+	flag.IntVar(&c.packetSize, "packet-size", 1280, "synthetic IPv6/UDP packet size in bytes")
+	flag.StringVar(&c.pcap, "pcap", "", "read packets from this classic pcap file instead of making them")
+	flag.Float64Var(&c.rate, "rate", 1000, "packets per second offered to the batcher (0 = as fast as possible)")
+	flag.IntVar(&c.count, "count", 1000, "packets per phase (0 = until interrupted, one phase only)")
+	flag.StringVar(&c.logPath, "log", "bgw-send.log", `send log path ("-" = stdout)`)
+	flag.IntVar(&c.labDepth, "lab-depth", lab.DefaultDepth, "synthetic BUMP depth of the lab funding trees")
+	flag.IntVar(&c.treeOuts, "tree-outputs", pubsink.DefaultTreeOutputs, "funding outputs per lab tree (M)")
+	flag.StringVar(&c.mode, "mode", "strip", "batch record mode: strip, beef or either")
+	flag.StringVar(&c.limit, "limit", "open", "object bound: open (1 MiB) or authenticated (8 MiB)")
+	flag.Uint64Var(&c.seqStart, "seq-start", 0, "first batch seq (0 = current unix microseconds)")
+	flag.StringVar(&c.identity, "identity", "bgw-pub lab publisher", "label the lab identity key is derived from")
+	flag.Uint64Var(&c.seed, "seed", 0, "run seed for the lab chain and funder key (0 = random per run)")
+	flag.DurationVar(&c.phaseGap, "phase-gap", 2*time.Second, "pause between phases")
+	flag.Parse()
+
+	for _, f := range strings.Split(phases, ",") {
+		n, err := strconv.Atoi(strings.TrimSpace(f))
+		if err != nil {
+			log.Fatalf("-batch-packets %q: %v", phases, err)
+		}
+		c.phases = append(c.phases, n)
+	}
+	if err := run(c); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func run(c config) error {
+	if len(c.phases) > 1 && c.count == 0 {
+		return errors.New("-count 0 (until interrupted) needs a single -batch-packets value")
+	}
+	if c.labDepth < 1 || c.labDepth > lab.MaxDepth {
+		return fmt.Errorf("-lab-depth %d outside 1 to %d", c.labDepth, lab.MaxDepth)
+	}
+	if c.rate < 0 {
+		return errors.New("-rate must not be negative")
+	}
+	mode, err := parseMode(c.mode)
+	if err != nil {
+		return err
+	}
+	limit, err := parseLimit(c.limit)
+	if err != nil {
+		return err
+	}
+	policies := make([]pubsink.Policy, len(c.phases))
+	for i, n := range c.phases {
+		policies[i] = pubsink.Policy{MaxPackets: n, MaxBytes: c.batchBytes, MaxWait: c.batchWait}
+		if err := policies[i].Validate(); err != nil {
+			return err
+		}
+	}
+	if c.pcap == "" {
+		if _, err := pubsink.NewSyntheticSource(c.packetSize); err != nil {
+			return err
+		}
+	}
+	if c.seqStart == 0 {
+		c.seqStart = uint64(time.Now().UnixMicro())
+	}
+	for c.seed == 0 {
+		var b [8]byte
+		if _, err := crand.Read(b[:]); err != nil {
+			return err
+		}
+		c.seed = binary.BigEndian.Uint64(b[:])
+	}
+	for _, pol := range policies {
+		if w := fillTime(pol.MaxPackets, c.rate); w > 0 && pol.MaxWait < w*6/5 {
+			log.Printf("WARNING: %d-packet batches need about %v to fill at %.0f pps but -batch-wait is %v: most will close on wait with fewer packets, so the %d-packet size is not measured (raise -batch-wait above %v)",
+				pol.MaxPackets, w, c.rate, pol.MaxWait, pol.MaxPackets, w*6/5)
+		}
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	var logw io.Writer = os.Stdout
+	if c.logPath != "-" {
+		f, err := os.OpenFile(c.logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		logw = f
+	}
+	chain := lab.NewChain(c.seed, c.labDepth)
+	pub, err := pubsink.NewPublisher(ctx, pubsink.PublisherConfig{
+		Identity:    lab.Key(c.identity),
+		Topic:       c.topic,
+		Mode:        mode,
+		Chain:       chain,
+		TreeOutputs: c.treeOuts,
+		Limit:       limit,
+		SeqStart:    c.seqStart,
+		Log:         logw,
+		Seed:        c.seed,
+	})
+	if err != nil {
+		return err
+	}
+	for _, pol := range policies {
+		if err := pub.Fits(pol); err != nil {
+			return fmt.Errorf("%w (lower -batch-bytes or -tree-outputs)", err)
+		}
+	}
+	log.Printf("run seed %d, seq start %d", c.seed, c.seqStart)
+	w := &writer{addr: c.addr}
+	defer w.close()
+
+	var tot totals
+	for i, pol := range policies {
+		if i > 0 && ctx.Err() == nil {
+			select {
+			case <-ctx.Done():
+			case <-time.After(c.phaseGap):
+			}
+		}
+		if ctx.Err() != nil {
+			break
+		}
+		log.Printf("phase %d: %d-packet batches, %d packets at %.0f pps to %s topic %s", i+1, pol.MaxPackets, c.count, c.rate, c.addr, c.topic)
+		if err := phase(ctx, c, pol, pub, w, &tot); err != nil && !errors.Is(err, context.Canceled) {
+			return err
+		}
+	}
+	log.Printf("done: batches %d, packets %d, packet bytes %d, submission bytes %d, trees %d, build failures %d, dropped packets %d, rewrites %d",
+		tot.batches, tot.packets, tot.packetBytes, tot.wireBytes, pub.Trees(), tot.buildFail, tot.dropped, w.retries)
+	return nil
+}
+
+type totals struct {
+	batches, packets, buildFail, dropped int
+	packetBytes, wireBytes               int64
+}
+
+func phase(parent context.Context, c config, pol pubsink.Policy, pub *pubsink.Publisher, w *writer, tot *totals) error {
+	ctx, cancel := context.WithCancel(parent)
+	defer cancel()
+	next, closeSrc, err := source(c)
+	if err != nil {
+		return err
+	}
+	defer closeSrc()
+	b, err := pubsink.NewBatcher(pol)
+	if err != nil {
+		return err
+	}
+	in := make(chan pubsink.Packet, 1024)
+	out := make(chan *pubsink.Batch, 64)
+	feedErr := make(chan error, 1)
+	var fs feedStats
+	go func() { feedErr <- feed(ctx, in, next, c.rate, c.count, &fs) }()
+	go func() { _ = b.RunStamped(ctx, in, out, func([]byte, error) { tot.dropped++ }) }()
+	for bt := range out {
+		s, err := pub.Build(ctx, bt)
+		if err != nil {
+			tot.buildFail++
+			log.Printf("build batch of %d packets: %v", len(bt.Packets), err)
+			if errors.Is(err, pubsink.ErrObject) {
+				return fmt.Errorf("%w (lower -batch-bytes or -tree-outputs)", err)
+			}
+			continue
+		}
+		if err := w.commit(ctx, pub, s); err != nil {
+			return err
+		}
+		tot.batches++
+		tot.packets += s.Entry.Packets
+		tot.packetBytes += int64(s.Entry.PacketBytes)
+		tot.wireBytes += int64(s.Entry.RecordBytes)
+	}
+	ferr := <-feedErr
+	ph := fs.entry(pol.MaxPackets, c.rate)
+	if err := pub.LogPhase(ph); err != nil {
+		return err
+	}
+	log.Printf("phase %d-packet: offered %.0f pps, achieved %.0f pps over %d packets, at most %v behind schedule",
+		pol.MaxPackets, c.rate, ph.AchievedPPS, ph.Packets, time.Duration(ph.MaxLagUs)*time.Microsecond)
+	if c.rate > 0 && ph.AchievedPPS < 0.95*c.rate {
+		log.Printf("WARNING: the source fell behind the offered rate: the send log's source_us carries the delay")
+	}
+	if ferr != nil && !errors.Is(ferr, context.Canceled) {
+		return ferr
+	}
+	return parent.Err()
+}
+
+// fillTime is how long maxPackets packets take to arrive at rate (0 when
+// unpaced or a single packet).
+func fillTime(maxPackets int, rate float64) time.Duration {
+	if rate <= 0 || maxPackets <= 1 {
+		return 0
+	}
+	return time.Duration(float64(maxPackets-1) / rate * float64(time.Second))
+}
+
+// feedStats is what feed achieved. It is written by feed alone and read
+// after feed returns.
+type feedStats struct {
+	n           int
+	first, last time.Time
+	maxLag      time.Duration
+}
+
+func (f *feedStats) entry(maxPackets int, rate float64) pubsink.PhaseEntry {
+	e := pubsink.PhaseEntry{MaxPackets: maxPackets, OfferedPPS: rate, Packets: f.n, MaxLagUs: f.maxLag.Microseconds()}
+	if f.n > 1 {
+		el := f.last.Sub(f.first)
+		e.ElapsedUs = el.Microseconds()
+		if el > 0 {
+			e.AchievedPPS = float64(f.n-1) / el.Seconds()
+		}
+	}
+	return e
+}
+
+// feed offers count packets (0 = unbounded) at rate packets per second and
+// closes in. It paces against the phase's start, so a slow moment is caught
+// up rather than lost. Each packet is stamped when it is generated, before
+// any wait for the batcher, so time a packet spends behind a publisher that
+// cannot keep up shows as the batch's source delay; st records the achieved
+// rate and the worst lag behind schedule.
+func feed(ctx context.Context, in chan<- pubsink.Packet, next func() ([]byte, error), rate float64, count int, st *feedStats) error {
+	defer close(in)
+	start := time.Now()
+	for i := 0; count == 0 || i < count; i++ {
+		var due time.Time
+		if rate > 0 {
+			due = start.Add(time.Duration(float64(i) * float64(time.Second) / rate))
+			if d := time.Until(due); d > 200*time.Microsecond {
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-time.After(d):
+				}
+			}
+		}
+		p, err := next()
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		gen := time.Now()
+		if st.n == 0 {
+			st.first = gen
+		}
+		st.n++
+		st.last = gen
+		if !due.IsZero() {
+			st.maxLag = max(st.maxLag, gen.Sub(due))
+		}
+		select {
+		case in <- pubsink.Packet{Data: p, Gen: gen}:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return nil
+}
+
+func source(c config) (func() ([]byte, error), func(), error) {
+	if c.pcap == "" {
+		src, err := pubsink.NewSyntheticSource(c.packetSize)
+		if err != nil {
+			return nil, nil, err
+		}
+		return func() ([]byte, error) { return src.Next(), nil }, func() {}, nil
+	}
+	f, err := os.Open(c.pcap)
+	if err != nil {
+		return nil, nil, err
+	}
+	r, err := pubsink.NewPcapReader(f)
+	if err != nil {
+		_ = f.Close()
+		return nil, nil, err
+	}
+	return r.Next, func() {
+		log.Printf("pcap %s: %+v", c.pcap, r.Stats)
+		_ = f.Close()
+	}, nil
+}
+
+// writer holds the ingress connection, redialling on a failed write.
+type writer struct {
+	addr    string
+	conn    net.Conn
+	retries int
+}
+
+const maxAttempts = 5
+
+func (w *writer) commit(ctx context.Context, pub *pubsink.Publisher, s *pubsink.Sent) error {
+	backoff := 100 * time.Millisecond
+	for attempt := 1; ; attempt++ {
+		if w.conn == nil {
+			d := net.Dialer{Timeout: 5 * time.Second}
+			conn, err := d.DialContext(ctx, "tcp", w.addr)
+			if err != nil {
+				if ctx.Err() != nil || attempt >= maxAttempts {
+					return fmt.Errorf("dial %s: %w", w.addr, err)
+				}
+				log.Printf("dial %s: %v (retry in %v)", w.addr, err, backoff)
+				if !sleep(ctx, backoff) {
+					return ctx.Err()
+				}
+				backoff = min(2*backoff, 5*time.Second)
+				continue
+			}
+			w.conn = conn
+		}
+		_ = w.conn.SetWriteDeadline(time.Now().Add(30 * time.Second))
+		err := pub.Commit(ctx, w.conn, s)
+		if err == nil {
+			return nil
+		}
+		if !errors.Is(err, pubsink.ErrWrite) {
+			return err // after a good write: do not resend
+		}
+		w.close()
+		w.retries++
+		if attempt >= maxAttempts {
+			return err
+		}
+		log.Printf("seq %d: %v; redialling", s.Entry.Seq, err)
+	}
+}
+
+func (w *writer) close() {
+	if w.conn != nil {
+		_ = w.conn.Close()
+		w.conn = nil
+	}
+}
+
+func sleep(ctx context.Context, d time.Duration) bool {
+	select {
+	case <-ctx.Done():
+		return false
+	case <-time.After(d):
+		return true
+	}
+}
+
+func parseMode(s string) (record.Mode, error) {
+	switch s {
+	case "strip":
+		return record.ModeStripEmit, nil
+	case "beef":
+		return record.ModeBEEFThrough, nil
+	case "either":
+		return record.ModeEither, nil
+	}
+	return 0, fmt.Errorf("-mode %q: want strip, beef or either", s)
+}
+
+func parseLimit(s string) (int, error) {
+	switch s {
+	case "open":
+		return carrier.MaxObjectOpen, nil
+	case "authenticated":
+		return carrier.MaxObjectAuthenticated, nil
+	}
+	return 0, fmt.Errorf("-limit %q: want open or authenticated", s)
+}

@@ -1,0 +1,22 @@
+# Binaries
+/bin/
+/bgw-router
+/bgw-pub
+/bgw-sink
+/bgw-bench
+*.exe
+*.so
+*.dylib
+
+# Test and profile output
+*.test
+*.out
+*.prof
+coverage.*
+
+# Benchmark scratch output (bench/run.sh writes here); the recorded runs
+# the docs cite are tracked in bench/results/
+bench/out/
+
+# Python bytecode (bench/summarize.py)
+bench/__pycache__/

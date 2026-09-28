@@ -1,0 +1,35 @@
+bgateway R1 plane measurement
+
+send hosts: host-a   receive hosts: host-a
+SAME-HOST RUN: this measures only the local path.
+
+batches sent 604, receive lines 604, matched 604
+lost 0 (0.000%), duplicates 0, reordered 0, unknown 0
+content id mismatches 0, topic mismatches 0, unreadable objects 0
+verify ok 604, fail 0, skipped 0
+delivered and verified 604; lost or refused 0 (0.000%): lost 0, refused 0
+verify cost (passed verifies only, n=604) p50 735us p90 1352us p99 2883us p99.9 22.32ms max 22.32ms
+phase 1-packet: offered 400 pps, achieved 400 pps over 400 packets
+phase 8-packet: offered 1000 pps, achieved 999 pps over 1000 packets
+phase 16-packet: offered 1000 pps, achieved 1000 pps over 1000 packets
+phase 64-packet: offered 1000 pps, achieved 1000 pps over 1000 packets
+
+latency by batch size (created to arrival)
+  packets  sent  recv  lost  refused  atomic  size p50  wait trips     p50     p90     p99   p99.9     max  window p50  window p99  pub queue p99  source p99  lane bytes/batch  lane overhead
+        1   400   400     0        0       2         1           0   807us  1392us  3091us  7800us  7800us         0us         0us          905us      1447us               488         663.3%
+        8   125   125     0        0       1         8           0   897us  1833us  2470us  3261us  3261us      7103us      8266us           95us      8317us               994          94.2%
+       16    63    63     0        0       0        16           0  1105us  1920us  5433us  5433us  5433us     15.04ms     16.02ms          215us     16.05ms              1405          38.3%
+       64    16    16     0        0       0        64           0  1163us  1751us  2924us  2924us  2924us     63.29ms     63.91ms           32us     63.93ms              4483          12.1%
+      all   604   604     0        0                                 861us  1561us  3261us  7800us  7800us                                                                                    
+
+latency by encoding
+  atomic n=3 p50 2313us p99 4287us max 4287us
+  v2     n=601 p50 861us p99 3091us max 7800us
+
+Notes
+- Latency is arrival_us (sink clock) minus created_us (publisher clock). Across hosts it is only as good as the clock sync between them: run chrony on both and record the offset (chronyc tracking) before and after; an error of the offset's size is in every number. A same-host run shares one clock and measures only the local path, not the plane.
+- Repair is not visible on the delivery lane: a repaired batch shows only as latency in the tail. Read the edge listener's NACK and repair counters for the run window to attribute the tail. NACK repair is never disabled for these runs.
+- Window is how long a batch's oldest packet waited for the batch to close; pub queue is how long a closed batch waited for the publisher to build it. Neither is inside the latency column, which starts at created (when the build began). Source is created minus when the batch's oldest packet was generated: window, queue and any time the source spent behind the publisher.
+- Packets is the phase's configured maxPackets; size p50 is what the batches actually held and wait trips how many closed on maxWait instead.
+- Latency covers every first arrival, refused or not; refused counts arrivals no verify accepted.
+- Lane overhead counts the 36-byte delivery header and the submission record; the plane's frame header and fragmentation are not on the lane.

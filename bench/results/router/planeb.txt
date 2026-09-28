@@ -1,0 +1,84 @@
+# settings mode=full benchtime=2s count=5 tags=bdk pattern=^BenchmarkBatch$/^direct$/.*/.*/^steady$
+# 2026-09-28T20:59:23Z loadavg 35.19 34.98 35.73 busy_cpus 19.8 of 72
+goos: linux
+goarch: amd64
+pkg: github.com/lightwebinc/bgateway/internal/verify
+cpu: Intel(R) Xeon(R) CPU E5-2699 v3 @ 2.30GHz
+BenchmarkBatch/direct/default/1x1280/steady-72         	    3916	    562957 ns/op	   2.27 MB/s	    562957 ns/pkt	      1577 obj-B	      1724 plane-B	   16609 B/op	     165 allocs/op
+BenchmarkBatch/direct/default/1x1280/steady-72         	    5115	    556286 ns/op	   2.30 MB/s	    556286 ns/pkt	      1577 obj-B	      1724 plane-B	   16600 B/op	     165 allocs/op
+BenchmarkBatch/direct/default/1x1280/steady-72         	    4467	    543903 ns/op	   2.35 MB/s	    543903 ns/pkt	      1577 obj-B	      1724 plane-B	   16607 B/op	     165 allocs/op
+BenchmarkBatch/direct/default/1x1280/steady-72         	    4448	    565565 ns/op	   2.26 MB/s	    565565 ns/pkt	      1577 obj-B	      1724 plane-B	   16612 B/op	     165 allocs/op
+BenchmarkBatch/direct/default/1x1280/steady-72         	    4894	    574029 ns/op	   2.23 MB/s	    574029 ns/pkt	      1577 obj-B	      1724 plane-B	   16615 B/op	     165 allocs/op
+BenchmarkBatch/direct/default/8x1280/steady-72         	    3968	    666084 ns/op	  15.37 MB/s	     83261 ns/pkt	     10558 obj-B	     10705 plane-B	   72853 B/op	     172 allocs/op
+BenchmarkBatch/direct/default/8x1280/steady-72         	    3735	    660603 ns/op	  15.50 MB/s	     82575 ns/pkt	     10558 obj-B	     10705 plane-B	   72818 B/op	     172 allocs/op
+BenchmarkBatch/direct/default/8x1280/steady-72         	    3032	    679120 ns/op	  15.08 MB/s	     84890 ns/pkt	     10558 obj-B	     10705 plane-B	   72844 B/op	     172 allocs/op
+BenchmarkBatch/direct/default/8x1280/steady-72         	    3186	    676959 ns/op	  15.13 MB/s	     84620 ns/pkt	     10558 obj-B	     10705 plane-B	   72866 B/op	     172 allocs/op
+BenchmarkBatch/direct/default/8x1280/steady-72         	    3177	    692929 ns/op	  14.78 MB/s	     86616 ns/pkt	     10558 obj-B	     10705 plane-B	   72807 B/op	     172 allocs/op
+BenchmarkBatch/direct/default/16x1280/steady-72        	    2920	    818679 ns/op	  25.02 MB/s	     51167 ns/pkt	     20823 obj-B	     20970 plane-B	  137832 B/op	     180 allocs/op
+BenchmarkBatch/direct/default/16x1280/steady-72        	    3148	    808023 ns/op	  25.35 MB/s	     50501 ns/pkt	     20823 obj-B	     20970 plane-B	  137786 B/op	     180 allocs/op
+BenchmarkBatch/direct/default/16x1280/steady-72        	    2704	    770905 ns/op	  26.57 MB/s	     48182 ns/pkt	     20823 obj-B	     20970 plane-B	  137828 B/op	     180 allocs/op
+BenchmarkBatch/direct/default/16x1280/steady-72        	    2647	    809675 ns/op	  25.29 MB/s	     50605 ns/pkt	     20823 obj-B	     20970 plane-B	  137988 B/op	     180 allocs/op
+BenchmarkBatch/direct/default/16x1280/steady-72        	    3320	    785075 ns/op	  26.09 MB/s	     49067 ns/pkt	     20823 obj-B	     20970 plane-B	  137828 B/op	     180 allocs/op
+BenchmarkBatch/direct/default/64x1280/steady-72        	    1402	   1660511 ns/op	  49.33 MB/s	     25945 ns/pkt	     82411 obj-B	     82558 plane-B	  544844 B/op	     228 allocs/op
+BenchmarkBatch/direct/default/64x1280/steady-72        	    1296	   1657401 ns/op	  49.43 MB/s	     25897 ns/pkt	     82411 obj-B	     82558 plane-B	  544148 B/op	     228 allocs/op
+BenchmarkBatch/direct/default/64x1280/steady-72        	    1290	   1722095 ns/op	  47.57 MB/s	     26908 ns/pkt	     82411 obj-B	     82558 plane-B	  543854 B/op	     228 allocs/op
+BenchmarkBatch/direct/default/64x1280/steady-72        	    1233	   1686671 ns/op	  48.57 MB/s	     26354 ns/pkt	     82411 obj-B	     82558 plane-B	  544903 B/op	     228 allocs/op
+BenchmarkBatch/direct/default/64x1280/steady-72        	    1401	   1649698 ns/op	  49.66 MB/s	     25777 ns/pkt	     82411 obj-B	     82558 plane-B	  544006 B/op	     228 allocs/op
+BenchmarkBatch/direct/default/64x64/steady-72          	    4064	    591657 ns/op	   6.92 MB/s	      9245 ns/pkt	      4520 obj-B	      4667 plane-B	   37812 B/op	     228 allocs/op
+BenchmarkBatch/direct/default/64x64/steady-72          	    3907	    555613 ns/op	   7.37 MB/s	      8681 ns/pkt	      4520 obj-B	      4667 plane-B	   37789 B/op	     228 allocs/op
+BenchmarkBatch/direct/default/64x64/steady-72          	    4179	    728903 ns/op	   5.62 MB/s	     11389 ns/pkt	      4520 obj-B	      4667 plane-B	   37794 B/op	     228 allocs/op
+BenchmarkBatch/direct/default/64x64/steady-72          	    3930	    570691 ns/op	   7.18 MB/s	      8917 ns/pkt	      4520 obj-B	      4667 plane-B	   37780 B/op	     228 allocs/op
+BenchmarkBatch/direct/default/64x64/steady-72          	    3758	    566665 ns/op	   7.23 MB/s	      8854 ns/pkt	      4520 obj-B	      4667 plane-B	   37790 B/op	     228 allocs/op
+BenchmarkBatch/direct/decred/1x1280/steady-72          	    5424	    397244 ns/op	   3.22 MB/s	    397244 ns/pkt	      1577 obj-B	      1724 plane-B	   13837 B/op	     116 allocs/op
+BenchmarkBatch/direct/decred/1x1280/steady-72          	    4821	    427850 ns/op	   2.99 MB/s	    427850 ns/pkt	      1577 obj-B	      1724 plane-B	   13839 B/op	     116 allocs/op
+BenchmarkBatch/direct/decred/1x1280/steady-72          	    5954	    393822 ns/op	   3.25 MB/s	    393822 ns/pkt	      1577 obj-B	      1724 plane-B	   13836 B/op	     116 allocs/op
+BenchmarkBatch/direct/decred/1x1280/steady-72          	    5046	    412959 ns/op	   3.10 MB/s	    412959 ns/pkt	      1577 obj-B	      1724 plane-B	   13837 B/op	     116 allocs/op
+BenchmarkBatch/direct/decred/1x1280/steady-72          	    5533	    413853 ns/op	   3.09 MB/s	    413853 ns/pkt	      1577 obj-B	      1724 plane-B	   13836 B/op	     116 allocs/op
+BenchmarkBatch/direct/decred/8x1280/steady-72          	    4006	    550839 ns/op	  18.59 MB/s	     68855 ns/pkt	     10558 obj-B	     10705 plane-B	   69878 B/op	     123 allocs/op
+BenchmarkBatch/direct/decred/8x1280/steady-72          	    4407	    539777 ns/op	  18.97 MB/s	     67472 ns/pkt	     10558 obj-B	     10705 plane-B	   69893 B/op	     123 allocs/op
+BenchmarkBatch/direct/decred/8x1280/steady-72          	    4441	    566800 ns/op	  18.07 MB/s	     70850 ns/pkt	     10558 obj-B	     10705 plane-B	   69892 B/op	     123 allocs/op
+BenchmarkBatch/direct/decred/8x1280/steady-72          	    4272	    548416 ns/op	  18.67 MB/s	     68552 ns/pkt	     10558 obj-B	     10705 plane-B	   69873 B/op	     123 allocs/op
+BenchmarkBatch/direct/decred/8x1280/steady-72          	    3687	    562381 ns/op	  18.21 MB/s	     70298 ns/pkt	     10558 obj-B	     10705 plane-B	   69861 B/op	     123 allocs/op
+BenchmarkBatch/direct/decred/16x1280/steady-72         	    3394	    687213 ns/op	  29.80 MB/s	     42951 ns/pkt	     20823 obj-B	     20970 plane-B	  134880 B/op	     131 allocs/op
+BenchmarkBatch/direct/decred/16x1280/steady-72         	    3441	    696628 ns/op	  29.40 MB/s	     43539 ns/pkt	     20823 obj-B	     20970 plane-B	  134877 B/op	     131 allocs/op
+BenchmarkBatch/direct/decred/16x1280/steady-72         	    3236	    699501 ns/op	  29.28 MB/s	     43719 ns/pkt	     20823 obj-B	     20970 plane-B	  134953 B/op	     131 allocs/op
+BenchmarkBatch/direct/decred/16x1280/steady-72         	    3537	    648411 ns/op	  31.58 MB/s	     40526 ns/pkt	     20823 obj-B	     20970 plane-B	  134816 B/op	     131 allocs/op
+BenchmarkBatch/direct/decred/16x1280/steady-72         	    3364	    685438 ns/op	  29.88 MB/s	     42840 ns/pkt	     20823 obj-B	     20970 plane-B	  134854 B/op	     131 allocs/op
+BenchmarkBatch/direct/decred/64x1280/steady-72         	    1261	   1588052 ns/op	  51.59 MB/s	     24813 ns/pkt	     82411 obj-B	     82558 plane-B	  541288 B/op	     179 allocs/op
+BenchmarkBatch/direct/decred/64x1280/steady-72         	    1609	   1506506 ns/op	  54.38 MB/s	     23539 ns/pkt	     82411 obj-B	     82558 plane-B	  540870 B/op	     179 allocs/op
+BenchmarkBatch/direct/decred/64x1280/steady-72         	    1491	   1550005 ns/op	  52.85 MB/s	     24219 ns/pkt	     82411 obj-B	     82558 plane-B	  541261 B/op	     179 allocs/op
+BenchmarkBatch/direct/decred/64x1280/steady-72         	    1486	   1533932 ns/op	  53.41 MB/s	     23968 ns/pkt	     82411 obj-B	     82558 plane-B	  542323 B/op	     179 allocs/op
+BenchmarkBatch/direct/decred/64x1280/steady-72         	    1503	   1460539 ns/op	  56.09 MB/s	     22821 ns/pkt	     82411 obj-B	     82558 plane-B	  540724 B/op	     179 allocs/op
+BenchmarkBatch/direct/decred/64x64/steady-72           	    4887	    467547 ns/op	   8.76 MB/s	      7305 ns/pkt	      4520 obj-B	      4667 plane-B	   35202 B/op	     179 allocs/op
+BenchmarkBatch/direct/decred/64x64/steady-72           	    4836	    471694 ns/op	   8.68 MB/s	      7370 ns/pkt	      4520 obj-B	      4667 plane-B	   35236 B/op	     179 allocs/op
+BenchmarkBatch/direct/decred/64x64/steady-72           	    5133	    489652 ns/op	   8.37 MB/s	      7651 ns/pkt	      4520 obj-B	      4667 plane-B	   35214 B/op	     179 allocs/op
+BenchmarkBatch/direct/decred/64x64/steady-72           	    4809	    485617 ns/op	   8.43 MB/s	      7588 ns/pkt	      4520 obj-B	      4667 plane-B	   35236 B/op	     179 allocs/op
+BenchmarkBatch/direct/decred/64x64/steady-72           	    3975	    510793 ns/op	   8.02 MB/s	      7981 ns/pkt	      4520 obj-B	      4667 plane-B	   35224 B/op	     179 allocs/op
+BenchmarkBatch/direct/bdk/1x1280/steady-72             	   11882	    206790 ns/op	   6.19 MB/s	    206790 ns/pkt	      1577 obj-B	      1724 plane-B	   13313 B/op	     105 allocs/op
+BenchmarkBatch/direct/bdk/1x1280/steady-72             	   12237	    196084 ns/op	   6.53 MB/s	    196084 ns/pkt	      1577 obj-B	      1724 plane-B	   13312 B/op	     105 allocs/op
+BenchmarkBatch/direct/bdk/1x1280/steady-72             	    9609	    211495 ns/op	   6.05 MB/s	    211495 ns/pkt	      1577 obj-B	      1724 plane-B	   13315 B/op	     105 allocs/op
+BenchmarkBatch/direct/bdk/1x1280/steady-72             	    9564	    210587 ns/op	   6.08 MB/s	    210587 ns/pkt	      1577 obj-B	      1724 plane-B	   13313 B/op	     105 allocs/op
+BenchmarkBatch/direct/bdk/1x1280/steady-72             	   11130	    185675 ns/op	   6.89 MB/s	    185675 ns/pkt	      1577 obj-B	      1724 plane-B	   13313 B/op	     105 allocs/op
+BenchmarkBatch/direct/bdk/8x1280/steady-72             	    7017	    322946 ns/op	  31.71 MB/s	     40368 ns/pkt	     10558 obj-B	     10705 plane-B	   69382 B/op	     112 allocs/op
+BenchmarkBatch/direct/bdk/8x1280/steady-72             	    6360	    339831 ns/op	  30.13 MB/s	     42479 ns/pkt	     10558 obj-B	     10705 plane-B	   69393 B/op	     112 allocs/op
+BenchmarkBatch/direct/bdk/8x1280/steady-72             	    6718	    311594 ns/op	  32.86 MB/s	     38949 ns/pkt	     10558 obj-B	     10705 plane-B	   69386 B/op	     112 allocs/op
+BenchmarkBatch/direct/bdk/8x1280/steady-72             	    7042	    338698 ns/op	  30.23 MB/s	     42337 ns/pkt	     10558 obj-B	     10705 plane-B	   69368 B/op	     112 allocs/op
+BenchmarkBatch/direct/bdk/8x1280/steady-72             	    7795	    324707 ns/op	  31.54 MB/s	     40588 ns/pkt	     10558 obj-B	     10705 plane-B	   69358 B/op	     112 allocs/op
+BenchmarkBatch/direct/bdk/16x1280/steady-72            	    4425	    462660 ns/op	  44.27 MB/s	     28916 ns/pkt	     20823 obj-B	     20970 plane-B	  134331 B/op	     120 allocs/op
+BenchmarkBatch/direct/bdk/16x1280/steady-72            	    5019	    443018 ns/op	  46.23 MB/s	     27689 ns/pkt	     20823 obj-B	     20970 plane-B	  134409 B/op	     120 allocs/op
+BenchmarkBatch/direct/bdk/16x1280/steady-72            	    5114	    456216 ns/op	  44.89 MB/s	     28513 ns/pkt	     20823 obj-B	     20970 plane-B	  134385 B/op	     120 allocs/op
+BenchmarkBatch/direct/bdk/16x1280/steady-72            	    5152	    445344 ns/op	  45.99 MB/s	     27834 ns/pkt	     20823 obj-B	     20970 plane-B	  134383 B/op	     120 allocs/op
+BenchmarkBatch/direct/bdk/16x1280/steady-72            	    5167	    438703 ns/op	  46.68 MB/s	     27419 ns/pkt	     20823 obj-B	     20970 plane-B	  134307 B/op	     120 allocs/op
+BenchmarkBatch/direct/bdk/64x1280/steady-72            	    1755	   1245776 ns/op	  65.76 MB/s	     19465 ns/pkt	     82411 obj-B	     82558 plane-B	  540903 B/op	     168 allocs/op
+BenchmarkBatch/direct/bdk/64x1280/steady-72            	    1556	   1290450 ns/op	  63.48 MB/s	     20163 ns/pkt	     82411 obj-B	     82558 plane-B	  541662 B/op	     168 allocs/op
+BenchmarkBatch/direct/bdk/64x1280/steady-72            	    1525	   1367923 ns/op	  59.89 MB/s	     21374 ns/pkt	     82411 obj-B	     82558 plane-B	  541722 B/op	     168 allocs/op
+BenchmarkBatch/direct/bdk/64x1280/steady-72            	    1642	   1326154 ns/op	  61.77 MB/s	     20721 ns/pkt	     82411 obj-B	     82558 plane-B	  541986 B/op	     168 allocs/op
+BenchmarkBatch/direct/bdk/64x1280/steady-72            	    1837	   1287700 ns/op	  63.62 MB/s	     20120 ns/pkt	     82411 obj-B	     82558 plane-B	  541873 B/op	     168 allocs/op
+BenchmarkBatch/direct/bdk/64x64/steady-72              	    8727	    256340 ns/op	  15.98 MB/s	      4005 ns/pkt	      4520 obj-B	      4667 plane-B	   34691 B/op	     168 allocs/op
+BenchmarkBatch/direct/bdk/64x64/steady-72              	    8724	    250481 ns/op	  16.35 MB/s	      3914 ns/pkt	      4520 obj-B	      4667 plane-B	   34710 B/op	     168 allocs/op
+BenchmarkBatch/direct/bdk/64x64/steady-72              	    9398	    263723 ns/op	  15.53 MB/s	      4121 ns/pkt	      4520 obj-B	      4667 plane-B	   34699 B/op	     168 allocs/op
+BenchmarkBatch/direct/bdk/64x64/steady-72              	    9230	    259829 ns/op	  15.76 MB/s	      4060 ns/pkt	      4520 obj-B	      4667 plane-B	   34682 B/op	     168 allocs/op
+BenchmarkBatch/direct/bdk/64x64/steady-72              	    9655	    263384 ns/op	  15.55 MB/s	      4115 ns/pkt	      4520 obj-B	      4667 plane-B	   34695 B/op	     168 allocs/op
+PASS
+ok  	github.com/lightwebinc/bgateway/internal/verify	258.114s
+# 2026-09-28T21:03:44Z loadavg 29.95 32.97 34.78 busy_cpus 20.1 of 72

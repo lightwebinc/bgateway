@@ -1,0 +1,816 @@
+# bgateway router measurements (research track R1)
+
+Measured: 2026-09-28. The first pass ran from 17:10 to 18:19 UTC. After
+review, the benchmarks behind sections 4.1 (`BatchCPU`), 5 (shared cache) and
+6 were corrected and re-run from 18:38 UTC (section 2 says what changed).
+After the router changes (the byte-compare tree check, the pending-tree
+cache and the trimmed steady path), every benchmark they affect was re-run
+from 20:25 to 21:08 UTC with the same settings, into `bench/results/router/`.
+Section 9 compares before and after. Rows that measure changed code
+(`TreeOutputs` and the new rows in section 3.4, all of section 4, and the
+affected rows of section 7) now quote that re-run. Rows of unchanged code
+keep their first-pass values; section 9 gives how far their re-run moved.
+Section 6 was not re-run. One later change, the trusted record decode on
+the steady path, was measured on its own from 21:26 to 21:29 UTC; section 10
+has it, and sections 4 and 7 still quote the figures from before it unless
+they say otherwise. The GoBDK raw comparison in section 7 ran at 21:50 UTC.
+Every serial number below is a median over 5 runs (`-count 5`,
+`-benchtime 2s`) unless a row says otherwise; the scaling tables in section 6
+give min to max over every run instead, because on this host they do not
+reproduce to better than that. The recorded raw output is kept, tracked,
+in `bench/results/`: the first pass with the 18:38 re-run at its top level,
+the whole first pass as it stood before that re-run in `v1/`, the
+router-change re-run in `router/` and the GoBDK comparison of section 7 in
+`gobdkraw/`. `bench/run.sh` writes a new run into `bench/out/` (gitignored
+scratch), and `bench/summarize.py` turns a run's raw output into its
+`summary.md`; `bench/results/summary.md` and
+`bench/results/router/summary.md` are the source of every table here.
+
+## 1. Host
+
+| Item | Value |
+| --- | --- |
+| CPU | Intel Xeon E5-2699 v3 (Haswell-EP), 2 sockets, 18 cores per socket, 2 threads per core (36 cores, 72 threads), 2 NUMA nodes |
+| Frequency | **Turbo disabled, fixed 2.3 GHz**: `intel_pstate/no_turbo` is 1, so the cores never reach the part's 3.6 GHz single-core turbo; `lscpu` reports a 2,300 MHz maximum; the governor is `schedutil`. This is the main single-thread reason for the gap to the design's cores (section 7). The clock during a run was not otherwise observed (performance counters are not readable here, `perf_event_paranoid` is 4) |
+| SHA extensions | **No** (`sha_ni` absent). Go's `crypto/sha256` runs its AVX2 block function (seen in the profiles as `sha256.blockAVX2`) |
+| Other ISA | AVX2 and BMI2 present; ADX absent |
+| Caches | L2 256 KiB per core, L3 45 MiB per socket |
+| Go | go1.27.1 linux/amd64, GOAMD64=v1, cgo on |
+| Modules | go-sdk v1.5.2, decred secp256k1 v4.4.1, GoBDK v1.2.4 (prebuilt static library `libGoBDK_linux_x86_64.a` shipped in the module), shard-common v0.22.0 |
+| C toolchain | gcc 13.3.0 (links GoBDK) |
+| Host load | **Shared, busy host.** Other tenants (virtual machines) used 18.5 to 33.5 of the 72 logical CPUs (26 to 47 %) during every end-to-end measurement window, measured per phase as host-wide busy CPUs (`/proc/stat`) minus this benchmark's router and publisher. Before and after each re-run stage, with no benchmark running, 20.7 to 27.4 logical CPUs were busy. In the first pass only the load average was recorded: 18.6 to 27.7 at stage starts; the higher readings (up to 48) were taken during or right after 32-worker phases and include this benchmark's own threads. The router-change re-run (section 9) ran on a busier host: load average 29.9 to 42.7 and 17.9 to 43.3 busy logical CPUs at its stage boundaries. Each output file records the load average (and, in the re-runs, busy CPUs) at its start and end |
+
+The host load matters for every absolute number here. Serial benchmarks
+report process CPU time next to wall time (`cpu-ns/op`). Per run, CPU is 82
+to 100 % of wall (ECDSA and `BatchCPU`, both passes; a few runs read up to
+101 %, where the garbage collector's background work adds CPU in parallel),
+so the benchmark thread waited for a CPU up to about 18 % of the time, and
+typically under 10 %. It was also sharing physical cores with other
+tenants' threads (hyperthread siblings), which slows a thread without showing up as waiting. The effect
+cannot be separated from the hardware's own speed with the tools available
+here, so the absolute numbers are this host under this load, not an idle
+Haswell. Ratios between rows measured in the same run are the more
+transferable result.
+
+## 2. Method
+
+- **Go benchmarks** (`*_bench_test.go`, `b.ReportAllocs`), built with
+  `-tags bdk` so all three ECDSA backends are present. `GOWORK=off`, go-sdk
+  pinned at v1.5.2, loopback only.
+- **Backends** (package `internal/backends`), selected process-wide before a
+  benchmark: `default` (go-sdk's built-in `crypto/ecdsa` over a generic
+  curve), `decred` (decred secp256k1 injected into go-sdk's two verifier
+  hooks), `bdk` (the BSV node's libsecp256k1 through GoBDK, go-sdk's
+  `transaction/bdk.InstallSignatureBackend`). The bdk build worked here: the
+  `-tags bdk` tests pass (`TestBackendsAgree`, `TestInterpreterHook`) and
+  every bdk row below ran.
+- **Batch shapes**: 1, 8, 16 and 64 IPv6 UDP packets of 1,280 bytes, and 64
+  of 64 bytes, all built by `packet.BuildUDP` so the policy's parse and
+  checksums see real packets.
+- **Router verify** is `Verifier.VerifyDelivery` on one BRC-149 delivery
+  record, the call `bgw-router` makes per record: frame, split, guard, BEEF
+  parse, tree lookup, spent set, `ParseCarrier`, the one signature, record
+  decode, topic and publisher checks.
+  - *steady*: the tree is held; the object is BEEF V2 with the tree as a
+    txid-only parent. A pool of 1,024 carriers over one 1,024-output tree is
+    walked, each spending its own output. The pool's tree is checked once
+    (`AddTree`, about 74 ms for 1,024 outputs before the router changes,
+    about 1.2 ms after); when the pool is used up a
+    fresh Verifier (empty spent set) gets that checked tree inserted into its
+    cache, which costs microseconds, not a second tree scan.
+  - *cold*: the first batch of a tree: Atomic BEEF carrying a 256-output tree
+    (the lab publisher's default) and its 20-level BUMP, into an empty
+    Verifier made with the timer stopped.
+  - The tree sizes differ by workload: the steady pool's tree has 1,024
+    outputs, the cold benchmark's and `bgw-bench`'s 256.
+  - *direct* path: FORKID sighash plus one `ec.Signature.Verify`.
+    *interpreter* path: go-sdk's script engine under strict flags.
+- **Parallel**: the steady direct-path batch under `b.RunParallel` at
+  `-cpu 1,2,4,8,16,32`, 5 runs each. Each worker has its own Verifier (own
+  tree cache and spent set, shared header store). Every Verifier the workers
+  will need is built before the timer starts and handed out through a
+  channel, so the timed loop is verification only (the benchmark fails if a
+  worker ever has to build one inside it). This measures how the per-batch
+  work scales, not contention on one shared cache; `BenchmarkCacheShared`
+  measures the shared cache's lock separately. The first pass built each
+  worker's Verifier, with a full 1,024-output tree scan, inside the timed
+  loop (about 73 us per batch, about 20 % of a 1x1280 batch); section 6.1 is
+  the corrected re-run.
+- **End to end** (`cmd/bgw-bench`): publisher to router over loopback TCP,
+  verify, policy B, NPTv6 rewrite and hop-limit decrement, and a discarding
+  emitter. Carriers are built and signed before the timed phases (signing is
+  the publisher's cost); the publisher only writes bytes. The publisher is a
+  separate process (the same binary re-executed), so its writes and the
+  sending half of each loopback copy are charged to it, not to the router's
+  GOMAXPROCS or CPU time; the receiving half (TCP receive into the router)
+  is the router's. Each phase sets the router's GOMAXPROCS to the core count
+  and opens one TCP stream per core. Each stream replays a cycle of 256
+  records whose first is Atomic BEEF (its tree verified cold in line) and the
+  rest BEEF V2; each stream's router side has its own Verifier, replaced at
+  every cycle boundary. So the end-to-end numbers include one cold tree check
+  per 256 batches (about 80 us per batch; the end-to-end loop ran before the
+  router changes and was not re-run), TCP receive, policy, rewrite and
+  emit. 2 s warm-up, 8 s measured, and the whole sweep is run 3 times, so
+  each phase has 3 samples taken at different moments of the host's load.
+  Each phase also records the host's busy logical CPUs over the measured
+  window (`/proc/stat`), the router's and the publisher's CPU, and the
+  remainder, which is other tenants. In the first pass the publisher ran as
+  goroutines inside the router's process and each phase ran once.
+- "Per core" below always means per Go worker (GOMAXPROCS slot) on this
+  hyperthreaded, shared host.
+
+## 3. Primitives
+
+### 3.1 Hashing (no SHA extensions)
+
+| Operation | Median | Rate |
+| --- | --- | --- |
+| SHA-256d of a 64-byte Merkle node input (one node) | 1,116 ns | 0.90 M nodes/s |
+| SHA-256d of 32 bytes | 775 ns | |
+| go-sdk `MerkleTreeParent` (the node function `ComputeRoot` calls) | 1,285 ns | 1 alloc |
+| SHA-256 streaming, 1 KiB | 4,812 ns | 213 MB/s |
+| SHA-256 streaming, 64 KiB | 292,091 ns | 224 MB/s (4.46 ns/byte) |
+| SHA-256d, 1 KiB | 5,206 ns | 197 MB/s |
+| SHA-256d, 64 KiB | 293,417 ns | 223 MB/s |
+
+### 3.2 BUMP path verification
+
+| Operation | Median | Per node |
+| --- | --- | --- |
+| `MerklePath.ComputeRoot`, depth 20 | 25,975 ns | 1,299 ns |
+| `MerklePath.ComputeRoot`, depth 24 | 31,298 ns | 1,304 ns |
+| `MerklePath.Verify` (root plus header-store lookup), depth 20 | 26,479 ns | |
+| `MerklePath.Verify`, depth 24 | 32,335 ns | |
+
+One BUMP path is serial: each level hashes the previous level's output, so a
+multi-lane kernel that hashes several independent nodes at once cannot speed
+up a single path. For comparison with a SHA-NI core, a single-lane SHA-NI
+node on the design's own 0.63 ns per byte is three 64-byte block
+compressions, about 40 ns each, so about 120 ns per node and about 3 us per
+24-level path (arithmetic on the design's figure, not a measurement).
+
+### 3.3 One ECDSA verification (go-sdk `ec.Signature.Verify`, parsed signature and key)
+
+| Backend | Wall | Process CPU | Verifies per second per core | Allocs |
+| --- | --- | --- | --- | --- |
+| default (`crypto/ecdsa`, generic curve) | 408 us | 389 us | 2,450 | 73 |
+| decred (injected) | 321 us | 288 us | 3,120 | 24 |
+| **bdk (native libsecp256k1)** | **97.4 us** | 91.9 us | **10,270** | 13 |
+| decred hook alone on serialised bytes (`DecredVerifyRaw`) | 310 us | | | 14 |
+
+With an injected backend go-sdk re-serialises the signature to DER and the
+key to 33 bytes on each call, and the backend parses both again (a point
+decompression); that is inside these numbers.
+
+### 3.4 Public keys and the carrier's scripts
+
+| Operation | Median |
+| --- | --- |
+| Compressed key parse, decred (`secp256k1.ParsePubKey`, one decompression) | 22.2 us |
+| Compressed key parse, go-sdk (`ec.PublicKeyFromBytes`) | 47.4 us |
+| `DecodeFunding` (strict PushDrop; parses its key with both) | 70.5 us |
+| `ParseCarrier` with the source output attached (record lock and funding lock, four key parses), 1x1280 | 146 us |
+| `ParseCarrier`, 64x1280 | 150 us |
+| `ParseCarrierUnder` (the router's steady-path parse since the router changes: the record lock's key compared as bytes with the held flow key, no key parse), 1x1280 / 64x1280 | 1.09 us / 1.17 us |
+| `TreeOutputs`, M = 16 / 256 / 1,024, before the router changes (every funding lock decoded) | 1.21 ms / 18.7 ms / 74.1 ms (about 73 us per output) |
+| `TreeOutputs`, M = 16 / 256 / 1,024, after (output 0's lock decoded, the rest compared as bytes) | 75.5 us / 81.4 us / 90.8 us |
+| `ReadTree` (the whole layout: funding outputs, registration, change), M = 16 / 256 / 1,024 | 80.8 us / 82.5 us / 94.1 us |
+| `ExpectedFlowKey` (reader-side BRC-42 derivation, once per tree) | 403 us |
+
+### 3.5 Sighash and parse steps of one batch
+
+| Step | 1x1280 | 64x1280 | 64x64 |
+| --- | --- | --- | --- |
+| Structural BEEF guard | 175 ns | 176 ns | 188 ns |
+| go-sdk `ParseBeef` of the V2 object (hashes the carrier for its txid) | 12.5 us | 461 us | 29.3 us |
+| Batch record decode (`record.Decode`, which parses the publisher key) | 38.6 us | 212 us | 67.9 us |
+| Carrier txid (SHA-256d over the whole carrier; off the router's path since the router changes, which reuse the parse's txid) | 9.4 us | 452 us | 24.6 us |
+| FORKID sighash (hashOutputs covers the record output) | 12.8 us | 416 us | 29.4 us |
+
+Sighash for 8x1280 and 16x1280: 55.1 us and 113 us.
+
+### 3.6 Input signature step (sighash plus verify, as the router runs it)
+
+| Path, backend | 1x1280 | 64x1280 |
+| --- | --- | --- |
+| direct, default | 456 us | 881 us |
+| direct, decred | 322 us | 751 us |
+| direct, bdk | 109 us | 534 us |
+| interpreter, default | 514 us | 942 us |
+| interpreter, decred | 343 us | 770 us |
+| interpreter, bdk | 124 us | 554 us |
+
+## 4. Router verify of one batch
+
+Every figure in this section is from the re-run after the router changes
+(20:25 to 21:08 UTC, `bench/results/router/`); section 9 has the figures from
+before them.
+
+### 4.1 Steady state (tree held), wall time per batch and per packet
+
+| Path | Backend | 1x1280 | 8x1280 | 16x1280 | 64x1280 | 64x64 |
+| --- | --- | --- | --- | --- | --- | --- |
+| direct | default | 564 us | 715 us (89.4 us/pkt) | 828 us (51.8 us/pkt) | 1,731 us (27.1 us/pkt) | 680 us (10.6 us/pkt) |
+| direct | decred | 425 us | 551 us (68.9) | 675 us (42.2) | 1,566 us (24.5) | 512 us (8.00) |
+| direct | **bdk** | **206 us** | **381 us (47.6)** | **533 us (33.3)** | **1,324 us (20.7)** | **264 us (4.13)** |
+| interpreter | default | 607 us | 742 us (92.7) | 876 us (54.8) | 1,673 us (26.1) | 675 us (10.5) |
+| interpreter | decred | 457 us | 622 us (77.7) | 751 us (47.0) | 1,778 us (27.8) | 569 us (8.89) |
+| interpreter | bdk | 206 us | 427 us (53.4) | 490 us (30.6) | 1,407 us (22.0) | 302 us (4.72) |
+
+The spread is wider than in the first pass: for example direct bdk
+8x1280 ran 345 to 382 us here and 312 to 340 us in the `planeb` stage a few
+minutes later (median 325 us), and 16x1280 494 to 608 us against 439 to
+463 us (median 445 us). The interpreter and direct paths differ by less than
+the run-to-run spread at 64x1280 (every backend's ranges overlap); at 1
+packet the interpreter costs 0.3 % (bdk) to 8 % (default, decred) more.
+
+Process CPU against wall for the direct path (`BatchCPU`, timer never
+stopped), medians: bdk 1x1280 201 us wall (186 to 223), 196 us CPU; bdk
+64x1280 1,455 us wall (1,413 to 1,555), 1,354 us CPU. Per run, CPU was 0.84
+to 1.01 of wall across every backend and shape.
+
+### 4.2 Per-core packets per second, steady state (1 / median ns per packet)
+
+| Path | Backend | 1x1280 | 8x1280 | 16x1280 | 64x1280 | 64x64 |
+| --- | --- | --- | --- | --- | --- | --- |
+| direct | default | 1,770 | 11,180 | 19,310 | 36,960 | 94,090 |
+| direct | decred | 2,350 | 14,520 | 23,720 | 40,860 | 125,040 |
+| direct | **bdk** | **4,860** | **21,000** | **30,020** | **48,350** | **242,370** |
+| interpreter | default | 1,650 | 10,790 | 18,260 | 38,250 | 94,880 |
+| interpreter | decred | 2,190 | 12,870 | 21,300 | 35,990 | 112,510 |
+| interpreter | bdk | 4,850 | 18,720 | 32,640 | 45,490 | 211,680 |
+
+**The cheapest backend is bdk** on every shape and both paths. Its lead is
+largest when the signature is a large share of the batch (2.2 to 2.9 times
+default at 1 packet and at 64x64) and smallest at 64x1280 (1.19 to 1.31
+times), where hashing dominates (section 4.4). The lead grew with the router
+changes, which removed work every backend shared and so left the signature
+a larger share of each batch.
+
+### 4.3 Cold (first batch of a 256-output tree)
+
+Every backend and path: 1.19 to 2.73 ms per batch (median), against 19.98 to
+23.89 ms before the router changes. Direct bdk 1x1280 is 1.21 ms (was
+20.2 ms), 64x1280 2.34 ms (was 21.4 ms). The tree check
+(`BenchmarkColdTree` at M = 256, which is `AddTree` on an empty Verifier) is
+0.87 to 0.88 ms of it. Within that check the derivation (`ExpectedFlowKey`,
+0.40 to 0.44 ms) is about half, `ReadTree` (output 0's lock decoded, the
+other outputs compared as bytes) about 0.08 ms and the BUMP about 0.026 ms.
+Amortised over the tree's 256 batches the tree check is about 3.4 us per
+batch (it was about 80 us).
+
+The tree check by tree size (`BenchmarkColdTree`, median; the ECDSA backend
+is not used by the check and moves it by under 6 %):
+
+| Tree outputs M | decred | bdk | Per output |
+| --- | --- | --- | --- |
+| 16 | 788 us | 776 us | 49 us |
+| 256 | 865 us | 880 us | 3.4 us |
+| 1,024 | 1.25 ms | 1.21 ms | 1.2 us |
+| 16,384 | 7.16 ms | 6.76 ms | 0.41 to 0.44 us |
+
+The check is now a fixed cost (about 0.8 ms at M = 16, of which the
+derivation and one lock decode are about 0.5 ms) plus a part that grows with
+the tree's bytes. At M = 16,384 the tree
+is about 800 KB, and hashing it once for its txid is about 3.6 ms at this
+host's 4.46 ns per byte (arithmetic, section 3.1); the byte comparison of
+the outputs is small (`ReadTree` grows by about 13 ns per output from M = 16
+to 1,024). Allocations per check are 152 to 153 at every M (the first pass's
+`TreeOutputs` alone made 16,396 at M = 1,024).
+
+### 4.4 Where one steady batch's time goes (direct, bdk)
+
+Sums of the isolated steps in the same re-run against the measured batch:
+
+| Step | 1x1280 | 64x1280 |
+| --- | --- | --- |
+| BEEF parse (including the one carrier txid, which `Batch.Carrier` now reuses) | 13.0 us | 474 us |
+| `ParseCarrierUnder` (key bytes compared, no key parse) | 1.09 us | 1.17 us |
+| Sighash plus ECDSA (bdk) | 113 us | 569 us |
+| Record decode (one key decompression) | 44.8 us | 218 us |
+| Sum | 172 us | 1,262 us |
+| Measured batch | 206 us | 1,324 us |
+
+Before the router changes the same table summed to 316 us and 1,809 us
+against measured batches of 360 us and 1,846 us: `ParseCarrier` (146 us,
+four key decompressions) and a separate carrier txid (9.4 us and 452 us) are
+the rows that went.
+
+- At 1 packet, **the signature step** (113 us, of which the ECDSA
+  verification is about 97 us, section 3.3) is now the largest cost, about
+  55 % of the batch. Key decompressions outside it fell from five (about
+  168 us) to one (the record publisher's, in `record.Decode`, about 22 us),
+  and then to none on a held tree (section 10).
+- At 64x1280, **two serialise-and-hash passes over the 82 KB carrier** (the
+  BEEF parse's txid and the sighash's hashOutputs; 474 and 455 us) are about
+  70 % of the batch, and the signature about 7 %. The hashing alone is about
+  735 us, about 56 % of the batch (two SHA-256d over 82,411 bytes at the
+  measured 4.46 ns per byte, about 367 us each). The third pass, the
+  verifier's own carrier txid, is gone.
+- The rest of the measured batch (34 us at 1x1280, 62 us at 64x1280) is the
+  verifier's own work (framing, split, guard, cache lookup, spent set, topic
+  and publisher checks) plus the difference between isolated steps and the
+  batch loop.
+- Allocation per batch is 13.3 KB at 1x1280 (was 16.1 KB) and 541 KB at
+  64x1280 (was 633 KB), 26 fewer allocations per batch on every shape.
+
+### 4.5 A forged carrier against a held-nowhere tree
+
+`BenchmarkColdForged`: a carrier spending an output of a real mined tree,
+signed by the right key over the wrong message, sent as Atomic BEEF to one
+Verifier again and again. Before the router changes each copy ran the whole
+tree check before its signature failed, because the tree was cached only
+after a carrier verified; at the old cost of the check (`TreeOutputs`,
+about 73 us per output) that was nearly all of each copy's cost. Now the first
+copy runs the tree check and leaves the tree in the pending cache (verified,
+never held; it cannot evict a held tree), and every later copy costs its
+BEEF parse and one signature. The benchmark asserts exactly one tree check
+per run. The time per object below is the mean over every copy, the first
+included.
+
+| Tree outputs M | Object | Before (backend unknown) | After, decred | After, bdk |
+| --- | --- | --- | --- | --- |
+| 16 | 2.2 KB | 2.36 ms | 369 us | 151 us |
+| 256 | 13.9 KB | 20.1 ms | 531 us | 283 us |
+| 1,024 | 51.6 KB | 74.7 ms | 1.04 ms | 750 us |
+| 16,384 | 804 KB | 1.16 s | 9.60 ms | 9.34 ms |
+
+At small M the signature is most of a copy's cost, so the backend now
+matters (decred about 2.4 times bdk at M = 16). At M = 16,384 the BEEF parse
+of the 804 KB object dominates and the backends meet: hashing the attached
+tree for its txid alone is about 3.6 ms (arithmetic, as in section 4.3). A
+forged copy now costs what parsing any object of its size plus one
+signature costs; the tree's output count no longer multiplies it (6.4 times
+cheaper at M = 16, 121 times at M = 16,384, against the after decred
+column).
+
+The before column's backend is unknown: the first pass's rows
+(`BenchmarkColdForged/M16` to `/M16384` in `bench/results/verify.txt`) name
+none, and the benchmark then ran under whichever backend was installed
+process-wide. The backends differ by at most about 0.31 ms per verification
+(section 3.3, default against bdk), about 13 % of the before figure at
+M = 16 and under 2 % from M = 256 up, so the before column's order of
+magnitude does not depend on it.
+
+This is direct delivery to a router. Through the plane, a byte-identical
+copy would be dropped by ContentID dedup (design section 6.3), so an
+attacker must make every copy differ. That costs nothing: any record byte
+will do, and the signature is invalid anyway. Copies that claim a wrong
+publisher are refused before any tree work by the refuted-claim cache (one
+SHA-256 and a 32-byte compare); no benchmark times that path, and its test
+(`TestWrongClaimCopiesCheckTreeOnce`) asserts one tree check. Anyone who has
+seen a large tree on chain can build such objects. About 21,000 outputs fit
+the 1 MiB open bound.
+
+## 5. Policy, rewrite, cache and BCA
+
+| Operation | Median |
+| --- | --- |
+| Policy B `Decide`, no rate rule, 1x1280 | 523 ns per packet |
+| `Decide`, no rate rule, 64x1280 / 64x64 | 369 / 348 ns per packet |
+| `Decide` with the per-publisher token bucket, 64x1280 / 64x64 | 597 / 602 ns per packet |
+| Emitter rewrite (NPTv6 source plus hop limit), per packet | 180 ns |
+| Tree cache per batch (Get, Spent, MarkSpent), one worker (18:38 re-run) | 210 ns |
+| Same, shared cache, 2 / 4 / 8 / 16 / 32 workers (wall ns per op, all workers together; 18:38 re-run) | 391 / 694 / 814 / 810 / 790 ns |
+| BCA `Verify` cold, 256-output registering tree | 266 us |
+| BCA checker, first check of an address (fresh checker, limiter off) | 442 us |
+| BCA checker, address-cache miss with a known cert (one Hash1 pass) | 59.1 us |
+| BCA checker, cached address | 123 ns |
+
+The BCA rows were re-run after the router changes (the BCA code did not
+change): 287 us, 442 us, 56.8 us and 126 ns, within 8 % of the values above
+at a higher host load, so the table keeps the first pass. The tree cache
+rows were not re-run.
+
+The shared tree cache serialises on one mutex, and its aggregate throughput
+falls as workers are added (negative scaling): about 4.8 million batch
+lookups per second at 1 worker, 2.6 million at 2, 1.4 million at 4, and
+about 1.2 to 1.3 million at 8 or more. The first pass measured the same shape
+(4.5 falling to about 1.35 million). Even at its low, that is about 26 times
+the highest batch rate measured in section 6 (47,304 per second, bdk 1x1280
+at 32 workers under `RunParallel`; end to end the highest is 33,211), so it
+is not the limit at these rates.
+
+## 6. Scaling across cores
+
+Not re-run after the router changes: every figure in this section was
+measured before them (section 9).
+
+### 6.1 Batch verify, `b.RunParallel` (direct path, steady, verification only)
+
+Aggregate packets per second, min to max over 5 runs, and efficiency as a
+range: the lowest N-worker rate over N times the highest 1-worker rate, to
+the highest over N times the lowest. Every Verifier is built before the timer
+starts (section 2), so no tree scan is inside these numbers.
+
+| Backend | Shape | 1 worker | 8 workers | 16 workers | 32 workers | Efficiency at 8 | Efficiency at 16 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| default | 1x1280 | 1,493 to 1,557 | 8,109 to 9,921 | 13,209 to 16,024 | 9,242 to 19,720 | 0.65 to 0.83 | 0.53 to 0.67 |
+| default | 16x1280 | 14,034 to 17,219 | 75,050 to 95,696 | 126,659 to 144,466 | 139,185 to 173,213 | 0.54 to 0.85 | 0.46 to 0.64 |
+| default | 64x1280 | 28,003 to 31,931 | 156,527 to 178,916 | 158,498 to 289,295 | 201,506 to 297,942 | 0.61 to 0.80 | 0.31 to 0.65 |
+| decred | 1x1280 | 1,203 to 1,565 | 11,082 to 12,481 | 18,572 to 21,969 | 25,692 to 32,722 | 0.89 to 1.30 | 0.74 to 1.14 |
+| decred | 16x1280 | 17,023 to 17,576 | 106,270 to 123,789 | 185,879 to 204,245 | 129,790 to 241,548 | 0.76 to 0.91 | 0.66 to 0.75 |
+| decred | 64x1280 | 30,092 to 31,435 | 152,537 to 204,949 | 124,294 to 295,062 | 211,516 to 402,475 | 0.61 to 0.85 | 0.25 to 0.61 |
+| bdk | 1x1280 | 2,156 to 2,804 | 15,059 to 19,851 | 27,366 to 34,670 | 30,251 to 47,304 | 0.67 to 1.15 | 0.61 to 1.01 |
+| bdk | 16x1280 | 21,543 to 22,658 | 131,522 to 157,348 | 170,296 to 244,934 | 278,471 to 321,403 | 0.73 to 0.91 | 0.47 to 0.71 |
+| bdk | 64x1280 | 32,661 to 36,602 | 181,391 to 226,312 | 262,080 to 370,197 | 274,114 to 378,318 | 0.62 to 0.87 | 0.45 to 0.71 |
+
+Stage start: 1-minute load average 20.8, 20.7 of 72 logical CPUs busy
+host-wide; stage end: 30.0 and 22.0. Efficiency above 1 (decred and bdk at
+1x1280) is noise: those rows' 1-worker runs spread by 13 to 30 %, and a slow
+1-worker run inflates the upper bound. What the table supports: at 8 workers
+every row's range lies between 0.54 and 1.3, and at 16 between 0.25 and 1.14;
+the spread at 16 and 32 workers is wide enough (for example decred 64x1280 at
+16: 124,294 to 295,062) that no single efficiency figure is a result. The
+first pass reported point efficiencies at 16 of 0.23 to 0.70 with a tree
+scan inside the loop; they are superseded.
+
+### 6.2 End to end (`bgw-bench`, 3 runs per phase, direct path)
+
+Packets per second through verify, policy, rewrite and emit, min to max over
+3 runs (at 1 core the aggregate is the per-core rate), and efficiency as a
+range computed the same way as in section 6.1. The publisher is a separate
+process (section 2); it used 0.00 to 0.25 of a logical CPU per phase, at
+most 3.4 % of the router's CPU, so these rates are the router's (including
+its TCP receive).
+
+| Backend | Shape | 1 core | 8 cores (aggregate) | 16 cores (aggregate) | 32 cores (aggregate) | Efficiency at 8 | Efficiency at 16 | Efficiency at 32 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| default | 1x1280 | 1,264 to 1,365 | 9,377 to 9,686 | 13,492 to 16,083 | 17,228 to 23,415 | 0.86 to 0.96 | 0.62 to 0.80 | 0.39 to 0.58 |
+| default | 16x1280 | 12,812 to 14,549 | 78,730 to 91,335 | 121,544 to 153,893 | 133,371 to 169,086 | 0.68 to 0.89 | 0.52 to 0.75 | 0.29 to 0.41 |
+| default | 64x1280 | 24,560 to 26,704 | 151,352 to 161,165 | 205,969 to 230,971 | 162,092 to 291,921 | 0.71 to 0.82 | 0.48 to 0.59 | 0.19 to 0.37 |
+| default | 64x64 | 67,751 to 77,302 | 448,517 to 522,201 | 746,265 to 787,088 | 991,925 to 1,034,742 | 0.73 to 0.96 | 0.60 to 0.73 | 0.40 to 0.48 |
+| decred | 1x1280 | 1,388 to 1,603 | 9,894 to 10,601 | 15,520 to 17,938 | 17,956 to 25,158 | 0.77 to 0.95 | 0.61 to 0.81 | 0.35 to 0.57 |
+| decred | 16x1280 | 14,182 to 15,452 | 85,932 to 102,518 | 86,575 to 166,895 | 184,665 to 202,689 | 0.70 to 0.90 | 0.35 to 0.74 | 0.37 to 0.45 |
+| decred | 64x1280 | 28,389 to 30,207 | 156,467 to 173,195 | 216,713 to 265,757 | 276,873 to 320,831 | 0.65 to 0.76 | 0.45 to 0.59 | 0.29 to 0.35 |
+| decred | 64x64 | 83,938 to 87,064 | 525,180 to 585,976 | 834,602 to 947,262 | 843,709 to 1,123,387 | 0.75 to 0.87 | 0.60 to 0.71 | 0.30 to 0.42 |
+| bdk | 1x1280 | 2,014 to 2,271 | 16,081 to 16,743 | 22,624 to 28,231 | 22,321 to 33,211 | 0.89 to 1.04 | 0.62 to 0.88 | 0.31 to 0.52 |
+| bdk | 16x1280 | 19,990 to 20,474 | 110,735 to 128,494 | 184,913 to 193,342 | 211,015 to 250,026 | 0.68 to 0.80 | 0.56 to 0.60 | 0.32 to 0.39 |
+| bdk | 64x1280 | 26,972 to 32,469 | 174,825 to 194,153 | 248,654 to 274,001 | 246,281 to 293,596 | 0.67 to 0.90 | 0.48 to 0.63 | 0.24 to 0.34 |
+| bdk | 64x64 | 101,178 to 116,587 | 697,736 to 832,546 | 1,226,648 to 1,282,671 | 1,318,763 to 1,597,279 | 0.75 to 1.03 | 0.66 to 0.79 | 0.35 to 0.49 |
+
+Batches per second at 1 core, bdk (min to max): 2,014 to 2,271 (1x1280),
+1,249 to 1,280 (16x1280), 421 to 507 (64x1280), 1,581 to 1,822 (64x64).
+
+Across every backend and shape, efficiency is 0.65 to 1.04 at 8 cores, 0.35
+to 0.88 at 16 and 0.19 to 0.58 at 32 (values above 1 are run-to-run noise in
+the 1-core rate). The router's CPU use per core was 0.86 to 0.95 at 1 core,
+0.78 to 0.88 at 8, 0.47 to 0.87 at 16 and 0.32 to 0.73 at 32: past 8 cores
+the router's Go workers were increasingly not running. During every measured
+window other tenants used 18.5 to 33.5 of the 72 logical CPUs (26 to 47 %;
+host-wide busy CPUs from `/proc/stat` minus the router's and the
+publisher's). This run cannot say how much of the loss past 8 cores is that
+load, hyperthread siblings, the second socket, or the code; a quiet host is
+needed for that. The first pass (one run per phase, publisher in the router's
+process) quoted point efficiencies such as 0.59 for bdk 64x1280 at 16
+(`bench/results/v1/summary.md`); this re-run gives 0.48 to 0.63 for that phase,
+so no point value is a result.
+
+## 7. Against the design's sections 6.1 and 6.2
+
+The design's figures come from several cores. Its hashing figures are a
+Zen 4 core with SHA-NI: SHA-256d of a Merkle node 37.8 ns (the throughput of
+a multi-lane SHA-NI kernel, `SHA256D64_1024_SHANI`, which hashes many
+independent nodes at once) and 0.63 ns per byte streaming. Its ECDSA figures
+are libsecp256k1 `ecdsa_verify` on three other cores: 27.3 us on a Ryzen
+5950X (Zen 3), 21.5 us on an i9-14900HX and 15.9 us on an Apple M4 Max
+(Arm); its section 6.1 table gives 22 to 38 us per verify and its section 6.2
+26 to 63 k verifies per second per core. It also takes tree lookup under
+0.3 us and policy under 1 us, and from those about 70 us of crypto per
+64-packet batch, about 1.1 us per packet, 0.9 M packets per second per core
+at 64-packet batches, 30 to 45 k at 1-packet batches, and 14 M packets per
+second on 16 cores.
+
+| Quantity | Design | Measured here | Ratio |
+| --- | --- | --- | --- |
+| ECDSA verify, native libsecp256k1, x86 | 21.5 to 27.3 us (i9-14900HX, Ryzen 5950X) | 97.4 us (bdk) | 3.6 to 4.5 times |
+| ECDSA verify, native libsecp256k1, Arm | 15.9 us (Apple M4 Max) | 97.4 us (bdk) | 6.1 times |
+| ECDSA verify, pure Go | not stated | 321 us (decred), 408 us (default) | |
+| SHA-256d, one Merkle node, multi-lane kernel throughput | 37.8 ns | not comparable: one BUMP path cannot use lanes (section 3.2) | |
+| SHA-256d, one Merkle node, single lane (SHA-NI estimate, arithmetic) | about 120 ns | 1,116 ns | about 9 times |
+| SHA-256 streaming | 0.63 ns/byte | 4.46 ns/byte | 7.1 times |
+| BUMP path, 24 levels, as the design states it (multi-lane node rate) | about 1 us | 31.3 us | 31 times, of which about 3 times is the design's lane assumption |
+| BUMP path, 24 levels, single-lane SHA-NI estimate (arithmetic) | about 3 us | 31.3 us | about 10 times |
+| Tree lookup and outpoint check | under 0.3 us | 0.21 to 0.22 us (one worker, both passes) | transfers |
+| Policy | under 1 us | 0.35 to 0.60 us per packet | transfers |
+| Tree verification, once per tree | about 1 us plus the tree's txid | 0.87 to 0.88 ms at M = 256 (`BenchmarkColdTree`; 20 to 24 ms before the router changes) | about 870 times the 1 us, of which about half is the derivation the design does not count |
+| Per packet, 64-packet batch of 1,280 B | about 1.1 us | 20.7 us (bdk, direct; 28.9 us before the router changes) | 19 times |
+| Per core, 64-packet batches | about 0.9 M packets/s | 48,350 (bdk, verify only, serial median; 34,660 before the router changes); 26,972 to 32,469 (end to end, 1 core, 3 runs, before the router changes, not re-run) | 19 to 33 times |
+| Per core, 1-packet batches | 30 to 45 k/s | 4,860 (verify only; 2,780 before the router changes); 2,014 to 2,271 (end to end, before the router changes, not re-run) | 6 to 22 times |
+| 16 cores, 64-packet batches | about 14 M packets/s | 262,080 to 370,197 (verify only, `RunParallel`, 5 runs); 248,654 to 274,001 (end to end, 3 runs); both before the router changes, not re-run | 38 to 56 times |
+
+**What transfers.**
+
+- The structure: one ECDSA verification per batch, whatever the batch size,
+  so the per-packet cost falls as batches grow (bdk direct: 206 us per packet
+  at 1, 33.3 us at 16, 20.7 us at 64 packets of 1,280 B).
+- The per-packet steps the design called cheap are cheap here too: tree
+  lookup (0.21 to 0.22 us per batch), policy (0.35 to 0.60 us per packet), rewrite
+  (0.18 us per packet), a cached BCA address (0.12 us).
+- The plane bytes per batch. Design section 1.7 counts, per V2 batch, the
+  92-byte frame header, the 36-byte delivery record, the carrier and the
+  batch record. The comparison below is against the object plus the 92-byte
+  frame header plus the 36-byte delivery record header, not the object
+  alone. The recorded `plane-B` metric (`BenchmarkBatch`, steady rows; the
+  delivery record's length plus 92) also carries the 19-byte BRC-149
+  submission envelope around the object (its 10-byte topic name included),
+  which section 1.7 does not list, so `plane-B` is the object plus 147 bytes.
+  The sizes are deterministic and identical in every run of the re-run's
+  `verify` and `planeb` stages (5 runs each, every backend):
+
+  | Shape | Design 1.7 (plane bytes) | `plane-B` recorded | Against the design | Object alone (`obj-B`) |
+  | --- | --- | --- | --- | --- |
+  | 1x1280 | about 1.6 KB | 1,724 B | about 8 % over | 1,577 B |
+  | 8x1280 | about 10.6 KB | 10,705 B | about 1 % over | 10,558 B |
+  | 16x1280 | not stated | 20,970 B | | 20,823 B |
+  | 64x1280 | about 82 KB | 82,558 B | under 1 % over | 82,411 B |
+  | 64x64 | about 4.5 KB | 4,667 B | about 4 % over | 4,520 B |
+
+  The object alone is within 1.5 % of the design's figures on every shape,
+  so the design's numbers match the object more closely than the plane
+  bytes it defines; the gap is the 147 bytes of headers, which weigh most on
+  the smallest batch. The full-ancestry row of section 1.7 (a 16-output
+  tree) was not measured; the cold benchmark's Atomic BEEF objects carry a
+  256-output tree (15,219 B at 1x1280, `obj-B` only).
+- The signature is now the largest single cost of a small batch on every
+  backend: at 1x1280 the signature step is 434 us of the default backend's
+  564 us, and 113 us of bdk's 206 us (before the router changes the bdk
+  signature came behind five key decompressions).
+
+**What does not transfer, and why.**
+
+- **Hashing.** This CPU has no SHA extensions and runs at a fixed 2.3 GHz,
+  so Go's AVX2 SHA-256 runs at 224 MB/s against the design's 1.59 GB/s
+  (7.1 times), and one Merkle node takes three SHA-256 block compressions,
+  about 370 ns each. Against a single-lane SHA-NI node (about 120 ns on the
+  design's streaming rate) that is about 9 times, and a BUMP path about 10
+  times. The design's 37.8 ns per node and 1 us per path are a multi-lane
+  kernel's throughput, which a single path (each level waits for the one
+  below) cannot use, so about 3 times of the 30 to 31 times gap in those two
+  rows is the design's modelling, not this host.
+- **The router hashes each carrier twice, not once.** The design's table
+  has one SHA-256d over the record (the frame ContentID, which the plane
+  computes, not the router). This implementation hashes the whole carrier in
+  go-sdk's BEEF parse (for its txid, which `Batch.Carrier` now reuses) and
+  again in the sighash (the hashOutputs over the record output). At 64x1280
+  those two passes are about 70 % of the batch (72 % for three passes
+  before the router changes). On a SHA-NI core they would still be two
+  passes.
+- **Public-key decompression, which the design does not count.** Each steady
+  batch now parses one compressed key outside the signature (the record
+  publisher's, in `record.Decode`, about 22 us); before the router changes it
+  parsed five (about 168 us). `ParseCarrierUnder` compares the record lock's
+  key bytes with the held flow key instead (about 1.1 us). The remaining one
+  was not needed on the steady path either, since the Verifier already holds
+  the tree's publisher: `record.DecodeTrusted` now compares the record's
+  publisher bytes with the held tree's instead of parsing them, so a steady
+  batch parses no key outside the signature (section 10). A miss still
+  parses the record's key strictly.
+- **The cold tree check.** The design expects about 1 us per tree. Here it is
+  0.78 to 0.88 ms at 16 to 256 outputs, 1.2 ms at 1,024 and 6.8 to 7.2 ms at
+  16,384 (it was about 20 ms at 256, when every funding lock was decoded).
+  The derivation (0.40 to 0.44 ms), which the design does not count, is
+  about half of it at small trees; the tree's own hash grows with its size.
+  Forged copies against one tree now pay the tree check once (section 4.5).
+- **ECDSA speed.** The native backend is 3.6 to 4.5 times the design's x86
+  figures (21.5 to 27.3 us) and 6.1 times its Arm figure (15.9 us, Apple M4
+  Max): an older core held at 2.3 GHz with turbo disabled (the part would
+  otherwise reach 3.6 GHz), on a host shared with other tenants. The
+  pure-Go backends are 3.3 to 4.2 times the native one on the same host.
+
+  **The go-sdk wrapper adds little to the native figure.** The nested
+  module `bench/gobdkraw` (its own go.mod and go.sum, so the root module
+  still requires GoBDK only indirectly, through go-sdk's `transaction/bdk`;
+  importing GoBDK from the root module would make it a direct requirement)
+  calls GoBDK's `secp256k1.VerifySignature` directly on serialised bytes
+  and, beside it, go-sdk's `ec.Signature.Verify` with the bdk backend
+  installed. `bench/run.sh`'s `gobdkraw` stage, `-benchtime 2s -count 5`,
+  2026-09-28 21:50 UTC, load average 23.9 to 25.1 and 22.2 to 25.6 busy
+  logical CPUs of 72 at its boundaries: raw 94.1 us (89.8 to 97.5 us, 3
+  allocations), through go-sdk 97.0 us (93.5 to 97.9 us, 12 allocations),
+  about 3 % apart with overlapping ranges. Raw output:
+  `bench/results/gobdkraw/`. An earlier scratch run of the same comparison
+  outside this repository, at a load average of about 49, read about 95 us
+  against about 103 us; its output was not kept, and this recorded run
+  replaces it.
+- **Allocation.** 541 KB allocated per 64x1280 batch (633 KB before the
+  router changes; record copies and the serialisations behind each hash);
+  the design's model has none.
+- **Scaling** (measured before the router changes, not re-run). The design
+  assumes linear scaling by cores keyed on publisher. Here, as ranges over every run, backend and shape (section 6):
+  verification only (`RunParallel`), 0.54 to 1.30 at 8 workers and 0.25 to
+  1.14 at 16; end to end, 0.65 to 1.04 at 8 cores, 0.35 to 0.88 at 16 and
+  0.19 to 0.58 at 32. Values above 1 are noise in the 1-worker rate. Other
+  tenants held 26 to 47 % of the logical CPUs throughout, so this run does
+  not establish the scaling of a quiet host. It shows only that efficiency
+  at 8 is 0.54 or better in every row, and that it falls beyond 8 by an
+  amount this host cannot pin down.
+
+**Which of these are the host and which are the code.** The ECDSA ratio
+and the streaming-hash ratio are the host (no SHA-NI, older core with turbo
+disabled, shared). The Merkle-node and BUMP rows are partly the host (about
+9 to 10 times against a single-lane SHA-NI estimate) and partly the design
+(about 3 times, from applying a multi-lane kernel's throughput to a serial
+path). The two hash passes, the derivation in the cold tree check and the allocation are the implementation,
+and they would remain on a Zen 4 core. Applying only the design's hashing and
+ECDSA figures to this code's step counts gives a lower bound for a SHA-NI
+core of two SHA-256d passes over 82 KB (about 2 x 52 us) plus one verify (16
+to 38 us), per 64x1280 batch; that is arithmetic on
+the design's figures, not a measurement.
+
+## 8. Reproducing
+
+```sh
+GOWORK=off bench/run.sh                  # about 2 hours, writes bench/out/
+BENCHTIME=200ms COUNT=1 E2E_DURATION=2s E2E_RUNS=1 bench/run.sh   # a quick pass
+STAGES="batchcpu parallel e2e" bench/run.sh   # only the stages re-run after review
+OUT=bench/out/router STAGES="host carrier coldtree verify planeb batchcpu bca" bench/run.sh   # the router-change re-run (section 9)
+STAGES=coldtree bench/run.sh            # BenchmarkColdTree, BenchmarkReadTree, BenchmarkParseCarrierUnder into coldtree.txt
+STAGES=record bench/run.sh              # BenchmarkDecode8x1280 and BenchmarkDecodeTrusted8x1280 into record.txt (section 10)
+OUT=bench/out/gobdkraw STAGES="host gobdkraw" bench/run.sh   # the GoBDK raw comparison (section 7), from the nested module
+BEFORE_SRC=/path/to/before-copy bench/trusted-driver.sh > trusted.txt   # the section 10 before and after run
+GOWORK=off go run -tags bdk ./cmd/bgw-bench -cpus 1,8 -shapes 64x1280 -backends bdk -runs 3
+```
+
+Without cgo or the GoBDK library the bdk rows are absent; the other rows
+still run. The benchmarks live in `internal/lab/primitives_bench_test.go`,
+`internal/backends/ecdsa_bench_test.go`, `internal/carrier/parse_bench_test.go`,
+`internal/carrier/tree_test.go`, `internal/verify/router_bench_test.go`,
+`internal/verify/coldtree_bench_test.go`, `internal/policy/decide_bench_test.go`
+and `internal/bca/bca_bench_test.go`, and the record decode pair in
+`internal/record/record_test.go`. Every `bench/run.sh` command above writes
+into `bench/out/` (gitignored scratch); a run the text cites is copied into
+`bench/results/`. The router-change re-run's driver is kept as
+`bench/router-driver.sh` (it wrote into `bench/out/router/`, now recorded as
+`bench/results/router/`); it ran the
+`coldtree` rows by hand, before `bench/run.sh` had a `coldtree` stage (the
+stage now runs the same three benchmarks into the same file, and
+`bench/summarize.py` reads it). Its `carrier` stage pattern did not match
+`BenchmarkReadTree`; the stage's pattern now does.
+
+## 9. Before and after the router changes
+
+**What changed.** Three changes to the router's verification, each read
+from the code before this re-run:
+
+- **Cold tree check.** `TreeOutputs` and the new `carrier.ReadTree` decode
+  output 0's funding lock once; every other funding output must carry a
+  byte-identical locking script, and only the first output that differs is
+  decoded. Before any tree work the verifier checks that the spent output is
+  byte-identical to output 0 (`carrier.SameLock`).
+- **Pending-tree cache.** A tree whose BUMP, shape and derivation verified
+  waits in `verify.PendingCache` (bounded by trees, bytes and a
+  per-publisher quota, separate from the held cache) until a carrier's
+  signature verifies, so copies of a forged carrier pay the tree check once.
+  A refuted-claim cache refuses a later wrong publisher claim on the same
+  tree with one SHA-256 and a 32-byte compare.
+- **Steady path.** `carrier.ParseCarrierUnder` compares the record lock's
+  key bytes with the held flow key (no key parses), and
+  `carrier.DecodeBEEFWithID` returns the txid the BEEF parse already
+  computed, so `Batch.Carrier` no longer hashes the carrier again. There is
+  still exactly one ECDSA verification per batch.
+
+**How it was measured.** Before: the recorded pass (`bench/results/`, verify
+stage 17:18 to 17:46 UTC, carrier and BCA stages 17:13 to 17:18 UTC, load
+average 18.6 to 27.7 at those stages' boundaries; `BatchCPU` from the 18:38
+re-run). After: `bench/results/router/`, 20:25 to
+21:08 UTC, the same settings (`-benchtime 2s -count 5`, `-tags bdk`, medians
+of 5), with the host busier: load average 29.9 to 42.7 and 17.9 to 43.3 busy
+logical CPUs at stage boundaries. Per group:
+
+| Group (file) | Start: load average, busy CPUs of 72 | End: load average, busy CPUs of 72 |
+| --- | --- | --- |
+| Cold tree check (`coldtree.txt`) | 42.70, 35.8 | 38.24, 43.3 |
+| Carrier parse steps (`carrier.txt`) | 37.26, 26.5 | 33.07, 21.1 |
+| BCA (`bca.txt`) | 33.07, 19.8 | 37.34, 17.9 |
+| Batch, per-step decomposition, forged copies (`verify.txt`) | 36.99, 20.1 | 33.99, 31.2 |
+| Plane bytes, steady direct rows (`planeb.txt`) | 35.19, 19.8 | 29.95, 20.1 |
+| Batch with process CPU (`batchcpu.txt`) | 29.95, 25.7 | 33.93, 24.3 |
+
+The host caveats of section 1 apply to both passes, and more to the after
+pass: it is the same shared, turbo-disabled host under a higher load, so
+the absolute numbers are this host under that load. Ratios between rows of
+the same run transfer better than either pass's absolute numbers. Rows of
+code the changes did not touch (the key parses, `DecodeFunding`,
+`ExpectedFlowKey`, the sighash, the signature step, the record decode,
+go-sdk's BEEF parse and BCA) re-ran between 5 % faster and 16 % slower than the first
+pass, which is the size of the load effect to allow for below. The earlier
+before-and-after figures the router lane reported (medians of 3 at 1 s each,
+at load averages of 26 to 48) differ from these in their before column
+because they were a different run; the figures here are the recorded passes.
+
+**Steady batch, direct path** (wall per batch, median of 5; the `planeb`
+stage re-measured the same rows minutes later and is given as a second
+sample):
+
+| Backend | Shape | Before | After | After, second sample | Change |
+| --- | --- | --- | --- | --- | --- |
+| decred | 1x1280 | 575 us | 425 us | 413 us | -26 % |
+| decred | 8x1280 | 731 us | 551 us | 551 us | -25 % |
+| decred | 16x1280 | 944 us | 675 us | 687 us | -29 % |
+| decred | 64x1280 | 2,048 us | 1,566 us | 1,534 us | -24 % |
+| decred | 64x64 | 664 us | 512 us | 486 us | -23 % |
+| bdk | 1x1280 | 360 us | 206 us | 207 us | -43 % |
+| bdk | 8x1280 | 510 us | 381 us | 325 us | -25 % (-36 % on the second sample) |
+| bdk | 16x1280 | 698 us | 533 us | 445 us | -24 % (-36 %) |
+| bdk | 64x1280 | 1,846 us | 1,324 us | 1,290 us | -28 % |
+| bdk | 64x64 | 427 us | 264 us | 260 us | -38 % |
+
+Allocations fell by 26 per batch on every row (for example 131 to 105 at bdk
+1x1280, 194 to 168 at bdk 64x1280), and bytes allocated by 14 to 17 %.
+`BatchCPU` (timer never stopped), bdk, before then after: 1x1280 349 us
+then 201 us wall, 335 us then 196 us CPU; 64x1280 1,776 us then 1,455 us
+wall, 1,762 us then 1,354 us CPU.
+
+**Cold batch and tree check.**
+
+| Measure | Before | After |
+| --- | --- | --- |
+| Cold batch (256-output tree), every backend, path and shape | 19.98 to 23.89 ms | 1.19 to 2.73 ms |
+| Cold batch, direct bdk 1x1280 / 64x1280 | 20.2 / 21.4 ms | 1.21 / 2.34 ms |
+| `TreeOutputs`, M = 16 / 256 / 1,024 | 1.21 / 18.7 / 74.1 ms | 75.5 / 81.4 / 90.8 us |
+| Tree check (`BenchmarkColdTree`, decred), M = 16 / 256 / 1,024 / 16,384 | no benchmark; `ColdForged` per copy (backend unknown, section 4.5), which was a full tree check plus a failing signature: 2.36 / 20.1 / 74.7 / 1,164 ms | 0.79 / 0.87 / 1.25 / 7.16 ms |
+| Tree check, bdk | not measured | 0.78 / 0.88 / 1.21 / 6.76 ms |
+| Tree check amortised over a 256-output tree | about 80 us per batch | about 3.4 us per batch |
+
+**Forged copies** (`BenchmarkColdForged`, time per object, mean over every
+copy to one Verifier):
+
+| Tree outputs M | Before (backend unknown, section 4.5) | After (decred) | After (bdk) |
+| --- | --- | --- | --- |
+| 16 | 2.36 ms | 369 us | 151 us |
+| 256 | 20.1 ms | 531 us | 283 us |
+| 1,024 | 74.7 ms | 1.04 ms | 750 us |
+| 16,384 | 1.16 s | 9.60 ms | 9.34 ms |
+
+Before, every copy ran the tree check; after, one copy per run does (the
+benchmark asserts it).
+
+**Per-step decomposition** (direct, bdk; section 4.4): the steps summed to
+316 us and 1,809 us before (1x1280, 64x1280) and 172 us and 1,262 us after.
+The rows that went are `ParseCarrier` (146 us, four key decompressions),
+replaced by `ParseCarrierUnder` (1.09 us), and the separate carrier txid
+(9.4 us and 452 us). Hash passes over the carrier per steady batch fell from
+three to two, and key decompressions outside the signature from five to one.
+
+**Not re-run:** the scaling tables (section 6), the end-to-end loop, the
+primitives, ECDSA and policy stages and the tree cache rows. The
+end-to-end and `RunParallel` rates in sections 6 and 7 still carry the old
+steady-path cost and the old amortised tree check.
+
+**Plane bytes:** unchanged by the router changes (the objects are the same
+bytes); section 7 compares the recorded `plane-B` values with design
+section 1.7.
+
+## 10. The trusted record decode (steady path)
+
+**What changed.** On a held or pending tree the verifier decodes the batch
+record with `record.DecodeTrusted(raw, publisher)`: the record's publisher
+bytes must equal the held tree's publisher key exactly (a key the tree check
+parsed strictly and bound by the derivation), and that comparison replaces
+the key parse; every other record rule still runs. A record naming any other
+publisher is refused as `wrong_publisher`. On a miss (the tree check has not
+run, so the record's claim is what selects it) and everywhere else the
+strict `record.Decode` still parses the key.
+
+**How it was measured.** Two test binaries built with `-tags bdk`, one
+before the change and one after, run alternately (before, after, before,
+after), each `BenchmarkBatch/direct/bdk/{1x1280,64x1280}/steady` with
+`-benchtime 2s -count 5`, from 21:26 to 21:29 UTC at load average 25.0 to
+42.0 and 18.3 to 26.2 busy logical CPUs of 72 at the run boundaries. Then
+the record-level pair, `BenchmarkDecode8x1280` and
+`BenchmarkDecodeTrusted8x1280`, same settings. Raw output:
+`bench/results/router/trusted.txt`. The two verify binaries were prebuilt,
+and neither source tree was kept or hashed (the repository has no commits),
+so the before binary cannot be rebuilt: `bench/results/router/trusted-provenance.txt`
+records what identifies each binary (sha256, build time, `go version -m`,
+and the record symbols it links; the before binary links `record.Decode`
+and no `record.DecodeTrusted`). The driver, `bench/trusted-driver.sh`, now
+builds both binaries from two named source trees and records a sha256 of
+each tree and each binary before it runs; the record-level pair is also
+`bench/run.sh`'s `record` stage.
+
+| Shape (direct, bdk, steady) | Before, pass 1 / pass 2 | After, pass 1 / pass 2 | Before, all 10 runs | After, all 10 runs | Change of the all-run medians |
+| --- | --- | --- | --- | --- | --- |
+| 1x1280 | 227 / 231 us | 189 / 209 us | 227 us (212 to 234) | 190 us (182 to 249) | -16 % |
+| 64x1280 | 1,300 / 1,352 us | 1,224 / 1,327 us | 1,326 us (1,261 to 1,419) | 1,266 us (1,176 to 1,834) | -4.5 % |
+
+| Record decode, 8x1280 | Median | Range | Allocations |
+| --- | --- | --- | --- |
+| `record.Decode` | 92.8 us | 89.8 to 95.4 us | 44 |
+| `record.DecodeTrusted` | 58.4 us | 55.2 to 83.0 us | 43 |
+
+Allocations per batch fell by one on both shapes (105 to 104 at 1x1280,
+168 to 167 at 64x1280). At 1x1280 the gain is larger than the run-to-run
+spread in the first pass and within it in the second (the after binary's
+second pass ran 184 to 249 us). At 64x1280 the first pass separates (before
+1,274 to 1,391 us, after 1,176 to 1,267 us) but the second overlaps (before
+1,261 to 1,419 us, after 1,265 to 1,834 us), so the change is not resolved
+there: a
+decompression saves tens of microseconds against a batch of about 1.3 ms
+whose cost is its two hash passes. The record-level pair shows about 34 us
+saved per decode on this host at this load, more than the isolated key
+parse of section 3.4 (22.2 us, first pass, a quieter host). The before
+figures here (227 us and 1,326 us) are higher than section 4's (206 us and
+1,324 us) because this was a different run on a host under a different load;
+only the before and after of this run compare.

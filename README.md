@@ -1,0 +1,125 @@
+# bgateway
+
+bgateway is research track R1 of the overlay application portfolio. It
+carries IP packets in batches inside unmined BSV carrier transactions,
+delivered over the BEEF object plane. A router checks each batch with SPV
+and one ECDSA signature, then strips the BEEF and emits the inner packets.
+
+This repository is local only and unpublished. It has no remote. The design
+is in the operations repository at `docs/apps/bgateway/` (`design.md`,
+`decisions.md`).
+
+## Status
+
+R1 (research track, beside the epics) has run locally only, on one shared
+host, loopback only:
+
+- Done here: the measurement harness (`bgw-pub`, `bgw-sink`, the loopback
+  relay and the report join), the router core in Go (tree check once per
+  tree, spent set, one ECDSA verification per batch, strip-and-emit with
+  NPTv6), policy B, the Bitcoin-Certified Address check under the lab work
+  rule, the R1.0 router measurements (`docs/measurements.md`) and the R1.1
+  procedure rehearsed over loopback (`docs/r1.1-runbook.md`).
+- Waits on the owner: the R1.0 and R1.1 devnet run (an owner stop point;
+  the runbook's questions Q1 to Q4 need rulings first), the R1.4
+  pay-per-flow binding (`bgw-v1` leaf, not started), and BCA under the
+  mainnet work rule, which needs real mined registering trees (every
+  certified address here is under `bca.Lab`).
+- Waits on E1 (bcommon): re-basing onto bcommon v0.1.0 when it is tagged
+  (this repository builds on go-sdk v1.5.2 directly until then), and the
+  library's tag and protocol registry replacing the provisional `gw` tags
+  and protocol names in `internal/tags`.
+
+## Documents
+
+- [docs/measurements.md](docs/measurements.md): the R1.0 router
+  measurements on one host, against the design's sections 6.1 and 6.2.
+- [docs/r1.1-runbook.md](docs/r1.1-runbook.md): the R1.1 devnet run (plane
+  latency and the repair tail), for the owner to approve. Devnet runs are an
+  owner stop point.
+- [internal/bca/README.md](internal/bca/README.md): Bitcoin-Certified
+  Addresses, the lab relaxation of the work rule, and the patent note.
+
+## Checks
+
+Every target runs with `GOWORK=off` (the Makefile sets it, with
+`GOPROXY=off` and `GOFLAGS=-mod=mod`: the module cache is warm and nothing is
+fetched).
+
+```sh
+make test         # go test ./...
+make test-race    # go test -race ./...
+make test-bdk     # the native secp256k1 backend (cgo, -tags bdk)
+make fuzz         # every Fuzz target, FUZZTIME each (default 30s): make fuzz FUZZTIME=5m
+make bench        # every benchmark once, default settings
+make vet
+make all          # vet, then test
+make bench-quick  # bench/run.sh -quick
+bench/run.sh -quick   # the recorded run, quick mode (-benchtime 1s -count 3) into bench/out/quick
+bench/run.sh          # the recorded run, full mode (-benchtime 2s -count 5), about 2 hours
+```
+
+`bench/summarize.py DIR` turns a run's raw output into `DIR/summary.md`.
+`bench/run.sh` writes into `bench/out/` (gitignored scratch); the recorded
+runs the documents cite, and the drivers of the two runs made outside
+`bench/run.sh` (`bench/router-driver.sh`, `bench/trusted-driver.sh`), are
+tracked in `bench/results/` and `bench/`.
+The golden record vector is regenerated with
+`GOWORK=off go test ./internal/record -run TestGolden -update`.
+
+**Provisional tags.** The PushDrop tags and the BRC-42/43 protocol names in
+`internal/tags` are placeholders until the bcommon tag and protocol registry
+assigns them (boundary decision D10; bgateway uses `gw` because the design's
+`bg` collides with borg). Nothing in this repository is frozen: every
+record, carrier and descriptor it writes may change when the registry rules.
+
+## Router bounds
+
+Every structure a delivery stream can make `bgw-router` hold is bounded by a
+flag (`bgw-router -h` lists them all). The metering and pending-tree bounds:
+
+| Flag | Default | What it bounds |
+| --- | --- | --- |
+| `-meter-publishers` | 64 | Publishers metered under their own label; the rest are `other` (0 = all `other`, at most 1024) |
+| `-max-pending` | 1024 | Pending trees: BUMP and derivation verified, no signed carrier yet (at most 1048576) |
+| `-max-pending-bytes` | 16 MiB (16777216) | Estimated bytes the pending trees hold; a larger tree is never held pending (at most 1 GiB) |
+| `-max-pending-per-publisher` | 8 | Pending trees of one publisher (at most `-max-pending`); past it, its own least recently used goes |
+
+A pending bound of 0 takes the default; a negative bound, or one above its
+cap, is refused. A slot that passes to a heavier publisher folds the
+lighter one's counts into `other`, so a sum over any metered family never
+goes down. The held-tree cache (`-max-trees`, at most 1048576, and
+`-max-trees-per-publisher`) and the stream limits
+(`-max-conns`, `-idle-timeout`, `-record-timeout`, `-max-inflight`) are
+listed by `-h` with their defaults.
+
+## Package map
+
+| Package | What |
+| --- | --- |
+| `internal/tags` | Provisional PushDrop tags and the BRC-42/43 protocol triple |
+| `internal/record` | The batch record: a deterministic CBOR codec with a parse guard (`Decode`, and `DecodeTrusted` for a caller already holding the verified publisher key) |
+| `internal/lab` | A synthetic chain for tests: header store, Merkle proofs, ground headers, keys |
+| `internal/carrier` | The funding tree, the non-final batch carrier, and their BEEF and BRC-149 encodings |
+| `internal/backends` | Signature verifiers for go-sdk: default, decred, and native BDK (`-tags bdk`) |
+| `internal/verify` | The router's verification pipeline: object bound, BEEF decode, tree check once per tree, spent set, the one input signature |
+| `internal/policy` | The policy record schema, read as policy B on the router (publishers, topics, inner sources and destinations, rates, rewrites, age policy) |
+| `internal/policy/packet` | Bounded header parse of one raw inner IPv4 or IPv6 packet, and test packet builders |
+| `internal/emit` | Strip-and-emit (TUN or UDP) with NPTv6 and hop-limit rewrite; BEEF-through is an interface only |
+| `internal/bca` | Bitcoin-Certified Addresses and the router's cached, rate-limited checker |
+| `internal/flowdesc` | The flow descriptor: publisher key, topic, funding trees and BCA parameters |
+| `internal/pubsink` | The R1 measurement harness: batcher, lab publisher, sink, loopback relay and the send and receive log join |
+| `internal/docscheck` | Tests only: every `bench/` file the documents cite exists and is not gitignored |
+| `cmd/bgw-router` | The router: delivery records in, verified inner packets out |
+| `cmd/bgw-pub` | The measurement publisher (BRC-149 submissions to a plane ingress) |
+| `cmd/bgw-sink` | The measurement sink on a consumer's BEEF lane; `report` joins the logs, `relay` stands in for the plane |
+| `cmd/bgw-bench` | The router end to end on one host (publisher process to router over loopback) |
+
+## Scripts
+
+- `scripts/devnet-r1.1.sh`: prints the R1.1 devnet procedure (default),
+  builds the binaries, rehearses the whole procedure over loopback, and runs
+  one step on one host only with `R1_OWNER_APPROVED=yes`.
+- `scripts/collect-repair.sh`: the plane's NACK and repair counters for a
+  run window from the Prometheus HTTP API; print-only unless
+  `R1_OWNER_APPROVED=yes`.

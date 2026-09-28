@@ -1,0 +1,64 @@
+# settings mode=full benchtime=2s count=5 tags=bdk pattern=KeyParse|DecodeFunding|ParseCarrier|TreeOutputs|ExpectedFlowKey
+# 2026-09-28T20:28:47Z loadavg 37.26 43.52 47.58 busy_cpus 26.5 of 72
+goos: linux
+goarch: amd64
+pkg: github.com/lightwebinc/bgateway/internal/carrier
+cpu: Intel(R) Xeon(R) CPU E5-2699 v3 @ 2.30GHz
+BenchmarkKeyParseDecred-72       	  114834	     21621 ns/op	      80 B/op	       1 allocs/op
+BenchmarkKeyParseDecred-72       	  102624	     23689 ns/op	      80 B/op	       1 allocs/op
+BenchmarkKeyParseDecred-72       	   97446	     24130 ns/op	      80 B/op	       1 allocs/op
+BenchmarkKeyParseDecred-72       	  108223	     22146 ns/op	      80 B/op	       1 allocs/op
+BenchmarkKeyParseDecred-72       	  121111	     21159 ns/op	      80 B/op	       1 allocs/op
+BenchmarkKeyParseGoSDK-72        	   50354	     55271 ns/op	     256 B/op	       6 allocs/op
+BenchmarkKeyParseGoSDK-72        	   48422	     49020 ns/op	     256 B/op	       6 allocs/op
+BenchmarkKeyParseGoSDK-72        	   52962	     47655 ns/op	     256 B/op	       6 allocs/op
+BenchmarkKeyParseGoSDK-72        	   51210	     48404 ns/op	     256 B/op	       6 allocs/op
+BenchmarkKeyParseGoSDK-72        	   31774	     64109 ns/op	     256 B/op	       6 allocs/op
+BenchmarkDecodeFunding-72        	   34276	     75562 ns/op	     576 B/op	      16 allocs/op
+BenchmarkDecodeFunding-72        	   33201	     71160 ns/op	     576 B/op	      16 allocs/op
+BenchmarkDecodeFunding-72        	   33673	     76142 ns/op	     576 B/op	      16 allocs/op
+BenchmarkDecodeFunding-72        	   25204	     82197 ns/op	     576 B/op	      16 allocs/op
+BenchmarkDecodeFunding-72        	   29450	     78066 ns/op	     576 B/op	      16 allocs/op
+BenchmarkParseCarrier/1x1280-72  	   15507	    153836 ns/op	    1248 B/op	      33 allocs/op
+BenchmarkParseCarrier/1x1280-72  	   16690	    170014 ns/op	    1248 B/op	      33 allocs/op
+BenchmarkParseCarrier/1x1280-72  	   12534	    173183 ns/op	    1248 B/op	      33 allocs/op
+BenchmarkParseCarrier/1x1280-72  	   16554	    142607 ns/op	    1248 B/op	      33 allocs/op
+BenchmarkParseCarrier/1x1280-72  	   17149	    138618 ns/op	    1248 B/op	      33 allocs/op
+BenchmarkParseCarrier/64x1280-72 	   16005	    169481 ns/op	    1248 B/op	      33 allocs/op
+BenchmarkParseCarrier/64x1280-72 	   15032	    156099 ns/op	    1248 B/op	      33 allocs/op
+BenchmarkParseCarrier/64x1280-72 	   16794	    143277 ns/op	    1248 B/op	      33 allocs/op
+BenchmarkParseCarrier/64x1280-72 	   16651	    143508 ns/op	    1248 B/op	      33 allocs/op
+BenchmarkParseCarrier/64x1280-72 	   13615	    172464 ns/op	    1248 B/op	      33 allocs/op
+BenchmarkTreeOutputs/M16-72      	   32278	     75465 ns/op	      4717 ns/output	     952 B/op	      28 allocs/op
+BenchmarkTreeOutputs/M16-72      	   33123	     73581 ns/op	      4599 ns/output	     952 B/op	      28 allocs/op
+BenchmarkTreeOutputs/M16-72      	   31669	     99603 ns/op	      6225 ns/output	     952 B/op	      28 allocs/op
+BenchmarkTreeOutputs/M16-72      	   29742	     81605 ns/op	      5100 ns/output	     952 B/op	      28 allocs/op
+BenchmarkTreeOutputs/M16-72      	   33297	     73357 ns/op	      4585 ns/output	     952 B/op	      28 allocs/op
+BenchmarkTreeOutputs/M256-72     	   31822	     75529 ns/op	       295.0 ns/output	     952 B/op	      28 allocs/op
+BenchmarkTreeOutputs/M256-72     	   24462	     91250 ns/op	       356.4 ns/output	     952 B/op	      28 allocs/op
+BenchmarkTreeOutputs/M256-72     	   30220	     81845 ns/op	       319.7 ns/output	     952 B/op	      28 allocs/op
+BenchmarkTreeOutputs/M256-72     	   28939	     79115 ns/op	       309.0 ns/output	     952 B/op	      28 allocs/op
+BenchmarkTreeOutputs/M256-72     	   29976	     81427 ns/op	       318.1 ns/output	     952 B/op	      28 allocs/op
+BenchmarkTreeOutputs/M1024-72    	   24391	     90806 ns/op	        88.68 ns/output	     952 B/op	      28 allocs/op
+BenchmarkTreeOutputs/M1024-72    	   25862	     84198 ns/op	        82.22 ns/output	     952 B/op	      28 allocs/op
+BenchmarkTreeOutputs/M1024-72    	   28668	     83669 ns/op	        81.71 ns/output	     952 B/op	      28 allocs/op
+BenchmarkTreeOutputs/M1024-72    	   28218	     95371 ns/op	        93.14 ns/output	     952 B/op	      28 allocs/op
+BenchmarkTreeOutputs/M1024-72    	   22098	     92785 ns/op	        90.61 ns/output	     952 B/op	      28 allocs/op
+BenchmarkExpectedFlowKey-72      	    5544	    451271 ns/op	    2513 B/op	      58 allocs/op
+BenchmarkExpectedFlowKey-72      	    5745	    416348 ns/op	    2512 B/op	      58 allocs/op
+BenchmarkExpectedFlowKey-72      	    5457	    440107 ns/op	    2513 B/op	      58 allocs/op
+BenchmarkExpectedFlowKey-72      	    4808	    498546 ns/op	    2512 B/op	      58 allocs/op
+BenchmarkExpectedFlowKey-72      	    5070	    425301 ns/op	    2511 B/op	      58 allocs/op
+BenchmarkParseCarrierUnder/1x1280-72         	 2277373	      1089 ns/op	     336 B/op	      10 allocs/op
+BenchmarkParseCarrierUnder/1x1280-72         	 2296711	      1148 ns/op	     336 B/op	      10 allocs/op
+BenchmarkParseCarrierUnder/1x1280-72         	 1608745	      1313 ns/op	     336 B/op	      10 allocs/op
+BenchmarkParseCarrierUnder/1x1280-72         	 2284410	      1054 ns/op	     336 B/op	      10 allocs/op
+BenchmarkParseCarrierUnder/1x1280-72         	 2486725	       981.4 ns/op	     336 B/op	      10 allocs/op
+BenchmarkParseCarrierUnder/64x1280-72        	 2294236	      1320 ns/op	     336 B/op	      10 allocs/op
+BenchmarkParseCarrierUnder/64x1280-72        	 1910868	      1171 ns/op	     336 B/op	      10 allocs/op
+BenchmarkParseCarrierUnder/64x1280-72        	 2133790	      1108 ns/op	     336 B/op	      10 allocs/op
+BenchmarkParseCarrierUnder/64x1280-72        	 2416243	       998.7 ns/op	     336 B/op	      10 allocs/op
+BenchmarkParseCarrierUnder/64x1280-72        	 2441916	      1178 ns/op	     336 B/op	      10 allocs/op
+PASS
+ok  	github.com/lightwebinc/bgateway/internal/carrier	134.204s
+# 2026-09-28T20:31:04Z loadavg 33.07 38.91 45.27 busy_cpus 21.1 of 72

@@ -1,0 +1,107 @@
+# Provenance of the three prebuilt test binaries behind trusted.txt
+# (docs/measurements.md section 10), written after the run from the
+# binaries as they were still on disk. The repository has no commits, and
+# neither source tree was kept or hashed at build time, so the source of
+# the before binary cannot be rebuilt. What identifies each binary is its
+# sha256, its build time and its go version -m below, and the record
+# package symbols it links: the before binary links record.Decode only and
+# no record.DecodeTrusted, so it was built from a tree that did not yet
+# have the trusted decode; the after binary links record.DecodeTrusted.
+# bench/trusted-driver.sh now builds both binaries itself and records a
+# source tree sha256 beside each binary's.
+
+## verify-before.test
+sha256 6f0d5cee7e1fc99705df8e816dd29a493458456c7753bc30237f654157656448
+built 2026-09-28T21:20:43Z
+record symbols:
+  github.com/lightwebinc/bgateway/internal/record.Decode
+go version -m:
+  verify-before.test: go1.27.1
+  	path	github.com/lightwebinc/bgateway/internal/verify.test
+  	mod	github.com/lightwebinc/bgateway	(devel)	
+  	dep	github.com/bitcoin-sv/bdk/module/gobdk	v1.2.4	h1:xuAJTgeCvgtiqRM+C8QWVVDquc/Ik2J6hNHJfwPUZQI=
+  	dep	github.com/bsv-blockchain/go-sdk	v1.5.2	h1:CMRF9HcXQxvDgQK0n6wTy4/RyoGGL4HAjzHmCpqCgCs=
+  	dep	github.com/decred/dcrd/dcrec/secp256k1/v4	v4.4.1	h1:5RVFMOWjMyRy8cARdy79nAmgYw3hK/4HUq48LQ6Wwqo=
+  	dep	github.com/fxamacker/cbor/v2	v2.9.4	h1:xwjVlxEMR3S605oUlgBjKLTTeGFciYPGYCtF/35LKGo=
+  	dep	github.com/lightwebinc/shard-common	v0.22.0	h1:s+Dn1vlROTh1J11bATlaxOWHKr/1tg+BG3na2x4Ll6g=
+  	dep	github.com/mrz1836/go-whatsonchain	v1.1.0	h1:m/bVHDx8t5zDcuV/l4h6ZXPcu0DQ7ZZB/p+Oy/llC1c=
+  	dep	github.com/pkg/errors	v0.9.1	h1:FEBLx1zS214owpjy7qsBeixbURkuhQAwrK5UwLGTwt4=
+  	dep	github.com/stretchr/testify	v1.12.1	h1:EuwCh5fleGS7H32xRwO3wRGT7DxrDhLAT6FF8MpWDWE=
+  	dep	github.com/x448/float16	v0.8.4	h1:qLwI1I70+NjRFUR3zs1JPUCgaCXSh3SW62uAKT1mSBM=
+  	dep	go.yaml.in/yaml/v3	v3.0.5	h1:N6y/pJk8buWs9NY5ERU2HSMfm+IuD/OtfdAnq6kESPw=
+  	dep	golang.org/x/crypto	v0.57.0	h1:3ZVCjf8Ggz7zneR/EHRVx68Ctf+2pmIMP2UFhh9cC6M=
+  	build	-buildmode=exe
+  	build	-compiler=gc
+  	build	-tags=bdk
+  	build	DefaultGODEBUG=tracebacklabels=0,x509sslcertoverrideplatform=0
+  	build	CGO_ENABLED=1
+  	build	CGO_CFLAGS=
+  	build	CGO_CPPFLAGS=
+  	build	CGO_CXXFLAGS=
+  	build	CGO_LDFLAGS=
+  	build	GOARCH=amd64
+  	build	GOOS=linux
+  	build	GOAMD64=v1
+
+## verify-after.test
+sha256 c59bfb2e74663be32724e8ef5cdb43018bb5c9317e4b69bc1e08488806db3277
+built 2026-09-28T21:25:56Z
+record symbols:
+  github.com/lightwebinc/bgateway/internal/record.DecodeTrusted
+  github.com/lightwebinc/bgateway/internal/record.decode
+go version -m:
+  verify-after.test: go1.27.1
+  	path	github.com/lightwebinc/bgateway/internal/verify.test
+  	mod	github.com/lightwebinc/bgateway	(devel)	
+  	dep	github.com/bitcoin-sv/bdk/module/gobdk	v1.2.4	h1:xuAJTgeCvgtiqRM+C8QWVVDquc/Ik2J6hNHJfwPUZQI=
+  	dep	github.com/bsv-blockchain/go-sdk	v1.5.2	h1:CMRF9HcXQxvDgQK0n6wTy4/RyoGGL4HAjzHmCpqCgCs=
+  	dep	github.com/decred/dcrd/dcrec/secp256k1/v4	v4.4.1	h1:5RVFMOWjMyRy8cARdy79nAmgYw3hK/4HUq48LQ6Wwqo=
+  	dep	github.com/fxamacker/cbor/v2	v2.9.4	h1:xwjVlxEMR3S605oUlgBjKLTTeGFciYPGYCtF/35LKGo=
+  	dep	github.com/lightwebinc/shard-common	v0.22.0	h1:s+Dn1vlROTh1J11bATlaxOWHKr/1tg+BG3na2x4Ll6g=
+  	dep	github.com/mrz1836/go-whatsonchain	v1.1.0	h1:m/bVHDx8t5zDcuV/l4h6ZXPcu0DQ7ZZB/p+Oy/llC1c=
+  	dep	github.com/pkg/errors	v0.9.1	h1:FEBLx1zS214owpjy7qsBeixbURkuhQAwrK5UwLGTwt4=
+  	dep	github.com/stretchr/testify	v1.12.1	h1:EuwCh5fleGS7H32xRwO3wRGT7DxrDhLAT6FF8MpWDWE=
+  	dep	github.com/x448/float16	v0.8.4	h1:qLwI1I70+NjRFUR3zs1JPUCgaCXSh3SW62uAKT1mSBM=
+  	dep	go.yaml.in/yaml/v3	v3.0.5	h1:N6y/pJk8buWs9NY5ERU2HSMfm+IuD/OtfdAnq6kESPw=
+  	dep	golang.org/x/crypto	v0.57.0	h1:3ZVCjf8Ggz7zneR/EHRVx68Ctf+2pmIMP2UFhh9cC6M=
+  	build	-buildmode=exe
+  	build	-compiler=gc
+  	build	-tags=bdk
+  	build	DefaultGODEBUG=tracebacklabels=0,x509sslcertoverrideplatform=0
+  	build	CGO_ENABLED=1
+  	build	CGO_CFLAGS=
+  	build	CGO_CPPFLAGS=
+  	build	CGO_CXXFLAGS=
+  	build	CGO_LDFLAGS=
+  	build	GOARCH=amd64
+  	build	GOOS=linux
+  	build	GOAMD64=v1
+
+## record-after.test
+sha256 2203cb760c525b6c7e1664ff38452e05f243ee63544b9833b385d1b546c05e61
+built 2026-09-28T21:25:57Z
+record symbols:
+  github.com/lightwebinc/bgateway/internal/record.DecodeTrusted
+  github.com/lightwebinc/bgateway/internal/record.decode
+go version -m:
+  record-after.test: go1.27.1
+  	path	github.com/lightwebinc/bgateway/internal/record.test
+  	mod	github.com/lightwebinc/bgateway	(devel)	
+  	dep	github.com/bsv-blockchain/go-sdk	v1.5.2	h1:CMRF9HcXQxvDgQK0n6wTy4/RyoGGL4HAjzHmCpqCgCs=
+  	dep	github.com/decred/dcrd/dcrec/secp256k1/v4	v4.4.1	h1:5RVFMOWjMyRy8cARdy79nAmgYw3hK/4HUq48LQ6Wwqo=
+  	dep	github.com/fxamacker/cbor/v2	v2.9.4	h1:xwjVlxEMR3S605oUlgBjKLTTeGFciYPGYCtF/35LKGo=
+  	dep	github.com/pkg/errors	v0.9.1	h1:FEBLx1zS214owpjy7qsBeixbURkuhQAwrK5UwLGTwt4=
+  	dep	github.com/x448/float16	v0.8.4	h1:qLwI1I70+NjRFUR3zs1JPUCgaCXSh3SW62uAKT1mSBM=
+  	dep	golang.org/x/crypto	v0.57.0	h1:3ZVCjf8Ggz7zneR/EHRVx68Ctf+2pmIMP2UFhh9cC6M=
+  	build	-buildmode=exe
+  	build	-compiler=gc
+  	build	-tags=bdk
+  	build	DefaultGODEBUG=tracebacklabels=0,x509sslcertoverrideplatform=0
+  	build	CGO_ENABLED=1
+  	build	CGO_CFLAGS=
+  	build	CGO_CPPFLAGS=
+  	build	CGO_CXXFLAGS=
+  	build	CGO_LDFLAGS=
+  	build	GOARCH=amd64
+  	build	GOOS=linux
+  	build	GOAMD64=v1

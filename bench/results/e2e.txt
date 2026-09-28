@@ -1,0 +1,296 @@
+# 2026-09-28T18:58:48Z loadavg 30.00 33.34 33.21 busy_cpus 21.4 of 72
+bgw-bench: go1.27.1, GOMAXPROCS max 72, NumCPU 72, sig path direct, tree 256, warmup 2s, duration 8s, runs 3, publisher separate process
+built 1x1280: 256 records, 431791 bytes per cycle, V2 object 1579 B, cold object 15214 B, in 145ms
+built 16x1280: 256 records, 5358514 bytes per cycle, V2 object 20825 B, cold object 34465 B, in 342ms
+built 64x1280: 256 records, 21125295 bytes per cycle, V2 object 82414 B, cold object 96052 B, in 793ms
+built 64x64: 256 records, 1184934 bytes per cycle, V2 object 4522 B, cold object 18160 B, in 132ms
+RESULT run=1 backend=default path=direct shape=1x1280 cores=1 batches_per_s=1338 pkts_per_s=1338 pkts_per_s_per_core=1338 cpu_util=0.94 host_cpus=23.0 router_cpus=0.94 pub_cpus=0.00 other_cpus=22.1 load=29.35
+RESULT run=1 backend=default path=direct shape=1x1280 cores=2 batches_per_s=2606 pkts_per_s=2606 pkts_per_s_per_core=1303 cpu_util=0.93 host_cpus=24.1 router_cpus=1.85 pub_cpus=0.00 other_cpus=22.2 load=29.16
+RESULT run=1 backend=default path=direct shape=1x1280 cores=4 batches_per_s=5059 pkts_per_s=5059 pkts_per_s_per_core=1265 cpu_util=0.89 host_cpus=24.7 router_cpus=3.58 pub_cpus=0.00 other_cpus=21.2 load=28.30
+RESULT run=1 backend=default path=direct shape=1x1280 cores=8 batches_per_s=9686 pkts_per_s=9686 pkts_per_s_per_core=1211 cpu_util=0.87 host_cpus=26.6 router_cpus=6.99 pub_cpus=0.01 other_cpus=19.6 load=27.66
+RESULT run=1 backend=default path=direct shape=1x1280 cores=16 batches_per_s=16083 pkts_per_s=16083 pkts_per_s_per_core=1005 cpu_util=0.83 host_cpus=33.6 router_cpus=13.23 pub_cpus=0.02 other_cpus=20.3 load=27.81
+RESULT run=1 backend=default path=direct shape=1x1280 cores=32 batches_per_s=23415 pkts_per_s=23415 pkts_per_s_per_core=732 cpu_util=0.73 host_cpus=43.1 router_cpus=23.38 pub_cpus=0.02 other_cpus=19.7 load=31.54
+RESULT run=1 backend=default path=direct shape=16x1280 cores=1 batches_per_s=909 pkts_per_s=14549 pkts_per_s_per_core=14549 cpu_util=0.95 host_cpus=22.5 router_cpus=0.95 pub_cpus=0.02 other_cpus=21.5 load=30.84
+RESULT run=1 backend=default path=direct shape=16x1280 cores=2 batches_per_s=1628 pkts_per_s=26046 pkts_per_s_per_core=13023 cpu_util=0.92 host_cpus=25.2 router_cpus=1.83 pub_cpus=0.03 other_cpus=23.3 load=28.99
+RESULT run=1 backend=default path=direct shape=16x1280 cores=4 batches_per_s=3289 pkts_per_s=52616 pkts_per_s_per_core=13154 cpu_util=0.90 host_cpus=24.9 router_cpus=3.59 pub_cpus=0.05 other_cpus=21.2 load=27.00
+RESULT run=1 backend=default path=direct shape=16x1280 cores=8 batches_per_s=5708 pkts_per_s=91335 pkts_per_s_per_core=11417 cpu_util=0.83 host_cpus=28.5 router_cpus=6.64 pub_cpus=0.08 other_cpus=21.8 load=27.83
+RESULT run=1 backend=default path=direct shape=16x1280 cores=16 batches_per_s=8785 pkts_per_s=140560 pkts_per_s_per_core=8785 cpu_util=0.78 host_cpus=32.9 router_cpus=12.40 pub_cpus=0.12 other_cpus=20.4 load=29.06
+RESULT run=1 backend=default path=direct shape=16x1280 cores=32 batches_per_s=10568 pkts_per_s=169086 pkts_per_s_per_core=5284 cpu_util=0.55 host_cpus=39.8 router_cpus=17.58 pub_cpus=0.16 other_cpus=22.1 load=34.38
+RESULT run=1 backend=default path=direct shape=64x1280 cores=1 batches_per_s=417 pkts_per_s=26704 pkts_per_s_per_core=26704 cpu_util=0.91 host_cpus=23.9 router_cpus=0.91 pub_cpus=0.03 other_cpus=23.0 load=36.72
+RESULT run=1 backend=default path=direct shape=64x1280 cores=2 batches_per_s=793 pkts_per_s=50748 pkts_per_s_per_core=25374 cpu_util=0.89 host_cpus=23.9 router_cpus=1.78 pub_cpus=0.05 other_cpus=22.1 load=37.22
+RESULT run=1 backend=default path=direct shape=64x1280 cores=4 batches_per_s=1457 pkts_per_s=93259 pkts_per_s_per_core=23315 cpu_util=0.87 host_cpus=24.7 router_cpus=3.46 pub_cpus=0.09 other_cpus=21.2 load=39.08
+RESULT run=1 backend=default path=direct shape=64x1280 cores=8 batches_per_s=2365 pkts_per_s=151352 pkts_per_s_per_core=18919 cpu_util=0.79 host_cpus=29.8 router_cpus=6.32 pub_cpus=0.13 other_cpus=23.3 load=39.81
+RESULT run=1 backend=default path=direct shape=64x1280 cores=16 batches_per_s=3609 pkts_per_s=230971 pkts_per_s_per_core=14436 cpu_util=0.70 host_cpus=32.1 router_cpus=11.23 pub_cpus=0.19 other_cpus=20.7 load=42.98
+RESULT run=1 backend=default path=direct shape=64x1280 cores=32 batches_per_s=4561 pkts_per_s=291921 pkts_per_s_per_core=9123 cpu_util=0.50 host_cpus=35.9 router_cpus=16.05 pub_cpus=0.24 other_cpus=19.6 load=43.71
+RESULT run=1 backend=default path=direct shape=64x64 cores=1 batches_per_s=1208 pkts_per_s=77302 pkts_per_s_per_core=77302 cpu_util=0.94 host_cpus=21.7 router_cpus=0.94 pub_cpus=0.00 other_cpus=20.8 load=41.89
+RESULT run=1 backend=default path=direct shape=64x64 cores=2 batches_per_s=2277 pkts_per_s=145752 pkts_per_s_per_core=72876 cpu_util=0.91 host_cpus=23.1 router_cpus=1.83 pub_cpus=0.01 other_cpus=21.2 load=39.78
+RESULT run=1 backend=default path=direct shape=64x64 cores=4 batches_per_s=4129 pkts_per_s=264275 pkts_per_s_per_core=66069 cpu_util=0.88 host_cpus=27.9 router_cpus=3.51 pub_cpus=0.01 other_cpus=24.4 load=44.62
+RESULT run=1 backend=default path=direct shape=64x64 cores=8 batches_per_s=7008 pkts_per_s=448517 pkts_per_s_per_core=56065 cpu_util=0.80 host_cpus=31.8 router_cpus=6.37 pub_cpus=0.02 other_cpus=25.5 load=46.81
+RESULT run=1 backend=default path=direct shape=64x64 cores=16 batches_per_s=12022 pkts_per_s=769415 pkts_per_s_per_core=48088 cpu_util=0.79 host_cpus=37.7 router_cpus=12.56 pub_cpus=0.04 other_cpus=25.1 load=48.20
+RESULT run=1 backend=default path=direct shape=64x64 cores=32 batches_per_s=16168 pkts_per_s=1034742 pkts_per_s_per_core=32336 cpu_util=0.63 host_cpus=43.7 router_cpus=20.03 pub_cpus=0.04 other_cpus=23.7 load=47.56
+RESULT run=1 backend=decred path=direct shape=1x1280 cores=1 batches_per_s=1388 pkts_per_s=1388 pkts_per_s_per_core=1388 cpu_util=0.87 host_cpus=27.3 router_cpus=0.87 pub_cpus=0.00 other_cpus=26.4 load=44.61
+RESULT run=1 backend=decred path=direct shape=1x1280 cores=2 batches_per_s=2724 pkts_per_s=2724 pkts_per_s_per_core=1362 cpu_util=0.87 host_cpus=27.5 router_cpus=1.74 pub_cpus=0.00 other_cpus=25.7 load=41.81
+RESULT run=1 backend=decred path=direct shape=1x1280 cores=4 batches_per_s=5276 pkts_per_s=5276 pkts_per_s_per_core=1319 cpu_util=0.87 host_cpus=29.4 router_cpus=3.46 pub_cpus=0.00 other_cpus=25.9 load=40.09
+RESULT run=1 backend=decred path=direct shape=1x1280 cores=8 batches_per_s=9894 pkts_per_s=9894 pkts_per_s_per_core=1237 cpu_util=0.85 host_cpus=33.6 router_cpus=6.80 pub_cpus=0.01 other_cpus=26.8 load=44.68
+RESULT run=1 backend=decred path=direct shape=1x1280 cores=16 batches_per_s=15520 pkts_per_s=15520 pkts_per_s_per_core=970 cpu_util=0.78 host_cpus=39.4 router_cpus=12.44 pub_cpus=0.02 other_cpus=26.9 load=47.11
+RESULT run=1 backend=decred path=direct shape=1x1280 cores=32 batches_per_s=25158 pkts_per_s=25158 pkts_per_s_per_core=786 cpu_util=0.71 host_cpus=43.5 router_cpus=22.57 pub_cpus=0.02 other_cpus=20.9 load=48.70
+RESULT run=1 backend=decred path=direct shape=16x1280 cores=1 batches_per_s=966 pkts_per_s=15452 pkts_per_s_per_core=15452 cpu_util=0.91 host_cpus=23.6 router_cpus=0.91 pub_cpus=0.01 other_cpus=22.7 load=45.29
+RESULT run=1 backend=decred path=direct shape=16x1280 cores=2 batches_per_s=1704 pkts_per_s=27262 pkts_per_s_per_core=13631 cpu_util=0.85 host_cpus=27.7 router_cpus=1.70 pub_cpus=0.03 other_cpus=26.0 load=43.06
+RESULT run=1 backend=decred path=direct shape=16x1280 cores=4 batches_per_s=3577 pkts_per_s=57230 pkts_per_s_per_core=14307 cpu_util=0.88 host_cpus=24.4 router_cpus=3.54 pub_cpus=0.05 other_cpus=20.8 load=43.32
+RESULT run=1 backend=decred path=direct shape=16x1280 cores=8 batches_per_s=6291 pkts_per_s=100653 pkts_per_s_per_core=12582 cpu_util=0.86 host_cpus=27.2 router_cpus=6.87 pub_cpus=0.08 other_cpus=20.2 load=43.53
+RESULT run=1 backend=decred path=direct shape=16x1280 cores=16 batches_per_s=9300 pkts_per_s=148794 pkts_per_s_per_core=9300 cpu_util=0.76 host_cpus=33.2 router_cpus=12.09 pub_cpus=0.13 other_cpus=20.9 load=46.30
+RESULT run=1 backend=decred path=direct shape=16x1280 cores=32 batches_per_s=12668 pkts_per_s=202689 pkts_per_s_per_core=6334 cpu_util=0.59 host_cpus=38.5 router_cpus=18.86 pub_cpus=0.16 other_cpus=19.5 load=48.40
+RESULT run=1 backend=decred path=direct shape=64x1280 cores=1 batches_per_s=451 pkts_per_s=28833 pkts_per_s_per_core=28833 cpu_util=0.91 host_cpus=21.7 router_cpus=0.91 pub_cpus=0.03 other_cpus=20.7 load=44.41
+RESULT run=1 backend=decred path=direct shape=64x1280 cores=2 batches_per_s=784 pkts_per_s=50157 pkts_per_s_per_core=25078 cpu_util=0.86 host_cpus=24.7 router_cpus=1.72 pub_cpus=0.05 other_cpus=22.9 load=43.07
+RESULT run=1 backend=decred path=direct shape=64x1280 cores=4 batches_per_s=1463 pkts_per_s=93635 pkts_per_s_per_core=23409 cpu_util=0.83 host_cpus=25.9 router_cpus=3.30 pub_cpus=0.08 other_cpus=22.5 load=40.26
+RESULT run=1 backend=decred path=direct shape=64x1280 cores=8 batches_per_s=2445 pkts_per_s=156467 pkts_per_s_per_core=19558 cpu_util=0.81 host_cpus=30.2 router_cpus=6.50 pub_cpus=0.17 other_cpus=23.5 load=40.05
+RESULT run=1 backend=decred path=direct shape=64x1280 cores=16 batches_per_s=3386 pkts_per_s=216713 pkts_per_s_per_core=13545 cpu_util=0.65 host_cpus=33.0 router_cpus=10.40 pub_cpus=0.19 other_cpus=22.4 load=39.73
+RESULT run=1 backend=decred path=direct shape=64x1280 cores=32 batches_per_s=5013 pkts_per_s=320831 pkts_per_s_per_core=10026 cpu_util=0.51 host_cpus=35.8 router_cpus=16.46 pub_cpus=0.25 other_cpus=19.1 load=39.30
+RESULT run=1 backend=decred path=direct shape=64x64 cores=1 batches_per_s=1360 pkts_per_s=87064 pkts_per_s_per_core=87064 cpu_util=0.94 host_cpus=21.8 router_cpus=0.94 pub_cpus=0.01 other_cpus=20.9 load=35.91
+RESULT run=1 backend=decred path=direct shape=64x64 cores=2 batches_per_s=2444 pkts_per_s=156444 pkts_per_s_per_core=78222 cpu_util=0.91 host_cpus=26.8 router_cpus=1.82 pub_cpus=0.01 other_cpus=25.0 load=33.84
+RESULT run=1 backend=decred path=direct shape=64x64 cores=4 batches_per_s=5004 pkts_per_s=320246 pkts_per_s_per_core=80062 cpu_util=0.89 host_cpus=23.6 router_cpus=3.56 pub_cpus=0.02 other_cpus=20.0 load=31.54
+RESULT run=1 backend=decred path=direct shape=64x64 cores=8 batches_per_s=8221 pkts_per_s=526173 pkts_per_s_per_core=65772 cpu_util=0.85 host_cpus=31.0 router_cpus=6.76 pub_cpus=0.03 other_cpus=24.2 load=30.88
+RESULT run=1 backend=decred path=direct shape=64x64 cores=16 batches_per_s=13041 pkts_per_s=834602 pkts_per_s_per_core=52163 cpu_util=0.78 host_cpus=37.1 router_cpus=12.43 pub_cpus=0.04 other_cpus=24.6 load=32.08
+RESULT run=1 backend=decred path=direct shape=64x64 cores=32 batches_per_s=17553 pkts_per_s=1123387 pkts_per_s_per_core=35106 cpu_util=0.59 host_cpus=39.6 router_cpus=18.78 pub_cpus=0.05 other_cpus=20.8 load=35.53
+RESULT run=1 backend=bdk path=direct shape=1x1280 cores=1 batches_per_s=2271 pkts_per_s=2271 pkts_per_s_per_core=2271 cpu_util=0.93 host_cpus=22.1 router_cpus=0.93 pub_cpus=0.00 other_cpus=21.2 load=32.77
+RESULT run=1 backend=bdk path=direct shape=1x1280 cores=2 batches_per_s=4346 pkts_per_s=4346 pkts_per_s_per_core=2173 cpu_util=0.89 host_cpus=24.5 router_cpus=1.79 pub_cpus=0.00 other_cpus=22.7 load=31.36
+RESULT run=1 backend=bdk path=direct shape=1x1280 cores=4 batches_per_s=7386 pkts_per_s=7386 pkts_per_s_per_core=1847 cpu_util=0.81 host_cpus=32.1 router_cpus=3.26 pub_cpus=0.01 other_cpus=28.8 load=36.58
+RESULT run=1 backend=bdk path=direct shape=1x1280 cores=8 batches_per_s=16699 pkts_per_s=16699 pkts_per_s_per_core=2087 cpu_util=0.88 host_cpus=28.8 router_cpus=7.05 pub_cpus=0.02 other_cpus=21.8 load=36.68
+RESULT run=1 backend=bdk path=direct shape=1x1280 cores=16 batches_per_s=22624 pkts_per_s=22624 pkts_per_s_per_core=1414 cpu_util=0.71 host_cpus=35.5 router_cpus=11.40 pub_cpus=0.03 other_cpus=24.0 load=40.04
+RESULT run=1 backend=bdk path=direct shape=1x1280 cores=32 batches_per_s=22321 pkts_per_s=22321 pkts_per_s_per_core=698 cpu_util=0.41 host_cpus=35.1 router_cpus=12.98 pub_cpus=0.03 other_cpus=22.1 load=44.42
+RESULT run=1 backend=bdk path=direct shape=16x1280 cores=1 batches_per_s=1249 pkts_per_s=19990 pkts_per_s_per_core=19990 cpu_util=0.93 host_cpus=22.7 router_cpus=0.93 pub_cpus=0.02 other_cpus=21.8 load=42.97
+RESULT run=1 backend=bdk path=direct shape=16x1280 cores=2 batches_per_s=2330 pkts_per_s=37287 pkts_per_s_per_core=18643 cpu_util=0.90 host_cpus=24.5 router_cpus=1.79 pub_cpus=0.04 other_cpus=22.6 load=40.06
+RESULT run=1 backend=bdk path=direct shape=16x1280 cores=4 batches_per_s=4356 pkts_per_s=69701 pkts_per_s_per_core=17425 cpu_util=0.88 host_cpus=24.9 router_cpus=3.51 pub_cpus=0.07 other_cpus=21.3 load=40.42
+RESULT run=1 backend=bdk path=direct shape=16x1280 cores=8 batches_per_s=8031 pkts_per_s=128494 pkts_per_s_per_core=16062 cpu_util=0.84 host_cpus=27.1 router_cpus=6.69 pub_cpus=0.11 other_cpus=20.3 load=38.67
+RESULT run=1 backend=bdk path=direct shape=16x1280 cores=16 batches_per_s=11557 pkts_per_s=184913 pkts_per_s_per_core=11557 cpu_util=0.73 host_cpus=33.2 router_cpus=11.72 pub_cpus=0.16 other_cpus=21.3 load=38.43
+RESULT run=1 backend=bdk path=direct shape=16x1280 cores=32 batches_per_s=15627 pkts_per_s=250026 pkts_per_s_per_core=7813 cpu_util=0.58 host_cpus=38.4 router_cpus=18.44 pub_cpus=0.19 other_cpus=19.8 load=41.09
+RESULT run=1 backend=bdk path=direct shape=64x1280 cores=1 batches_per_s=507 pkts_per_s=32469 pkts_per_s_per_core=32469 cpu_util=0.93 host_cpus=21.2 router_cpus=0.93 pub_cpus=0.03 other_cpus=20.2 load=38.01
+RESULT run=1 backend=bdk path=direct shape=64x1280 cores=2 batches_per_s=906 pkts_per_s=58002 pkts_per_s_per_core=29001 cpu_util=0.90 host_cpus=24.3 router_cpus=1.80 pub_cpus=0.06 other_cpus=22.5 load=36.89
+RESULT run=1 backend=bdk path=direct shape=64x1280 cores=4 batches_per_s=1746 pkts_per_s=111746 pkts_per_s_per_core=27936 cpu_util=0.87 host_cpus=23.3 router_cpus=3.48 pub_cpus=0.10 other_cpus=19.7 load=34.55
+RESULT run=1 backend=bdk path=direct shape=64x1280 cores=8 batches_per_s=3034 pkts_per_s=194153 pkts_per_s_per_core=24269 cpu_util=0.83 host_cpus=26.1 router_cpus=6.66 pub_cpus=0.16 other_cpus=19.3 load=32.93
+RESULT run=1 backend=bdk path=direct shape=64x1280 cores=16 batches_per_s=4087 pkts_per_s=261598 pkts_per_s_per_core=16350 cpu_util=0.69 host_cpus=33.1 router_cpus=11.01 pub_cpus=0.22 other_cpus=21.8 load=32.68
+RESULT run=1 backend=bdk path=direct shape=64x1280 cores=32 batches_per_s=4222 pkts_per_s=270201 pkts_per_s_per_core=8444 cpu_util=0.41 host_cpus=33.3 router_cpus=13.03 pub_cpus=0.22 other_cpus=20.1 load=34.81
+RESULT run=1 backend=bdk path=direct shape=64x64 cores=1 batches_per_s=1759 pkts_per_s=112587 pkts_per_s_per_core=112587 cpu_util=0.91 host_cpus=22.0 router_cpus=0.91 pub_cpus=0.01 other_cpus=21.1 load=32.83
+RESULT run=1 backend=bdk path=direct shape=64x64 cores=2 batches_per_s=3518 pkts_per_s=225167 pkts_per_s_per_core=112584 cpu_util=0.90 host_cpus=23.0 router_cpus=1.81 pub_cpus=0.01 other_cpus=21.2 load=31.00
+RESULT run=1 backend=bdk path=direct shape=64x64 cores=4 batches_per_s=6669 pkts_per_s=426836 pkts_per_s_per_core=106709 cpu_util=0.88 host_cpus=24.5 router_cpus=3.53 pub_cpus=0.02 other_cpus=21.0 load=30.48
+RESULT run=1 backend=bdk path=direct shape=64x64 cores=8 batches_per_s=13009 pkts_per_s=832546 pkts_per_s_per_core=104068 cpu_util=0.87 host_cpus=26.5 router_cpus=6.96 pub_cpus=0.04 other_cpus=19.5 load=29.59
+RESULT run=1 backend=bdk path=direct shape=64x64 cores=16 batches_per_s=20042 pkts_per_s=1282671 pkts_per_s_per_core=80167 cpu_util=0.78 host_cpus=33.0 router_cpus=12.53 pub_cpus=0.06 other_cpus=20.4 load=30.12
+RESULT run=1 backend=bdk path=direct shape=64x64 cores=32 batches_per_s=24957 pkts_per_s=1597279 pkts_per_s_per_core=49915 cpu_util=0.61 host_cpus=39.9 router_cpus=19.45 pub_cpus=0.08 other_cpus=20.4 load=32.86
+RESULT run=2 backend=default path=direct shape=1x1280 cores=1 batches_per_s=1365 pkts_per_s=1365 pkts_per_s_per_core=1365 cpu_util=0.93 host_cpus=21.1 router_cpus=0.93 pub_cpus=0.00 other_cpus=20.2 load=34.58
+RESULT run=2 backend=default path=direct shape=1x1280 cores=2 batches_per_s=2591 pkts_per_s=2591 pkts_per_s_per_core=1296 cpu_util=0.91 host_cpus=23.2 router_cpus=1.83 pub_cpus=0.00 other_cpus=21.4 load=35.69
+RESULT run=2 backend=default path=direct shape=1x1280 cores=4 batches_per_s=4693 pkts_per_s=4693 pkts_per_s_per_core=1173 cpu_util=0.85 host_cpus=29.9 router_cpus=3.42 pub_cpus=0.01 other_cpus=26.5 load=36.77
+RESULT run=2 backend=default path=direct shape=1x1280 cores=8 batches_per_s=9377 pkts_per_s=9377 pkts_per_s_per_core=1172 cpu_util=0.86 host_cpus=26.7 router_cpus=6.89 pub_cpus=0.01 other_cpus=19.8 load=36.62
+RESULT run=2 backend=default path=direct shape=1x1280 cores=16 batches_per_s=13492 pkts_per_s=13492 pkts_per_s_per_core=843 cpu_util=0.78 host_cpus=39.1 router_cpus=12.46 pub_cpus=0.01 other_cpus=26.7 load=37.63
+RESULT run=2 backend=default path=direct shape=1x1280 cores=32 batches_per_s=17228 pkts_per_s=17228 pkts_per_s_per_core=538 cpu_util=0.56 host_cpus=43.8 router_cpus=17.89 pub_cpus=0.02 other_cpus=25.9 load=44.26
+RESULT run=2 backend=default path=direct shape=16x1280 cores=1 batches_per_s=801 pkts_per_s=12812 pkts_per_s_per_core=12812 cpu_util=0.89 host_cpus=26.9 router_cpus=0.89 pub_cpus=0.01 other_cpus=26.0 load=39.19
+RESULT run=2 backend=default path=direct shape=16x1280 cores=2 batches_per_s=1350 pkts_per_s=21601 pkts_per_s_per_core=10801 cpu_util=0.81 host_cpus=32.7 router_cpus=1.61 pub_cpus=0.02 other_cpus=31.1 load=39.26
+RESULT run=2 backend=default path=direct shape=16x1280 cores=4 batches_per_s=2628 pkts_per_s=42056 pkts_per_s_per_core=10514 cpu_util=0.81 host_cpus=31.2 router_cpus=3.25 pub_cpus=0.05 other_cpus=27.9 load=40.97
+RESULT run=2 backend=default path=direct shape=16x1280 cores=8 batches_per_s=4921 pkts_per_s=78730 pkts_per_s_per_core=9841 cpu_util=0.80 host_cpus=32.6 router_cpus=6.40 pub_cpus=0.08 other_cpus=26.1 load=40.51
+RESULT run=2 backend=default path=direct shape=16x1280 cores=16 batches_per_s=7597 pkts_per_s=121544 pkts_per_s_per_core=7597 cpu_util=0.71 host_cpus=38.0 router_cpus=11.38 pub_cpus=0.11 other_cpus=26.6 load=38.31
+RESULT run=2 backend=default path=direct shape=16x1280 cores=32 batches_per_s=8336 pkts_per_s=133371 pkts_per_s_per_core=4168 cpu_util=0.45 host_cpus=43.5 router_cpus=14.53 pub_cpus=0.14 other_cpus=28.8 load=41.29
+RESULT run=2 backend=default path=direct shape=64x1280 cores=1 batches_per_s=384 pkts_per_s=24560 pkts_per_s_per_core=24560 cpu_util=0.89 host_cpus=25.9 router_cpus=0.89 pub_cpus=0.02 other_cpus=25.0 load=37.98
+RESULT run=2 backend=default path=direct shape=64x1280 cores=2 batches_per_s=681 pkts_per_s=43607 pkts_per_s_per_core=21803 cpu_util=0.83 host_cpus=29.3 router_cpus=1.66 pub_cpus=0.04 other_cpus=27.6 load=35.25
+RESULT run=2 backend=default path=direct shape=64x1280 cores=4 batches_per_s=1363 pkts_per_s=87223 pkts_per_s_per_core=21806 cpu_util=0.84 host_cpus=26.3 router_cpus=3.37 pub_cpus=0.08 other_cpus=22.8 load=34.28
+RESULT run=2 backend=default path=direct shape=64x1280 cores=8 batches_per_s=2396 pkts_per_s=153346 pkts_per_s_per_core=19168 cpu_util=0.82 host_cpus=29.0 router_cpus=6.54 pub_cpus=0.14 other_cpus=22.3 load=33.68
+RESULT run=2 backend=default path=direct shape=64x1280 cores=16 batches_per_s=3299 pkts_per_s=211105 pkts_per_s_per_core=13194 cpu_util=0.66 host_cpus=35.5 router_cpus=10.49 pub_cpus=0.18 other_cpus=24.9 load=38.04
+RESULT run=2 backend=default path=direct shape=64x1280 cores=32 batches_per_s=2533 pkts_per_s=162092 pkts_per_s_per_core=5065 cpu_util=0.32 host_cpus=39.6 router_cpus=10.34 pub_cpus=0.21 other_cpus=29.1 load=37.82
+RESULT run=2 backend=default path=direct shape=64x64 cores=1 batches_per_s=1059 pkts_per_s=67751 pkts_per_s_per_core=67751 cpu_util=0.91 host_cpus=26.2 router_cpus=0.91 pub_cpus=0.00 other_cpus=25.3 load=36.42
+RESULT run=2 backend=default path=direct shape=64x64 cores=2 batches_per_s=2263 pkts_per_s=144816 pkts_per_s_per_core=72408 cpu_util=0.91 host_cpus=23.7 router_cpus=1.83 pub_cpus=0.01 other_cpus=21.9 load=34.08
+RESULT run=2 backend=default path=direct shape=64x64 cores=4 batches_per_s=4172 pkts_per_s=266981 pkts_per_s_per_core=66745 cpu_util=0.89 host_cpus=24.9 router_cpus=3.56 pub_cpus=0.01 other_cpus=21.3 load=35.82
+RESULT run=2 backend=default path=direct shape=64x64 cores=8 batches_per_s=8057 pkts_per_s=515631 pkts_per_s_per_core=64454 cpu_util=0.87 host_cpus=26.6 router_cpus=6.97 pub_cpus=0.03 other_cpus=19.6 load=38.30
+RESULT run=2 backend=default path=direct shape=64x64 cores=16 batches_per_s=12298 pkts_per_s=787088 pkts_per_s_per_core=49193 cpu_util=0.81 host_cpus=33.3 router_cpus=12.94 pub_cpus=0.04 other_cpus=20.3 load=40.54
+RESULT run=2 backend=default path=direct shape=64x64 cores=32 batches_per_s=15546 pkts_per_s=994974 pkts_per_s_per_core=31093 cpu_util=0.58 host_cpus=40.0 router_cpus=18.52 pub_cpus=0.06 other_cpus=21.5 load=38.89
+RESULT run=2 backend=decred path=direct shape=1x1280 cores=1 batches_per_s=1603 pkts_per_s=1603 pkts_per_s_per_core=1603 cpu_util=0.95 host_cpus=20.7 router_cpus=0.95 pub_cpus=0.00 other_cpus=19.8 load=35.76
+RESULT run=2 backend=decred path=direct shape=1x1280 cores=2 batches_per_s=3016 pkts_per_s=3016 pkts_per_s_per_core=1508 cpu_util=0.92 host_cpus=23.1 router_cpus=1.84 pub_cpus=0.00 other_cpus=21.2 load=35.32
+RESULT run=2 backend=decred path=direct shape=1x1280 cores=4 batches_per_s=5622 pkts_per_s=5622 pkts_per_s_per_core=1406 cpu_util=0.86 host_cpus=25.4 router_cpus=3.44 pub_cpus=0.01 other_cpus=22.0 load=33.93
+RESULT run=2 backend=decred path=direct shape=1x1280 cores=8 batches_per_s=10113 pkts_per_s=10113 pkts_per_s_per_core=1264 cpu_util=0.86 host_cpus=31.0 router_cpus=6.87 pub_cpus=0.01 other_cpus=24.2 load=34.60
+RESULT run=2 backend=decred path=direct shape=1x1280 cores=16 batches_per_s=16525 pkts_per_s=16525 pkts_per_s_per_core=1033 cpu_util=0.82 host_cpus=37.9 router_cpus=13.04 pub_cpus=0.02 other_cpus=24.9 load=33.89
+RESULT run=2 backend=decred path=direct shape=1x1280 cores=32 batches_per_s=22257 pkts_per_s=22257 pkts_per_s_per_core=696 cpu_util=0.63 host_cpus=45.7 router_cpus=20.01 pub_cpus=0.02 other_cpus=25.7 load=36.81
+RESULT run=2 backend=decred path=direct shape=16x1280 cores=1 batches_per_s=886 pkts_per_s=14182 pkts_per_s_per_core=14182 cpu_util=0.88 host_cpus=26.4 router_cpus=0.88 pub_cpus=0.01 other_cpus=25.5 load=35.46
+RESULT run=2 backend=decred path=direct shape=16x1280 cores=2 batches_per_s=1529 pkts_per_s=24469 pkts_per_s_per_core=12234 cpu_util=0.80 host_cpus=30.7 router_cpus=1.60 pub_cpus=0.03 other_cpus=29.1 load=35.23
+RESULT run=2 backend=decred path=direct shape=16x1280 cores=4 batches_per_s=2996 pkts_per_s=47939 pkts_per_s_per_core=11985 cpu_util=0.82 host_cpus=31.4 router_cpus=3.30 pub_cpus=0.05 other_cpus=28.0 load=34.87
+RESULT run=2 backend=decred path=direct shape=16x1280 cores=8 batches_per_s=5371 pkts_per_s=85932 pkts_per_s_per_core=10741 cpu_util=0.78 host_cpus=33.4 router_cpus=6.24 pub_cpus=0.08 other_cpus=27.1 load=37.64
+RESULT run=2 backend=decred path=direct shape=16x1280 cores=16 batches_per_s=5411 pkts_per_s=86575 pkts_per_s_per_core=5411 cpu_util=0.47 host_cpus=36.7 router_cpus=7.46 pub_cpus=0.08 other_cpus=29.2 load=43.96
+RESULT run=2 backend=decred path=direct shape=16x1280 cores=32 batches_per_s=11542 pkts_per_s=184665 pkts_per_s_per_core=5771 cpu_util=0.55 host_cpus=38.2 router_cpus=17.48 pub_cpus=0.16 other_cpus=20.6 load=42.66
+RESULT run=2 backend=decred path=direct shape=64x1280 cores=1 batches_per_s=472 pkts_per_s=30207 pkts_per_s_per_core=30207 cpu_util=0.95 host_cpus=20.0 router_cpus=0.95 pub_cpus=0.03 other_cpus=19.0 load=39.44
+RESULT run=2 backend=decred path=direct shape=64x1280 cores=2 batches_per_s=854 pkts_per_s=54686 pkts_per_s_per_core=27343 cpu_util=0.91 host_cpus=22.4 router_cpus=1.81 pub_cpus=0.05 other_cpus=20.6 load=36.15
+RESULT run=2 backend=decred path=direct shape=64x1280 cores=4 batches_per_s=1553 pkts_per_s=99410 pkts_per_s_per_core=24853 cpu_util=0.88 host_cpus=23.7 router_cpus=3.52 pub_cpus=0.09 other_cpus=20.1 load=34.19
+RESULT run=2 backend=decred path=direct shape=64x1280 cores=8 batches_per_s=2698 pkts_per_s=172694 pkts_per_s_per_core=21587 cpu_util=0.83 host_cpus=25.9 router_cpus=6.67 pub_cpus=0.15 other_cpus=19.1 load=35.89
+RESULT run=2 backend=decred path=direct shape=64x1280 cores=16 batches_per_s=4087 pkts_per_s=261590 pkts_per_s_per_core=16349 cpu_util=0.74 host_cpus=31.6 router_cpus=11.80 pub_cpus=0.20 other_cpus=19.6 load=39.88
+RESULT run=2 backend=decred path=direct shape=64x1280 cores=32 batches_per_s=4326 pkts_per_s=276873 pkts_per_s_per_core=8652 cpu_util=0.45 host_cpus=36.1 router_cpus=14.40 pub_cpus=0.22 other_cpus=21.5 load=45.30
+RESULT run=2 backend=decred path=direct shape=64x64 cores=1 batches_per_s=1312 pkts_per_s=83938 pkts_per_s_per_core=83938 cpu_util=0.92 host_cpus=21.9 router_cpus=0.92 pub_cpus=0.00 other_cpus=21.0 load=46.29
+RESULT run=2 backend=decred path=direct shape=64x64 cores=2 batches_per_s=2344 pkts_per_s=150020 pkts_per_s_per_core=75010 cpu_util=0.87 host_cpus=26.5 router_cpus=1.74 pub_cpus=0.01 other_cpus=24.7 load=45.26
+RESULT run=2 backend=decred path=direct shape=64x64 cores=4 batches_per_s=4371 pkts_per_s=279744 pkts_per_s_per_core=69936 cpu_util=0.83 host_cpus=28.6 router_cpus=3.32 pub_cpus=0.01 other_cpus=25.3 load=44.47
+RESULT run=2 backend=decred path=direct shape=64x64 cores=8 batches_per_s=9156 pkts_per_s=585976 pkts_per_s_per_core=73247 cpu_util=0.88 host_cpus=25.6 router_cpus=7.01 pub_cpus=0.03 other_cpus=18.5 load=42.08
+RESULT run=2 backend=decred path=direct shape=64x64 cores=16 batches_per_s=14801 pkts_per_s=947262 pkts_per_s_per_core=59204 cpu_util=0.85 host_cpus=33.6 router_cpus=13.64 pub_cpus=0.04 other_cpus=19.9 load=43.22
+RESULT run=2 backend=decred path=direct shape=64x64 cores=32 batches_per_s=13183 pkts_per_s=843709 pkts_per_s_per_core=26366 cpu_util=0.45 host_cpus=36.1 router_cpus=14.47 pub_cpus=0.04 other_cpus=21.6 load=46.38
+RESULT run=2 backend=bdk path=direct shape=1x1280 cores=1 batches_per_s=2014 pkts_per_s=2014 pkts_per_s_per_core=2014 cpu_util=0.89 host_cpus=24.8 router_cpus=0.89 pub_cpus=0.00 other_cpus=23.9 load=43.63
+RESULT run=2 backend=bdk path=direct shape=1x1280 cores=2 batches_per_s=4277 pkts_per_s=4277 pkts_per_s_per_core=2139 cpu_util=0.89 host_cpus=24.1 router_cpus=1.79 pub_cpus=0.01 other_cpus=22.3 load=40.06
+RESULT run=2 backend=bdk path=direct shape=1x1280 cores=4 batches_per_s=8627 pkts_per_s=8627 pkts_per_s_per_core=2157 cpu_util=0.89 host_cpus=23.5 router_cpus=3.57 pub_cpus=0.01 other_cpus=19.9 load=37.24
+RESULT run=2 backend=bdk path=direct shape=1x1280 cores=8 batches_per_s=16743 pkts_per_s=16743 pkts_per_s_per_core=2093 cpu_util=0.88 host_cpus=26.1 router_cpus=7.03 pub_cpus=0.02 other_cpus=19.1 load=34.93
+RESULT run=2 backend=bdk path=direct shape=1x1280 cores=16 batches_per_s=27712 pkts_per_s=27712 pkts_per_s_per_core=1732 cpu_util=0.83 host_cpus=34.0 router_cpus=13.24 pub_cpus=0.03 other_cpus=20.7 load=34.59
+RESULT run=2 backend=bdk path=direct shape=1x1280 cores=32 batches_per_s=33211 pkts_per_s=33211 pkts_per_s_per_core=1038 cpu_util=0.62 host_cpus=40.5 router_cpus=19.77 pub_cpus=0.03 other_cpus=20.7 load=36.39
+RESULT run=2 backend=bdk path=direct shape=16x1280 cores=1 batches_per_s=1280 pkts_per_s=20474 pkts_per_s_per_core=20474 cpu_util=0.94 host_cpus=21.6 router_cpus=0.94 pub_cpus=0.02 other_cpus=20.6 load=34.53
+RESULT run=2 backend=bdk path=direct shape=16x1280 cores=2 batches_per_s=2414 pkts_per_s=38629 pkts_per_s_per_core=19314 cpu_util=0.92 host_cpus=23.3 router_cpus=1.84 pub_cpus=0.04 other_cpus=21.5 load=33.96
+RESULT run=2 backend=bdk path=direct shape=16x1280 cores=4 batches_per_s=4313 pkts_per_s=69002 pkts_per_s_per_core=17250 cpu_util=0.88 host_cpus=25.1 router_cpus=3.52 pub_cpus=0.06 other_cpus=21.5 load=33.21
+RESULT run=2 backend=bdk path=direct shape=16x1280 cores=8 batches_per_s=7849 pkts_per_s=125578 pkts_per_s_per_core=15697 cpu_util=0.83 host_cpus=27.6 router_cpus=6.61 pub_cpus=0.10 other_cpus=20.9 load=33.86
+RESULT run=2 backend=bdk path=direct shape=16x1280 cores=16 batches_per_s=11591 pkts_per_s=185457 pkts_per_s_per_core=11591 cpu_util=0.74 host_cpus=34.9 router_cpus=11.79 pub_cpus=0.15 other_cpus=23.0 load=36.90
+RESULT run=2 backend=bdk path=direct shape=16x1280 cores=32 batches_per_s=13188 pkts_per_s=211015 pkts_per_s_per_core=6594 cpu_util=0.49 host_cpus=41.4 router_cpus=15.79 pub_cpus=0.18 other_cpus=25.5 load=44.50
+RESULT run=2 backend=bdk path=direct shape=64x1280 cores=1 batches_per_s=421 pkts_per_s=26972 pkts_per_s_per_core=26972 cpu_util=0.87 host_cpus=27.8 router_cpus=0.87 pub_cpus=0.02 other_cpus=26.9 load=47.68
+RESULT run=2 backend=bdk path=direct shape=64x1280 cores=2 batches_per_s=907 pkts_per_s=58061 pkts_per_s_per_core=29030 cpu_util=0.89 host_cpus=24.8 router_cpus=1.78 pub_cpus=0.05 other_cpus=22.9 load=47.33
+RESULT run=2 backend=bdk path=direct shape=64x1280 cores=4 batches_per_s=1662 pkts_per_s=106386 pkts_per_s_per_core=26597 cpu_util=0.85 host_cpus=25.3 router_cpus=3.41 pub_cpus=0.10 other_cpus=21.8 load=48.21
+RESULT run=2 backend=bdk path=direct shape=64x1280 cores=8 batches_per_s=3030 pkts_per_s=193936 pkts_per_s_per_core=24242 cpu_util=0.82 host_cpus=26.5 router_cpus=6.59 pub_cpus=0.16 other_cpus=19.7 load=47.42
+RESULT run=2 backend=bdk path=direct shape=64x1280 cores=16 batches_per_s=4281 pkts_per_s=274001 pkts_per_s_per_core=17125 cpu_util=0.70 host_cpus=31.4 router_cpus=11.21 pub_cpus=0.22 other_cpus=20.0 load=45.20
+RESULT run=2 backend=bdk path=direct shape=64x1280 cores=32 batches_per_s=4587 pkts_per_s=293596 pkts_per_s_per_core=9175 cpu_util=0.44 host_cpus=36.8 router_cpus=14.12 pub_cpus=0.25 other_cpus=22.5 load=44.33
+RESULT run=2 backend=bdk path=direct shape=64x64 cores=1 batches_per_s=1822 pkts_per_s=116587 pkts_per_s_per_core=116587 cpu_util=0.92 host_cpus=21.4 router_cpus=0.92 pub_cpus=0.01 other_cpus=20.5 load=39.46
+RESULT run=2 backend=bdk path=direct shape=64x64 cores=2 batches_per_s=3587 pkts_per_s=229577 pkts_per_s_per_core=114789 cpu_util=0.92 host_cpus=22.2 router_cpus=1.83 pub_cpus=0.01 other_cpus=20.4 load=36.20
+RESULT run=2 backend=bdk path=direct shape=64x64 cores=4 batches_per_s=6683 pkts_per_s=427711 pkts_per_s_per_core=106928 cpu_util=0.89 host_cpus=24.0 router_cpus=3.56 pub_cpus=0.02 other_cpus=20.4 load=34.55
+RESULT run=2 backend=bdk path=direct shape=64x64 cores=8 batches_per_s=12580 pkts_per_s=805121 pkts_per_s_per_core=100640 cpu_util=0.86 host_cpus=26.6 router_cpus=6.90 pub_cpus=0.04 other_cpus=19.7 load=32.78
+RESULT run=2 backend=bdk path=direct shape=64x64 cores=16 batches_per_s=19808 pkts_per_s=1267684 pkts_per_s_per_core=79230 cpu_util=0.78 host_cpus=32.8 router_cpus=12.51 pub_cpus=0.06 other_cpus=20.2 load=33.25
+RESULT run=2 backend=bdk path=direct shape=64x64 cores=32 batches_per_s=21892 pkts_per_s=1401089 pkts_per_s_per_core=43784 cpu_util=0.54 host_cpus=37.3 router_cpus=17.36 pub_cpus=0.06 other_cpus=19.8 load=32.27
+RESULT run=3 backend=default path=direct shape=1x1280 cores=1 batches_per_s=1264 pkts_per_s=1264 pkts_per_s_per_core=1264 cpu_util=0.91 host_cpus=24.3 router_cpus=0.91 pub_cpus=0.00 other_cpus=23.4 load=28.98
+RESULT run=3 backend=default path=direct shape=1x1280 cores=2 batches_per_s=2561 pkts_per_s=2561 pkts_per_s_per_core=1281 cpu_util=0.90 host_cpus=23.4 router_cpus=1.79 pub_cpus=0.00 other_cpus=21.6 load=28.47
+RESULT run=3 backend=default path=direct shape=1x1280 cores=4 batches_per_s=4871 pkts_per_s=4871 pkts_per_s_per_core=1218 cpu_util=0.88 host_cpus=25.3 router_cpus=3.51 pub_cpus=0.01 other_cpus=21.8 load=27.93
+RESULT run=3 backend=default path=direct shape=1x1280 cores=8 batches_per_s=9565 pkts_per_s=9565 pkts_per_s_per_core=1196 cpu_util=0.85 host_cpus=27.0 router_cpus=6.83 pub_cpus=0.01 other_cpus=20.1 load=28.42
+RESULT run=3 backend=default path=direct shape=1x1280 cores=16 batches_per_s=15848 pkts_per_s=15848 pkts_per_s_per_core=991 cpu_util=0.85 host_cpus=32.6 router_cpus=13.66 pub_cpus=0.02 other_cpus=18.9 load=28.29
+RESULT run=3 backend=default path=direct shape=1x1280 cores=32 batches_per_s=19698 pkts_per_s=19698 pkts_per_s_per_core=616 cpu_util=0.65 host_cpus=41.4 router_cpus=20.83 pub_cpus=0.02 other_cpus=20.5 load=30.98
+RESULT run=3 backend=default path=direct shape=16x1280 cores=1 batches_per_s=891 pkts_per_s=14261 pkts_per_s_per_core=14261 cpu_util=0.92 host_cpus=21.7 router_cpus=0.92 pub_cpus=0.01 other_cpus=20.8 load=30.22
+RESULT run=3 backend=default path=direct shape=16x1280 cores=2 batches_per_s=1762 pkts_per_s=28194 pkts_per_s_per_core=14097 cpu_util=0.91 host_cpus=21.7 router_cpus=1.83 pub_cpus=0.03 other_cpus=19.9 load=29.62
+RESULT run=3 backend=default path=direct shape=16x1280 cores=4 batches_per_s=3249 pkts_per_s=51980 pkts_per_s_per_core=12995 cpu_util=0.88 host_cpus=25.1 router_cpus=3.51 pub_cpus=0.05 other_cpus=21.5 load=32.56
+RESULT run=3 backend=default path=direct shape=16x1280 cores=8 batches_per_s=5512 pkts_per_s=88193 pkts_per_s_per_core=11024 cpu_util=0.83 host_cpus=27.6 router_cpus=6.66 pub_cpus=0.08 other_cpus=20.8 load=34.33
+RESULT run=3 backend=default path=direct shape=16x1280 cores=16 batches_per_s=9618 pkts_per_s=153893 pkts_per_s_per_core=9618 cpu_util=0.84 host_cpus=32.8 router_cpus=13.37 pub_cpus=0.12 other_cpus=19.3 load=36.40
+RESULT run=3 backend=default path=direct shape=16x1280 cores=32 batches_per_s=10481 pkts_per_s=167693 pkts_per_s_per_core=5240 cpu_util=0.54 host_cpus=37.4 router_cpus=17.24 pub_cpus=0.13 other_cpus=20.0 load=39.47
+RESULT run=3 backend=default path=direct shape=64x1280 cores=1 batches_per_s=411 pkts_per_s=26322 pkts_per_s_per_core=26322 cpu_util=0.92 host_cpus=22.7 router_cpus=0.92 pub_cpus=0.02 other_cpus=21.8 load=37.71
+RESULT run=3 backend=default path=direct shape=64x1280 cores=2 batches_per_s=803 pkts_per_s=51360 pkts_per_s_per_core=25680 cpu_util=0.90 host_cpus=23.7 router_cpus=1.80 pub_cpus=0.05 other_cpus=21.8 load=36.15
+RESULT run=3 backend=default path=direct shape=64x1280 cores=4 batches_per_s=1424 pkts_per_s=91114 pkts_per_s_per_core=22778 cpu_util=0.85 host_cpus=26.8 router_cpus=3.40 pub_cpus=0.08 other_cpus=23.4 load=37.87
+RESULT run=3 backend=default path=direct shape=64x1280 cores=8 batches_per_s=2518 pkts_per_s=161165 pkts_per_s_per_core=20146 cpu_util=0.83 host_cpus=28.7 router_cpus=6.67 pub_cpus=0.14 other_cpus=21.8 load=36.54
+RESULT run=3 backend=default path=direct shape=64x1280 cores=16 batches_per_s=3218 pkts_per_s=205969 pkts_per_s_per_core=12873 cpu_util=0.64 host_cpus=33.3 router_cpus=10.25 pub_cpus=0.17 other_cpus=22.9 load=36.72
+RESULT run=3 backend=default path=direct shape=64x1280 cores=32 batches_per_s=4348 pkts_per_s=278243 pkts_per_s_per_core=8695 cpu_util=0.47 host_cpus=37.7 router_cpus=15.07 pub_cpus=0.23 other_cpus=22.4 load=43.47
+RESULT run=3 backend=default path=direct shape=64x64 cores=1 batches_per_s=1163 pkts_per_s=74419 pkts_per_s_per_core=74419 cpu_util=0.94 host_cpus=22.9 router_cpus=0.94 pub_cpus=0.00 other_cpus=22.0 load=39.39
+RESULT run=3 backend=default path=direct shape=64x64 cores=2 batches_per_s=2385 pkts_per_s=152624 pkts_per_s_per_core=76312 cpu_util=0.94 host_cpus=22.3 router_cpus=1.88 pub_cpus=0.01 other_cpus=20.4 load=36.81
+RESULT run=3 backend=default path=direct shape=64x64 cores=4 batches_per_s=4051 pkts_per_s=259236 pkts_per_s_per_core=64809 cpu_util=0.87 host_cpus=27.5 router_cpus=3.49 pub_cpus=0.02 other_cpus=24.0 load=34.91
+RESULT run=3 backend=default path=direct shape=64x64 cores=8 batches_per_s=8159 pkts_per_s=522201 pkts_per_s_per_core=65275 cpu_util=0.87 host_cpus=26.6 router_cpus=6.96 pub_cpus=0.03 other_cpus=19.6 load=34.31
+RESULT run=3 backend=default path=direct shape=64x64 cores=16 batches_per_s=11660 pkts_per_s=746265 pkts_per_s_per_core=46642 cpu_util=0.76 host_cpus=32.0 router_cpus=12.18 pub_cpus=0.04 other_cpus=19.8 load=35.40
+RESULT run=3 backend=default path=direct shape=64x64 cores=32 batches_per_s=15499 pkts_per_s=991925 pkts_per_s_per_core=30998 cpu_util=0.61 host_cpus=40.6 router_cpus=19.37 pub_cpus=0.04 other_cpus=21.2 load=38.57
+RESULT run=3 backend=decred path=direct shape=1x1280 cores=1 batches_per_s=1490 pkts_per_s=1490 pkts_per_s_per_core=1490 cpu_util=0.90 host_cpus=22.9 router_cpus=0.90 pub_cpus=0.00 other_cpus=22.0 load=35.62
+RESULT run=3 backend=decred path=direct shape=1x1280 cores=2 batches_per_s=2866 pkts_per_s=2866 pkts_per_s_per_core=1433 cpu_util=0.89 host_cpus=25.7 router_cpus=1.78 pub_cpus=0.00 other_cpus=23.9 load=34.91
+RESULT run=3 backend=decred path=direct shape=1x1280 cores=4 batches_per_s=5610 pkts_per_s=5610 pkts_per_s_per_core=1403 cpu_util=0.87 host_cpus=27.0 router_cpus=3.48 pub_cpus=0.01 other_cpus=23.5 load=35.21
+RESULT run=3 backend=decred path=direct shape=1x1280 cores=8 batches_per_s=10601 pkts_per_s=10601 pkts_per_s_per_core=1325 cpu_util=0.88 host_cpus=28.3 router_cpus=7.03 pub_cpus=0.01 other_cpus=21.3 load=40.04
+RESULT run=3 backend=decred path=direct shape=1x1280 cores=16 batches_per_s=17938 pkts_per_s=17938 pkts_per_s_per_core=1121 cpu_util=0.87 host_cpus=35.1 router_cpus=13.92 pub_cpus=0.02 other_cpus=21.1 load=44.81
+RESULT run=3 backend=decred path=direct shape=1x1280 cores=32 batches_per_s=17956 pkts_per_s=17956 pkts_per_s_per_core=561 cpu_util=0.53 host_cpus=39.7 router_cpus=16.84 pub_cpus=0.02 other_cpus=22.8 load=51.95
+RESULT run=3 backend=decred path=direct shape=16x1280 cores=1 batches_per_s=926 pkts_per_s=14813 pkts_per_s_per_core=14813 cpu_util=0.90 host_cpus=24.2 router_cpus=0.90 pub_cpus=0.02 other_cpus=23.2 load=52.31
+RESULT run=3 backend=decred path=direct shape=16x1280 cores=2 batches_per_s=1852 pkts_per_s=29625 pkts_per_s_per_core=14813 cpu_util=0.90 host_cpus=23.6 router_cpus=1.80 pub_cpus=0.03 other_cpus=21.7 load=50.05
+RESULT run=3 backend=decred path=direct shape=16x1280 cores=4 batches_per_s=3159 pkts_per_s=50548 pkts_per_s_per_core=12637 cpu_util=0.82 host_cpus=31.0 router_cpus=3.28 pub_cpus=0.05 other_cpus=27.6 load=46.87
+RESULT run=3 backend=decred path=direct shape=16x1280 cores=8 batches_per_s=6407 pkts_per_s=102518 pkts_per_s_per_core=12815 cpu_util=0.88 host_cpus=26.5 router_cpus=7.01 pub_cpus=0.09 other_cpus=19.4 load=43.76
+RESULT run=3 backend=decred path=direct shape=16x1280 cores=16 batches_per_s=10431 pkts_per_s=166895 pkts_per_s_per_core=10431 cpu_util=0.83 host_cpus=32.1 router_cpus=13.28 pub_cpus=0.14 other_cpus=18.7 load=42.25
+RESULT run=3 backend=decred path=direct shape=16x1280 cores=32 batches_per_s=12073 pkts_per_s=193168 pkts_per_s_per_core=6036 cpu_util=0.57 host_cpus=38.7 router_cpus=18.24 pub_cpus=0.16 other_cpus=20.3 load=43.77
+RESULT run=3 backend=decred path=direct shape=64x1280 cores=1 batches_per_s=444 pkts_per_s=28389 pkts_per_s_per_core=28389 cpu_util=0.91 host_cpus=21.8 router_cpus=0.91 pub_cpus=0.03 other_cpus=20.8 load=40.78
+RESULT run=3 backend=decred path=direct shape=64x1280 cores=2 batches_per_s=884 pkts_per_s=56602 pkts_per_s_per_core=28301 cpu_util=0.91 host_cpus=21.4 router_cpus=1.83 pub_cpus=0.05 other_cpus=19.6 load=36.90
+RESULT run=3 backend=decred path=direct shape=64x1280 cores=4 batches_per_s=1480 pkts_per_s=94725 pkts_per_s_per_core=23681 cpu_util=0.85 host_cpus=25.4 router_cpus=3.39 pub_cpus=0.09 other_cpus=21.9 load=35.00
+RESULT run=3 backend=decred path=direct shape=64x1280 cores=8 batches_per_s=2706 pkts_per_s=173195 pkts_per_s_per_core=21649 cpu_util=0.84 host_cpus=26.4 router_cpus=6.70 pub_cpus=0.15 other_cpus=19.5 load=32.69
+RESULT run=3 backend=decred path=direct shape=64x1280 cores=16 batches_per_s=4152 pkts_per_s=265757 pkts_per_s_per_core=16610 cpu_util=0.76 host_cpus=31.8 router_cpus=12.14 pub_cpus=0.21 other_cpus=19.5 load=31.53
+RESULT run=3 backend=decred path=direct shape=64x1280 cores=32 batches_per_s=4731 pkts_per_s=302798 pkts_per_s_per_core=9462 cpu_util=0.49 host_cpus=36.7 router_cpus=15.62 pub_cpus=0.25 other_cpus=20.9 load=35.65
+RESULT run=3 backend=decred path=direct shape=64x64 cores=1 batches_per_s=1353 pkts_per_s=86574 pkts_per_s_per_core=86574 cpu_util=0.94 host_cpus=21.8 router_cpus=0.94 pub_cpus=0.01 other_cpus=20.8 load=32.49
+RESULT run=3 backend=decred path=direct shape=64x64 cores=2 batches_per_s=2666 pkts_per_s=170640 pkts_per_s_per_core=85320 cpu_util=0.92 host_cpus=21.8 router_cpus=1.83 pub_cpus=0.01 other_cpus=19.9 load=29.80
+RESULT run=3 backend=decred path=direct shape=64x64 cores=4 batches_per_s=4941 pkts_per_s=316252 pkts_per_s_per_core=79063 cpu_util=0.90 host_cpus=25.8 router_cpus=3.61 pub_cpus=0.02 other_cpus=22.2 load=29.04
+RESULT run=3 backend=decred path=direct shape=64x64 cores=8 batches_per_s=8206 pkts_per_s=525180 pkts_per_s_per_core=65648 cpu_util=0.84 host_cpus=31.6 router_cpus=6.75 pub_cpus=0.03 other_cpus=24.8 load=30.39
+RESULT run=3 backend=decred path=direct shape=64x64 cores=16 batches_per_s=13149 pkts_per_s=841535 pkts_per_s_per_core=52596 cpu_util=0.79 host_cpus=39.9 router_cpus=12.61 pub_cpus=0.04 other_cpus=27.3 load=34.27
+RESULT run=3 backend=decred path=direct shape=64x64 cores=32 batches_per_s=13801 pkts_per_s=883296 pkts_per_s_per_core=27603 cpu_util=0.48 host_cpus=38.4 router_cpus=15.30 pub_cpus=0.04 other_cpus=23.0 load=41.73
+RESULT run=3 backend=bdk path=direct shape=1x1280 cores=1 batches_per_s=2257 pkts_per_s=2257 pkts_per_s_per_core=2257 cpu_util=0.92 host_cpus=21.5 router_cpus=0.92 pub_cpus=0.00 other_cpus=20.5 load=41.23
+RESULT run=3 backend=bdk path=direct shape=1x1280 cores=2 batches_per_s=4479 pkts_per_s=4479 pkts_per_s_per_core=2239 cpu_util=0.93 host_cpus=21.6 router_cpus=1.85 pub_cpus=0.01 other_cpus=19.7 load=40.03
+RESULT run=3 backend=bdk path=direct shape=1x1280 cores=4 batches_per_s=6494 pkts_per_s=6494 pkts_per_s_per_core=1624 cpu_util=0.76 host_cpus=36.6 router_cpus=3.06 pub_cpus=0.01 other_cpus=33.5 load=43.07
+RESULT run=3 backend=bdk path=direct shape=1x1280 cores=8 batches_per_s=16081 pkts_per_s=16081 pkts_per_s_per_core=2010 cpu_util=0.88 host_cpus=27.3 router_cpus=7.00 pub_cpus=0.02 other_cpus=20.3 load=41.51
+RESULT run=3 backend=bdk path=direct shape=1x1280 cores=16 batches_per_s=28231 pkts_per_s=28231 pkts_per_s_per_core=1764 cpu_util=0.83 host_cpus=32.1 router_cpus=13.24 pub_cpus=0.03 other_cpus=18.8 load=41.74
+RESULT run=3 backend=bdk path=direct shape=1x1280 cores=32 batches_per_s=32205 pkts_per_s=32205 pkts_per_s_per_core=1006 cpu_util=0.60 host_cpus=39.7 router_cpus=19.25 pub_cpus=0.03 other_cpus=20.4 load=46.53
+RESULT run=3 backend=bdk path=direct shape=16x1280 cores=1 batches_per_s=1252 pkts_per_s=20039 pkts_per_s_per_core=20039 cpu_util=0.94 host_cpus=20.8 router_cpus=0.94 pub_cpus=0.02 other_cpus=19.9 load=41.99
+RESULT run=3 backend=bdk path=direct shape=16x1280 cores=2 batches_per_s=2414 pkts_per_s=38630 pkts_per_s_per_core=19315 cpu_util=0.91 host_cpus=21.4 router_cpus=1.83 pub_cpus=0.04 other_cpus=19.5 load=38.69
+RESULT run=3 backend=bdk path=direct shape=16x1280 cores=4 batches_per_s=4172 pkts_per_s=66755 pkts_per_s_per_core=16689 cpu_util=0.86 host_cpus=26.9 router_cpus=3.46 pub_cpus=0.07 other_cpus=23.3 load=38.17
+RESULT run=3 backend=bdk path=direct shape=16x1280 cores=8 batches_per_s=6921 pkts_per_s=110735 pkts_per_s_per_core=13842 cpu_util=0.78 host_cpus=29.3 router_cpus=6.25 pub_cpus=0.10 other_cpus=22.9 load=36.49
+RESULT run=3 backend=bdk path=direct shape=16x1280 cores=16 batches_per_s=12084 pkts_per_s=193342 pkts_per_s_per_core=12084 cpu_util=0.75 host_cpus=31.2 router_cpus=11.96 pub_cpus=0.16 other_cpus=19.0 load=34.95
+RESULT run=3 backend=bdk path=direct shape=16x1280 cores=32 batches_per_s=14185 pkts_per_s=226965 pkts_per_s_per_core=7093 cpu_util=0.53 host_cpus=37.1 router_cpus=17.01 pub_cpus=0.19 other_cpus=19.9 load=37.56
+RESULT run=3 backend=bdk path=direct shape=64x1280 cores=1 batches_per_s=456 pkts_per_s=29169 pkts_per_s_per_core=29169 cpu_util=0.90 host_cpus=24.9 router_cpus=0.90 pub_cpus=0.03 other_cpus=24.0 load=36.72
+RESULT run=3 backend=bdk path=direct shape=64x1280 cores=2 batches_per_s=918 pkts_per_s=58746 pkts_per_s_per_core=29373 cpu_util=0.90 host_cpus=22.6 router_cpus=1.79 pub_cpus=0.06 other_cpus=20.7 load=35.38
+RESULT run=3 backend=bdk path=direct shape=64x1280 cores=4 batches_per_s=1663 pkts_per_s=106435 pkts_per_s_per_core=26609 cpu_util=0.87 host_cpus=25.1 router_cpus=3.48 pub_cpus=0.10 other_cpus=21.6 load=34.41
+RESULT run=3 backend=bdk path=direct shape=64x1280 cores=8 batches_per_s=2732 pkts_per_s=174825 pkts_per_s_per_core=21853 cpu_util=0.79 host_cpus=28.1 router_cpus=6.31 pub_cpus=0.16 other_cpus=21.7 load=33.42
+RESULT run=3 backend=bdk path=direct shape=64x1280 cores=16 batches_per_s=3885 pkts_per_s=248654 pkts_per_s_per_core=15541 cpu_util=0.66 host_cpus=35.7 router_cpus=10.49 pub_cpus=0.21 other_cpus=25.0 load=38.79
+RESULT run=3 backend=bdk path=direct shape=64x1280 cores=32 batches_per_s=3848 pkts_per_s=246281 pkts_per_s_per_core=7696 cpu_util=0.37 host_cpus=37.2 router_cpus=11.69 pub_cpus=0.20 other_cpus=25.3 load=42.60
+RESULT run=3 backend=bdk path=direct shape=64x64 cores=1 batches_per_s=1581 pkts_per_s=101178 pkts_per_s_per_core=101178 cpu_util=0.86 host_cpus=27.0 router_cpus=0.86 pub_cpus=0.01 other_cpus=26.1 load=39.78
+RESULT run=3 backend=bdk path=direct shape=64x64 cores=2 batches_per_s=3283 pkts_per_s=210118 pkts_per_s_per_core=105059 cpu_util=0.88 host_cpus=26.2 router_cpus=1.75 pub_cpus=0.01 other_cpus=24.5 load=41.87
+RESULT run=3 backend=bdk path=direct shape=64x64 cores=4 batches_per_s=6119 pkts_per_s=391631 pkts_per_s_per_core=97908 cpu_util=0.85 host_cpus=30.3 router_cpus=3.42 pub_cpus=0.02 other_cpus=26.8 load=44.25
+RESULT run=3 backend=bdk path=direct shape=64x64 cores=8 batches_per_s=10902 pkts_per_s=697736 pkts_per_s_per_core=87217 cpu_util=0.80 host_cpus=34.1 router_cpus=6.38 pub_cpus=0.04 other_cpus=27.6 load=50.61
+RESULT run=3 backend=bdk path=direct shape=64x64 cores=16 batches_per_s=19166 pkts_per_s=1226648 pkts_per_s_per_core=76666 cpu_util=0.76 host_cpus=37.2 router_cpus=12.17 pub_cpus=0.06 other_cpus=25.0 load=52.30
+RESULT run=3 backend=bdk path=direct shape=64x64 cores=32 batches_per_s=20606 pkts_per_s=1318763 pkts_per_s_per_core=41211 cpu_util=0.51 host_cpus=41.9 router_cpus=16.28 pub_cpus=0.06 other_cpus=25.6 load=57.42
+  backend    shape  cores  runs  packets/s min   median      max    efficiency
+  default   1x1280      1     3           1264     1338     1365             -
+  default   1x1280      2     3           2561     2591     2606  0.94 to 1.03
+  default   1x1280      4     3           4693     4871     5059  0.86 to 1.00
+  default   1x1280      8     3           9377     9565     9686  0.86 to 0.96
+  default   1x1280     16     3          13492    15848    16083  0.62 to 0.80
+  default   1x1280     32     3          17228    19698    23415  0.39 to 0.58
+  default  16x1280      1     3          12812    14261    14549             -
+  default  16x1280      2     3          21601    26046    28194  0.74 to 1.10
+  default  16x1280      4     3          42056    51980    52616  0.72 to 1.03
+  default  16x1280      8     3          78730    88193    91335  0.68 to 0.89
+  default  16x1280     16     3         121544   140560   153893  0.52 to 0.75
+  default  16x1280     32     3         133371   167693   169086  0.29 to 0.41
+  default  64x1280      1     3          24560    26322    26704             -
+  default  64x1280      2     3          43607    50748    51360  0.82 to 1.05
+  default  64x1280      4     3          87223    91114    93259  0.82 to 0.95
+  default  64x1280      8     3         151352   153346   161165  0.71 to 0.82
+  default  64x1280     16     3         205969   211105   230971  0.48 to 0.59
+  default  64x1280     32     3         162092   278243   291921  0.19 to 0.37
+  default    64x64      1     3          67751    74419    77302             -
+  default    64x64      2     3         144816   145752   152624  0.94 to 1.13
+  default    64x64      4     3         259236   264275   266981  0.84 to 0.99
+  default    64x64      8     3         448517   515631   522201  0.73 to 0.96
+  default    64x64     16     3         746265   769415   787088  0.60 to 0.73
+  default    64x64     32     3         991925   994974  1034742  0.40 to 0.48
+   decred   1x1280      1     3           1388     1490     1603             -
+   decred   1x1280      2     3           2724     2866     3016  0.85 to 1.09
+   decred   1x1280      4     3           5276     5610     5622  0.82 to 1.01
+   decred   1x1280      8     3           9894    10113    10601  0.77 to 0.95
+   decred   1x1280     16     3          15520    16525    17938  0.61 to 0.81
+   decred   1x1280     32     3          17956    22257    25158  0.35 to 0.57
+   decred  16x1280      1     3          14182    14813    15452             -
+   decred  16x1280      2     3          24469    27262    29625  0.79 to 1.04
+   decred  16x1280      4     3          47939    50548    57230  0.78 to 1.01
+   decred  16x1280      8     3          85932   100653   102518  0.70 to 0.90
+   decred  16x1280     16     3          86575   148794   166895  0.35 to 0.74
+   decred  16x1280     32     3         184665   193168   202689  0.37 to 0.45
+   decred  64x1280      1     3          28389    28833    30207             -
+   decred  64x1280      2     3          50157    54686    56602  0.83 to 1.00
+   decred  64x1280      4     3          93635    94725    99410  0.77 to 0.88
+   decred  64x1280      8     3         156467   172694   173195  0.65 to 0.76
+   decred  64x1280     16     3         216713   261590   265757  0.45 to 0.59
+   decred  64x1280     32     3         276873   302798   320831  0.29 to 0.35
+   decred    64x64      1     3          83938    86574    87064             -
+   decred    64x64      2     3         150020   156444   170640  0.86 to 1.02
+   decred    64x64      4     3         279744   316252   320246  0.80 to 0.95
+   decred    64x64      8     3         525180   526173   585976  0.75 to 0.87
+   decred    64x64     16     3         834602   841535   947262  0.60 to 0.71
+   decred    64x64     32     3         843709   883296  1123387  0.30 to 0.42
+      bdk   1x1280      1     3           2014     2257     2271             -
+      bdk   1x1280      2     3           4277     4346     4479  0.94 to 1.11
+      bdk   1x1280      4     3           6494     7386     8627  0.72 to 1.07
+      bdk   1x1280      8     3          16081    16699    16743  0.89 to 1.04
+      bdk   1x1280     16     3          22624    27712    28231  0.62 to 0.88
+      bdk   1x1280     32     3          22321    32205    33211  0.31 to 0.52
+      bdk  16x1280      1     3          19990    20039    20474             -
+      bdk  16x1280      2     3          37287    38629    38630  0.91 to 0.97
+      bdk  16x1280      4     3          66755    69002    69701  0.82 to 0.87
+      bdk  16x1280      8     3         110735   125578   128494  0.68 to 0.80
+      bdk  16x1280     16     3         184913   185457   193342  0.56 to 0.60
+      bdk  16x1280     32     3         211015   226965   250026  0.32 to 0.39
+      bdk  64x1280      1     3          26972    29169    32469             -
+      bdk  64x1280      2     3          58002    58061    58746  0.89 to 1.09
+      bdk  64x1280      4     3         106386   106435   111746  0.82 to 1.04
+      bdk  64x1280      8     3         174825   193936   194153  0.67 to 0.90
+      bdk  64x1280     16     3         248654   261598   274001  0.48 to 0.63
+      bdk  64x1280     32     3         246281   270201   293596  0.24 to 0.34
+      bdk    64x64      1     3         101178   112587   116587             -
+      bdk    64x64      2     3         210118   225167   229577  0.90 to 1.13
+      bdk    64x64      4     3         391631   426836   427711  0.84 to 1.06
+      bdk    64x64      8     3         697736   805121   832546  0.75 to 1.03
+      bdk    64x64     16     3        1226648  1267684  1282671  0.66 to 0.79
+      bdk    64x64     32     3        1318763  1401089  1597279  0.35 to 0.49
+# 2026-09-28T19:35:02Z loadavg 57.42 43.11 39.20 busy_cpus 24.2 of 72

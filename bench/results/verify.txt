@@ -1,0 +1,473 @@
+# 2026-09-28T17:18:36Z loadavg 27.65 25.16 27.90
+goos: linux
+goarch: amd64
+pkg: github.com/lightwebinc/bgateway/internal/verify
+cpu: Intel(R) Xeon(R) CPU E5-2699 v3 @ 2.30GHz
+BenchmarkBatch/direct/default/1x1280/steady-72         	    3794	    717602 ns/op	   1.78 MB/s	    717602 ns/pkt	      1577 obj-B	   19440 B/op	     191 allocs/op
+BenchmarkBatch/direct/default/1x1280/steady-72         	    3903	    693389 ns/op	   1.85 MB/s	    693389 ns/pkt	      1577 obj-B	   19419 B/op	     191 allocs/op
+BenchmarkBatch/direct/default/1x1280/steady-72         	    3697	    684959 ns/op	   1.87 MB/s	    684959 ns/pkt	      1577 obj-B	   19416 B/op	     191 allocs/op
+BenchmarkBatch/direct/default/1x1280/steady-72         	    3648	    741546 ns/op	   1.73 MB/s	    741546 ns/pkt	      1577 obj-B	   19431 B/op	     191 allocs/op
+BenchmarkBatch/direct/default/1x1280/steady-72         	    3528	    705080 ns/op	   1.82 MB/s	    705080 ns/pkt	      1577 obj-B	   19422 B/op	     191 allocs/op
+BenchmarkBatch/direct/default/1x1280/cold-72           	     123	  20542865 ns/op	   0.06 MB/s	  20542865 ns/pkt	     15219 obj-B	  264880 B/op	    5443 allocs/op
+BenchmarkBatch/direct/default/1x1280/cold-72           	     115	  21127660 ns/op	   0.06 MB/s	  21127660 ns/pkt	     15219 obj-B	  265294 B/op	    5443 allocs/op
+BenchmarkBatch/direct/default/1x1280/cold-72           	     123	  23751254 ns/op	   0.05 MB/s	  23751254 ns/pkt	     15219 obj-B	  264874 B/op	    5442 allocs/op
+BenchmarkBatch/direct/default/1x1280/cold-72           	     100	  21457118 ns/op	   0.06 MB/s	  21457118 ns/pkt	     15219 obj-B	  265424 B/op	    5443 allocs/op
+BenchmarkBatch/direct/default/1x1280/cold-72           	     100	  27993412 ns/op	   0.05 MB/s	  27993412 ns/pkt	     15219 obj-B	  265688 B/op	    5444 allocs/op
+BenchmarkBatch/direct/default/8x1280/steady-72         	    2518	    935844 ns/op	  10.94 MB/s	    116980 ns/pkt	     10558 obj-B	   84871 B/op	     198 allocs/op
+BenchmarkBatch/direct/default/8x1280/steady-72         	    2392	   1001451 ns/op	  10.23 MB/s	    125181 ns/pkt	     10558 obj-B	   84825 B/op	     198 allocs/op
+BenchmarkBatch/direct/default/8x1280/steady-72         	    2763	    921199 ns/op	  11.12 MB/s	    115150 ns/pkt	     10558 obj-B	   84711 B/op	     198 allocs/op
+BenchmarkBatch/direct/default/8x1280/steady-72         	    2846	    911213 ns/op	  11.24 MB/s	    113902 ns/pkt	     10558 obj-B	   84966 B/op	     198 allocs/op
+BenchmarkBatch/direct/default/8x1280/steady-72         	    3268	    914473 ns/op	  11.20 MB/s	    114309 ns/pkt	     10558 obj-B	   84870 B/op	     198 allocs/op
+BenchmarkBatch/direct/default/8x1280/cold-72           	     116	  21110780 ns/op	   0.49 MB/s	   2638848 ns/pkt	     24201 obj-B	  328094 B/op	    5448 allocs/op
+BenchmarkBatch/direct/default/8x1280/cold-72           	     100	  21593406 ns/op	   0.47 MB/s	   2699176 ns/pkt	     24201 obj-B	  327672 B/op	    5448 allocs/op
+BenchmarkBatch/direct/default/8x1280/cold-72           	     112	  20595192 ns/op	   0.50 MB/s	   2574399 ns/pkt	     24201 obj-B	  327355 B/op	    5448 allocs/op
+BenchmarkBatch/direct/default/8x1280/cold-72           	     100	  20028234 ns/op	   0.51 MB/s	   2503529 ns/pkt	     24201 obj-B	  327671 B/op	    5448 allocs/op
+BenchmarkBatch/direct/default/8x1280/cold-72           	     112	  19974069 ns/op	   0.51 MB/s	   2496759 ns/pkt	     24201 obj-B	  327784 B/op	    5448 allocs/op
+BenchmarkBatch/direct/default/16x1280/steady-72        	    2258	   1024282 ns/op	  19.99 MB/s	     64018 ns/pkt	     20823 obj-B	  160644 B/op	     206 allocs/op
+BenchmarkBatch/direct/default/16x1280/steady-72        	    2636	   1030441 ns/op	  19.87 MB/s	     64403 ns/pkt	     20823 obj-B	  160561 B/op	     206 allocs/op
+BenchmarkBatch/direct/default/16x1280/steady-72        	    2511	   1033230 ns/op	  19.82 MB/s	     64577 ns/pkt	     20823 obj-B	  160592 B/op	     206 allocs/op
+BenchmarkBatch/direct/default/16x1280/steady-72        	    2676	   1028107 ns/op	  19.92 MB/s	     64257 ns/pkt	     20823 obj-B	  160697 B/op	     206 allocs/op
+BenchmarkBatch/direct/default/16x1280/steady-72        	    2512	   1009615 ns/op	  20.28 MB/s	     63101 ns/pkt	     20823 obj-B	  160669 B/op	     206 allocs/op
+BenchmarkBatch/direct/default/16x1280/cold-72          	     115	  20739741 ns/op	   0.99 MB/s	   1296234 ns/pkt	     34456 obj-B	  404955 B/op	    5454 allocs/op
+BenchmarkBatch/direct/default/16x1280/cold-72          	      69	  32610443 ns/op	   0.63 MB/s	   2038153 ns/pkt	     34456 obj-B	  407022 B/op	    5455 allocs/op
+BenchmarkBatch/direct/default/16x1280/cold-72          	     100	  21774823 ns/op	   0.94 MB/s	   1360926 ns/pkt	     34456 obj-B	  403686 B/op	    5454 allocs/op
+BenchmarkBatch/direct/default/16x1280/cold-72          	     115	  20455114 ns/op	   1.00 MB/s	   1278445 ns/pkt	     34456 obj-B	  403257 B/op	    5454 allocs/op
+BenchmarkBatch/direct/default/16x1280/cold-72          	     100	  20632355 ns/op	   0.99 MB/s	   1289522 ns/pkt	     34456 obj-B	  405636 B/op	    5455 allocs/op
+BenchmarkBatch/direct/default/64x1280/steady-72        	    1148	   2112552 ns/op	  38.78 MB/s	     33009 ns/pkt	     82411 obj-B	  634513 B/op	     254 allocs/op
+BenchmarkBatch/direct/default/64x1280/steady-72        	    1140	   2085089 ns/op	  39.29 MB/s	     32580 ns/pkt	     82411 obj-B	  634524 B/op	     254 allocs/op
+BenchmarkBatch/direct/default/64x1280/steady-72        	    1072	   2113854 ns/op	  38.75 MB/s	     33029 ns/pkt	     82411 obj-B	  635725 B/op	     254 allocs/op
+BenchmarkBatch/direct/default/64x1280/steady-72        	    1125	   2168414 ns/op	  37.78 MB/s	     33881 ns/pkt	     82411 obj-B	  636289 B/op	     254 allocs/op
+BenchmarkBatch/direct/default/64x1280/steady-72        	    1009	   2225923 ns/op	  36.80 MB/s	     34780 ns/pkt	     82411 obj-B	  635903 B/op	     254 allocs/op
+BenchmarkBatch/direct/default/64x1280/cold-72          	     110	  26718878 ns/op	   3.07 MB/s	    417482 ns/pkt	     96035 obj-B	  884657 B/op	    5500 allocs/op
+BenchmarkBatch/direct/default/64x1280/cold-72          	      93	  22214792 ns/op	   3.69 MB/s	    347106 ns/pkt	     96035 obj-B	  882506 B/op	    5500 allocs/op
+BenchmarkBatch/direct/default/64x1280/cold-72          	     104	  26460179 ns/op	   3.10 MB/s	    413440 ns/pkt	     96035 obj-B	  885309 B/op	    5500 allocs/op
+BenchmarkBatch/direct/default/64x1280/cold-72          	      98	  22532124 ns/op	   3.64 MB/s	    352064 ns/pkt	     96035 obj-B	  882036 B/op	    5500 allocs/op
+BenchmarkBatch/direct/default/64x1280/cold-72          	     111	  23865418 ns/op	   3.43 MB/s	    372897 ns/pkt	     96035 obj-B	  888090 B/op	    5500 allocs/op
+BenchmarkBatch/direct/default/64x64/steady-72          	    3138	    777192 ns/op	   5.27 MB/s	     12144 ns/pkt	      4520 obj-B	   43649 B/op	     254 allocs/op
+BenchmarkBatch/direct/default/64x64/steady-72          	    3073	    743745 ns/op	   5.51 MB/s	     11621 ns/pkt	      4520 obj-B	   43640 B/op	     254 allocs/op
+BenchmarkBatch/direct/default/64x64/steady-72          	    3151	    759347 ns/op	   5.39 MB/s	     11865 ns/pkt	      4520 obj-B	   43660 B/op	     254 allocs/op
+BenchmarkBatch/direct/default/64x64/steady-72          	    2920	    747036 ns/op	   5.48 MB/s	     11672 ns/pkt	      4520 obj-B	   43615 B/op	     254 allocs/op
+BenchmarkBatch/direct/default/64x64/steady-72          	    2931	    793169 ns/op	   5.16 MB/s	     12393 ns/pkt	      4520 obj-B	   43643 B/op	     254 allocs/op
+BenchmarkBatch/direct/default/64x64/cold-72            	     114	  19677758 ns/op	   0.21 MB/s	    307465 ns/pkt	     18157 obj-B	  284931 B/op	    5503 allocs/op
+BenchmarkBatch/direct/default/64x64/cold-72            	     118	  24204313 ns/op	   0.17 MB/s	    378192 ns/pkt	     18157 obj-B	  284622 B/op	    5503 allocs/op
+BenchmarkBatch/direct/default/64x64/cold-72            	     108	  19803083 ns/op	   0.21 MB/s	    309423 ns/pkt	     18157 obj-B	  285290 B/op	    5503 allocs/op
+BenchmarkBatch/direct/default/64x64/cold-72            	     100	  20635568 ns/op	   0.20 MB/s	    322431 ns/pkt	     18157 obj-B	  285388 B/op	    5503 allocs/op
+BenchmarkBatch/direct/default/64x64/cold-72            	     100	  26052759 ns/op	   0.16 MB/s	    407074 ns/pkt	     18157 obj-B	  285723 B/op	    5503 allocs/op
+BenchmarkBatch/direct/decred/1x1280/steady-72          	    4080	    601077 ns/op	   2.13 MB/s	    601077 ns/pkt	      1577 obj-B	   16608 B/op	     142 allocs/op
+BenchmarkBatch/direct/decred/1x1280/steady-72          	    4408	    573693 ns/op	   2.23 MB/s	    573693 ns/pkt	      1577 obj-B	   16607 B/op	     142 allocs/op
+BenchmarkBatch/direct/decred/1x1280/steady-72          	    4348	    575324 ns/op	   2.22 MB/s	    575324 ns/pkt	      1577 obj-B	   16606 B/op	     142 allocs/op
+BenchmarkBatch/direct/decred/1x1280/steady-72          	    4364	    581002 ns/op	   2.20 MB/s	    581002 ns/pkt	      1577 obj-B	   16607 B/op	     142 allocs/op
+BenchmarkBatch/direct/decred/1x1280/steady-72          	    4240	    568150 ns/op	   2.25 MB/s	    568150 ns/pkt	      1577 obj-B	   16607 B/op	     142 allocs/op
+BenchmarkBatch/direct/decred/1x1280/cold-72            	     100	  20843232 ns/op	   0.06 MB/s	  20843232 ns/pkt	     15219 obj-B	  257713 B/op	    5391 allocs/op
+BenchmarkBatch/direct/decred/1x1280/cold-72            	      98	  20976442 ns/op	   0.06 MB/s	  20976442 ns/pkt	     15219 obj-B	  257621 B/op	    5391 allocs/op
+BenchmarkBatch/direct/decred/1x1280/cold-72            	     124	  20667789 ns/op	   0.06 MB/s	  20667789 ns/pkt	     15219 obj-B	  257541 B/op	    5391 allocs/op
+BenchmarkBatch/direct/decred/1x1280/cold-72            	     106	  19676393 ns/op	   0.07 MB/s	  19676393 ns/pkt	     15219 obj-B	  257577 B/op	    5391 allocs/op
+BenchmarkBatch/direct/decred/1x1280/cold-72            	     121	  19613735 ns/op	   0.07 MB/s	  19613735 ns/pkt	     15219 obj-B	  257597 B/op	    5391 allocs/op
+BenchmarkBatch/direct/decred/8x1280/steady-72          	    3175	    737608 ns/op	  13.88 MB/s	     92201 ns/pkt	     10558 obj-B	   81784 B/op	     149 allocs/op
+BenchmarkBatch/direct/decred/8x1280/steady-72          	    3537	    753145 ns/op	  13.60 MB/s	     94143 ns/pkt	     10558 obj-B	   81757 B/op	     149 allocs/op
+BenchmarkBatch/direct/decred/8x1280/steady-72          	    3206	    731408 ns/op	  14.00 MB/s	     91426 ns/pkt	     10558 obj-B	   81738 B/op	     149 allocs/op
+BenchmarkBatch/direct/decred/8x1280/steady-72          	    2942	    708035 ns/op	  14.46 MB/s	     88504 ns/pkt	     10558 obj-B	   81733 B/op	     149 allocs/op
+BenchmarkBatch/direct/decred/8x1280/steady-72          	    3415	    692573 ns/op	  14.79 MB/s	     86572 ns/pkt	     10558 obj-B	   81747 B/op	     149 allocs/op
+BenchmarkBatch/direct/decred/8x1280/cold-72            	     121	  19698542 ns/op	   0.52 MB/s	   2462318 ns/pkt	     24201 obj-B	  323436 B/op	    5399 allocs/op
+BenchmarkBatch/direct/decred/8x1280/cold-72            	     117	  19878370 ns/op	   0.52 MB/s	   2484796 ns/pkt	     24201 obj-B	  323891 B/op	    5399 allocs/op
+BenchmarkBatch/direct/decred/8x1280/cold-72            	      99	  22342582 ns/op	   0.46 MB/s	   2792823 ns/pkt	     24201 obj-B	  322743 B/op	    5399 allocs/op
+BenchmarkBatch/direct/decred/8x1280/cold-72            	     122	  19984999 ns/op	   0.51 MB/s	   2498125 ns/pkt	     24201 obj-B	  323424 B/op	    5399 allocs/op
+BenchmarkBatch/direct/decred/8x1280/cold-72            	     100	  25124652 ns/op	   0.41 MB/s	   3140582 ns/pkt	     24201 obj-B	  323702 B/op	    5399 allocs/op
+BenchmarkBatch/direct/decred/16x1280/steady-72         	    2677	    967548 ns/op	  21.17 MB/s	     60472 ns/pkt	     20823 obj-B	  157719 B/op	     157 allocs/op
+BenchmarkBatch/direct/decred/16x1280/steady-72         	    2406	    969450 ns/op	  21.13 MB/s	     60591 ns/pkt	     20823 obj-B	  157580 B/op	     157 allocs/op
+BenchmarkBatch/direct/decred/16x1280/steady-72         	    2530	    936955 ns/op	  21.86 MB/s	     58560 ns/pkt	     20823 obj-B	  157624 B/op	     157 allocs/op
+BenchmarkBatch/direct/decred/16x1280/steady-72         	    2206	    943572 ns/op	  21.70 MB/s	     58973 ns/pkt	     20823 obj-B	  157643 B/op	     157 allocs/op
+BenchmarkBatch/direct/decred/16x1280/steady-72         	    2984	    925825 ns/op	  22.12 MB/s	     57864 ns/pkt	     20823 obj-B	  157586 B/op	     157 allocs/op
+BenchmarkBatch/direct/decred/16x1280/cold-72           	     100	  20673327 ns/op	   0.99 MB/s	   1292083 ns/pkt	     34456 obj-B	  401353 B/op	    5405 allocs/op
+BenchmarkBatch/direct/decred/16x1280/cold-72           	     117	  20090097 ns/op	   1.02 MB/s	   1255631 ns/pkt	     34456 obj-B	  399183 B/op	    5405 allocs/op
+BenchmarkBatch/direct/decred/16x1280/cold-72           	     117	  20871452 ns/op	   0.98 MB/s	   1304466 ns/pkt	     34456 obj-B	  400018 B/op	    5405 allocs/op
+BenchmarkBatch/direct/decred/16x1280/cold-72           	     120	  20902297 ns/op	   0.98 MB/s	   1306394 ns/pkt	     34456 obj-B	  400772 B/op	    5405 allocs/op
+BenchmarkBatch/direct/decred/16x1280/cold-72           	      93	  25684095 ns/op	   0.80 MB/s	   1605256 ns/pkt	     34456 obj-B	  401616 B/op	    5405 allocs/op
+BenchmarkBatch/direct/decred/64x1280/steady-72         	    1077	   2224368 ns/op	  36.83 MB/s	     34756 ns/pkt	     82411 obj-B	  632363 B/op	     205 allocs/op
+BenchmarkBatch/direct/decred/64x1280/steady-72         	     984	   2067585 ns/op	  39.62 MB/s	     32306 ns/pkt	     82411 obj-B	  633313 B/op	     205 allocs/op
+BenchmarkBatch/direct/decred/64x1280/steady-72         	    1177	   2047683 ns/op	  40.01 MB/s	     31995 ns/pkt	     82411 obj-B	  632855 B/op	     205 allocs/op
+BenchmarkBatch/direct/decred/64x1280/steady-72         	    1016	   2004795 ns/op	  40.86 MB/s	     31325 ns/pkt	     82411 obj-B	  633605 B/op	     205 allocs/op
+BenchmarkBatch/direct/decred/64x1280/steady-72         	    1120	   2030813 ns/op	  40.34 MB/s	     31731 ns/pkt	     82411 obj-B	  633335 B/op	     205 allocs/op
+BenchmarkBatch/direct/decred/64x1280/cold-72           	     109	  25683221 ns/op	   3.19 MB/s	    401300 ns/pkt	     96035 obj-B	  882132 B/op	    5451 allocs/op
+BenchmarkBatch/direct/decred/64x1280/cold-72           	      94	  23886750 ns/op	   3.43 MB/s	    373230 ns/pkt	     96035 obj-B	  883933 B/op	    5451 allocs/op
+BenchmarkBatch/direct/decred/64x1280/cold-72           	     100	  22490664 ns/op	   3.64 MB/s	    351417 ns/pkt	     96035 obj-B	  879223 B/op	    5451 allocs/op
+BenchmarkBatch/direct/decred/64x1280/cold-72           	      92	  22154874 ns/op	   3.70 MB/s	    346170 ns/pkt	     96035 obj-B	  884215 B/op	    5451 allocs/op
+BenchmarkBatch/direct/decred/64x1280/cold-72           	      74	  30601743 ns/op	   2.68 MB/s	    478152 ns/pkt	     96035 obj-B	  887475 B/op	    5451 allocs/op
+BenchmarkBatch/direct/decred/64x64/steady-72           	    3883	    732109 ns/op	   5.59 MB/s	     11439 ns/pkt	      4520 obj-B	   41065 B/op	     205 allocs/op
+BenchmarkBatch/direct/decred/64x64/steady-72           	    3588	    664342 ns/op	   6.17 MB/s	     10380 ns/pkt	      4520 obj-B	   41095 B/op	     205 allocs/op
+BenchmarkBatch/direct/decred/64x64/steady-72           	    3268	    889367 ns/op	   4.61 MB/s	     13896 ns/pkt	      4520 obj-B	   41082 B/op	     205 allocs/op
+BenchmarkBatch/direct/decred/64x64/steady-72           	    4062	    644117 ns/op	   6.36 MB/s	     10064 ns/pkt	      4520 obj-B	   41071 B/op	     205 allocs/op
+BenchmarkBatch/direct/decred/64x64/steady-72           	    3922	    647513 ns/op	   6.33 MB/s	     10117 ns/pkt	      4520 obj-B	   41064 B/op	     205 allocs/op
+BenchmarkBatch/direct/decred/64x64/cold-72             	     117	  19735859 ns/op	   0.21 MB/s	    308373 ns/pkt	     18157 obj-B	  282235 B/op	    5453 allocs/op
+BenchmarkBatch/direct/decred/64x64/cold-72             	     120	  20230302 ns/op	   0.20 MB/s	    316098 ns/pkt	     18157 obj-B	  282772 B/op	    5453 allocs/op
+BenchmarkBatch/direct/decred/64x64/cold-72             	     114	  21479101 ns/op	   0.19 MB/s	    335611 ns/pkt	     18157 obj-B	  282548 B/op	    5453 allocs/op
+BenchmarkBatch/direct/decred/64x64/cold-72             	     120	  21335559 ns/op	   0.19 MB/s	    333368 ns/pkt	     18157 obj-B	  282772 B/op	    5453 allocs/op
+BenchmarkBatch/direct/decred/64x64/cold-72             	     100	  20765737 ns/op	   0.20 MB/s	    324465 ns/pkt	     18157 obj-B	  282366 B/op	    5453 allocs/op
+BenchmarkBatch/direct/bdk/1x1280/steady-72             	    6504	    359739 ns/op	   3.56 MB/s	    359739 ns/pkt	      1577 obj-B	   16081 B/op	     131 allocs/op
+BenchmarkBatch/direct/bdk/1x1280/steady-72             	    6840	    378272 ns/op	   3.38 MB/s	    378272 ns/pkt	      1577 obj-B	   16080 B/op	     131 allocs/op
+BenchmarkBatch/direct/bdk/1x1280/steady-72             	    6030	    367093 ns/op	   3.49 MB/s	    367093 ns/pkt	      1577 obj-B	   16081 B/op	     131 allocs/op
+BenchmarkBatch/direct/bdk/1x1280/steady-72             	    7012	    339535 ns/op	   3.77 MB/s	    339535 ns/pkt	      1577 obj-B	   16080 B/op	     131 allocs/op
+BenchmarkBatch/direct/bdk/1x1280/steady-72             	    7340	    350795 ns/op	   3.65 MB/s	    350795 ns/pkt	      1577 obj-B	   16079 B/op	     131 allocs/op
+BenchmarkBatch/direct/bdk/1x1280/cold-72               	     122	  20185391 ns/op	   0.06 MB/s	  20185391 ns/pkt	     15219 obj-B	  257063 B/op	    5380 allocs/op
+BenchmarkBatch/direct/bdk/1x1280/cold-72               	      99	  20775189 ns/op	   0.06 MB/s	  20775189 ns/pkt	     15219 obj-B	  257192 B/op	    5380 allocs/op
+BenchmarkBatch/direct/bdk/1x1280/cold-72               	     120	  20075711 ns/op	   0.06 MB/s	  20075711 ns/pkt	     15219 obj-B	  257117 B/op	    5380 allocs/op
+BenchmarkBatch/direct/bdk/1x1280/cold-72               	     100	  20257072 ns/op	   0.06 MB/s	  20257072 ns/pkt	     15219 obj-B	  257185 B/op	    5380 allocs/op
+BenchmarkBatch/direct/bdk/1x1280/cold-72               	     123	  19043247 ns/op	   0.07 MB/s	  19043247 ns/pkt	     15219 obj-B	  257018 B/op	    5380 allocs/op
+BenchmarkBatch/direct/bdk/8x1280/steady-72             	    5131	    505422 ns/op	  20.26 MB/s	     63178 ns/pkt	     10558 obj-B	   81267 B/op	     138 allocs/op
+BenchmarkBatch/direct/bdk/8x1280/steady-72             	    5522	    510444 ns/op	  20.06 MB/s	     63806 ns/pkt	     10558 obj-B	   81231 B/op	     138 allocs/op
+BenchmarkBatch/direct/bdk/8x1280/steady-72             	    4737	    511873 ns/op	  20.00 MB/s	     63984 ns/pkt	     10558 obj-B	   81229 B/op	     138 allocs/op
+BenchmarkBatch/direct/bdk/8x1280/steady-72             	    5587	    494798 ns/op	  20.70 MB/s	     61850 ns/pkt	     10558 obj-B	   81213 B/op	     138 allocs/op
+BenchmarkBatch/direct/bdk/8x1280/steady-72             	    5589	    524061 ns/op	  19.54 MB/s	     65508 ns/pkt	     10558 obj-B	   81238 B/op	     138 allocs/op
+BenchmarkBatch/direct/bdk/8x1280/cold-72               	     117	  20074540 ns/op	   0.51 MB/s	   2509318 ns/pkt	     24201 obj-B	  323362 B/op	    5388 allocs/op
+BenchmarkBatch/direct/bdk/8x1280/cold-72               	     115	  19660456 ns/op	   0.52 MB/s	   2457557 ns/pkt	     24201 obj-B	  323392 B/op	    5388 allocs/op
+BenchmarkBatch/direct/bdk/8x1280/cold-72               	     100	  20016369 ns/op	   0.51 MB/s	   2502046 ns/pkt	     24201 obj-B	  324135 B/op	    5388 allocs/op
+BenchmarkBatch/direct/bdk/8x1280/cold-72               	     120	  19647160 ns/op	   0.52 MB/s	   2455895 ns/pkt	     24201 obj-B	  322917 B/op	    5388 allocs/op
+BenchmarkBatch/direct/bdk/8x1280/cold-72               	     116	  20108730 ns/op	   0.51 MB/s	   2513591 ns/pkt	     24201 obj-B	  323377 B/op	    5388 allocs/op
+BenchmarkBatch/direct/bdk/16x1280/steady-72            	    3764	    694223 ns/op	  29.50 MB/s	     43389 ns/pkt	     20823 obj-B	  157157 B/op	     146 allocs/op
+BenchmarkBatch/direct/bdk/16x1280/steady-72            	    3237	    673735 ns/op	  30.40 MB/s	     42108 ns/pkt	     20823 obj-B	  157165 B/op	     146 allocs/op
+BenchmarkBatch/direct/bdk/16x1280/steady-72            	    4036	    721696 ns/op	  28.38 MB/s	     45106 ns/pkt	     20823 obj-B	  157160 B/op	     146 allocs/op
+BenchmarkBatch/direct/bdk/16x1280/steady-72            	    4053	    731089 ns/op	  28.01 MB/s	     45693 ns/pkt	     20823 obj-B	  157183 B/op	     146 allocs/op
+BenchmarkBatch/direct/bdk/16x1280/steady-72            	    3477	    698413 ns/op	  29.32 MB/s	     43651 ns/pkt	     20823 obj-B	  157126 B/op	     146 allocs/op
+BenchmarkBatch/direct/bdk/16x1280/cold-72              	     100	  21192078 ns/op	   0.97 MB/s	   1324505 ns/pkt	     34456 obj-B	  400827 B/op	    5394 allocs/op
+BenchmarkBatch/direct/bdk/16x1280/cold-72              	     114	  20627891 ns/op	   0.99 MB/s	   1289243 ns/pkt	     34456 obj-B	  399543 B/op	    5394 allocs/op
+BenchmarkBatch/direct/bdk/16x1280/cold-72              	     111	  19652810 ns/op	   1.04 MB/s	   1228301 ns/pkt	     34456 obj-B	  398727 B/op	    5394 allocs/op
+BenchmarkBatch/direct/bdk/16x1280/cold-72              	     115	  19746537 ns/op	   1.04 MB/s	   1234159 ns/pkt	     34456 obj-B	  397831 B/op	    5394 allocs/op
+BenchmarkBatch/direct/bdk/16x1280/cold-72              	     120	  20646985 ns/op	   0.99 MB/s	   1290437 ns/pkt	     34456 obj-B	  400244 B/op	    5394 allocs/op
+BenchmarkBatch/direct/bdk/64x1280/steady-72            	    1330	   2065895 ns/op	  39.65 MB/s	     32280 ns/pkt	     82411 obj-B	  632071 B/op	     194 allocs/op
+BenchmarkBatch/direct/bdk/64x1280/steady-72            	    1236	   1802166 ns/op	  45.46 MB/s	     28159 ns/pkt	     82411 obj-B	  632530 B/op	     194 allocs/op
+BenchmarkBatch/direct/bdk/64x1280/steady-72            	    1305	   1786588 ns/op	  45.85 MB/s	     27915 ns/pkt	     82411 obj-B	  631213 B/op	     194 allocs/op
+BenchmarkBatch/direct/bdk/64x1280/steady-72            	    1182	   1846488 ns/op	  44.37 MB/s	     28851 ns/pkt	     82411 obj-B	  633318 B/op	     194 allocs/op
+BenchmarkBatch/direct/bdk/64x1280/steady-72            	    1087	   1878765 ns/op	  43.60 MB/s	     29356 ns/pkt	     82411 obj-B	  632903 B/op	     194 allocs/op
+BenchmarkBatch/direct/bdk/64x1280/cold-72              	     114	  21356554 ns/op	   3.84 MB/s	    333696 ns/pkt	     96035 obj-B	  881104 B/op	    5440 allocs/op
+BenchmarkBatch/direct/bdk/64x1280/cold-72              	     100	  20577256 ns/op	   3.98 MB/s	    321520 ns/pkt	     96035 obj-B	  874772 B/op	    5440 allocs/op
+BenchmarkBatch/direct/bdk/64x1280/cold-72              	     114	  21016772 ns/op	   3.90 MB/s	    328387 ns/pkt	     96035 obj-B	  877662 B/op	    5440 allocs/op
+BenchmarkBatch/direct/bdk/64x1280/cold-72              	     112	  21621549 ns/op	   3.79 MB/s	    337837 ns/pkt	     96035 obj-B	  874292 B/op	    5440 allocs/op
+BenchmarkBatch/direct/bdk/64x1280/cold-72              	     100	  21782507 ns/op	   3.76 MB/s	    340352 ns/pkt	     96035 obj-B	  878694 B/op	    5440 allocs/op
+BenchmarkBatch/direct/bdk/64x64/steady-72              	    5870	    436391 ns/op	   9.39 MB/s	      6819 ns/pkt	      4520 obj-B	   40537 B/op	     194 allocs/op
+BenchmarkBatch/direct/bdk/64x64/steady-72              	    5661	    426268 ns/op	   9.61 MB/s	      6660 ns/pkt	      4520 obj-B	   40538 B/op	     194 allocs/op
+BenchmarkBatch/direct/bdk/64x64/steady-72              	    5919	    426743 ns/op	   9.60 MB/s	      6668 ns/pkt	      4520 obj-B	   40548 B/op	     194 allocs/op
+BenchmarkBatch/direct/bdk/64x64/steady-72              	    6657	    430305 ns/op	   9.52 MB/s	      6724 ns/pkt	      4520 obj-B	   40543 B/op	     194 allocs/op
+BenchmarkBatch/direct/bdk/64x64/steady-72              	    6121	    419745 ns/op	   9.76 MB/s	      6559 ns/pkt	      4520 obj-B	   40535 B/op	     194 allocs/op
+BenchmarkBatch/direct/bdk/64x64/cold-72                	     117	  18943852 ns/op	   0.22 MB/s	    295998 ns/pkt	     18157 obj-B	  281707 B/op	    5442 allocs/op
+BenchmarkBatch/direct/bdk/64x64/cold-72                	     121	  19751357 ns/op	   0.21 MB/s	    308615 ns/pkt	     18157 obj-B	  281952 B/op	    5442 allocs/op
+BenchmarkBatch/direct/bdk/64x64/cold-72                	     118	  20620663 ns/op	   0.20 MB/s	    322198 ns/pkt	     18157 obj-B	  282266 B/op	    5442 allocs/op
+BenchmarkBatch/direct/bdk/64x64/cold-72                	     111	  20973264 ns/op	   0.20 MB/s	    327707 ns/pkt	     18157 obj-B	  282350 B/op	    5442 allocs/op
+BenchmarkBatch/direct/bdk/64x64/cold-72                	     123	  20238154 ns/op	   0.20 MB/s	    316221 ns/pkt	     18157 obj-B	  281941 B/op	    5442 allocs/op
+BenchmarkBatch/interpreter/default/1x1280/steady-72    	    2902	    763658 ns/op	   1.68 MB/s	    763658 ns/pkt	      1577 obj-B	   29626 B/op	     276 allocs/op
+BenchmarkBatch/interpreter/default/1x1280/steady-72    	    3040	    766674 ns/op	   1.67 MB/s	    766674 ns/pkt	      1577 obj-B	   29627 B/op	     276 allocs/op
+BenchmarkBatch/interpreter/default/1x1280/steady-72    	    3319	    753013 ns/op	   1.70 MB/s	    753013 ns/pkt	      1577 obj-B	   29625 B/op	     276 allocs/op
+BenchmarkBatch/interpreter/default/1x1280/steady-72    	    2851	    738645 ns/op	   1.73 MB/s	    738645 ns/pkt	      1577 obj-B	   29624 B/op	     276 allocs/op
+BenchmarkBatch/interpreter/default/1x1280/steady-72    	    3378	    745536 ns/op	   1.72 MB/s	    745536 ns/pkt	      1577 obj-B	   29623 B/op	     276 allocs/op
+BenchmarkBatch/interpreter/default/1x1280/cold-72      	     100	  20045737 ns/op	   0.06 MB/s	  20045737 ns/pkt	     15219 obj-B	  270859 B/op	    5526 allocs/op
+BenchmarkBatch/interpreter/default/1x1280/cold-72      	     117	  20383263 ns/op	   0.06 MB/s	  20383263 ns/pkt	     15219 obj-B	  270655 B/op	    5526 allocs/op
+BenchmarkBatch/interpreter/default/1x1280/cold-72      	     111	  19739136 ns/op	   0.06 MB/s	  19739136 ns/pkt	     15219 obj-B	  270734 B/op	    5526 allocs/op
+BenchmarkBatch/interpreter/default/1x1280/cold-72      	     117	  20429270 ns/op	   0.06 MB/s	  20429270 ns/pkt	     15219 obj-B	  270793 B/op	    5526 allocs/op
+BenchmarkBatch/interpreter/default/1x1280/cold-72      	     114	  20603694 ns/op	   0.06 MB/s	  20603694 ns/pkt	     15219 obj-B	  270813 B/op	    5526 allocs/op
+BenchmarkBatch/interpreter/default/8x1280/steady-72    	    2907	    932870 ns/op	  10.98 MB/s	    116609 ns/pkt	     10558 obj-B	   94876 B/op	     283 allocs/op
+BenchmarkBatch/interpreter/default/8x1280/steady-72    	    2744	    934406 ns/op	  10.96 MB/s	    116801 ns/pkt	     10558 obj-B	   94818 B/op	     283 allocs/op
+BenchmarkBatch/interpreter/default/8x1280/steady-72    	    2713	    889932 ns/op	  11.51 MB/s	    111241 ns/pkt	     10558 obj-B	   94781 B/op	     283 allocs/op
+BenchmarkBatch/interpreter/default/8x1280/steady-72    	    2630	    916856 ns/op	  11.17 MB/s	    114607 ns/pkt	     10558 obj-B	   94803 B/op	     283 allocs/op
+BenchmarkBatch/interpreter/default/8x1280/steady-72    	    2937	    932838 ns/op	  10.98 MB/s	    116605 ns/pkt	     10558 obj-B	   94841 B/op	     283 allocs/op
+BenchmarkBatch/interpreter/default/8x1280/cold-72      	     110	  20306018 ns/op	   0.50 MB/s	   2538252 ns/pkt	     24201 obj-B	  337090 B/op	    5533 allocs/op
+BenchmarkBatch/interpreter/default/8x1280/cold-72      	     115	  20825059 ns/op	   0.49 MB/s	   2603132 ns/pkt	     24201 obj-B	  337009 B/op	    5533 allocs/op
+BenchmarkBatch/interpreter/default/8x1280/cold-72      	     105	  20971807 ns/op	   0.49 MB/s	   2621476 ns/pkt	     24201 obj-B	  335800 B/op	    5533 allocs/op
+BenchmarkBatch/interpreter/default/8x1280/cold-72      	     117	  21095757 ns/op	   0.49 MB/s	   2636970 ns/pkt	     24201 obj-B	  336563 B/op	    5533 allocs/op
+BenchmarkBatch/interpreter/default/8x1280/cold-72      	     118	  20446699 ns/op	   0.50 MB/s	   2555837 ns/pkt	     24201 obj-B	  336960 B/op	    5533 allocs/op
+BenchmarkBatch/interpreter/default/16x1280/steady-72   	    1882	   1129188 ns/op	  18.14 MB/s	     70574 ns/pkt	     20823 obj-B	  170573 B/op	     291 allocs/op
+BenchmarkBatch/interpreter/default/16x1280/steady-72   	    1956	   1152255 ns/op	  17.77 MB/s	     72016 ns/pkt	     20823 obj-B	  170765 B/op	     291 allocs/op
+BenchmarkBatch/interpreter/default/16x1280/steady-72   	    2454	   1124081 ns/op	  18.22 MB/s	     70255 ns/pkt	     20823 obj-B	  170592 B/op	     291 allocs/op
+BenchmarkBatch/interpreter/default/16x1280/steady-72   	    2389	   1101615 ns/op	  18.59 MB/s	     68851 ns/pkt	     20823 obj-B	  170639 B/op	     291 allocs/op
+BenchmarkBatch/interpreter/default/16x1280/steady-72   	    2408	   1182201 ns/op	  17.32 MB/s	     73888 ns/pkt	     20823 obj-B	  170677 B/op	     291 allocs/op
+BenchmarkBatch/interpreter/default/16x1280/cold-72     	     115	  19720353 ns/op	   1.04 MB/s	   1232522 ns/pkt	     34456 obj-B	  413137 B/op	    5539 allocs/op
+BenchmarkBatch/interpreter/default/16x1280/cold-72     	      96	  21711874 ns/op	   0.94 MB/s	   1356992 ns/pkt	     34456 obj-B	  413590 B/op	    5539 allocs/op
+BenchmarkBatch/interpreter/default/16x1280/cold-72     	     115	  20899816 ns/op	   0.98 MB/s	   1306239 ns/pkt	     34456 obj-B	  411441 B/op	    5539 allocs/op
+BenchmarkBatch/interpreter/default/16x1280/cold-72     	     100	  21625771 ns/op	   0.95 MB/s	   1351611 ns/pkt	     34456 obj-B	  414455 B/op	    5539 allocs/op
+BenchmarkBatch/interpreter/default/16x1280/cold-72     	     118	  20851997 ns/op	   0.98 MB/s	   1303250 ns/pkt	     34456 obj-B	  413907 B/op	    5539 allocs/op
+BenchmarkBatch/interpreter/default/64x1280/steady-72   	     938	   2235056 ns/op	  36.65 MB/s	     34923 ns/pkt	     82411 obj-B	  646565 B/op	     339 allocs/op
+BenchmarkBatch/interpreter/default/64x1280/steady-72   	     998	   2211208 ns/op	  37.05 MB/s	     34550 ns/pkt	     82411 obj-B	  645585 B/op	     339 allocs/op
+BenchmarkBatch/interpreter/default/64x1280/steady-72   	     979	   2200570 ns/op	  37.23 MB/s	     34384 ns/pkt	     82411 obj-B	  645629 B/op	     339 allocs/op
+BenchmarkBatch/interpreter/default/64x1280/steady-72   	    1022	   2263786 ns/op	  36.19 MB/s	     35372 ns/pkt	     82411 obj-B	  645532 B/op	     339 allocs/op
+BenchmarkBatch/interpreter/default/64x1280/steady-72   	     936	   2509822 ns/op	  32.64 MB/s	     39216 ns/pkt	     82411 obj-B	  646153 B/op	     339 allocs/op
+BenchmarkBatch/interpreter/default/64x1280/cold-72     	      99	  23127640 ns/op	   3.54 MB/s	    361369 ns/pkt	     96035 obj-B	  884478 B/op	    5585 allocs/op
+BenchmarkBatch/interpreter/default/64x1280/cold-72     	      94	  23771981 ns/op	   3.45 MB/s	    371437 ns/pkt	     96035 obj-B	  884514 B/op	    5585 allocs/op
+BenchmarkBatch/interpreter/default/64x1280/cold-72     	      99	  24284546 ns/op	   3.37 MB/s	    379446 ns/pkt	     96035 obj-B	  900329 B/op	    5586 allocs/op
+BenchmarkBatch/interpreter/default/64x1280/cold-72     	      92	  23281653 ns/op	   3.52 MB/s	    363776 ns/pkt	     96035 obj-B	  897330 B/op	    5585 allocs/op
+BenchmarkBatch/interpreter/default/64x1280/cold-72     	      93	  23865994 ns/op	   3.43 MB/s	    372906 ns/pkt	     96035 obj-B	  888741 B/op	    5585 allocs/op
+BenchmarkBatch/interpreter/default/64x64/steady-72     	    3232	    877522 ns/op	   4.67 MB/s	     13711 ns/pkt	      4520 obj-B	   54116 B/op	     339 allocs/op
+BenchmarkBatch/interpreter/default/64x64/steady-72     	    2965	    858625 ns/op	   4.77 MB/s	     13416 ns/pkt	      4520 obj-B	   54112 B/op	     339 allocs/op
+BenchmarkBatch/interpreter/default/64x64/steady-72     	    2496	    834261 ns/op	   4.91 MB/s	     13035 ns/pkt	      4520 obj-B	   54114 B/op	     339 allocs/op
+BenchmarkBatch/interpreter/default/64x64/steady-72     	    3092	    862490 ns/op	   4.75 MB/s	     13476 ns/pkt	      4520 obj-B	   54098 B/op	     339 allocs/op
+BenchmarkBatch/interpreter/default/64x64/steady-72     	    2754	    873151 ns/op	   4.69 MB/s	     13643 ns/pkt	      4520 obj-B	   54106 B/op	     339 allocs/op
+BenchmarkBatch/interpreter/default/64x64/cold-72       	     112	  22159533 ns/op	   0.18 MB/s	    346243 ns/pkt	     18157 obj-B	  296002 B/op	    5588 allocs/op
+BenchmarkBatch/interpreter/default/64x64/cold-72       	     100	  20709638 ns/op	   0.20 MB/s	    323588 ns/pkt	     18157 obj-B	  295846 B/op	    5588 allocs/op
+BenchmarkBatch/interpreter/default/64x64/cold-72       	     120	  21763050 ns/op	   0.19 MB/s	    340048 ns/pkt	     18157 obj-B	  295065 B/op	    5588 allocs/op
+BenchmarkBatch/interpreter/default/64x64/cold-72       	     110	  21670937 ns/op	   0.19 MB/s	    338608 ns/pkt	     18157 obj-B	  295725 B/op	    5588 allocs/op
+BenchmarkBatch/interpreter/default/64x64/cold-72       	     100	  22066073 ns/op	   0.19 MB/s	    344782 ns/pkt	     18157 obj-B	  295846 B/op	    5588 allocs/op
+BenchmarkBatch/interpreter/decred/1x1280/steady-72     	    4071	    590043 ns/op	   2.17 MB/s	    590043 ns/pkt	      1577 obj-B	   26170 B/op	     206 allocs/op
+BenchmarkBatch/interpreter/decred/1x1280/steady-72     	    4057	    604640 ns/op	   2.12 MB/s	    604640 ns/pkt	      1577 obj-B	   26170 B/op	     206 allocs/op
+BenchmarkBatch/interpreter/decred/1x1280/steady-72     	    4184	    568456 ns/op	   2.25 MB/s	    568456 ns/pkt	      1577 obj-B	   26172 B/op	     206 allocs/op
+BenchmarkBatch/interpreter/decred/1x1280/steady-72     	    4046	    593650 ns/op	   2.16 MB/s	    593650 ns/pkt	      1577 obj-B	   26173 B/op	     206 allocs/op
+BenchmarkBatch/interpreter/decred/1x1280/steady-72     	    4617	    623827 ns/op	   2.05 MB/s	    623827 ns/pkt	      1577 obj-B	   26171 B/op	     206 allocs/op
+BenchmarkBatch/interpreter/decred/1x1280/cold-72       	     118	  20579086 ns/op	   0.06 MB/s	  20579086 ns/pkt	     15219 obj-B	  267265 B/op	    5456 allocs/op
+BenchmarkBatch/interpreter/decred/1x1280/cold-72       	     100	  20817897 ns/op	   0.06 MB/s	  20817897 ns/pkt	     15219 obj-B	  267324 B/op	    5456 allocs/op
+BenchmarkBatch/interpreter/decred/1x1280/cold-72       	     115	  20814837 ns/op	   0.06 MB/s	  20814837 ns/pkt	     15219 obj-B	  267280 B/op	    5456 allocs/op
+BenchmarkBatch/interpreter/decred/1x1280/cold-72       	     121	  21364932 ns/op	   0.06 MB/s	  21364932 ns/pkt	     15219 obj-B	  267202 B/op	    5456 allocs/op
+BenchmarkBatch/interpreter/decred/1x1280/cold-72       	     117	  19889957 ns/op	   0.06 MB/s	  19889957 ns/pkt	     15219 obj-B	  267269 B/op	    5456 allocs/op
+BenchmarkBatch/interpreter/decred/8x1280/steady-72     	    3334	    765143 ns/op	  13.38 MB/s	     95643 ns/pkt	     10558 obj-B	   91365 B/op	     213 allocs/op
+BenchmarkBatch/interpreter/decred/8x1280/steady-72     	    2732	    828344 ns/op	  12.36 MB/s	    103543 ns/pkt	     10558 obj-B	   91343 B/op	     213 allocs/op
+BenchmarkBatch/interpreter/decred/8x1280/steady-72     	    3001	    788949 ns/op	  12.98 MB/s	     98619 ns/pkt	     10558 obj-B	   91348 B/op	     213 allocs/op
+BenchmarkBatch/interpreter/decred/8x1280/steady-72     	    3276	    782127 ns/op	  13.09 MB/s	     97766 ns/pkt	     10558 obj-B	   91352 B/op	     213 allocs/op
+BenchmarkBatch/interpreter/decred/8x1280/steady-72     	    3066	    998464 ns/op	  10.26 MB/s	    124808 ns/pkt	     10558 obj-B	   91377 B/op	     213 allocs/op
+BenchmarkBatch/interpreter/decred/8x1280/cold-72       	     103	  21531047 ns/op	   0.48 MB/s	   2691381 ns/pkt	     24201 obj-B	  332734 B/op	    5463 allocs/op
+BenchmarkBatch/interpreter/decred/8x1280/cold-72       	     100	  21938571 ns/op	   0.47 MB/s	   2742321 ns/pkt	     24201 obj-B	  333725 B/op	    5463 allocs/op
+BenchmarkBatch/interpreter/decred/8x1280/cold-72       	     115	  21121213 ns/op	   0.48 MB/s	   2640152 ns/pkt	     24201 obj-B	  332207 B/op	    5463 allocs/op
+BenchmarkBatch/interpreter/decred/8x1280/cold-72       	     124	  19698352 ns/op	   0.52 MB/s	   2462294 ns/pkt	     24201 obj-B	  332560 B/op	    5463 allocs/op
+BenchmarkBatch/interpreter/decred/8x1280/cold-72       	     118	  19677955 ns/op	   0.52 MB/s	   2459744 ns/pkt	     24201 obj-B	  332194 B/op	    5463 allocs/op
+BenchmarkBatch/interpreter/decred/16x1280/steady-72    	    2560	    960104 ns/op	  21.33 MB/s	     60006 ns/pkt	     20823 obj-B	  167158 B/op	     221 allocs/op
+BenchmarkBatch/interpreter/decred/16x1280/steady-72    	    2332	    956434 ns/op	  21.41 MB/s	     59777 ns/pkt	     20823 obj-B	  167159 B/op	     221 allocs/op
+BenchmarkBatch/interpreter/decred/16x1280/steady-72    	    2455	    969038 ns/op	  21.13 MB/s	     60565 ns/pkt	     20823 obj-B	  167128 B/op	     221 allocs/op
+BenchmarkBatch/interpreter/decred/16x1280/steady-72    	    2322	    944290 ns/op	  21.69 MB/s	     59018 ns/pkt	     20823 obj-B	  167244 B/op	     221 allocs/op
+BenchmarkBatch/interpreter/decred/16x1280/steady-72    	    2706	   1011316 ns/op	  20.25 MB/s	     63207 ns/pkt	     20823 obj-B	  167290 B/op	     221 allocs/op
+BenchmarkBatch/interpreter/decred/16x1280/cold-72      	     117	  19572687 ns/op	   1.05 MB/s	   1223293 ns/pkt	     34456 obj-B	  409560 B/op	    5469 allocs/op
+BenchmarkBatch/interpreter/decred/16x1280/cold-72      	     121	  20255702 ns/op	   1.01 MB/s	   1265981 ns/pkt	     34456 obj-B	  410293 B/op	    5469 allocs/op
+BenchmarkBatch/interpreter/decred/16x1280/cold-72      	     118	  20133050 ns/op	   1.02 MB/s	   1258316 ns/pkt	     34456 obj-B	  410368 B/op	    5469 allocs/op
+BenchmarkBatch/interpreter/decred/16x1280/cold-72      	     124	  20494443 ns/op	   1.00 MB/s	   1280903 ns/pkt	     34456 obj-B	  409439 B/op	    5469 allocs/op
+BenchmarkBatch/interpreter/decred/16x1280/cold-72      	     100	  20359670 ns/op	   1.01 MB/s	   1272479 ns/pkt	     34456 obj-B	  410900 B/op	    5469 allocs/op
+BenchmarkBatch/interpreter/decred/64x1280/steady-72    	    1106	   2060133 ns/op	  39.76 MB/s	     32190 ns/pkt	     82411 obj-B	  642273 B/op	     269 allocs/op
+BenchmarkBatch/interpreter/decred/64x1280/steady-72    	    1026	   2086673 ns/op	  39.26 MB/s	     32604 ns/pkt	     82411 obj-B	  641647 B/op	     269 allocs/op
+BenchmarkBatch/interpreter/decred/64x1280/steady-72    	     938	   2196209 ns/op	  37.30 MB/s	     34316 ns/pkt	     82411 obj-B	  644321 B/op	     269 allocs/op
+BenchmarkBatch/interpreter/decred/64x1280/steady-72    	    1003	   2201519 ns/op	  37.21 MB/s	     34399 ns/pkt	     82411 obj-B	  642860 B/op	     269 allocs/op
+BenchmarkBatch/interpreter/decred/64x1280/steady-72    	    1156	   2002005 ns/op	  40.92 MB/s	     31281 ns/pkt	     82411 obj-B	  641830 B/op	     269 allocs/op
+BenchmarkBatch/interpreter/decred/64x1280/cold-72      	     105	  21233257 ns/op	   3.86 MB/s	    331770 ns/pkt	     96035 obj-B	  880894 B/op	    5515 allocs/op
+BenchmarkBatch/interpreter/decred/64x1280/cold-72      	     110	  20883813 ns/op	   3.92 MB/s	    326310 ns/pkt	     96035 obj-B	  884437 B/op	    5515 allocs/op
+BenchmarkBatch/interpreter/decred/64x1280/cold-72      	     104	  21414544 ns/op	   3.83 MB/s	    334602 ns/pkt	     96035 obj-B	  880899 B/op	    5515 allocs/op
+BenchmarkBatch/interpreter/decred/64x1280/cold-72      	      92	  22098724 ns/op	   3.71 MB/s	    345293 ns/pkt	     96035 obj-B	  889501 B/op	    5515 allocs/op
+BenchmarkBatch/interpreter/decred/64x1280/cold-72      	      99	  22566742 ns/op	   3.63 MB/s	    352605 ns/pkt	     96035 obj-B	  888854 B/op	    5515 allocs/op
+BenchmarkBatch/interpreter/decred/64x64/steady-72      	    3882	    667420 ns/op	   6.14 MB/s	     10428 ns/pkt	      4520 obj-B	   50631 B/op	     269 allocs/op
+BenchmarkBatch/interpreter/decred/64x64/steady-72      	    3759	    678142 ns/op	   6.04 MB/s	     10596 ns/pkt	      4520 obj-B	   50651 B/op	     269 allocs/op
+BenchmarkBatch/interpreter/decred/64x64/steady-72      	    3861	    677991 ns/op	   6.04 MB/s	     10594 ns/pkt	      4520 obj-B	   50623 B/op	     269 allocs/op
+BenchmarkBatch/interpreter/decred/64x64/steady-72      	    3823	    627090 ns/op	   6.53 MB/s	      9798 ns/pkt	      4520 obj-B	   50641 B/op	     269 allocs/op
+BenchmarkBatch/interpreter/decred/64x64/steady-72      	    3609	    661901 ns/op	   6.19 MB/s	     10342 ns/pkt	      4520 obj-B	   50635 B/op	     269 allocs/op
+BenchmarkBatch/interpreter/decred/64x64/cold-72        	      97	  20660281 ns/op	   0.20 MB/s	    322817 ns/pkt	     18157 obj-B	  292348 B/op	    5518 allocs/op
+BenchmarkBatch/interpreter/decred/64x64/cold-72        	     120	  20461447 ns/op	   0.20 MB/s	    319710 ns/pkt	     18157 obj-B	  291827 B/op	    5518 allocs/op
+BenchmarkBatch/interpreter/decred/64x64/cold-72        	     100	  20745701 ns/op	   0.20 MB/s	    324152 ns/pkt	     18157 obj-B	  292644 B/op	    5518 allocs/op
+BenchmarkBatch/interpreter/decred/64x64/cold-72        	     121	  19880331 ns/op	   0.21 MB/s	    310630 ns/pkt	     18157 obj-B	  292095 B/op	    5518 allocs/op
+BenchmarkBatch/interpreter/decred/64x64/cold-72        	     122	  19946763 ns/op	   0.21 MB/s	    311668 ns/pkt	     18157 obj-B	  291538 B/op	    5518 allocs/op
+BenchmarkBatch/interpreter/bdk/1x1280/steady-72        	    6930	    366534 ns/op	   3.49 MB/s	    366534 ns/pkt	      1577 obj-B	   25648 B/op	     195 allocs/op
+BenchmarkBatch/interpreter/bdk/1x1280/steady-72        	    6126	    374852 ns/op	   3.41 MB/s	    374852 ns/pkt	      1577 obj-B	   25651 B/op	     195 allocs/op
+BenchmarkBatch/interpreter/bdk/1x1280/steady-72        	    6723	    364217 ns/op	   3.51 MB/s	    364217 ns/pkt	      1577 obj-B	   25650 B/op	     195 allocs/op
+BenchmarkBatch/interpreter/bdk/1x1280/steady-72        	    7324	    397980 ns/op	   3.22 MB/s	    397980 ns/pkt	      1577 obj-B	   25646 B/op	     195 allocs/op
+BenchmarkBatch/interpreter/bdk/1x1280/steady-72        	    7023	    419466 ns/op	   3.05 MB/s	    419466 ns/pkt	      1577 obj-B	   25649 B/op	     195 allocs/op
+BenchmarkBatch/interpreter/bdk/1x1280/cold-72          	     100	  21129031 ns/op	   0.06 MB/s	  21129031 ns/pkt	     15219 obj-B	  266847 B/op	    5445 allocs/op
+BenchmarkBatch/interpreter/bdk/1x1280/cold-72          	     114	  19644353 ns/op	   0.07 MB/s	  19644353 ns/pkt	     15219 obj-B	  266760 B/op	    5445 allocs/op
+BenchmarkBatch/interpreter/bdk/1x1280/cold-72          	     100	  20865907 ns/op	   0.06 MB/s	  20865907 ns/pkt	     15219 obj-B	  266796 B/op	    5445 allocs/op
+BenchmarkBatch/interpreter/bdk/1x1280/cold-72          	     100	  20117008 ns/op	   0.06 MB/s	  20117008 ns/pkt	     15219 obj-B	  266797 B/op	    5445 allocs/op
+BenchmarkBatch/interpreter/bdk/1x1280/cold-72          	     100	  20568082 ns/op	   0.06 MB/s	  20568082 ns/pkt	     15219 obj-B	  266742 B/op	    5445 allocs/op
+BenchmarkBatch/interpreter/bdk/8x1280/steady-72        	    3805	    592255 ns/op	  17.29 MB/s	     74032 ns/pkt	     10558 obj-B	   90781 B/op	     202 allocs/op
+BenchmarkBatch/interpreter/bdk/8x1280/steady-72        	    3879	    535392 ns/op	  19.13 MB/s	     66924 ns/pkt	     10558 obj-B	   90817 B/op	     202 allocs/op
+BenchmarkBatch/interpreter/bdk/8x1280/steady-72        	    4882	    603943 ns/op	  16.96 MB/s	     75493 ns/pkt	     10558 obj-B	   90851 B/op	     202 allocs/op
+BenchmarkBatch/interpreter/bdk/8x1280/steady-72        	    4753	    519463 ns/op	  19.71 MB/s	     64933 ns/pkt	     10558 obj-B	   90865 B/op	     202 allocs/op
+BenchmarkBatch/interpreter/bdk/8x1280/steady-72        	    3895	    521121 ns/op	  19.65 MB/s	     65140 ns/pkt	     10558 obj-B	   90804 B/op	     202 allocs/op
+BenchmarkBatch/interpreter/bdk/8x1280/cold-72          	     120	  19918058 ns/op	   0.51 MB/s	   2489757 ns/pkt	     24201 obj-B	  332867 B/op	    5452 allocs/op
+BenchmarkBatch/interpreter/bdk/8x1280/cold-72          	      99	  20981335 ns/op	   0.49 MB/s	   2622667 ns/pkt	     24201 obj-B	  332734 B/op	    5452 allocs/op
+BenchmarkBatch/interpreter/bdk/8x1280/cold-72          	     117	  20284293 ns/op	   0.50 MB/s	   2535537 ns/pkt	     24201 obj-B	  332909 B/op	    5452 allocs/op
+BenchmarkBatch/interpreter/bdk/8x1280/cold-72          	     115	  20898207 ns/op	   0.49 MB/s	   2612276 ns/pkt	     24201 obj-B	  332520 B/op	    5452 allocs/op
+BenchmarkBatch/interpreter/bdk/8x1280/cold-72          	     124	  19660262 ns/op	   0.52 MB/s	   2457533 ns/pkt	     24201 obj-B	  332033 B/op	    5452 allocs/op
+BenchmarkBatch/interpreter/bdk/16x1280/steady-72       	    3722	    696637 ns/op	  29.40 MB/s	     43540 ns/pkt	     20823 obj-B	  166626 B/op	     210 allocs/op
+BenchmarkBatch/interpreter/bdk/16x1280/steady-72       	    3319	    720785 ns/op	  28.41 MB/s	     45049 ns/pkt	     20823 obj-B	  166887 B/op	     210 allocs/op
+BenchmarkBatch/interpreter/bdk/16x1280/steady-72       	    3489	    706226 ns/op	  29.00 MB/s	     44139 ns/pkt	     20823 obj-B	  166780 B/op	     210 allocs/op
+BenchmarkBatch/interpreter/bdk/16x1280/steady-72       	    3728	    715586 ns/op	  28.62 MB/s	     44724 ns/pkt	     20823 obj-B	  166782 B/op	     210 allocs/op
+BenchmarkBatch/interpreter/bdk/16x1280/steady-72       	    3186	    744253 ns/op	  27.52 MB/s	     46516 ns/pkt	     20823 obj-B	  166632 B/op	     210 allocs/op
+BenchmarkBatch/interpreter/bdk/16x1280/cold-72         	     121	  20386978 ns/op	   1.00 MB/s	   1274186 ns/pkt	     34456 obj-B	  409766 B/op	    5458 allocs/op
+BenchmarkBatch/interpreter/bdk/16x1280/cold-72         	     114	  20114526 ns/op	   1.02 MB/s	   1257158 ns/pkt	     34456 obj-B	  408234 B/op	    5458 allocs/op
+BenchmarkBatch/interpreter/bdk/16x1280/cold-72         	     100	  20254575 ns/op	   1.01 MB/s	   1265911 ns/pkt	     34456 obj-B	  410373 B/op	    5458 allocs/op
+BenchmarkBatch/interpreter/bdk/16x1280/cold-72         	     117	  20201172 ns/op	   1.01 MB/s	   1262573 ns/pkt	     34456 obj-B	  409033 B/op	    5458 allocs/op
+BenchmarkBatch/interpreter/bdk/16x1280/cold-72         	     120	  20317105 ns/op	   1.01 MB/s	   1269819 ns/pkt	     34456 obj-B	  408166 B/op	    5458 allocs/op
+BenchmarkBatch/interpreter/bdk/64x1280/steady-72       	    1251	   1799043 ns/op	  45.54 MB/s	     28110 ns/pkt	     82411 obj-B	  642448 B/op	     258 allocs/op
+BenchmarkBatch/interpreter/bdk/64x1280/steady-72       	    1148	   1812002 ns/op	  45.21 MB/s	     28313 ns/pkt	     82411 obj-B	  643024 B/op	     258 allocs/op
+BenchmarkBatch/interpreter/bdk/64x1280/steady-72       	    1209	   1812471 ns/op	  45.20 MB/s	     28320 ns/pkt	     82411 obj-B	  641867 B/op	     258 allocs/op
+BenchmarkBatch/interpreter/bdk/64x1280/steady-72       	    1216	   1894155 ns/op	  43.25 MB/s	     29596 ns/pkt	     82411 obj-B	  641854 B/op	     258 allocs/op
+BenchmarkBatch/interpreter/bdk/64x1280/steady-72       	    1190	   2003452 ns/op	  40.89 MB/s	     31304 ns/pkt	     82411 obj-B	  641577 B/op	     258 allocs/op
+BenchmarkBatch/interpreter/bdk/64x1280/cold-72         	      93	  23728518 ns/op	   3.45 MB/s	    370758 ns/pkt	     96035 obj-B	  888875 B/op	    5504 allocs/op
+BenchmarkBatch/interpreter/bdk/64x1280/cold-72         	     100	  22746296 ns/op	   3.60 MB/s	    355411 ns/pkt	     96035 obj-B	  892166 B/op	    5504 allocs/op
+BenchmarkBatch/interpreter/bdk/64x1280/cold-72         	     109	  21662116 ns/op	   3.78 MB/s	    338471 ns/pkt	     96035 obj-B	  880346 B/op	    5504 allocs/op
+BenchmarkBatch/interpreter/bdk/64x1280/cold-72         	      99	  21948235 ns/op	   3.73 MB/s	    342941 ns/pkt	     96035 obj-B	  888326 B/op	    5504 allocs/op
+BenchmarkBatch/interpreter/bdk/64x1280/cold-72         	     109	  21464908 ns/op	   3.82 MB/s	    335389 ns/pkt	     96035 obj-B	  887547 B/op	    5504 allocs/op
+BenchmarkBatch/interpreter/bdk/64x64/steady-72         	    5940	    446963 ns/op	   9.16 MB/s	      6984 ns/pkt	      4520 obj-B	   50106 B/op	     258 allocs/op
+BenchmarkBatch/interpreter/bdk/64x64/steady-72         	    5292	    440281 ns/op	   9.30 MB/s	      6879 ns/pkt	      4520 obj-B	   50118 B/op	     258 allocs/op
+BenchmarkBatch/interpreter/bdk/64x64/steady-72         	    4725	    455144 ns/op	   9.00 MB/s	      7112 ns/pkt	      4520 obj-B	   50130 B/op	     258 allocs/op
+BenchmarkBatch/interpreter/bdk/64x64/steady-72         	    6248	    530788 ns/op	   7.72 MB/s	      8294 ns/pkt	      4520 obj-B	   50125 B/op	     258 allocs/op
+BenchmarkBatch/interpreter/bdk/64x64/steady-72         	    5899	    446691 ns/op	   9.17 MB/s	      6980 ns/pkt	      4520 obj-B	   50106 B/op	     258 allocs/op
+BenchmarkBatch/interpreter/bdk/64x64/cold-72           	     123	  18936847 ns/op	   0.22 MB/s	    295888 ns/pkt	     18157 obj-B	  291822 B/op	    5507 allocs/op
+BenchmarkBatch/interpreter/bdk/64x64/cold-72           	     122	  19137060 ns/op	   0.21 MB/s	    299017 ns/pkt	     18157 obj-B	  291559 B/op	    5507 allocs/op
+BenchmarkBatch/interpreter/bdk/64x64/cold-72           	     121	  24727955 ns/op	   0.17 MB/s	    386374 ns/pkt	     18157 obj-B	  292119 B/op	    5507 allocs/op
+BenchmarkBatch/interpreter/bdk/64x64/cold-72           	     117	  20258997 ns/op	   0.20 MB/s	    316547 ns/pkt	     18157 obj-B	  291888 B/op	    5507 allocs/op
+BenchmarkBatch/interpreter/bdk/64x64/cold-72           	     100	  20757258 ns/op	   0.20 MB/s	    324332 ns/pkt	     18157 obj-B	  292116 B/op	    5507 allocs/op
+BenchmarkInputSignature/direct/default/1x1280-72       	    4158	    543321 ns/op	    5890 B/op	      88 allocs/op
+BenchmarkInputSignature/direct/default/1x1280-72       	    5763	    413989 ns/op	    5889 B/op	      88 allocs/op
+BenchmarkInputSignature/direct/default/1x1280-72       	    5989	    391220 ns/op	    5889 B/op	      88 allocs/op
+BenchmarkInputSignature/direct/default/1x1280-72       	    4256	    542004 ns/op	    5890 B/op	      88 allocs/op
+BenchmarkInputSignature/direct/default/1x1280-72       	    5119	    456137 ns/op	    5889 B/op	      88 allocs/op
+BenchmarkInputSignature/interpreter/default/1x1280-72  	    4922	    488320 ns/op	   16340 B/op	     173 allocs/op
+BenchmarkInputSignature/interpreter/default/1x1280-72  	    4040	    527308 ns/op	   16340 B/op	     173 allocs/op
+BenchmarkInputSignature/interpreter/default/1x1280-72  	    3502	    628951 ns/op	   16341 B/op	     173 allocs/op
+BenchmarkInputSignature/interpreter/default/1x1280-72  	    4611	    513795 ns/op	   16340 B/op	     173 allocs/op
+BenchmarkInputSignature/interpreter/default/1x1280-72  	    4857	    493695 ns/op	   16340 B/op	     173 allocs/op
+BenchmarkInputSignature/direct/default/64x1280-72      	    2968	    989499 ns/op	   94473 B/op	      88 allocs/op
+BenchmarkInputSignature/direct/default/64x1280-72      	    2806	    880945 ns/op	   94470 B/op	      88 allocs/op
+BenchmarkInputSignature/direct/default/64x1280-72      	    2702	    799760 ns/op	   94471 B/op	      88 allocs/op
+BenchmarkInputSignature/direct/default/64x1280-72      	    3016	    820935 ns/op	   94473 B/op	      88 allocs/op
+BenchmarkInputSignature/direct/default/64x1280-72      	    2659	   1050079 ns/op	   94471 B/op	      88 allocs/op
+BenchmarkInputSignature/interpreter/default/64x1280-72 	    2557	    926920 ns/op	  104935 B/op	     173 allocs/op
+BenchmarkInputSignature/interpreter/default/64x1280-72 	    2107	    954045 ns/op	  104930 B/op	     173 allocs/op
+BenchmarkInputSignature/interpreter/default/64x1280-72 	    2470	   1058002 ns/op	  104928 B/op	     173 allocs/op
+BenchmarkInputSignature/interpreter/default/64x1280-72 	    2512	    934650 ns/op	  104927 B/op	     173 allocs/op
+BenchmarkInputSignature/interpreter/default/64x1280-72 	    2145	    942002 ns/op	  104929 B/op	     173 allocs/op
+BenchmarkInputSignature/direct/decred/1x1280-72        	    7376	    328077 ns/op	    3296 B/op	      38 allocs/op
+BenchmarkInputSignature/direct/decred/1x1280-72        	    4705	    514560 ns/op	    3296 B/op	      38 allocs/op
+BenchmarkInputSignature/direct/decred/1x1280-72        	    7266	    312488 ns/op	    3296 B/op	      38 allocs/op
+BenchmarkInputSignature/direct/decred/1x1280-72        	    7093	    321852 ns/op	    3296 B/op	      38 allocs/op
+BenchmarkInputSignature/direct/decred/1x1280-72        	    7608	    318894 ns/op	    3296 B/op	      38 allocs/op
+BenchmarkInputSignature/interpreter/decred/1x1280-72   	    5872	    344531 ns/op	   12897 B/op	     103 allocs/op
+BenchmarkInputSignature/interpreter/decred/1x1280-72   	    6433	    331837 ns/op	   12897 B/op	     103 allocs/op
+BenchmarkInputSignature/interpreter/decred/1x1280-72   	    7406	    325212 ns/op	   12897 B/op	     103 allocs/op
+BenchmarkInputSignature/interpreter/decred/1x1280-72   	    7569	    342730 ns/op	   12897 B/op	     103 allocs/op
+BenchmarkInputSignature/interpreter/decred/1x1280-72   	    6800	    347107 ns/op	   12897 B/op	     103 allocs/op
+BenchmarkInputSignature/direct/decred/64x1280-72       	    2619	    775639 ns/op	   91872 B/op	      38 allocs/op
+BenchmarkInputSignature/direct/decred/64x1280-72       	    3334	    751355 ns/op	   91872 B/op	      38 allocs/op
+BenchmarkInputSignature/direct/decred/64x1280-72       	    2896	    736881 ns/op	   91872 B/op	      38 allocs/op
+BenchmarkInputSignature/direct/decred/64x1280-72       	    2730	    765975 ns/op	   91872 B/op	      38 allocs/op
+BenchmarkInputSignature/direct/decred/64x1280-72       	    2821	    723277 ns/op	   91872 B/op	      38 allocs/op
+BenchmarkInputSignature/interpreter/decred/64x1280-72  	    2704	    785380 ns/op	  101483 B/op	     103 allocs/op
+BenchmarkInputSignature/interpreter/decred/64x1280-72  	    2684	    786233 ns/op	  101483 B/op	     103 allocs/op
+BenchmarkInputSignature/interpreter/decred/64x1280-72  	    3156	    770293 ns/op	  101481 B/op	     103 allocs/op
+BenchmarkInputSignature/interpreter/decred/64x1280-72  	    3066	    733918 ns/op	  101481 B/op	     103 allocs/op
+BenchmarkInputSignature/interpreter/decred/64x1280-72  	    3172	    756307 ns/op	  101481 B/op	     103 allocs/op
+BenchmarkInputSignature/direct/bdk/1x1280-72           	   19468	    115206 ns/op	    2776 B/op	      27 allocs/op
+BenchmarkInputSignature/direct/bdk/1x1280-72           	   23588	    104691 ns/op	    2776 B/op	      27 allocs/op
+BenchmarkInputSignature/direct/bdk/1x1280-72           	   21325	    109107 ns/op	    2776 B/op	      27 allocs/op
+BenchmarkInputSignature/direct/bdk/1x1280-72           	   22210	    109206 ns/op	    2776 B/op	      27 allocs/op
+BenchmarkInputSignature/direct/bdk/1x1280-72           	   22312	    106715 ns/op	    2776 B/op	      27 allocs/op
+BenchmarkInputSignature/interpreter/bdk/1x1280-72      	   20972	    124483 ns/op	   12369 B/op	      92 allocs/op
+BenchmarkInputSignature/interpreter/bdk/1x1280-72      	   18816	    126983 ns/op	   12369 B/op	      92 allocs/op
+BenchmarkInputSignature/interpreter/bdk/1x1280-72      	   18511	    125676 ns/op	   12369 B/op	      92 allocs/op
+BenchmarkInputSignature/interpreter/bdk/1x1280-72      	   19416	    123620 ns/op	   12369 B/op	      92 allocs/op
+BenchmarkInputSignature/interpreter/bdk/1x1280-72      	   19662	    120609 ns/op	   12369 B/op	      92 allocs/op
+BenchmarkInputSignature/direct/bdk/64x1280-72          	    4581	    525108 ns/op	   91352 B/op	      27 allocs/op
+BenchmarkInputSignature/direct/bdk/64x1280-72          	    4393	    533691 ns/op	   91352 B/op	      27 allocs/op
+BenchmarkInputSignature/direct/bdk/64x1280-72          	    4494	    536437 ns/op	   91352 B/op	      27 allocs/op
+BenchmarkInputSignature/direct/bdk/64x1280-72          	    4564	    517371 ns/op	   91352 B/op	      27 allocs/op
+BenchmarkInputSignature/direct/bdk/64x1280-72          	    4414	    534450 ns/op	   91352 B/op	      27 allocs/op
+BenchmarkInputSignature/interpreter/bdk/64x1280-72     	    3816	    553816 ns/op	  100951 B/op	      92 allocs/op
+BenchmarkInputSignature/interpreter/bdk/64x1280-72     	    4116	    517520 ns/op	  100954 B/op	      92 allocs/op
+BenchmarkInputSignature/interpreter/bdk/64x1280-72     	    4192	    563946 ns/op	  100953 B/op	      92 allocs/op
+BenchmarkInputSignature/interpreter/bdk/64x1280-72     	    3622	    554685 ns/op	  100952 B/op	      92 allocs/op
+BenchmarkInputSignature/interpreter/bdk/64x1280-72     	    4351	    533775 ns/op	  100953 B/op	      92 allocs/op
+BenchmarkSighash/1x1280-72                             	  183066	     13468 ns/op	    1952 B/op	       8 allocs/op
+BenchmarkSighash/1x1280-72                             	  161800	     12905 ns/op	    1952 B/op	       8 allocs/op
+BenchmarkSighash/1x1280-72                             	  169328	     12649 ns/op	    1952 B/op	       8 allocs/op
+BenchmarkSighash/1x1280-72                             	  169614	     12837 ns/op	    1952 B/op	       8 allocs/op
+BenchmarkSighash/1x1280-72                             	  178170	     12289 ns/op	    1952 B/op	       8 allocs/op
+BenchmarkSighash/8x1280-72                             	   44278	     54898 ns/op	   11296 B/op	       8 allocs/op
+BenchmarkSighash/8x1280-72                             	   44319	     54382 ns/op	   11296 B/op	       8 allocs/op
+BenchmarkSighash/8x1280-72                             	   42655	     55117 ns/op	   11296 B/op	       8 allocs/op
+BenchmarkSighash/8x1280-72                             	   41574	     61547 ns/op	   11296 B/op	       8 allocs/op
+BenchmarkSighash/8x1280-72                             	   27993	     72151 ns/op	   11296 B/op	       8 allocs/op
+BenchmarkSighash/16x1280-72                            	   20846	    112738 ns/op	   22176 B/op	       8 allocs/op
+BenchmarkSighash/16x1280-72                            	   19771	    114474 ns/op	   22176 B/op	       8 allocs/op
+BenchmarkSighash/16x1280-72                            	   20403	    112684 ns/op	   22176 B/op	       8 allocs/op
+BenchmarkSighash/16x1280-72                            	   20240	    115921 ns/op	   22176 B/op	       8 allocs/op
+BenchmarkSighash/16x1280-72                            	   20859	    110050 ns/op	   22176 B/op	       8 allocs/op
+BenchmarkSighash/64x1280-72                            	    5173	    416374 ns/op	   90528 B/op	       8 allocs/op
+BenchmarkSighash/64x1280-72                            	    5668	    417448 ns/op	   90528 B/op	       8 allocs/op
+BenchmarkSighash/64x1280-72                            	    6061	    398285 ns/op	   90528 B/op	       8 allocs/op
+BenchmarkSighash/64x1280-72                            	    5576	    422584 ns/op	   90528 B/op	       8 allocs/op
+BenchmarkSighash/64x1280-72                            	    5889	    403829 ns/op	   90528 B/op	       8 allocs/op
+BenchmarkSighash/64x64-72                              	   77658	     27763 ns/op	    5280 B/op	       8 allocs/op
+BenchmarkSighash/64x64-72                              	   68881	     29909 ns/op	    5280 B/op	       8 allocs/op
+BenchmarkSighash/64x64-72                              	   88776	     29425 ns/op	    5280 B/op	       8 allocs/op
+BenchmarkSighash/64x64-72                              	   88153	     28483 ns/op	    5280 B/op	       8 allocs/op
+BenchmarkSighash/64x64-72                              	   74436	     30353 ns/op	    5280 B/op	       8 allocs/op
+BenchmarkDecode/guard/1x1280-72                        	12452265	       189.8 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecode/guard/1x1280-72                        	12423481	       175.0 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecode/guard/1x1280-72                        	12961239	       173.3 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecode/guard/1x1280-72                        	12460326	       175.1 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecode/guard/1x1280-72                        	13408114	       171.7 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecode/beef/1x1280-72                         	  172953	     12337 ns/op	    4328 B/op	      25 allocs/op
+BenchmarkDecode/beef/1x1280-72                         	  188325	     12541 ns/op	    4328 B/op	      25 allocs/op
+BenchmarkDecode/beef/1x1280-72                         	  175903	     13536 ns/op	    4328 B/op	      25 allocs/op
+BenchmarkDecode/beef/1x1280-72                         	  187753	     12843 ns/op	    4328 B/op	      25 allocs/op
+BenchmarkDecode/beef/1x1280-72                         	  170094	     12365 ns/op	    4328 B/op	      25 allocs/op
+BenchmarkDecode/record/1x1280-72                       	   66580	     38554 ns/op	    5433 B/op	      37 allocs/op
+BenchmarkDecode/record/1x1280-72                       	   64137	     38416 ns/op	    5434 B/op	      37 allocs/op
+BenchmarkDecode/record/1x1280-72                       	   64773	     40672 ns/op	    5434 B/op	      37 allocs/op
+BenchmarkDecode/record/1x1280-72                       	   63909	     38278 ns/op	    5434 B/op	      37 allocs/op
+BenchmarkDecode/record/1x1280-72                       	   55309	     38939 ns/op	    5434 B/op	      37 allocs/op
+BenchmarkDecode/txid/1x1280-72                         	  223165	      9146 ns/op	    1856 B/op	       3 allocs/op
+BenchmarkDecode/txid/1x1280-72                         	  245646	      9766 ns/op	    1856 B/op	       3 allocs/op
+BenchmarkDecode/txid/1x1280-72                         	  220846	      9567 ns/op	    1856 B/op	       3 allocs/op
+BenchmarkDecode/txid/1x1280-72                         	  253378	      9408 ns/op	    1856 B/op	       3 allocs/op
+BenchmarkDecode/txid/1x1280-72                         	  226442	      9065 ns/op	    1856 B/op	       3 allocs/op
+BenchmarkDecode/guard/64x1280-72                       	12732860	       176.0 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecode/guard/64x1280-72                       	13449656	       173.5 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecode/guard/64x1280-72                       	12232998	       176.0 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecode/guard/64x1280-72                       	12307489	       184.3 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecode/guard/64x1280-72                       	12877936	       174.2 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecode/beef/64x1280-72                        	    4153	    496741 ns/op	  181352 B/op	      25 allocs/op
+BenchmarkDecode/beef/64x1280-72                        	    4762	    460768 ns/op	  181352 B/op	      25 allocs/op
+BenchmarkDecode/beef/64x1280-72                        	    4399	    492801 ns/op	  181352 B/op	      25 allocs/op
+BenchmarkDecode/beef/64x1280-72                        	    5581	    431076 ns/op	  181352 B/op	      25 allocs/op
+BenchmarkDecode/beef/64x1280-72                        	    5214	    456250 ns/op	  181352 B/op	      25 allocs/op
+BenchmarkDecode/record/64x1280-72                      	   11336	    212334 ns/op	  266328 B/op	     100 allocs/op
+BenchmarkDecode/record/64x1280-72                      	   11940	    206956 ns/op	  266145 B/op	     100 allocs/op
+BenchmarkDecode/record/64x1280-72                      	   10000	    212608 ns/op	  266225 B/op	     100 allocs/op
+BenchmarkDecode/record/64x1280-72                      	   11341	    216313 ns/op	  266223 B/op	     100 allocs/op
+BenchmarkDecode/record/64x1280-72                      	    9888	    203575 ns/op	  266157 B/op	     100 allocs/op
+BenchmarkDecode/txid/64x1280-72                        	    6021	    413805 ns/op	   90176 B/op	       3 allocs/op
+BenchmarkDecode/txid/64x1280-72                        	    4851	    450689 ns/op	   90176 B/op	       3 allocs/op
+BenchmarkDecode/txid/64x1280-72                        	    4548	    452308 ns/op	   90176 B/op	       3 allocs/op
+BenchmarkDecode/txid/64x1280-72                        	    4614	    507475 ns/op	   90176 B/op	       3 allocs/op
+BenchmarkDecode/txid/64x1280-72                        	    4262	    532794 ns/op	   90176 B/op	       3 allocs/op
+BenchmarkDecode/guard/64x64-72                         	12700003	       196.8 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecode/guard/64x64-72                         	10671111	       197.9 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecode/guard/64x64-72                         	13119523	       183.3 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecode/guard/64x64-72                         	11102611	       184.7 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecode/guard/64x64-72                         	13001526	       188.3 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecode/beef/64x64-72                          	   66801	     30658 ns/op	   10856 B/op	      25 allocs/op
+BenchmarkDecode/beef/64x64-72                          	   74311	     29911 ns/op	   10856 B/op	      25 allocs/op
+BenchmarkDecode/beef/64x64-72                          	   81432	     29345 ns/op	   10856 B/op	      25 allocs/op
+BenchmarkDecode/beef/64x64-72                          	   93110	     29032 ns/op	   10856 B/op	      25 allocs/op
+BenchmarkDecode/beef/64x64-72                          	   84547	     28757 ns/op	   10856 B/op	      25 allocs/op
+BenchmarkDecode/record/64x64-72                        	   35346	     67065 ns/op	   16941 B/op	     100 allocs/op
+BenchmarkDecode/record/64x64-72                        	   35136	     69799 ns/op	   16939 B/op	     100 allocs/op
+BenchmarkDecode/record/64x64-72                        	   33602	     67925 ns/op	   16942 B/op	     100 allocs/op
+BenchmarkDecode/record/64x64-72                        	   31099	     69920 ns/op	   16936 B/op	     100 allocs/op
+BenchmarkDecode/record/64x64-72                        	   31602	     66801 ns/op	   16942 B/op	     100 allocs/op
+BenchmarkDecode/txid/64x64-72                          	   92271	     25002 ns/op	    4928 B/op	       3 allocs/op
+BenchmarkDecode/txid/64x64-72                          	   96475	     25082 ns/op	    4928 B/op	       3 allocs/op
+BenchmarkDecode/txid/64x64-72                          	   92620	     24409 ns/op	    4928 B/op	       3 allocs/op
+BenchmarkDecode/txid/64x64-72                          	   85068	     24620 ns/op	    4928 B/op	       3 allocs/op
+BenchmarkDecode/txid/64x64-72                          	   97792	     24131 ns/op	    4928 B/op	       3 allocs/op
+BenchmarkColdForged/M16-72                             	     877	   2316828 ns/op	      2170 obj-B	   31802 B/op	     816 allocs/op
+BenchmarkColdForged/M16-72                             	     992	   2319739 ns/op	      2170 obj-B	   31801 B/op	     816 allocs/op
+BenchmarkColdForged/M16-72                             	     987	   2420651 ns/op	      2170 obj-B	   31802 B/op	     816 allocs/op
+BenchmarkColdForged/M16-72                             	     990	   2360322 ns/op	      2170 obj-B	   31802 B/op	     816 allocs/op
+BenchmarkColdForged/M16-72                             	     931	   2382392 ns/op	      2170 obj-B	   31803 B/op	     816 allocs/op
+BenchmarkColdForged/M256-72                            	     120	  19046423 ns/op	     13931 obj-B	  244928 B/op	    5376 allocs/op
+BenchmarkColdForged/M256-72                            	     100	  20860580 ns/op	     13931 obj-B	  244922 B/op	    5376 allocs/op
+BenchmarkColdForged/M256-72                            	     118	  20113481 ns/op	     13931 obj-B	  244928 B/op	    5376 allocs/op
+BenchmarkColdForged/M256-72                            	     120	  19327071 ns/op	     13931 obj-B	  244919 B/op	    5376 allocs/op
+BenchmarkColdForged/M256-72                            	     100	  20415738 ns/op	     13931 obj-B	  244933 B/op	    5376 allocs/op
+BenchmarkColdForged/M1024-72                           	      28	  77047635 ns/op	     51564 obj-B	  943401 B/op	   19969 allocs/op
+BenchmarkColdForged/M1024-72                           	      32	  74714451 ns/op	     51564 obj-B	  943393 B/op	   19969 allocs/op
+BenchmarkColdForged/M1024-72                           	      32	  71826906 ns/op	     51564 obj-B	  943359 B/op	   19969 allocs/op
+BenchmarkColdForged/M1024-72                           	      28	  75096081 ns/op	     51564 obj-B	  943440 B/op	   19970 allocs/op
+BenchmarkColdForged/M1024-72                           	      31	  74598527 ns/op	     51564 obj-B	  943429 B/op	   19969 allocs/op
+BenchmarkColdForged/M16384-72                          	       2	1163748442 ns/op	    804204 obj-B	14410384 B/op	  311814 allocs/op
+BenchmarkColdForged/M16384-72                          	       2	1165739512 ns/op	    804204 obj-B	14410232 B/op	  311812 allocs/op
+BenchmarkColdForged/M16384-72                          	       2	1158369314 ns/op	    804204 obj-B	14410080 B/op	  311810 allocs/op
+BenchmarkColdForged/M16384-72                          	       2	1153242254 ns/op	    804204 obj-B	14410080 B/op	  311810 allocs/op
+BenchmarkColdForged/M16384-72                          	       2	1230547835 ns/op	    804204 obj-B	14410772 B/op	  311819 allocs/op
+PASS
+ok  	github.com/lightwebinc/bgateway/internal/verify	1659.232s
+# 2026-09-28T17:46:18Z loadavg 24.31 25.84 27.22

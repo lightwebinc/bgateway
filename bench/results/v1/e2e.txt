@@ -1,0 +1,152 @@
+# 2026-09-28T18:07:12Z loadavg 35.81 51.45 47.50
+bgw-bench: go1.27.1, GOMAXPROCS max 72, NumCPU 72, sig path direct, tree 256, warmup 2s, duration 8s
+built 1x1280: 256 records, 431799 bytes per cycle, V2 object 1580 B, cold object 15214 B, in 153ms
+built 16x1280: 256 records, 5358509 bytes per cycle, V2 object 20824 B, cold object 34464 B, in 311ms
+built 64x1280: 256 records, 21125305 bytes per cycle, V2 object 82413 B, cold object 96053 B, in 833ms
+built 64x64: 256 records, 1184931 bytes per cycle, V2 object 4522 B, cold object 18160 B, in 121ms
+RESULT backend=default path=direct shape=1x1280 cores=1 batches_per_s=1255 pkts_per_s=1255 pkts_per_s_per_core=1255 cpu_util=0.91 load=33.44
+RESULT backend=default path=direct shape=1x1280 cores=2 batches_per_s=2535 pkts_per_s=2535 pkts_per_s_per_core=1267 cpu_util=0.89 load=33.89
+RESULT backend=default path=direct shape=1x1280 cores=4 batches_per_s=4892 pkts_per_s=4892 pkts_per_s_per_core=1223 cpu_util=0.86 load=37.93
+RESULT backend=default path=direct shape=1x1280 cores=8 batches_per_s=8602 pkts_per_s=8602 pkts_per_s_per_core=1075 cpu_util=0.86 load=40.03
+RESULT backend=default path=direct shape=1x1280 cores=16 batches_per_s=11818 pkts_per_s=11818 pkts_per_s_per_core=739 cpu_util=0.72 load=44.70
+RESULT backend=default path=direct shape=1x1280 cores=32 batches_per_s=18885 pkts_per_s=18885 pkts_per_s_per_core=590 cpu_util=0.60 load=48.29
+RESULT backend=default path=direct shape=16x1280 cores=1 batches_per_s=843 pkts_per_s=13486 pkts_per_s_per_core=13486 cpu_util=0.91 load=45.41
+RESULT backend=default path=direct shape=16x1280 cores=2 batches_per_s=1696 pkts_per_s=27136 pkts_per_s_per_core=13568 cpu_util=0.90 load=42.11
+RESULT backend=default path=direct shape=16x1280 cores=4 batches_per_s=3219 pkts_per_s=51510 pkts_per_s_per_core=12877 cpu_util=0.88 load=41.92
+RESULT backend=default path=direct shape=16x1280 cores=8 batches_per_s=5461 pkts_per_s=87382 pkts_per_s_per_core=10923 cpu_util=0.84 load=40.61
+RESULT backend=default path=direct shape=16x1280 cores=16 batches_per_s=9056 pkts_per_s=144889 pkts_per_s_per_core=9056 cpu_util=0.79 load=37.34
+RESULT backend=default path=direct shape=16x1280 cores=32 batches_per_s=10214 pkts_per_s=163426 pkts_per_s_per_core=5107 cpu_util=0.55 load=39.29
+RESULT backend=default path=direct shape=64x1280 cores=1 batches_per_s=433 pkts_per_s=27686 pkts_per_s_per_core=27686 cpu_util=0.94 load=37.34
+RESULT backend=default path=direct shape=64x1280 cores=2 batches_per_s=790 pkts_per_s=50559 pkts_per_s_per_core=25280 cpu_util=0.92 load=33.70
+RESULT backend=default path=direct shape=64x1280 cores=4 batches_per_s=1525 pkts_per_s=97585 pkts_per_s_per_core=24396 cpu_util=0.89 load=31.37
+RESULT backend=default path=direct shape=64x1280 cores=8 batches_per_s=2288 pkts_per_s=146426 pkts_per_s_per_core=18303 cpu_util=0.83 load=31.35
+RESULT backend=default path=direct shape=64x1280 cores=16 batches_per_s=3617 pkts_per_s=231467 pkts_per_s_per_core=14467 cpu_util=0.71 load=31.50
+RESULT backend=default path=direct shape=64x1280 cores=32 batches_per_s=2804 pkts_per_s=179434 pkts_per_s_per_core=5607 cpu_util=0.34 load=31.26
+RESULT backend=default path=direct shape=64x64 cores=1 batches_per_s=1201 pkts_per_s=76840 pkts_per_s_per_core=76840 cpu_util=0.94 load=29.19
+RESULT backend=default path=direct shape=64x64 cores=2 batches_per_s=2319 pkts_per_s=148409 pkts_per_s_per_core=74205 cpu_util=0.92 load=27.09
+RESULT backend=default path=direct shape=64x64 cores=4 batches_per_s=4564 pkts_per_s=292066 pkts_per_s_per_core=73016 cpu_util=0.91 load=26.13
+RESULT backend=default path=direct shape=64x64 cores=8 batches_per_s=7981 pkts_per_s=510793 pkts_per_s_per_core=63849 cpu_util=0.87 load=27.89
+RESULT backend=default path=direct shape=64x64 cores=16 batches_per_s=12572 pkts_per_s=804608 pkts_per_s_per_core=50288 cpu_util=0.79 load=33.37
+RESULT backend=default path=direct shape=64x64 cores=32 batches_per_s=16231 pkts_per_s=1038809 pkts_per_s_per_core=32463 cpu_util=0.64 load=38.40
+RESULT backend=decred path=direct shape=1x1280 cores=1 batches_per_s=1539 pkts_per_s=1539 pkts_per_s_per_core=1539 cpu_util=0.92 load=39.22
+RESULT backend=decred path=direct shape=1x1280 cores=2 batches_per_s=3056 pkts_per_s=3056 pkts_per_s_per_core=1528 cpu_util=0.92 load=38.79
+RESULT backend=decred path=direct shape=1x1280 cores=4 batches_per_s=6167 pkts_per_s=6167 pkts_per_s_per_core=1542 cpu_util=0.91 load=36.37
+RESULT backend=decred path=direct shape=1x1280 cores=8 batches_per_s=10768 pkts_per_s=10768 pkts_per_s_per_core=1346 cpu_util=0.86 load=35.88
+RESULT backend=decred path=direct shape=1x1280 cores=16 batches_per_s=18272 pkts_per_s=18272 pkts_per_s_per_core=1142 cpu_util=0.83 load=34.90
+RESULT backend=decred path=direct shape=1x1280 cores=32 batches_per_s=27321 pkts_per_s=27321 pkts_per_s_per_core=854 cpu_util=0.72 load=36.81
+RESULT backend=decred path=direct shape=16x1280 cores=1 batches_per_s=985 pkts_per_s=15758 pkts_per_s_per_core=15758 cpu_util=0.95 load=34.86
+RESULT backend=decred path=direct shape=16x1280 cores=2 batches_per_s=1802 pkts_per_s=28834 pkts_per_s_per_core=14417 cpu_util=0.90 load=34.10
+RESULT backend=decred path=direct shape=16x1280 cores=4 batches_per_s=3687 pkts_per_s=58988 pkts_per_s_per_core=14747 cpu_util=0.89 load=33.17
+RESULT backend=decred path=direct shape=16x1280 cores=8 batches_per_s=6282 pkts_per_s=100514 pkts_per_s_per_core=12564 cpu_util=0.86 load=32.10
+RESULT backend=decred path=direct shape=16x1280 cores=16 batches_per_s=8696 pkts_per_s=139132 pkts_per_s_per_core=8696 cpu_util=0.72 load=32.97
+RESULT backend=decred path=direct shape=16x1280 cores=32 batches_per_s=12451 pkts_per_s=199211 pkts_per_s_per_core=6225 cpu_util=0.58 load=35.25
+RESULT backend=decred path=direct shape=64x1280 cores=1 batches_per_s=440 pkts_per_s=28137 pkts_per_s_per_core=28137 cpu_util=0.93 load=34.76
+RESULT backend=decred path=direct shape=64x1280 cores=2 batches_per_s=818 pkts_per_s=52328 pkts_per_s_per_core=26164 cpu_util=0.91 load=33.78
+RESULT backend=decred path=direct shape=64x1280 cores=4 batches_per_s=1565 pkts_per_s=100137 pkts_per_s_per_core=25034 cpu_util=0.88 load=31.54
+RESULT backend=decred path=direct shape=64x1280 cores=8 batches_per_s=2576 pkts_per_s=164832 pkts_per_s_per_core=20604 cpu_util=0.83 load=30.32
+RESULT backend=decred path=direct shape=64x1280 cores=16 batches_per_s=3864 pkts_per_s=247311 pkts_per_s_per_core=15457 cpu_util=0.74 load=29.52
+RESULT backend=decred path=direct shape=64x1280 cores=32 batches_per_s=4601 pkts_per_s=294457 pkts_per_s_per_core=9202 cpu_util=0.49 load=33.39
+RESULT backend=decred path=direct shape=64x64 cores=1 batches_per_s=1328 pkts_per_s=84993 pkts_per_s_per_core=84993 cpu_util=0.93 load=34.94
+RESULT backend=decred path=direct shape=64x64 cores=2 batches_per_s=2561 pkts_per_s=163909 pkts_per_s_per_core=81955 cpu_util=0.90 load=37.40
+RESULT backend=decred path=direct shape=64x64 cores=4 batches_per_s=4844 pkts_per_s=310028 pkts_per_s_per_core=77507 cpu_util=0.87 load=38.33
+RESULT backend=decred path=direct shape=64x64 cores=8 batches_per_s=8849 pkts_per_s=566343 pkts_per_s_per_core=70793 cpu_util=0.88 load=37.94
+RESULT backend=decred path=direct shape=64x64 cores=16 batches_per_s=14617 pkts_per_s=935513 pkts_per_s_per_core=58470 cpu_util=0.84 load=39.05
+RESULT backend=decred path=direct shape=64x64 cores=32 batches_per_s=18924 pkts_per_s=1211143 pkts_per_s_per_core=37848 cpu_util=0.64 load=39.25
+RESULT backend=bdk path=direct shape=1x1280 cores=1 batches_per_s=2270 pkts_per_s=2270 pkts_per_s_per_core=2270 cpu_util=0.94 load=36.45
+RESULT backend=bdk path=direct shape=1x1280 cores=2 batches_per_s=4420 pkts_per_s=4420 pkts_per_s_per_core=2210 cpu_util=0.91 load=35.20
+RESULT backend=bdk path=direct shape=1x1280 cores=4 batches_per_s=8863 pkts_per_s=8863 pkts_per_s_per_core=2216 cpu_util=0.91 load=35.07
+RESULT backend=bdk path=direct shape=1x1280 cores=8 batches_per_s=16856 pkts_per_s=16856 pkts_per_s_per_core=2107 cpu_util=0.88 load=33.40
+RESULT backend=bdk path=direct shape=1x1280 cores=16 batches_per_s=26224 pkts_per_s=26224 pkts_per_s_per_core=1639 cpu_util=0.80 load=33.88
+RESULT backend=bdk path=direct shape=1x1280 cores=32 batches_per_s=33680 pkts_per_s=33680 pkts_per_s_per_core=1052 cpu_util=0.63 load=35.74
+RESULT backend=bdk path=direct shape=16x1280 cores=1 batches_per_s=1246 pkts_per_s=19928 pkts_per_s_per_core=19928 cpu_util=0.94 load=34.91
+RESULT backend=bdk path=direct shape=16x1280 cores=2 batches_per_s=2157 pkts_per_s=34516 pkts_per_s_per_core=17258 cpu_util=0.89 load=32.97
+RESULT backend=bdk path=direct shape=16x1280 cores=4 batches_per_s=4377 pkts_per_s=70036 pkts_per_s_per_core=17509 cpu_util=0.88 load=30.99
+RESULT backend=bdk path=direct shape=16x1280 cores=8 batches_per_s=7337 pkts_per_s=117395 pkts_per_s_per_core=14674 cpu_util=0.79 load=31.89
+RESULT backend=bdk path=direct shape=16x1280 cores=16 batches_per_s=10137 pkts_per_s=162187 pkts_per_s_per_core=10137 cpu_util=0.67 load=36.60
+RESULT backend=bdk path=direct shape=16x1280 cores=32 batches_per_s=13275 pkts_per_s=212395 pkts_per_s_per_core=6637 cpu_util=0.50 load=35.93
+RESULT backend=bdk path=direct shape=64x1280 cores=1 batches_per_s=447 pkts_per_s=28587 pkts_per_s_per_core=28587 cpu_util=0.89 load=37.09
+RESULT backend=bdk path=direct shape=64x1280 cores=2 batches_per_s=857 pkts_per_s=54854 pkts_per_s_per_core=27427 cpu_util=0.88 load=37.36
+RESULT backend=bdk path=direct shape=64x1280 cores=4 batches_per_s=1596 pkts_per_s=102128 pkts_per_s_per_core=25532 cpu_util=0.84 load=38.53
+RESULT backend=bdk path=direct shape=64x1280 cores=8 batches_per_s=2925 pkts_per_s=187174 pkts_per_s_per_core=23397 cpu_util=0.83 load=41.81
+RESULT backend=bdk path=direct shape=64x1280 cores=16 batches_per_s=4183 pkts_per_s=267714 pkts_per_s_per_core=16732 cpu_util=0.69 load=42.57
+RESULT backend=bdk path=direct shape=64x1280 cores=32 batches_per_s=4809 pkts_per_s=307762 pkts_per_s_per_core=9618 cpu_util=0.46 load=45.07
+RESULT backend=bdk path=direct shape=64x64 cores=1 batches_per_s=1869 pkts_per_s=119639 pkts_per_s_per_core=119639 cpu_util=0.94 load=44.41
+RESULT backend=bdk path=direct shape=64x64 cores=2 batches_per_s=3516 pkts_per_s=225029 pkts_per_s_per_core=112515 cpu_util=0.92 load=40.73
+RESULT backend=bdk path=direct shape=64x64 cores=4 batches_per_s=7021 pkts_per_s=449372 pkts_per_s_per_core=112343 cpu_util=0.90 load=38.22
+RESULT backend=bdk path=direct shape=64x64 cores=8 batches_per_s=13111 pkts_per_s=839124 pkts_per_s_per_core=104891 cpu_util=0.87 load=37.36
+RESULT backend=bdk path=direct shape=64x64 cores=16 batches_per_s=14934 pkts_per_s=955782 pkts_per_s_per_core=59736 cpu_util=0.61 load=36.97
+RESULT backend=bdk path=direct shape=64x64 cores=32 batches_per_s=22808 pkts_per_s=1459716 pkts_per_s_per_core=45616 cpu_util=0.55 load=40.23
+  backend    shape  cores  batches/s  packets/s  packets/s/core  scaling  cpu util
+  default   1x1280      1       1255       1255            1255     1.00      0.91
+  default   1x1280      2       2535       2535            1267     1.01      0.89
+  default   1x1280      4       4892       4892            1223     0.97      0.86
+  default   1x1280      8       8602       8602            1075     0.86      0.86
+  default   1x1280     16      11818      11818             739     0.59      0.72
+  default   1x1280     32      18885      18885             590     0.47      0.60
+  default  16x1280      1        843      13486           13486     1.00      0.91
+  default  16x1280      2       1696      27136           13568     1.01      0.90
+  default  16x1280      4       3219      51510           12877     0.95      0.88
+  default  16x1280      8       5461      87382           10923     0.81      0.84
+  default  16x1280     16       9056     144889            9056     0.67      0.79
+  default  16x1280     32      10214     163426            5107     0.38      0.55
+  default  64x1280      1        433      27686           27686     1.00      0.94
+  default  64x1280      2        790      50559           25280     0.91      0.92
+  default  64x1280      4       1525      97585           24396     0.88      0.89
+  default  64x1280      8       2288     146426           18303     0.66      0.83
+  default  64x1280     16       3617     231467           14467     0.52      0.71
+  default  64x1280     32       2804     179434            5607     0.20      0.34
+  default    64x64      1       1201      76840           76840     1.00      0.94
+  default    64x64      2       2319     148409           74205     0.97      0.92
+  default    64x64      4       4564     292066           73016     0.95      0.91
+  default    64x64      8       7981     510793           63849     0.83      0.87
+  default    64x64     16      12572     804608           50288     0.65      0.79
+  default    64x64     32      16231    1038809           32463     0.42      0.64
+   decred   1x1280      1       1539       1539            1539     1.00      0.92
+   decred   1x1280      2       3056       3056            1528     0.99      0.92
+   decred   1x1280      4       6167       6167            1542     1.00      0.91
+   decred   1x1280      8      10768      10768            1346     0.87      0.86
+   decred   1x1280     16      18272      18272            1142     0.74      0.83
+   decred   1x1280     32      27321      27321             854     0.55      0.72
+   decred  16x1280      1        985      15758           15758     1.00      0.95
+   decred  16x1280      2       1802      28834           14417     0.91      0.90
+   decred  16x1280      4       3687      58988           14747     0.94      0.89
+   decred  16x1280      8       6282     100514           12564     0.80      0.86
+   decred  16x1280     16       8696     139132            8696     0.55      0.72
+   decred  16x1280     32      12451     199211            6225     0.40      0.58
+   decred  64x1280      1        440      28137           28137     1.00      0.93
+   decred  64x1280      2        818      52328           26164     0.93      0.91
+   decred  64x1280      4       1565     100137           25034     0.89      0.88
+   decred  64x1280      8       2576     164832           20604     0.73      0.83
+   decred  64x1280     16       3864     247311           15457     0.55      0.74
+   decred  64x1280     32       4601     294457            9202     0.33      0.49
+   decred    64x64      1       1328      84993           84993     1.00      0.93
+   decred    64x64      2       2561     163909           81955     0.96      0.90
+   decred    64x64      4       4844     310028           77507     0.91      0.87
+   decred    64x64      8       8849     566343           70793     0.83      0.88
+   decred    64x64     16      14617     935513           58470     0.69      0.84
+   decred    64x64     32      18924    1211143           37848     0.45      0.64
+      bdk   1x1280      1       2270       2270            2270     1.00      0.94
+      bdk   1x1280      2       4420       4420            2210     0.97      0.91
+      bdk   1x1280      4       8863       8863            2216     0.98      0.91
+      bdk   1x1280      8      16856      16856            2107     0.93      0.88
+      bdk   1x1280     16      26224      26224            1639     0.72      0.80
+      bdk   1x1280     32      33680      33680            1052     0.46      0.63
+      bdk  16x1280      1       1246      19928           19928     1.00      0.94
+      bdk  16x1280      2       2157      34516           17258     0.87      0.89
+      bdk  16x1280      4       4377      70036           17509     0.88      0.88
+      bdk  16x1280      8       7337     117395           14674     0.74      0.79
+      bdk  16x1280     16      10137     162187           10137     0.51      0.67
+      bdk  16x1280     32      13275     212395            6637     0.33      0.50
+      bdk  64x1280      1        447      28587           28587     1.00      0.89
+      bdk  64x1280      2        857      54854           27427     0.96      0.88
+      bdk  64x1280      4       1596     102128           25532     0.89      0.84
+      bdk  64x1280      8       2925     187174           23397     0.82      0.83
+      bdk  64x1280     16       4183     267714           16732     0.59      0.69
+      bdk  64x1280     32       4809     307762            9618     0.34      0.46
+      bdk    64x64      1       1869     119639          119639     1.00      0.94
+      bdk    64x64      2       3516     225029          112515     0.94      0.92
+      bdk    64x64      4       7021     449372          112343     0.94      0.90
+      bdk    64x64      8      13111     839124          104891     0.88      0.87
+      bdk    64x64     16      14934     955782           59736     0.50      0.61
+      bdk    64x64     32      22808    1459716           45616     0.38      0.55
+# 2026-09-28T18:19:15Z loadavg 40.23 38.72 41.63
