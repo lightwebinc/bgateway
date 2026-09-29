@@ -33,7 +33,9 @@ const (
 	// ReasonParkFull: a parked batch was evicted by a park bound (entries,
 	// bytes, per publisher, per tree, or the unknown claims' share), or the
 	// batch could not be parked at all (larger than the whole byte bound,
-	// or an unknown claim's batch with no room in its share).
+	// an unknown claim's batch with no room in its share, or one whose flow
+	// key the check before parking could not derive within the unknown
+	// claims' budget).
 	ReasonParkFull
 	// ReasonUnproven: the tree came in full but without a BUMP.
 	ReasonUnproven
@@ -162,7 +164,19 @@ type Counters struct {
 	// an earlier tree check on the same tree already refuted, so no tree
 	// check ran.
 	RefutedHits atomic.Uint64
-	Signatures  atomic.Uint64
+	// Signatures counts ECDSA verifications made: one per batch reaching
+	// the signature step, before it parks or as it verifies.
+	Signatures atomic.Uint64
+	// SignaturesCarried counts batches released from the park whose
+	// signature, checked before they parked, stood for their tree's output,
+	// so no second verification was made.
+	SignaturesCarried atomic.Uint64
+	// ClaimKeyDerivations counts claimed publishers' flow keys derived for
+	// the check before parking (no held tree or remembered key had one);
+	// ClaimKeysLimited the unknown claims' batches refused as park_full
+	// because the unknown claims' derivation budget was spent.
+	ClaimKeyDerivations atomic.Uint64
+	ClaimKeysLimited    atomic.Uint64
 	// TreeFetches counts tree fetches started on a miss (a TreeSource);
 	// TreeFetchFailures those that returned no tree or a tree that failed
 	// its check for every parked claim; TreesFetched those whose tree

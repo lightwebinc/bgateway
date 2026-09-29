@@ -218,6 +218,22 @@ func (c *TreeCache) HoldsPublisher(pub [33]byte) bool {
 	return ok
 }
 
+// PublisherTree returns the most recently used tree held for pub, or nil.
+// Every tree of one publisher is locked to the same flow key, so any one of
+// them gives that key and the funding lock without a derivation.
+func (c *TreeCache) PublisherTree(pub [33]byte) *Tree {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	pl := c.perPub[pub]
+	if pl == nil || pl.Len() == 0 {
+		return nil
+	}
+	if e, ok := c.entries[pl.Front().Value.(chainhash.Hash)]; ok {
+		return e.tree
+	}
+	return nil
+}
+
 // Stale reports whether a tree not held that was mined at height would be
 // refused by the monotone guard. It is a cheap check before a tree is
 // verified; Insert applies the same rule.

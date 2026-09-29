@@ -1,0 +1,46 @@
+# Ruling G2 (verify before park): cost, branch rulings-0929, 2026-09-29
+# Host: 72 logical CPUs, shared; load average 28 to 37 during these runs. Process CPU (user, sys) of
+# internal/verify test binaries at GOMAXPROCS=1, fixed iteration counts, default ECDSA backend, direct path.
+#
+# 1. BenchmarkParkedBatch: per iteration a fresh Verifier gets one tree's Atomic batch and 64 txid-only
+#    batches: 'after' sends the Atomic batch first (none parks), 'parked' last (64 park), 'parked_held'
+#    as 'parked' with another tree of the same publisher held. 200 iterations (12,800 parked batches).
+#    preg2 = the code before the change (commit 4730de4 plus this benchmark), g2 = after. Alternated, three rounds.
+preg2 after x200 user 5.90 sys 0.06
+preg2 parked x200 user 7.18 sys 0.07
+preg2 parked_held x200 user 7.13 sys 0.08
+g2 after x200 user 5.80 sys 0.04
+g2 parked x200 user 7.08 sys 0.05
+g2 parked_held x200 user 7.23 sys 0.07
+preg2 after x200 user 5.74 sys 0.06
+preg2 parked x200 user 7.04 sys 0.07
+preg2 parked_held x200 user 7.07 sys 0.07
+g2 after x200 user 5.65 sys 0.05
+g2 parked x200 user 7.15 sys 0.08
+g2 parked_held x200 user 7.11 sys 0.09
+preg2 after x200 user 5.59 sys 0.06
+preg2 parked x200 user 7.00 sys 0.07
+preg2 parked_held x200 user 7.02 sys 0.09
+g2 after x200 user 6.04 sys 0.07
+g2 parked x200 user 7.53 sys 0.08
+g2 parked_held x200 user 7.65 sys 0.12
+#    (parked - after) per parked batch: preg2 100 to 110 us, g2 100 to 117 us; parked_held: preg2 96 to 112 us, g2 112 to 126 us.
+
+# 2. BenchmarkPreParkRefusal: a forged txid-only batch (a real publisher's claim, a stranger's signature) refused
+#    before it parks, by where the claimed publisher's flow key comes from; x1 is the setup alone.
+#    Per refusal: held about 495 to 520 us, memo about 505 us, derive about 965 to 1010 us.
+#    BenchmarkInputSignature direct/default/1x1280 (sighash plus one ECDSA verification) for scale: about 385 us.
+held x1 user 0.03 sys 0.00
+held x2000 user 1.02 sys 0.02
+memo x1 user 0.03 sys 0.01
+memo x2000 user 1.05 sys 0.02
+derive x1 user 0.03 sys 0.00
+derive x2000 user 1.96 sys 0.02
+held x1 user 0.03 sys 0.01
+held x2000 user 1.07 sys 0.01
+memo x1 user 0.03 sys 0.01
+memo x2000 user 1.04 sys 0.02
+derive x1 user 0.03 sys 0.01
+derive x2000 user 2.05 sys 0.02
+InputSignature direct/default/1x1280 x1 user 2.87 sys 0.28
+InputSignature direct/default/1x1280 x2000 user 3.64 sys 0.25

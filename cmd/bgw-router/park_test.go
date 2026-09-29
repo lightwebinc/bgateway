@@ -14,6 +14,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bsv-blockchain/go-sdk/transaction"
+
+	"github.com/lightwebinc/bgateway/internal/carrier"
 	"github.com/lightwebinc/bgateway/internal/lab"
 	"github.com/lightwebinc/bgateway/internal/pubsink"
 	"github.com/lightwebinc/bgateway/internal/verify"
@@ -365,6 +368,74 @@ func TestParkFlags(t *testing.T) {
 	for _, f := range []string{"-park-max-age", "-park-max ", "-park-max-bytes", "-park-max-per-publisher", "-park-max-per-tree", "-tree-fetch-url", "-tree-fetch-timeout"} {
 		if !strings.Contains(help.String(), f) {
 			t.Fatalf("-h lacks %s", f)
+		}
+	}
+}
+
+// strangerForged is a txid-only delivery on p's tree output vout whose
+// record claims p and whose output 0 is locked to p's flow key, signed over
+// the right preimage by a stranger's flow key.
+func strangerForged(tb testing.TB, p *mpub, vout uint32, seq uint64, pkts ...[]byte) []byte {
+	tb.Helper()
+	ctx := context.Background()
+	genuine := p.carrier(tb, vout, seq, pkts...)
+	stranger, err := carrier.NewFlowSigner(lab.Key("router G2 stranger"))
+	if err != nil {
+		tb.Fatal(err)
+	}
+	tx := transaction.NewTransaction()
+	tx.LockTime = carrier.LockTime
+	tx.AddInput(&transaction.TransactionInput{
+		SourceTXID:              p.tree.TxID(),
+		SourceTxOutIndex:        vout,
+		SourceTransaction:       p.tree,
+		SequenceNumber:          carrier.Sequence,
+		UnlockingScriptTemplate: carrier.FlowUnlocker(ctx, stranger),
+	})
+	tx.AddOutput(genuine.Outputs[0])
+	if err := tx.Sign(); err != nil {
+		tb.Fatal(err)
+	}
+	return wrap(tb, tx, false)
+}
+
+// TestParkForgedClaimTakesNoShare is ruling G2 end to end: records naming an
+// allow-listed publisher but signed by a stranger are refused for their
+// signature before they park, and take none of that publisher's park
+// quota; its genuine txid-only batches park up to the quota and are
+// released, verified, when its tree-carrying batch arrives.
+func TestParkForgedClaimTakesNoShare(t *testing.T) {
+	l := newParkLab(t)
+	a := l.pubs[0]
+	var stream []byte
+	for i := range 5 {
+		stream = append(stream, strangerForged(t, a, uint32(1+i), uint64(100+i), l.pkt)...)
+	}
+	for vout := 1; vout <= 3; vout++ {
+		stream = append(stream, l.batches["a"][vout]...)
+	}
+	stream = append(stream, l.batches["a"][0]...)
+	in := writeFile(t, filepath.Join(l.dir, "forged.bin"), stream)
+	var stderr bytes.Buffer
+	args := []string{"-policy", l.policy, "-headers", l.headers, "-in", in, "-park-max-per-publisher", "3"}
+	if code := run(context.Background(), args, nil, &stderr); code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr.String())
+	}
+	for _, line := range []string{
+		"bgw_router_records_total 9",
+		`bgw_router_refused_total{reason="signature"} 5`,
+		"bgw_router_parked_total 3",
+		"bgw_router_park_full_total 0",
+		"bgw_router_park_refused_total 0",
+		`bgw_router_park_released_total{outcome="verified"} 3`,
+		"bgw_router_accepted_total 4",
+		"bgw_router_signatures_total 9",
+		"bgw_router_signatures_carried_total 3",
+		`bgw_router_refused_total{reason="tree_miss"} 0`,
+		"bgw_router_emitted_packets_total 4",
+	} {
+		if !metric(t, stderr.String(), line) {
+			t.Fatalf("metrics lack %q:\n%s", line, stderr.String())
 		}
 	}
 }

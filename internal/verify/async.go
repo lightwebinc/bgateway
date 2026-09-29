@@ -32,15 +32,17 @@ import (
 // the spent set is won by the earlier arrival, and a router tracking
 // sequence numbers sees no regression the park made.
 //
-// Parking adds no verification work: a parked batch costs, when its tree
-// arrives, what it would have cost had it arrived after the tree (a forged
-// one pays its one signature check and is refused). Before parking, a batch
-// pays only what the miss already paid plus its record's strict decode, so
-// the claimed publisher can be checked against the admission hook and the
-// refuted-claim cache and counted against its park quota. The park holds
-// batches, never trees: a fetched tree waits in the pending cache like any
-// tree verified on a miss, so nothing a parked batch or a fetch does can
-// evict a held tree.
+// Verify before parking (prepark.go). Before a batch parks, its record is
+// decoded strictly (the claimed publisher), the claim is checked against the
+// admission hook and the refuted-claim cache, and then the carrier and its
+// ONE input signature are checked under the claimed publisher's flow key and
+// the spent output that key implies. A batch that fails is refused (a bad
+// signature as ReasonSignature) and never parked, so a forger cannot take a
+// real publisher's park quota. On release the check stands when the tree's
+// output is exactly the one it assumed, so a genuine parked batch still
+// costs one signature check in all. The park holds batches, never trees: a
+// fetched tree waits in the pending cache like any tree verified on a miss,
+// so nothing a parked batch or a fetch does can evict a held tree.
 //
 // Unverified claims. A claim is known when the verifier holds a verified
 // tree for it or Options.Known vouches for it (the router's allow list and
@@ -90,11 +92,12 @@ func (v *Verifier) runAsync(ctx context.Context, object []byte, topic string, to
 		if r = v.parkBatch(ctx, object, topic, topicID, held, done, &c); r == nil {
 			return
 		}
-		if queued {
+		if queued && !c.final {
 			// The tree is known and the batch could not join the queue
 			// behind its tree's parked batches: verify it now, out of
-			// order, rather than refuse a batch that can verify.
-			c = checked{}
+			// order, rather than refuse a batch that can verify. A check
+			// it passed before it tried to park stands.
+			c = checked{pre: c.pre}
 			b, r = v.attempt(ctx, object, topic, topicID, nil, &c)
 		}
 	}
@@ -109,9 +112,11 @@ const parkOverhead = 512
 
 // parkBatch parks a txid-only batch whose tree is unknown, or a batch whose
 // tree is known but has batches queued (c.queued), or returns the refusal
-// it gets instead.
+// it gets instead. The batch is checked before it parks (prePark); a batch
+// that fails that check is refused with c.final set.
 func (v *Verifier) parkBatch(ctx context.Context, object []byte, topic string, topicID *[32]byte, held []byte, done func(*Batch, error), c *checked) *Refusal {
-	rec, r := decodeRecord(c.wait)
+	tx := c.wait
+	rec, r := decodeRecord(tx)
 	c.wait = nil
 	if r != nil {
 		return r
@@ -127,12 +132,19 @@ func (v *Verifier) parkBatch(ctx context.Context, object []byte, topic string, t
 	if v.closed.Load() {
 		return refuse(ReasonTreeMiss, errors.New("verifier closed"))
 	}
-	pb := &parkedBatch{ctx: ctx, object: object, topic: topic, done: done}
+	known := v.KnownClaim(claim)
+	pre, r := v.prePark(tx, claim, known, c)
+	if r != nil {
+		c.final = true
+		return r
+	}
+	c.pre = pre
+	pb := &parkedBatch{ctx: ctx, object: object, topic: topic, done: done, pre: pre}
 	if topicID != nil {
 		id := *topicID
 		pb.topicID = &id
 	}
-	if !v.park.Put(c.treeID, claim, v.KnownClaim(claim), int64(len(held))+parkOverhead, pb) {
+	if !v.park.Put(c.treeID, claim, known, int64(len(held))+parkOverhead, pb) {
 		return refuse(ReasonParkFull, fmt.Errorf("no room to park a batch of %d bytes", len(held)))
 	}
 	if v.closed.Load() {
@@ -179,7 +191,7 @@ func (v *Verifier) wake(c *checked) {
 // any more.
 func (v *Verifier) release(txid chainhash.Hash, hint *Tree) {
 	v.park.Release(txid, func(pb *parkedBatch) {
-		var c checked
+		c := checked{pre: pb.pre}
 		b, r := v.attempt(pb.ctx, pb.object, pb.topic, pb.topicID, hint, &c)
 		res, err := v.settle(b, r)
 		v.park.Released(err == nil)

@@ -11,9 +11,6 @@ import (
 
 	"github.com/bsv-blockchain/go-sdk/chainhash"
 	"github.com/bsv-blockchain/go-sdk/transaction"
-
-	"github.com/lightwebinc/bgateway/internal/lab"
-	"github.com/lightwebinc/bgateway/internal/record"
 )
 
 // orderedCollector records the order results arrive in.
@@ -142,15 +139,12 @@ func TestParkOrderAgainstTreeCarrier(t *testing.T) {
 }
 
 // floodV2 is a txid-only record under a fresh claim (a valid key no router
-// knows) naming a random tree: what a forger floods with.
+// knows) naming a tree nobody holds, signed by that claim's own key so it
+// passes the check before parking: what a forger floods with once records
+// are checked before they park.
 func (f *fx) floodV2(t *testing.T, i int) []byte {
 	t.Helper()
-	pub := lab.Key(fmt.Sprintf("flood claim %d", i)).PubKey().Compressed()
-	k := f.carrier(t, 1, f.record(t, uint64(i), func(r *record.Record) { copy(r.Publisher[:], pub) }))
-	h := chainhash.Hash{0xf1, byte(i), byte(i >> 8), byte(i >> 16)}
-	k.Inputs[0].SourceTXID = &h
-	k.Inputs[0].SourceTransaction = nil
-	return v2BEEF(t, k)
+	return selfSigned(t, fmt.Sprintf("flood claim %d", i), uint64(i))
 }
 
 // TestParkUnknownFloodKeepsKnown is the review's eviction probe: records
@@ -164,6 +158,9 @@ func TestParkUnknownFloodKeepsKnown(t *testing.T) {
 		o.Park = ParkOptions{MaxAge: time.Hour, MaxEntries: 64}
 		o.Known = func(p [33]byte) bool { return p == pub }
 		o.Source = src
+		// Every flood claim gets its derivation: the park's shares are
+		// under test here, not the derivation budget.
+		o.UnknownDerivationBurst = 1000
 	})
 	ctx := context.Background()
 	first, v2 := f.batches(t, 3)

@@ -22,10 +22,12 @@
 //
 // A txid-only carrier whose tree is unknown is refused at once by the
 // synchronous API (Verify, VerifyTopic, VerifyDelivery). The asynchronous
-// API (VerifyDeliveryAsync, VerifyTopicAsync) parks it in a bounded Park
-// until the tree arrives (a tree-carrying batch, AddTree, or a TreeSource
-// fetch started on the miss) and then runs it through the whole pipeline;
-// see async.go.
+// API (VerifyDeliveryAsync, VerifyTopicAsync) checks it under its claimed
+// publisher's flow key, its one signature included (prepark.go), parks it
+// in a bounded Park until the tree arrives (a tree-carrying batch, AddTree,
+// or a TreeSource fetch started on the miss), and then runs it through the
+// whole pipeline, where the signature it passed stands for the tree's
+// output it assumed; see async.go.
 //
 // Every refusal is a *Refusal carrying a Reason, and every Reason has a
 // counter. A panic anywhere in the pipeline is recovered into ReasonPanic as a

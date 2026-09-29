@@ -117,7 +117,8 @@ first, and every refusal is a reason with its own counter
    read from the record for this.
 4. **Tree membership, once per tree**: a held tree is found by txid; an
    evicted one is retired and its carriers refused (`tree_retired`); an
-   unknown txid-only tree parks the batch (below). A tree that arrived in
+   unknown txid-only tree parks the batch once it passes the checks
+   before parking (below). A tree that arrived in
    the BEEF is checked once: the spent output must be funding-shaped (a
    byte compare with output 0's lock, `not_funding`), the BUMP must verify
    against the router's headers (`unproven`, `bad_proof`), the layout must
@@ -169,8 +170,51 @@ by entries, bytes, per claimed publisher and per tree; a batch a bound
 evicts is refused as `park_full`, and one whose tree never came is refused
 as `tree_miss`. Claims the router cannot tie to a verified tree, the
 allow list or a flow descriptor share a quarter of the park and evict only
-each other, so a flood of forged records under random claims cannot evict a
-real publisher's parked batches.
+each other, so a flood of records under random claims cannot evict a real
+publisher's parked batches.
+
+**Verify before parking.** A batch is checked before it parks
+(`internal/verify/prepark.go`), so a forger naming a real publisher cannot
+take that publisher's share of the park. The input signature is
+SIGHASH_ALL|FORKID, whose preimage includes the spent output's locking
+script and value, which only the tree holds. Both are still fixed if the
+claim is true: the funding lock is determined by the claimed publisher's
+flow key (`<flow> OP_CHECKSIG "gw" 0x01 OP_DROP`), and a carrier's fee is
+zero, so the spent value is output 0's. So the whole signature check runs
+before the tree arrives, under that assumed spent output:
+
+| Before parking, proven | Before parking, not proven (checked on release) |
+| --- | --- |
+| The record decodes strictly, its claimed publisher is a valid key (decred's strict parse), passes policy B's publisher rule and is not a claim a check on this tree already refuted | That the tree exists and is mined: its BUMP against the router's headers |
+| The carrier is non-final with the exact lock time, one input, one output, no proof of its own | That the tree is a funding tree registered to the claimed publisher (its layout, the registration's identity hash, the derivation) |
+| Output 0 is a record PushDrop under the claimed publisher's flow key | That the named output is one of the tree's M funding outputs, locked to exactly that funding lock and holding exactly output 0's value |
+| The ONE input signature verifies under that flow key over the assumed spent output: the holder of the claimed publisher's identity key signed this exact carrier (outpoint, record, lock time) | That the output is unspent (the spent set); a byte-identical copy of a genuine batch passes before parking and is refused as `double_spend` on release (through the plane it is dropped by ContentID dedup first) |
+
+A batch that fails is refused with the pipeline's own reason (a bad
+signature as `signature`) and never parked. A batch that would queue behind
+its known tree's parked batches is checked under that tree instead, as its
+release would be. The result is carried to the release: the park keeps the
+batch's bytes (the router allocates each record afresh), so when the tree's
+output is exactly the assumed one (the same lock bytes and value) the
+signature stands and is not verified again
+(`bgw_router_signatures_carried_total`); otherwise it is verified again
+under the tree. A genuine parked batch therefore still costs one signature
+check in all. Measured on one host (`bench/results/router/prepark.txt`):
+a parked batch cost 100 to 126 us of CPU more than the same batch arriving
+after its tree, against 96 to 112 us before the check, within run-to-run
+noise; a forged txid-only batch is refused for about 500 us (its parse and
+one signature check, about 385 us of it the signature) where before it cost
+its parse and took a park slot until it expired.
+
+The claimed publisher's flow key comes from a held tree of that publisher
+(every tree of one publisher is locked to the same key), then from a memo of
+1,024 keys derived before, and only then from the derivation (bcommon's,
+about 450 us of CPU, more than one ECDSA verification). Unknown claims share
+a budget of 64 derivations a second (burst 64), so records under fresh
+random claims cannot buy one derivation each; past it such a batch is
+refused as `park_full`, like an unknown claim's batch with no room in its
+share (`bgw_router_claim_keys_limited_total`). These bounds are built in,
+not flags.
 
 The batch that makes the tree known verifies first and releases the rest in
 arrival order. A released batch takes exactly the path of a batch verified
@@ -195,6 +239,8 @@ held pending until a signed carrier spends it.
 The harness parks the same way: `bgw-sink -verify spv-anyroot` parks
 txid-only batches for `-park-max-age`, logs how long each waited
 (`parked_us`), and logs `tree_miss` only for a batch whose tree never came.
+It measures and forwards nothing, and does not check batches before they
+park.
 
 ## Policy B
 

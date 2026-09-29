@@ -498,7 +498,10 @@ func (r *Router) WriteMetrics(w io.Writer) {
 	for _, rs := range verify.Reasons() {
 		fmt.Fprintf(bw, "bgw_router_refused_total{reason=%q} %d\n", rs.String(), vc.Refused(rs))
 	}
-	counter("bgw_router_signatures_total", "ECDSA verifications made (one per batch reaching the signature step).", vc.Signatures.Load())
+	counter("bgw_router_signatures_total", "ECDSA verifications made: one per batch reaching the signature step, before it parks or as it verifies.", vc.Signatures.Load())
+	counter("bgw_router_signatures_carried_total", "Batches released from the park whose signature, checked before they parked, stood for their tree's output (no second verification).", vc.SignaturesCarried.Load())
+	counter("bgw_router_claim_key_derivations_total", "Claimed publishers' flow keys derived for the check before parking (no held tree or remembered key had one).", vc.ClaimKeyDerivations.Load())
+	counter("bgw_router_claim_keys_limited_total", "Unknown claims' batches refused as park_full because the unknown claims' derivation budget was spent.", vc.ClaimKeysLimited.Load())
 	counter("bgw_router_trees_verified_total", "Funding trees verified and newly held (inserted once a carrier spending them verifies).", vc.TreesVerified.Load())
 	counter("bgw_router_tree_checks_total", "Tree verifications run (BUMP and derivation), concurrent misses coalesced; includes trees whose carrier then failed.", vc.TreeChecks.Load())
 	counter("bgw_router_tree_cache_hits_total", "Batches whose tree was already held.", vc.CacheHits.Load())

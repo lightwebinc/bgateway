@@ -60,6 +60,15 @@ type Options struct {
 	// claim's parked batches are never evicted by an unknown claim's (see
 	// Park); it authenticates nothing.
 	Known func(pub [33]byte) bool
+	// ClaimKeys bounds the claimed publishers' flow keys the check before
+	// parking derived and remembers; zero means DefaultClaimKeys.
+	ClaimKeys int
+	// UnknownDerivationRate and UnknownDerivationBurst bound the flow key
+	// derivations the check before parking makes for unknown claims
+	// together, per second; zero means DefaultUnknownDerivationRate and
+	// DefaultUnknownDerivationBurst.
+	UnknownDerivationRate  float64
+	UnknownDerivationBurst int
 }
 
 // Verifier verifies carriers. It is safe for concurrent use.
@@ -84,6 +93,8 @@ type Verifier struct {
 	// fetchBackoff is the least time between two fetches of one tree.
 	fetchBackoff time.Duration
 	known        func([33]byte) bool
+	// claims is the check before parking's memo of derived flow keys.
+	claims *claimKeys
 	// base is every fetch's parent context; Close cancels it.
 	base   context.Context
 	cancel context.CancelFunc
@@ -98,6 +109,8 @@ type parkedBatch struct {
 	topic   string
 	topicID *[32]byte
 	done    func(*Batch, error)
+	// pre is the signature check the batch passed before it parked.
+	pre *preSig
 }
 
 // New returns a Verifier.
@@ -109,7 +122,8 @@ func New(o Options) (*Verifier, error) {
 		return nil, fmt.Errorf("verify: unknown path %d", o.Path)
 	}
 	v := &Verifier{tracker: o.Tracker, path: o.Path, maxObject: o.MaxObject, cache: o.Cache, pending: o.Pending, refuted: newRefutedCache(o.MaxRefuted), admit: o.Admit,
-		source: o.Source, maxFetches: o.MaxFetches, fetching: make(map[chainhash.Hash]struct{}), known: o.Known}
+		source: o.Source, maxFetches: o.MaxFetches, fetching: make(map[chainhash.Hash]struct{}), known: o.Known,
+		claims: newClaimKeys(o.ClaimKeys, o.UnknownDerivationRate, o.UnknownDerivationBurst)}
 	if v.maxFetches <= 0 {
 		v.maxFetches = DefaultMaxFetches
 	}
@@ -280,6 +294,13 @@ type checked struct {
 	async bool
 	// queued: the refusal is that queueing, not a miss.
 	queued bool
+	// pre is an input on release (and on a queued batch verified at once):
+	// the signature check the batch passed before it parked, which stands
+	// for a tree whose output is exactly the one it assumed.
+	pre *preSig
+	// final: the batch was refused by the check before parking; it is not
+	// verified again.
+	final bool
 }
 
 // queue marks a batch whose tree is known to join its tree's queue.
@@ -436,29 +457,19 @@ func (v *Verifier) verify(ctx context.Context, object []byte, topic string, topi
 	in.SourceTransaction = nil
 	in.SetSourceTxOutput(&transaction.TransactionOutput{Satoshis: t.Value(vout), LockingScript: t.Lock})
 	p, err := carrier.ParseCarrierUnder(tx, t.FlowKey, t.flowKey[:], t.Value(vout))
-	switch {
-	case err == nil:
-	case errors.Is(err, carrier.ErrMineable):
-		return nil, refuse(ReasonMineable, err)
-	case errors.Is(err, carrier.ErrNotRecord):
-		return nil, refuse(ReasonNotRecord, err)
-	case errors.Is(err, carrier.ErrFee):
-		return nil, refuse(ReasonFee, err)
-	case errors.Is(err, carrier.ErrLock):
-		return nil, refuse(ReasonNotFunding, err)
-	default:
-		return nil, refuse(ReasonShape, err)
+	if err != nil {
+		return nil, carrierRefusal(err)
 	}
 
-	// 6. The one ECDSA verification.
-	v.counters.Signatures.Add(1)
-	if v.path == PathInterpreter {
-		err = verifyInterpreter(tx, t.Lock, t.Value(vout))
-	} else {
-		err = verifyDirect(tx, t.FlowKey)
-	}
-	if err != nil {
-		return nil, refuse(ReasonSignature, err)
+	// 6. The one ECDSA verification. A batch released from the park made it
+	// before it parked, over these same bytes (the park keeps them) and an
+	// assumed spent output: when the tree's output is exactly that one (the
+	// same lock bytes and value), the sighash is the same and the check
+	// stands (prepark.go).
+	if c.pre.stands(t.Lock, t.Value(vout)) {
+		v.counters.SignaturesCarried.Add(1)
+	} else if r := v.checkSignature(tx, t.FlowKey, t.Lock, t.Value(vout)); r != nil {
+		return nil, r
 	}
 
 	// A verified carrier promotes its pending tree.

@@ -219,7 +219,8 @@ func TestParkExpiryRefusesTreeMiss(t *testing.T) {
 	if st := v.ParkStats(); st.Expired != 1 || st.Len != 0 {
 		t.Fatalf("stats %+v", st)
 	}
-	if v.Counters().Refused(ReasonTreeMiss) != 1 || v.Counters().Signatures.Load() != 0 {
+	// Its one signature check was made before it parked.
+	if v.Counters().Refused(ReasonTreeMiss) != 1 || v.Counters().Signatures.Load() != 1 {
 		t.Fatal("expiry counters")
 	}
 }
@@ -275,10 +276,12 @@ func TestParkBoundsRefuseParkFull(t *testing.T) {
 	})
 }
 
-// TestParkForgedRefusedOnRelease: a forged txid-only carrier parked beside
-// real ones is refused on release for its signature, costing one signature
-// check, and does not stop the real ones.
-func TestParkForgedRefusedOnRelease(t *testing.T) {
+// TestParkForgedRefusedBeforePark: a forged txid-only carrier arriving
+// beside real ones is refused at once for its signature, costing one
+// signature check, is never parked, and does not stop the real ones, which
+// release on their tree's arrival with the signature they passed before
+// parking.
+func TestParkForgedRefusedBeforePark(t *testing.T) {
 	f := newFx(t, 67, "park publisher", 8)
 	v := newV(t, f, PathDirect)
 	ctx := context.Background()
@@ -292,7 +295,7 @@ func TestParkForgedRefusedOnRelease(t *testing.T) {
 	want := []struct {
 		tag    int
 		reason Reason
-	}{{0, ReasonNone}, {1, ReasonNone}, {3, ReasonSignature}, {2, ReasonNone}}
+	}{{3, ReasonSignature}, {0, ReasonNone}, {1, ReasonNone}, {2, ReasonNone}}
 	for _, w := range want {
 		r := c.next(t)
 		if r.tag != w.tag || reasonOf(r.err) != w.reason {
@@ -300,8 +303,9 @@ func TestParkForgedRefusedOnRelease(t *testing.T) {
 		}
 	}
 	st := v.ParkStats()
-	if st.ReleasedVerified != 2 || st.ReleasedRefused != 1 || v.Counters().Signatures.Load() != 4 {
-		t.Fatalf("stats %+v, signatures %d", st, v.Counters().Signatures.Load())
+	vc := v.Counters()
+	if st.Parked != 2 || st.ReleasedVerified != 2 || st.ReleasedRefused != 0 || vc.Signatures.Load() != 4 || vc.SignaturesCarried.Load() != 2 {
+		t.Fatalf("stats %+v, signatures %d, carried %d", st, vc.Signatures.Load(), vc.SignaturesCarried.Load())
 	}
 	// Output 3 was never spent by the forgery.
 	if v.Cache().Spent(*f.tree.TxID(), 3) {
@@ -434,9 +438,10 @@ func TestParkFetchFailure(t *testing.T) {
 }
 
 // TestParkFetchNeverEvictsHeldTree: forged txid-only carriers on a real tree
-// the router does not hold trigger a fetch whose tree only ever waits
-// pending: the one held tree stays held, and each forgery costs one
-// signature check.
+// the router does not hold are refused before they park and start no fetch;
+// and a batch that passes its check before parking but fails on release (it
+// assumed a spent value the tree does not hold) leaves its fetched tree
+// pending. Either way the one held tree stays held.
 func TestParkFetchNeverEvictsHeldTree(t *testing.T) {
 	f := newFx(t, 71, "park publisher", 8)
 	victim := newFxOn(t, f.chain, "park victim", 4)
@@ -459,6 +464,15 @@ func TestParkFetchNeverEvictsHeldTree(t *testing.T) {
 			t.Fatalf("forgery: %v", r.err)
 		}
 	}
+	if src.calls.Load() != 0 || v.ParkStats().Parked != 0 {
+		t.Fatal("a forgery parked or started a fetch")
+	}
+	// Signed by the publisher over a spent value of 2; the tree's output
+	// holds 1.
+	v.VerifyTopicAsync(ctx, f.wrongValueV2(t, 4, 2, 9), testTopic, c.done(4))
+	if r := c.next(t); r.tag != 4 || reasonOf(r.err) != ReasonFee {
+		t.Fatalf("wrong value: %d %v", r.tag, r.err)
+	}
 	drain(t, v)
 	if _, st := v.Cache().Get(*victim.tree.TxID()); st != Present || v.Cache().Evicted() != 0 {
 		t.Fatal("the held tree was evicted")
@@ -466,7 +480,7 @@ func TestParkFetchNeverEvictsHeldTree(t *testing.T) {
 	if v.Pending().Get(*f.tree.TxID()) == nil {
 		t.Fatal("the fetched tree is not pending")
 	}
-	if v.Counters().Signatures.Load() != 4 || v.Counters().TreeChecks.Load() != 2 {
+	if v.Counters().Signatures.Load() != 5 || v.Counters().TreeChecks.Load() != 2 {
 		t.Fatalf("signatures %d, tree checks %d", v.Counters().Signatures.Load(), v.Counters().TreeChecks.Load())
 	}
 }

@@ -79,7 +79,13 @@ cap, is refused.
 
 A park bound of `0` takes the default. Claims the router cannot tie to a
 verified tree, the allow list or a flow descriptor hold at most a quarter of
-the park and evict only each other. The HTTP fetch sends one request per
+the park and evict only each other. Every batch is checked before it parks,
+its one signature included, under the claimed publisher's flow key
+([architecture.md](architecture.md#parking-and-tree-sources)); the key comes
+from a held tree, a memo of 1,024 derived keys, or a derivation, and
+unknown claims together get 64 derivations a second (burst 64), past which
+their batch is refused as `park_full`. Those bounds are built in, not
+flags. The HTTP fetch sends one request per
 txid, remembers misses for 5 s, and is rate limited per known publisher
 (4 per second, burst 8), across every unknown claim together (2 per second,
 burst 4) and globally (32 per second, burst 32); those rates are built in,
@@ -321,7 +327,7 @@ writes the same text to stderr at the end. Every series is `bgw_router_*`:
 | Area | Series |
 | --- | --- |
 | Input | `records_total`, `framing_errors_total`, `connections`, `connections_refused_total`, `accept_errors_total`, `stream_timeouts_total`, `budget_refused_total`, `inflight_bytes` |
-| Verify | `accepted_total`, `refused_total{reason}`, `signatures_total`, `tree_checks_total`, `trees_verified_total`, `tree_cache_hits_total`, `tree_pending_hits_total`, `tree_refuted_hits_total`, `trees`, `trees_evicted_total`, `trees_pending`, `trees_pending_bytes`, `trees_pending_evicted_total`, `callback_panics_total` |
+| Verify | `accepted_total`, `refused_total{reason}`, `signatures_total`, `signatures_carried_total`, `claim_key_derivations_total`, `claim_keys_limited_total`, `tree_checks_total`, `trees_verified_total`, `tree_cache_hits_total`, `tree_pending_hits_total`, `tree_refuted_hits_total`, `trees`, `trees_evicted_total`, `trees_pending`, `trees_pending_bytes`, `trees_pending_evicted_total`, `callback_panics_total` |
 | Park and fetch | `parked_total`, `park_released_total{outcome}`, `park_expired_total`, `park_full_total`, `park_refused_total`, `parked`, `parked_bytes`, `parked_unknown`, `tree_fetches_total`, `tree_fetch_failures_total`, `tree_fetch_skipped_total`, `tree_fetch_retries_total`, `trees_fetched_total`, `tree_fetch_http_total{result}`, `tree_fetch_http_requests_total` |
 | Policy and emit | `policy_allowed_packets_total`, `policy_dropped_packets_total{reason}`, `rewrite_dropped_packets_total{reason}`, `emitted_packets_total`, `emit_errors_total`, `beef_through_errors_total`, `seq_gaps_total`, `seq_regressions_total` |
 | Per publisher | `publisher_batches_forwarded_total`, `publisher_packets_forwarded_total`, `publisher_bytes_forwarded_total`, `publisher_batches_refused_total`, `publisher_batch_bytes_refused_total`, `publisher_packets_refused_total`, `publisher_bytes_refused_total`, `meter_publisher_slots`, `meter_slot_promotions_total` |
