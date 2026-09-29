@@ -32,10 +32,15 @@ host, loopback only:
   ([docs/bflow-seam.md](docs/bflow-seam.md)). A batch the router releases
   from the park passes the same policy, `funded` rule, usage tap and emit
   as a batch verified directly.
-- Waits on the owner: the R1.0 and R1.1 devnet run (an owner stop point;
-  the runbook's questions Q1 to Q4 need rulings first), and BCA under the
-  mainnet work rule, which needs real mined registering trees (every
-  certified address here is under `bca.Lab`).
+- Done on devnet (owner-approved, 2026-09-28 and 29): the R1.1 run, same
+  region and cross fabric, lossless to 1 % injected loss, and the tree_miss
+  fix re-run ([docs/measurements.md](docs/measurements.md) section 11).
+  Not yet measured on devnet: the router's own parking and tree fetch (the
+  sink's parking was).
+- Waits on the owner: BCA under the mainnet work rule, which needs real
+  mined registering trees (every certified address here is under
+  `bca.Lab`), and a geographic cross-region run (the lab's regions are
+  virtual machines on one host).
 - Waits on E1 (bcommon): re-basing onto bcommon v0.1.0 when it is tagged
   (this repository builds on go-sdk v1.5.2 directly until then), and the
   library's tag and protocol registry replacing the provisional `gw` tags
