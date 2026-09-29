@@ -1011,3 +1011,31 @@ A loopback test replays the reordering this section measured (txid-only
 batches ahead of their tree's batch, and a lost tree-carrying batch): with
 parking no batch is refused as a tree miss, and without it the old count
 returns. Loopback shows the mechanism, not the plane's tail.
+
+### 11.3 The tree_miss fix on devnet (2026-09-29, 03:28 to 03:31 UTC)
+
+Same region, same lane, same 1 % injected loss on the delivery edge as the
+first 1 % step, with the sink parking txid-only batches for their tree at
+the default `-park-max-age` of 2 s (section 11.2).
+
+| | First 1 % run (no parking) | Re-run (parking) |
+| --- | --- | --- |
+| Batches sent | 12,063 | 12,064 |
+| Refused `tree_miss` | 1,093 | **0** |
+| Parked, then verified | none | 666 (wait p50 222 ms, p99 357 ms, max 363 ms) |
+| Lost | 0 | 14 (13 of 1,251 16-packet, 1 of 313 64-packet) |
+| Edge: gaps detected / unrecovered | 823 / 0 | 924 / 0 |
+| Edge: reassemblies abandoned | 0 | 15 |
+
+**The fix works:** every batch that arrived before its tree waited and
+verified, none expired, and the wait sits well inside the default.
+
+**The 14 losses reconcile exactly** with the edge's abandoned reassemblies
+(about 14.6 by `increase()`), with no unrecovered gap and no shed: every
+missing fragment's gap was repaired, but not before the edge gave up on the
+object. Three retry endpoints also dropped about 56 repair requests each at
+their chain rate limit in this window. So at 1 % loss the plane can lose a
+small fraction of large fragmented objects (here 1 % of 16-packet batches);
+the first 1 % run did not, so it varies run to run. This is a property of
+the plane's reassembly timeout and repair rate limits, recorded for the
+network, not something an application changes.
