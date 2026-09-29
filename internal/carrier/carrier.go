@@ -77,13 +77,18 @@ type TreeParams struct {
 	// RegistrationSatoshis is the registration output's value; zero means 1.
 	RegistrationSatoshis uint64
 	// Change, when not nil, receives whatever the funding output holds beyond
-	// the tree's outputs. When nil the remainder is the fee.
+	// the tree's outputs and Fee. When nil the remainder is the fee.
 	Change *script.Script
+	// Fee is withheld from the change for a tree that is mined for real (a
+	// lab chain needs none). It is ignored without Change, where the whole
+	// remainder is the fee already.
+	Fee uint64
 }
 
 // BuildTree builds and signs a funding tree: outputs 0 to M-1 are funding
 // outputs under the flow key, output M is the registration output, and output
-// M+1 is change when TreeParams.Change is set and something remains.
+// M+1 is change when TreeParams.Change is set and something remains after
+// TreeParams.Fee.
 func BuildTree(ctx context.Context, s Signer, p TreeParams, f Funding) (*transaction.Transaction, error) {
 	if s == nil {
 		return nil, fmt.Errorf("%w: nil signer", ErrParams)
@@ -102,9 +107,16 @@ func BuildTree(ctx context.Context, s Signer, p TreeParams, f Funding) (*transac
 		return nil, fmt.Errorf("%w: tree value overflows", ErrParams)
 	}
 	need := uint64(p.Outputs)*p.Satoshis + regSats
+	fee := uint64(0)
+	if p.Change != nil {
+		fee = p.Fee
+	}
+	if need > math.MaxUint64-fee {
+		return nil, fmt.Errorf("%w: tree value and fee overflow", ErrParams)
+	}
 	have := f.Source.Outputs[f.Vout].Satoshis
-	if have < need {
-		return nil, fmt.Errorf("%w: funding holds %d, tree needs %d", ErrParams, have, need)
+	if have < need+fee {
+		return nil, fmt.Errorf("%w: funding holds %d, tree needs %d and a fee of %d", ErrParams, have, need, fee)
 	}
 
 	flow, err := FlowKey(ctx, s)
@@ -136,8 +148,8 @@ func BuildTree(ctx context.Context, s Signer, p TreeParams, f Funding) (*transac
 		tx.AddOutput(&transaction.TransactionOutput{Satoshis: p.Satoshis, LockingScript: fundLock})
 	}
 	tx.AddOutput(&transaction.TransactionOutput{Satoshis: regSats, LockingScript: regLock})
-	if p.Change != nil && have > need {
-		tx.AddOutput(&transaction.TransactionOutput{Satoshis: have - need, LockingScript: p.Change})
+	if p.Change != nil && have > need+fee {
+		tx.AddOutput(&transaction.TransactionOutput{Satoshis: have - need - fee, LockingScript: p.Change})
 	}
 	if err := tx.Sign(); err != nil {
 		return nil, fmt.Errorf("carrier: sign tree: %w", err)

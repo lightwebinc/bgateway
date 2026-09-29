@@ -289,3 +289,44 @@ func BenchmarkParseCarrierUnder(b *testing.B) {
 		})
 	}
 }
+
+// TreeParams.Fee is withheld from the change, and only from the change:
+// without a change script the remainder is the fee already.
+func TestBuildTreeFee(t *testing.T) {
+	ctx := context.Background()
+	c := lab.NewChain(17, 8)
+	s, _ := NewFlowSigner(lab.Key("fee publisher"))
+	src, unlock, err := c.Fund(lab.Key("fee funder"), 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	change := src.Outputs[0].LockingScript
+	f := Funding{Source: src, Vout: 0, Unlocker: unlock}
+	tree, err := BuildTree(ctx, s, TreeParams{Outputs: 4, Satoshis: 2, Change: change, Fee: 300}, f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 4 x 2 + 1 (registration) = 9 in outputs, 300 fee, 691 change.
+	if len(tree.Outputs) != 6 || tree.Outputs[5].Satoshis != 691 || tree.TotalOutputSatoshis() != 700 {
+		t.Fatalf("outputs %d, change %d, total %d", len(tree.Outputs), tree.Outputs[5].Satoshis, tree.TotalOutputSatoshis())
+	}
+	if sh, err := ReadTree(tree); err != nil || !sh.Change || sh.M != 4 {
+		t.Fatalf("%v", err)
+	}
+	// A fee that takes the whole remainder leaves no change output.
+	tree, err = BuildTree(ctx, s, TreeParams{Outputs: 4, Satoshis: 2, Change: change, Fee: 991}, f)
+	if err != nil || len(tree.Outputs) != 5 {
+		t.Fatalf("exact fee: %v", err)
+	}
+	if _, err := BuildTree(ctx, s, TreeParams{Outputs: 4, Satoshis: 2, Change: change, Fee: 992}, f); !errors.Is(err, ErrParams) {
+		t.Fatalf("fee past the funding: %v", err)
+	}
+	if _, err := BuildTree(ctx, s, TreeParams{Outputs: 4, Satoshis: 2, Change: change, Fee: ^uint64(0)}, f); !errors.Is(err, ErrParams) {
+		t.Fatalf("overflowing fee: %v", err)
+	}
+	// Without a change script the fee is ignored: the remainder is the fee.
+	tree, err = BuildTree(ctx, s, TreeParams{Outputs: 4, Satoshis: 2, Fee: 5000}, f)
+	if err != nil || len(tree.Outputs) != 5 || tree.TotalOutputSatoshis() != 9 {
+		t.Fatalf("no change: %v", err)
+	}
+}
