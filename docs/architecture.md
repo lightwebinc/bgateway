@@ -55,14 +55,14 @@ of what it decodes to, and every bound is checked before anything is
 allocated. The codec is bcommon's canonical CBOR (`bcommon/cbor`), behind
 the record's own bounds walk.
 
-The PushDrop tags (`gw` 0x01 and 0x04) and the BRC-43 protocol
-`[1, "bgateway"]` with key id `flow` in `internal/tags` are the ones
-bcommon's tag and protocol registry assigns to bgateway (boundary decision
-D10; the design's `bg` prefix collides with another application's). The
+The PushDrop tags (`gw` 0x01 and 0x04), the record magic (`gwr` 0x01) and
+the BRC-43 protocol `[1, "bgateway"]` with key id `flow` in `internal/tags`
+are the ones bcommon's tag and protocol registry assigns to bgateway
+(boundary decision D10; the design's `bg` prefix collides with another
+application's, so the earlier magic `bgw` 0x01 is retired and refused). The
 registry marks them **provisional** until bgateway first commits them on
-chain. The record magic (`bgw` 0x01) is not in the registry. Nothing in this
-repository is frozen: every record, carrier and descriptor it writes may
-change before that first commitment.
+chain. Nothing in this repository is frozen: every record, carrier and
+descriptor it writes may change before that first commitment.
 
 ## Data flow: publisher, plane, router
 

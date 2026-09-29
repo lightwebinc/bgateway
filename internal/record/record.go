@@ -4,7 +4,7 @@
 // The record is a deterministic CBOR map (RFC 8949 section 4.2.1, core
 // deterministic encoding) with integer keys:
 //
-//	0  magic     bytes  "bgw" 0x01
+//	0  magic     bytes  "gwr" 0x01
 //	1  publisher bytes  compressed secp256k1 identity key (33)
 //	2  topic     text   the network name; must equal the frame's topic
 //	3  seq       uint   per publisher per topic, strictly increasing
@@ -76,8 +76,10 @@ const (
 	KeySalt      = 7
 )
 
-// Magic is key 0's value: "bgw" then the format version 0x01.
-const Magic = "bgw\x01"
+// Magic is key 0's value: "gwr" then the format version 0x01. "gwr" is
+// bgateway's tag prefix "gw" plus "r" for record, as bcommon's registry
+// assigns; the earlier "bgw" 0x01 is refused.
+const Magic = "gwr\x01"
 
 // Mode is how the publisher prefers a router to forward the batch.
 type Mode uint8

@@ -2,9 +2,9 @@
   "description": "bgateway batch record v1: two IPv6/UDP packets (2001:db8::1 to 2001:db8::2), mode 3, one unknown key 8 that readers ignore and encoders re-emit",
   "generator": "GOWORK=off go test ./internal/record -run TestGolden -update",
   "size": 220,
-  "sha256": "a2acb3a8508920eb9627226235600f4708a6a1740834d0a04d6105a7386ae956",
+  "sha256": "2b12c881d2bae7f4293c1a717295ba3e0aa50419da3695090e7909987ec10fac",
   "fields": {
-    "0_magic": "62677701",
+    "0_magic": "67777201",
     "1_publisher": "02eb5e78d214ade989223d416c03d875b6c84214ceda2133b99f85366df2f68502",
     "2_topic": "tm_bgw_lab",
     "3_seq": 1,
