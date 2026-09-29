@@ -74,6 +74,7 @@ const (
 	pktRewriteMalformed
 	pktEmitError
 	pktForwardError
+	pktUnmetered
 )
 
 func (c pktReason) labels() (stage, reason string) {
@@ -88,6 +89,8 @@ func (c pktReason) labels() (stage, reason string) {
 		return stageEmit, "emit_error"
 	case pktForwardError:
 		return stageForward, "beef_through"
+	case pktUnmetered:
+		return stageForward, "unmetered"
 	}
 	return stagePolicy, policy.Reason(c).String()
 }

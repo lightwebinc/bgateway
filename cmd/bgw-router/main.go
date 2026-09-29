@@ -62,7 +62,8 @@
 //	-usage-ring-bytes
 //	                bytes the usage tap's records may hold
 //	-usage-max-keys (publisher, topic, destination class) keys metered per
-//	                epoch (at most 2048)
+//	                epoch (at most 2048); a batch that needs a key past it
+//	                is shed with reason unmetered
 //	-funded-feed    bflow's funded-state feed: http://<loopback IP>:<port>/v1/funded
 //	                or a file; needs a policy with a "funded" rule
 //	-funded-poll    funded-state feed poll interval
@@ -196,7 +197,7 @@ func parseArgs(args []string, stderr io.Writer) (config, error) {
 	fs.DurationVar(&c.usagePeriod, "usage-period", DefaultUsagePeriod, "usage tap period: whole seconds, aligned to the unix epoch (match the bflow contract's interval_sec)")
 	fs.IntVar(&c.usageRing, "usage-ring", DefaultUsageRing, fmt.Sprintf("usage tap records held (at most %d)", capUsageRing))
 	fs.IntVar(&c.usageRingBytes, "usage-ring-bytes", DefaultUsageRingByte, "bytes the usage tap's records may hold (the newest record is always kept)")
-	fs.IntVar(&c.usageMaxKeys, "usage-max-keys", DefaultUsageMaxKeys, fmt.Sprintf("(publisher, topic, destination class) keys the usage tap meters per epoch; past it, counted as overflow (at most %d)", capUsageMaxKeys))
+	fs.IntVar(&c.usageMaxKeys, "usage-max-keys", DefaultUsageMaxKeys, fmt.Sprintf("(publisher, topic, destination class) keys the usage tap meters per epoch; past it, a batch that needs a new key is shed (reason unmetered) and counted as overflow (at most %d)", capUsageMaxKeys))
 	fs.StringVar(&c.fundedFeed, "funded-feed", "", "bflow's funded-state feed, polled: http://<loopback IP>:<port>/v1/funded or a file; needs a policy with a \"funded\" rule")
 	fs.DurationVar(&c.fundedPoll, "funded-poll", DefaultFundedPoll, "funded-state feed poll interval")
 	fs.Usage = func() {

@@ -81,9 +81,22 @@ response holds at most 4 MiB of leaves (bflow reads at most 8 MiB), and
 always at least one record. bflow daemons read the tap with
 `-meter bgw-tap:http://127.0.0.1:9741`.
 
+The tap holds at most `-usage-max-keys` (publisher, topic, destination
+class) keys in an epoch. The router reserves a batch's keys before it
+forwards the batch. A batch that needs a new key past the bound is shed,
+not forwarded: its packets are refused with stage `forward`, reason
+`unmetered`. Traffic the tap cannot bill is never carried free. Keys are
+held for the whole epoch, because an evicted key would restart its
+cumulative below the value bflow's meter holds, and a later cumulative that
+passed the old one would be undercounted.
+
+Periods only move forward. The clock is read under the tap's lock, and a
+time before the end of the last closed period, such as a clock stepped
+back, is counted in the open period. A closed period is never reopened.
+
 Metrics: `bgw_router_usage_records_total`,
 `bgw_router_usage_records_dropped_total`, `bgw_router_usage_overflow_total`
-(batch-class counts not metered because the key bound was reached),
+(batches shed because their keys did not fit the key bound),
 `bgw_router_usage_keys`, `bgw_router_usage_ring_records`.
 
 ## The funded-state feed and the `funded` rule
@@ -109,7 +122,7 @@ rule, and a policy that carries one needs `-funded-feed`:
 | --- | --- | --- |
 | `unknown` | `dropped` | state of a publisher the feed does not list (no channel): `dropped`, `throttled` or `funded` |
 | `credit_window_ms` | 0 | how long the last feed holds while the feed is stale or unreachable; 0 takes the feed's `credit_window_ms`, else one minute |
-| `throttle` | one MTU and one packet per second | the token bucket before the first feed arrives; the feed's own `throttle` replaces it |
+| `throttle` | one MTU and one packet per second | the token bucket before the first feed arrives, and the floor of the bucket once the feed is stale; a fresh feed's own `throttle` replaces it |
 
 The router reads these members of the feed (bflow's golden,
 `internal/enforce/testdata/feed-v1.json`, is copied into
@@ -131,23 +144,31 @@ rules, against the batch's verified publisher key:
 | Feed state | Router |
 | --- | --- |
 | `funded` | forwards under the rest of policy B |
-| `throttled` | forwards what the feed's token bucket allows per publisher; each packet over it is refused with reason `unfunded_throttle` |
+| `throttled` | forwards what the feed's token bucket allows per publisher; each packet over it is refused with reason `unfunded_throttle`. In BEEF-through mode the object is forwarded whole or not at all: the bucket is spent for the whole object before the decision (it may borrow below zero, so an object larger than the burst still passes at the average rate), and an object the bucket cannot pass is refused whole with the same reason. The `rate` rule works the same way there. |
 | `dropped` | refuses the batch with reason `unfunded` |
 
 **Fail functional.** A failed poll changes nothing, and so does a document
-that does not parse, one older than the feed held, or one generated longer
-than the credit window ago. A file whose writer died keeps parsing, but it
-never keeps the state fresh. The last applied state holds for the credit
-window. Past it every publisher is throttled: a funded publisher is never
-cut off by an outage alone, and a dropped one is not held dropped on stale
-evidence. Before the first feed arrives every publisher is throttled under
-the rule's own throttle. The first good feed restores the listed states at
-once.
+that does not parse, one generated more than one second in the future of
+the router's clock (counted as `refused`), one older than a feed held that
+is still fresh, or one generated longer than the credit window ago.
+Freshness is always measured from the feed's own `generated_at`, never from
+when it was read, so a file whose writer died keeps parsing but never keeps
+the state fresh. The last applied state holds for the credit window plus
+one second (the whole-second rounding of `generated_at`). Past it every
+publisher is throttled, under a bucket no smaller than the rule's own
+`throttle` in each field: a funded publisher is never cut off by an outage
+alone, and a dropped one is not held dropped on stale evidence. A held feed
+that is more than one second ahead of the router's clock (the clock stepped
+back) counts as stale, and an older genuine feed is then accepted, so no
+single document can pin the state. Before the first feed arrives every
+publisher is throttled under the rule's own throttle. The first good feed
+restores the listed states at once.
 
 Input bounds: the document is read to at most 8 MiB before it is parsed.
 Then a token scan bounds the depth to 4 and the members to 262,144, and
-refuses duplicate keys (keys equal under case folding count as duplicates,
-because `encoding/json` would merge them), non-integer numbers and trailing
+refuses duplicate keys (keys equal under `encoding/json`'s Unicode case
+folding count as duplicates, because it would merge them: `ſtate` with a
+long s folds to `state`), non-integer numbers and trailing
 data. Only then is the document decoded. Each publisher key must be 66
 lowercase hex characters, and the strict secp256k1 parser must accept it. It
 refuses x >= p, which go-sdk v1.5.2 lets through. At most 65,536 publishers
@@ -157,7 +178,8 @@ Metrics: `bgw_router_policy_dropped_packets_total{reason="unfunded"}` and
 `{reason="unfunded_throttle"}`, the same reasons per publisher and class in
 `bgw_router_publisher_packets_refused_total`,
 `bgw_router_funded_feed_polls_total{result="ok|error|refused|stale"}`,
-`bgw_router_funded_feed_stale`, `bgw_router_funded_feed_age_seconds`,
+`bgw_router_funded_feed_stale`, `bgw_router_funded_feed_age_seconds` (from
+the held feed's `generated_at`),
 `bgw_router_funded_credit_window_seconds`, and
 `bgw_router_funded_publishers{state=...}`.
 
@@ -186,7 +208,12 @@ host:
 - whether a publisher without a channel is refused, throttled or carried;
 - one feed per router versus an operator-wide funded evaluation;
 - per-topic or per-class pricing of the leaves;
-- evicting idle usage keys within an epoch, rather than holding them to the
-  key bound;
+- evicting idle usage keys within an epoch (it needs a reset signal per key
+  that bflow's meter honours), rather than holding them to the key bound and
+  shedding past it;
+- whether a publisher that was dropped, or had no channel, before a feed
+  outage stays dropped past the credit window (bflow's own gate keeps a drop
+  the payer caused; this router throttles every publisher once the feed is
+  stale);
 - a tap reader that is not on the router's host (the tap is loopback only
   here).

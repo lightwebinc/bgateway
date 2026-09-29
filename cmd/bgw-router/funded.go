@@ -20,9 +20,11 @@ import (
 // bflow-agent, GET /v1/funded) or a file the same process writes
 // atomically. The router polls it every -funded-poll and applies each good
 // document to the policy's funded rule. A poll that fails, or a document
-// that does not parse, is older than the one held, or was generated longer
-// than the credit window ago, changes nothing: the rule keeps the last known
-// state for the credit window, then throttles every publisher.
+// that does not parse, is generated in the future, is older than the one
+// held, or was generated longer than the credit window ago, changes
+// nothing: the rule keeps the last known state for the credit window
+// (measured from the held feed's generated_at), then throttles every
+// publisher.
 
 // DefaultFundedPoll is the feed poll interval.
 const DefaultFundedPoll = time.Second
@@ -139,7 +141,11 @@ func (ff *fundedFeed) poll(ctx context.Context) error {
 		return err
 	}
 	if err := ff.f.Apply(feed, ff.now()); err != nil {
-		ff.polls[pollStale].Add(1)
+		if errors.Is(err, policy.ErrFeedFuture) {
+			ff.polls[pollRefused].Add(1)
+		} else {
+			ff.polls[pollStale].Add(1)
+		}
 		ff.last.Store(err.Error())
 		return err
 	}
@@ -177,7 +183,7 @@ func (ff *fundedFeed) run(ctx context.Context, interval time.Duration, logw io.W
 // writeMetrics writes the feed's counters and state.
 func (ff *fundedFeed) writeMetrics(w func(format string, args ...any)) {
 	st := ff.f.Status(ff.now())
-	w("# HELP bgw_router_funded_feed_polls_total Funded-state feed polls, per result (error: unreadable; refused: did not parse; stale: older than the credit window or than the feed held).\n# TYPE bgw_router_funded_feed_polls_total counter\n")
+	w("# HELP bgw_router_funded_feed_polls_total Funded-state feed polls, per result (error: unreadable; refused: did not parse or generated in the future; stale: older than the credit window or than the feed held).\n# TYPE bgw_router_funded_feed_polls_total counter\n")
 	for i, n := range pollNames {
 		w("bgw_router_funded_feed_polls_total{result=%q} %d\n", n, ff.polls[i].Load())
 	}
@@ -185,9 +191,9 @@ func (ff *fundedFeed) writeMetrics(w func(format string, args ...any)) {
 	if st.Stale {
 		stale = 1
 	}
-	w("# HELP bgw_router_funded_feed_stale 1 while no feed has been applied within the credit window (every publisher is throttled).\n# TYPE bgw_router_funded_feed_stale gauge\nbgw_router_funded_feed_stale %d\n", stale)
+	w("# HELP bgw_router_funded_feed_stale 1 while no feed generated within the credit window is held (every publisher is throttled).\n# TYPE bgw_router_funded_feed_stale gauge\nbgw_router_funded_feed_stale %d\n", stale)
 	if st.Have {
-		w("# HELP bgw_router_funded_feed_age_seconds Seconds since the last feed was applied.\n# TYPE bgw_router_funded_feed_age_seconds gauge\nbgw_router_funded_feed_age_seconds %.3f\n", st.Age.Seconds())
+		w("# HELP bgw_router_funded_feed_age_seconds Seconds since the held feed's generated_at.\n# TYPE bgw_router_funded_feed_age_seconds gauge\nbgw_router_funded_feed_age_seconds %.3f\n", st.Age.Seconds())
 	}
 	w("# HELP bgw_router_funded_credit_window_seconds The credit window in force.\n# TYPE bgw_router_funded_credit_window_seconds gauge\nbgw_router_funded_credit_window_seconds %.3f\n", st.Window.Seconds())
 	w("# HELP bgw_router_funded_publishers Publishers the feed held lists, per state.\n# TYPE bgw_router_funded_publishers gauge\n")

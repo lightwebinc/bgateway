@@ -33,9 +33,19 @@ import (
 // the ring keeps the newest records under a count and a byte bound, and a
 // reader that falls behind it heals from the next record's cumulatives.
 //
-// Bounds: at most usageMaxKeys keys in an epoch (a key past it is counted in
-// bgw_router_usage_overflow_total and not metered; bflow's reader takes at
+// Bounds: at most usageMaxKeys keys in an epoch (bflow's reader takes at
 // most 2048 leaves per record), the ring, and the bytes one response holds.
+// A batch that would need a key past the bound is shed, not forwarded: the
+// router reserves its keys before it forwards (reserve), refuses the batch
+// with reason "unmetered" when they do not fit, and counts it in
+// bgw_router_usage_overflow_total. Traffic the tap cannot bill is never
+// carried free. Keys live for the whole epoch: evicting an idle key would
+// restart its cumulative below the value bflow's meter holds for it, and a
+// later cumulative that passed the old one would be undercounted.
+//
+// Periods only move forward: the clock is read under the tap's lock, and a
+// time before the end of the last closed period (a clock stepped back) is
+// counted in the open period, so a closed period is never reopened.
 
 // Usage tap defaults and caps.
 const (
@@ -90,13 +100,14 @@ type usageTap struct {
 	now       func() time.Time
 
 	cur      time.Time // start of the open period (zero before any traffic)
+	closed   time.Time // end of the last closed period
 	delta    map[usageKey]*usageCount
 	cum      map[usageKey]*usageCount
 	ring     []*usageRecord
 	ringSize int
 	seq      uint64
 
-	overflow atomic.Uint64 // batch-class counts not metered: key bound
+	overflow atomic.Uint64 // batches shed: their keys did not fit the bound
 	dropped  atomic.Uint64 // records the ring dropped
 }
 
@@ -147,14 +158,50 @@ func (u *usageTap) periodStart(t time.Time) time.Time {
 	return t.UTC().Truncate(u.period)
 }
 
+// nowLocked reads the clock under the lock, never before the end of the last
+// closed period.
+func (u *usageTap) nowLocked() time.Time {
+	now := u.now()
+	if now.Before(u.closed) {
+		now = u.closed
+	}
+	return now
+}
+
+// reserve makes room for pub's keys in the given destination classes before
+// the router forwards a batch there. It returns false, counting an
+// overflow, when a key is new and the key bound has no room for it: the
+// router then sheds the batch.
+func (u *usageTap) reserve(pub [33]byte, topic string, classes []int) bool {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	missing := 0
+	for _, class := range classes {
+		if _, ok := u.cum[usageKey{pub, topic, class}]; !ok {
+			missing++
+		}
+	}
+	if len(u.cum)+missing > u.maxKeys {
+		u.overflow.Add(1)
+		return false
+	}
+	for _, class := range classes {
+		k := usageKey{pub, topic, class}
+		if _, ok := u.cum[k]; !ok {
+			u.cum[k] = &usageCount{}
+		}
+	}
+	return true
+}
+
 // add counts one verified batch's forwarded packets.
 func (u *usageTap) add(pub [33]byte, topic string, t *batchTally) {
 	if !t.forwarded {
 		return
 	}
-	now := u.now()
 	u.mu.Lock()
 	defer u.mu.Unlock()
+	now := u.nowLocked()
 	u.rollLocked(now)
 	if u.cur.IsZero() {
 		u.cur = u.periodStart(now)
@@ -166,6 +213,8 @@ func (u *usageTap) add(pub [33]byte, topic string, t *batchTally) {
 		k := usageKey{pub, topic, class}
 		c := u.cum[k]
 		if c == nil {
+			// Not reserved (a caller that forwards without reserve): meter
+			// it while the bound has room.
 			if len(u.cum) >= u.maxKeys {
 				u.overflow.Add(1)
 				continue
@@ -186,9 +235,8 @@ func (u *usageTap) add(pub [33]byte, topic string, t *batchTally) {
 
 // roll closes the open period when now is past it.
 func (u *usageTap) roll() {
-	now := u.now()
 	u.mu.Lock()
-	u.rollLocked(now)
+	u.rollLocked(u.nowLocked())
 	u.mu.Unlock()
 }
 
@@ -199,6 +247,7 @@ func (u *usageTap) rollLocked(now time.Time) {
 	if len(u.delta) > 0 {
 		u.closeLocked(u.cur, u.cur.Add(u.period))
 	}
+	u.closed = u.cur.Add(u.period)
 	u.cur = time.Time{}
 	u.delta = map[usageKey]*usageCount{}
 }
@@ -426,7 +475,7 @@ func (u *usageTap) writeMetrics(w func(format string, args ...any)) {
 	u.mu.Unlock()
 	w("# HELP bgw_router_usage_records_total Usage tap period records made.\n# TYPE bgw_router_usage_records_total counter\nbgw_router_usage_records_total %d\n", seq)
 	w("# HELP bgw_router_usage_records_dropped_total Usage tap records the ring dropped (a reader behind it heals from the cumulatives).\n# TYPE bgw_router_usage_records_dropped_total counter\nbgw_router_usage_records_dropped_total %d\n", u.dropped.Load())
-	w("# HELP bgw_router_usage_overflow_total Forwarded batch-class counts not metered because the usage key bound was reached.\n# TYPE bgw_router_usage_overflow_total counter\nbgw_router_usage_overflow_total %d\n", u.overflow.Load())
+	w("# HELP bgw_router_usage_overflow_total Batches shed (reason unmetered) because their usage keys did not fit the key bound.\n# TYPE bgw_router_usage_overflow_total counter\nbgw_router_usage_overflow_total %d\n", u.overflow.Load())
 	w("# HELP bgw_router_usage_keys Usage keys (publisher, topic, destination class) metered in this epoch.\n# TYPE bgw_router_usage_keys gauge\nbgw_router_usage_keys %d\n", keys)
 	w("# HELP bgw_router_usage_ring_records Usage tap records held.\n# TYPE bgw_router_usage_ring_records gauge\nbgw_router_usage_ring_records %d\n", recs)
 }

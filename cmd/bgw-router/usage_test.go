@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -254,6 +256,72 @@ func TestCheckLoopback(t *testing.T) {
 	for _, bad := range []string{"0.0.0.0:1", "localhost:1", "192.0.2.1:1", "[::]:1", "127.0.0.1"} {
 		if err := checkLoopback(bad); err == nil {
 			t.Errorf("%s accepted", bad)
+		}
+	}
+}
+
+// A closed period is never reopened: a clock read that falls before the end
+// of the last closed period (a stepped-back clock, or a read that raced the
+// roll) counts in the open period, so no second record repeats a period.
+func TestUsageTapNeverReopensAClosedPeriod(t *testing.T) {
+	t0 := time.Date(2026, 9, 28, 0, 0, 0, 0, time.UTC)
+	clk := &fakeClock{t: t0.Add(30 * time.Second)}
+	tap, classes := testTap(t, clk, usageConfig{Period: time.Minute})
+	a := [33]byte(lab.Key("usage a").PubKey().Compressed())
+	tap.add(a, "tm_bgw_lab", tally(classes, 0, 1, 100))
+	clk.set(t0.Add(65 * time.Second))
+	tap.roll() // closes 00:00..00:01
+	clk.set(t0.Add(59 * time.Second))
+	tap.add(a, "tm_bgw_lab", tally(classes, 0, 1, 100))
+	clk.set(t0.Add(125 * time.Second))
+	recs, _ := tap.read(0, 64)
+	if len(recs) != 2 {
+		t.Fatalf("%d records, want 2", len(recs))
+	}
+	if !recs[0].start.Equal(t0) || !recs[1].start.Equal(t0.Add(time.Minute)) {
+		t.Fatalf("periods %v and %v", recs[0].start, recs[1].start)
+	}
+	l := leafMap(t, recs[1].leaves[0])
+	if num(t, l, "bytes") != 100 || num(t, l, "bytes_cumulative") != 200 {
+		t.Fatalf("second leaf %v", l)
+	}
+}
+
+// Traffic the tap cannot meter is shed, never forwarded free: with the key
+// bound spent, a batch to a new destination class is refused whole with
+// reason unmetered, while a batch whose keys are held still forwards.
+func TestRouterShedsUnmeteredBatch(t *testing.T) {
+	p := newPub(t)
+	r, err := build(with(func(c *config) {
+		c.policy, c.headers = p.policyFile(t), p.headersFile(t)
+		c.usageListen, c.usagePeriod, c.usageMaxKeys = "127.0.0.1:0", time.Second, 1
+	}), io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	uni := udp6("[2001:db8:1::10]:4000", "[2001:db8:2::20]:5000", 64, "unicast")
+	grp := udp6("[2001:db8:1::11]:4001", "[ff3e::1234]:5001", 64, "group")
+	r.Handle(ctx, p.delivery(t, 0, 1, true, uni))
+	if n := r.emitted.Load(); n != 1 {
+		t.Fatalf("first batch: %d emitted", n)
+	}
+	r.Handle(ctx, p.delivery(t, 1, 2, false, uni, grp)) // needs a second key
+	if n := r.emitted.Load(); n != 1 {
+		t.Fatalf("a batch past the key bound forwarded %d packets", n-1)
+	}
+	r.Handle(ctx, p.delivery(t, 2, 3, false, uni))
+	if n := r.emitted.Load(); n != 2 {
+		t.Fatalf("a batch whose key is held: %d emitted", n-1)
+	}
+	var m bytes.Buffer
+	r.WriteMetrics(&m)
+	r.usage.writeMetrics(printer(&m))
+	for _, want := range []string{"bgw_router_usage_overflow_total 1", "bgw_router_usage_keys 1",
+		`bgw_router_publisher_batches_refused_total{publisher="` + hex.EncodeToString(p.id.PubKey().Compressed())[:pubLabelLen] + `",stage="forward",reason="unmetered"} 1`,
+		`dst_class="ff3e::/16",stage="forward",reason="unmetered"} 1`} {
+		if !strings.Contains(m.String(), want) {
+			t.Errorf("metrics lack %q", want)
 		}
 	}
 }

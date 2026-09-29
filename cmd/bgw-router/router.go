@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -156,6 +157,19 @@ func (r *Router) Handle(ctx context.Context, rec []byte) {
 		weight += uint64(len(pkt))
 	}
 	classes := r.meter.classes
+	if r.usage != nil && d.Action != policy.ActionDrop && !r.reserveUsage(b, d) {
+		// The usage tap cannot hold this batch's keys: shed it rather than
+		// forward service nobody can bill (usage.go).
+		for i, pkt := range b.Packets {
+			reason := pktUnmetered
+			if v := d.Packets[i]; d.Action == policy.ActionStripEmit && !v.Allow {
+				reason = pktReason(v.Reason) // refused by the policy already
+			}
+			t.refuse(classes.classify(pkt), reason, len(pkt))
+		}
+		t.refused = &refKey{stageForward, "unmetered"}
+		d.Action = policy.ActionDrop
+	}
 	switch d.Action {
 	case policy.ActionBEEFThrough:
 		err := r.fwd.Forward(b.Topic, b.Object)
@@ -203,6 +217,9 @@ func (r *Router) Handle(ctx context.Context, rec []byte) {
 			t.forward(class, n)
 		}
 	default:
+		if t.refused != nil {
+			break // shed above: its packets are already counted
+		}
 		for i, pkt := range b.Packets {
 			t.refuse(classes.classify(pkt), pktReason(d.Packets[i].Reason), len(pkt))
 		}
@@ -212,6 +229,23 @@ func (r *Router) Handle(ctx context.Context, rec []byte) {
 	if r.usage != nil {
 		r.usage.add(b.Publisher, b.Topic, t)
 	}
+}
+
+// reserveUsage reserves the usage keys of every destination class the
+// decision would forward to (every packet for BEEF-through, the allowed
+// ones for strip-and-emit).
+func (r *Router) reserveUsage(b *verify.Batch, d policy.Decision) bool {
+	var cls []int
+	for i, pkt := range b.Packets {
+		if d.Action == policy.ActionStripEmit && !d.Packets[i].Allow {
+			continue
+		}
+		c := r.meter.classes.classify(pkt)
+		if !slices.Contains(cls, c) {
+			cls = append(cls, c)
+		}
+	}
+	return len(cls) == 0 || r.usage.reserve(b.Publisher, b.Topic, cls)
 }
 
 // trackSeq meters sequence gaps (loss visible to the router) and regressions

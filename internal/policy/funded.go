@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/decred/dcrd/dcrec/secp256k1/v4"
 )
@@ -22,10 +23,12 @@ import (
 // (docs/bflow-seam.md).
 //
 // Fail functional: a feed that goes stale or unreachable changes nothing at
-// once. The last known state holds for the credit window; past it every
-// publisher is throttled (never dropped for an outage alone, never funded
-// without a feed). Before the first feed arrives every publisher is
-// throttled under the rule's own throttle.
+// once. The last known state holds for the credit window, measured from the
+// feed's own generated_at (plus one second for its whole-second rounding);
+// past it every publisher is throttled (never dropped for an outage alone,
+// never funded without a feed) under a bucket no smaller than the rule's own
+// throttle. Before the first feed arrives every publisher is throttled under
+// the rule's own throttle.
 
 // FundedRule is the policy document's "funded" member.
 type FundedRule struct {
@@ -99,6 +102,14 @@ const (
 	maxFeedDepth   = 4
 	maxFeedMembers = 1 << 18
 	feedTimeLayout = "2006-01-02T15:04:05Z"
+	// feedRounding is generated_at's whole-second rounding: a feed may be
+	// up to this much younger than its generated_at says.
+	feedRounding = time.Second
+	// MaxFeedSkew bounds how far in the future of the router's clock a
+	// feed's generated_at may be. Past it the feed is refused (ErrFeedFuture),
+	// and a held feed that far ahead of the clock (the clock stepped back)
+	// counts as stale, so no document can pin the state.
+	MaxFeedSkew = time.Second
 )
 
 // Errors a feed consumer may test for.
@@ -106,6 +117,7 @@ var (
 	ErrFeed          = errors.New("policy: invalid funded-state feed")
 	ErrFeedStale     = errors.New("policy: funded-state feed is older than the credit window")
 	ErrFeedRegressed = errors.New("policy: funded-state feed is older than the one held")
+	ErrFeedFuture    = errors.New("policy: funded-state feed is generated in the future")
 )
 
 // Feed is a decoded funded-state feed: only what the router reads.
@@ -131,8 +143,8 @@ type feedEntry struct {
 
 // ParseFeed decodes a funded-state feed document. The byte bound comes
 // first, then a token scan that bounds depth and members and refuses
-// duplicate keys (including keys equal under case folding, which
-// encoding/json would merge), floats and trailing data, and only then the
+// duplicate keys (including keys equal under encoding/json's Unicode case
+// folding, which it would merge), floats and trailing data, and only then the
 // typed decode. Every publisher key must be 66 lowercase hex characters of a
 // compressed key the strict secp256k1 parser accepts (it refuses x >= p,
 // which go-sdk v1.5.2 lets through).
@@ -202,9 +214,30 @@ type scanFrame struct {
 	keys    map[string]struct{}
 }
 
+// foldKey folds a key the way encoding/json matches member names to fields:
+// every rune to the smallest rune of its unicode.SimpleFold orbit, so
+// "state", "STATE", "\u017ftate" (long s) and "\u212a" (Kelvin sign) against
+// "k" fold alike.
+func foldKey(k string) string {
+	var b strings.Builder
+	b.Grow(len(k))
+	for _, r := range k {
+		for {
+			r2 := unicode.SimpleFold(r)
+			if r2 <= r {
+				r = r2
+				break
+			}
+			r = r2
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
 // scanJSON walks one JSON value token by token, bounding depth and members
-// before anything is built, refusing duplicate keys under case folding,
-// non-integer numbers and trailing data.
+// before anything is built, refusing duplicate keys under encoding/json's
+// case folding, non-integer numbers and trailing data.
 func scanJSON(data []byte, maxDepth, maxMembers int) error {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()
@@ -239,7 +272,7 @@ func scanJSON(data []byte, maxDepth, maxMembers int) error {
 		default:
 			if n := len(stack); n > 0 && stack[n-1].obj && stack[n-1].wantKey {
 				k, _ := t.(string)
-				fk := strings.ToLower(k)
+				fk := foldKey(k)
 				if _, dup := stack[n-1].keys[fk]; dup {
 					return fmt.Errorf("duplicate key %.70q", k)
 				}
@@ -274,7 +307,6 @@ type Funded struct {
 	mtu     int
 	pre     FeedThrottle // before the first feed
 	feed    *Feed
-	applied time.Time
 	lim     *limiter
 	limFor  FeedThrottle
 	limSet  bool
@@ -311,26 +343,38 @@ func (f *Funded) windowLocked(feed *Feed) time.Duration {
 	return DefaultCreditWindow
 }
 
-// Apply installs a feed read at now. A feed generated longer than the
-// credit window ago is refused (ErrFeedStale: a file whose writer died
-// keeps parsing but must not keep the state fresh), and so is one older than
-// the feed held (ErrFeedRegressed). A refused feed changes nothing.
+// Apply installs a feed read at now. A feed generated more than MaxFeedSkew
+// in the future is refused (ErrFeedFuture), and so is one generated longer
+// than the credit window ago (ErrFeedStale) and one older than a held feed
+// that is still fresh (ErrFeedRegressed). A refused feed changes nothing.
+// Freshness is always the feed's own generated_at, never when it was read,
+// so re-reading a file whose writer died never keeps the state fresh.
 func (f *Funded) Apply(feed *Feed, now time.Time) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.feed != nil && feed.GeneratedAt.Before(f.feed.GeneratedAt) {
-		return fmt.Errorf("%w: generated %s, held %s", ErrFeedRegressed, feed.GeneratedAt.Format(feedTimeLayout), f.feed.GeneratedAt.Format(feedTimeLayout))
+	age := now.Sub(feed.GeneratedAt)
+	if age < -MaxFeedSkew {
+		return fmt.Errorf("%w: generated %s, %v ahead of the clock", ErrFeedFuture, feed.GeneratedAt.Format(feedTimeLayout), (-age).Truncate(time.Millisecond))
 	}
-	// generated_at has whole seconds: allow one more second of age.
-	if age := now.Sub(feed.GeneratedAt); age > f.windowLocked(feed)+time.Second {
+	if age > f.windowLocked(feed)+feedRounding {
 		return fmt.Errorf("%w: generated %v ago", ErrFeedStale, age.Truncate(time.Millisecond))
 	}
-	f.feed, f.applied = feed, now
+	if f.feed != nil && feed.GeneratedAt.Before(f.feed.GeneratedAt) && !f.staleLocked(now) {
+		return fmt.Errorf("%w: generated %s, held %s", ErrFeedRegressed, feed.GeneratedAt.Format(feedTimeLayout), f.feed.GeneratedAt.Format(feedTimeLayout))
+	}
+	f.feed = feed
 	return nil
 }
 
+// staleLocked: no feed, a feed older than the credit window (plus the
+// whole-second rounding), or one further ahead of the clock than
+// MaxFeedSkew (the clock stepped back after it was applied).
 func (f *Funded) staleLocked(now time.Time) bool {
-	return f.feed == nil || now.Sub(f.applied) > f.windowLocked(f.feed)
+	if f.feed == nil {
+		return true
+	}
+	age := now.Sub(f.feed.GeneratedAt)
+	return age > f.windowLocked(f.feed)+feedRounding || age < -MaxFeedSkew
 }
 
 // State is the publisher's state at now: the feed's entry (or the rule's
@@ -348,30 +392,58 @@ func (f *Funded) State(pub [33]byte, now time.Time) FeedState {
 	return f.unknown
 }
 
-// take spends n bytes and one packet of pub's throttle bucket. A throttle
-// of zero bytes and zero packets passes nothing.
-func (f *Funded) take(pub [33]byte, n int, now time.Time) bool {
-	f.mu.Lock()
-	th := f.pre
-	if f.feed != nil {
-		th = f.feed.Throttle
+// throttleLocked is the bucket in force at now: the fresh feed's throttle,
+// or, while no fresh feed is held, the rule's throttle raised to the held
+// feed's in each field. A fresh feed's throttle of zero bytes and zero
+// packets passes nothing (the feed's choice); an outage never lowers the
+// bucket below the rule's, so it never cuts a publisher off.
+func (f *Funded) throttleLocked(now time.Time) FeedThrottle {
+	if f.feed == nil {
+		return f.pre
 	}
+	if !f.staleLocked(now) {
+		return f.feed.Throttle
+	}
+	return FeedThrottle{
+		BytesPerSecond:   max(f.pre.BytesPerSecond, f.feed.Throttle.BytesPerSecond),
+		PacketsPerSecond: max(f.pre.PacketsPerSecond, f.feed.Throttle.PacketsPerSecond),
+	}
+}
+
+// limiterLocked returns the throttle's limiter at now (nil passes nothing).
+func (f *Funded) limiterLocked(now time.Time) *limiter {
+	th := f.throttleLocked(now)
 	if !f.limSet || th != f.limFor {
 		f.lim, f.limFor, f.limSet = nil, th, true
 		if th.BytesPerSecond > 0 || th.PacketsPerSecond > 0 {
 			f.lim = newLimiter(RateRule{PacketsPerSecond: float64(th.PacketsPerSecond), BytesPerSecond: float64(th.BytesPerSecond)}, f.mtu)
 		}
 	}
-	lim := f.lim
+	return f.lim
+}
+
+// take spends n bytes and one packet of pub's throttle bucket.
+func (f *Funded) take(pub [33]byte, n int, now time.Time) bool {
+	f.mu.Lock()
+	lim := f.limiterLocked(now)
 	f.mu.Unlock()
 	return lim != nil && lim.take(pub, n, now)
+}
+
+// takeObject spends a whole object's packets and bytes from pub's throttle
+// bucket at once (BEEF-through forwards the object whole).
+func (f *Funded) takeObject(pub [33]byte, packets, n int, now time.Time) bool {
+	f.mu.Lock()
+	lim := f.limiterLocked(now)
+	f.mu.Unlock()
+	return lim != nil && lim.takeObject(pub, packets, n, now)
 }
 
 // FundedStatus is what the router exports about the feed.
 type FundedStatus struct {
 	Have        bool
 	GeneratedAt time.Time
-	Age         time.Duration // since the last applied feed
+	Age         time.Duration // since the held feed's generated_at
 	Window      time.Duration
 	Stale       bool
 	Throttle    FeedThrottle
@@ -382,9 +454,9 @@ type FundedStatus struct {
 func (f *Funded) Status(now time.Time) FundedStatus {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	st := FundedStatus{Have: f.feed != nil, Window: f.windowLocked(f.feed), Stale: f.staleLocked(now), Throttle: f.pre}
+	st := FundedStatus{Have: f.feed != nil, Window: f.windowLocked(f.feed), Stale: f.staleLocked(now), Throttle: f.throttleLocked(now)}
 	if f.feed != nil {
-		st.GeneratedAt, st.Age, st.Throttle = f.feed.GeneratedAt, now.Sub(f.applied), f.feed.Throttle
+		st.GeneratedAt, st.Age = f.feed.GeneratedAt, now.Sub(f.feed.GeneratedAt)
 		for _, s := range f.feed.Publishers {
 			if int(s) < len(st.Counts) {
 				st.Counts[s]++

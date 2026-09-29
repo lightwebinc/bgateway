@@ -611,12 +611,30 @@ func (p *Policy) Decide(b *verify.Batch) Decision {
 	if action == ActionBEEFThrough {
 		// BEEF-through forwards the object whole; any packet the policy
 		// refuses refuses the batch, since the object cannot be split
-		// without re-signing it.
+		// without re-signing it. The buckets are spent for the whole object
+		// at once, and a bucket that cannot pass it refuses the batch: the
+		// router forwards on the action, so a per-packet verdict here would
+		// be ignored.
 		for _, v := range d.Packets {
 			if v.Reason != ReasonNone {
 				return p.dropAll(b, v.Reason)
 			}
 		}
+		n := 0
+		for _, pkt := range b.Packets {
+			n += len(pkt)
+		}
+		if fs == FeedThrottled && !p.funded.takeObject(b.Publisher, len(b.Packets), n, p.now()) {
+			return p.dropAll(b, ReasonUnfundedThrottle)
+		}
+		if p.rate != nil && !p.rate.takeObject(b.Publisher, len(b.Packets), n, p.now()) {
+			return p.dropAll(b, ReasonRate)
+		}
+		for i := range d.Packets {
+			d.Packets[i].Allow = true
+		}
+		p.allowedCnt.Add(uint64(len(d.Packets)))
+		return d
 	}
 	for i := range d.Packets {
 		v := &d.Packets[i]
@@ -760,23 +778,10 @@ func (l *limiter) refill(b *bucket, now time.Time) {
 func (l *limiter) take(pub [33]byte, n int, now time.Time) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	b, ok := l.buckets[pub]
-	if !ok {
-		if len(l.buckets) >= maxBuckets {
-			for k, v := range l.buckets {
-				l.refill(v, now)
-				if v.pk >= l.r.BurstPackets && v.by >= l.r.BurstBytes {
-					delete(l.buckets, k)
-				}
-			}
-			if len(l.buckets) >= maxBuckets {
-				return false // fail closed rather than grow without bound
-			}
-		}
-		b = &bucket{pk: l.r.BurstPackets, by: l.r.BurstBytes, last: now}
-		l.buckets[pub] = b
+	b := l.bucketLocked(pub, now)
+	if b == nil {
+		return false
 	}
-	l.refill(b, now)
 	if l.r.PacketsPerSecond > 0 && b.pk < 1 {
 		return false
 	}
@@ -790,4 +795,54 @@ func (l *limiter) take(pub [33]byte, n int, now time.Time) bool {
 		b.by -= float64(n)
 	}
 	return true
+}
+
+// takeObject spends a whole object (packets packets, n bytes) at once. It
+// passes when the bucket holds one packet and min(n, burst) bytes, then
+// spends all of it, borrowing below zero: an object larger than the burst
+// still passes at the configured average rate (the debt refills before the
+// next one), where a per-packet check would refuse it for ever.
+func (l *limiter) takeObject(pub [33]byte, packets, n int, now time.Time) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	b := l.bucketLocked(pub, now)
+	if b == nil {
+		return false
+	}
+	if l.r.PacketsPerSecond > 0 && b.pk < 1 {
+		return false
+	}
+	if l.r.BytesPerSecond > 0 && b.by < min(float64(n), l.r.BurstBytes) {
+		return false
+	}
+	if l.r.PacketsPerSecond > 0 {
+		b.pk -= float64(packets)
+	}
+	if l.r.BytesPerSecond > 0 {
+		b.by -= float64(n)
+	}
+	return true
+}
+
+// bucketLocked returns pub's bucket refilled to now, or nil when the bucket
+// bound is reached and no idle bucket can be evicted.
+func (l *limiter) bucketLocked(pub [33]byte, now time.Time) *bucket {
+	b, ok := l.buckets[pub]
+	if !ok {
+		if len(l.buckets) >= maxBuckets {
+			for k, v := range l.buckets {
+				l.refill(v, now)
+				if v.pk >= l.r.BurstPackets && v.by >= l.r.BurstBytes {
+					delete(l.buckets, k)
+				}
+			}
+			if len(l.buckets) >= maxBuckets {
+				return nil // fail closed rather than grow without bound
+			}
+		}
+		b = &bucket{pk: l.r.BurstPackets, by: l.r.BurstBytes, last: now}
+		l.buckets[pub] = b
+	}
+	l.refill(b, now)
+	return b
 }

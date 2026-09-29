@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/lightwebinc/bgateway/internal/policy/packet"
+	"github.com/lightwebinc/bgateway/internal/record"
+	"github.com/lightwebinc/bgateway/internal/verify"
 )
 
 // feedDocFor builds a feed document naming pub in state st.
@@ -109,19 +111,20 @@ func TestFundedStates(t *testing.T) {
 			t.Errorf("fresh %x: %v, want %v", c.pub[:4], st, c.want)
 		}
 	}
-	// The rule's window (2 s) wins over the feed's (60 s). Within it the
-	// last known state holds; past it everyone is throttled, never dropped.
-	if st := f.State(pubB, t0.Add(2*time.Second)); st != FeedDropped {
+	// The rule's window (2 s) wins over the feed's (60 s). Within it (plus
+	// the whole-second rounding of generated_at) the last known state
+	// holds; past it everyone is throttled, never dropped.
+	if st := f.State(pubB, t0.Add(3*time.Second)); st != FeedDropped {
 		t.Fatalf("within the window: %v", st)
 	}
 	for _, p := range [][33]byte{pubA, pubB, unknown} {
-		if st := f.State(p, t0.Add(2*time.Second+time.Millisecond)); st != FeedThrottled {
+		if st := f.State(p, t0.Add(3*time.Second+time.Millisecond)); st != FeedThrottled {
 			t.Fatalf("past the window: %v", st)
 		}
 	}
 	// A regressed feed and a stale document change nothing.
 	old, _ := ParseFeed([]byte(feedDocFor(t0.Add(-time.Second), 0, 0, 0, nil)))
-	if err := f.Apply(old, t0.Add(3*time.Second)); !errors.Is(err, ErrFeedRegressed) {
+	if err := f.Apply(old, t0.Add(time.Second)); !errors.Is(err, ErrFeedRegressed) {
 		t.Fatalf("regressed: %v", err)
 	}
 	if err := f.Apply(feed, t0.Add(10*time.Second)); !errors.Is(err, ErrFeedStale) {
@@ -208,7 +211,7 @@ func TestDecideFunded(t *testing.T) {
 	// A dropped publisher whose feed went silent is throttled once the
 	// credit window passes: fail functional, never dropped on an outage.
 	apply("dropped", 100_000, 1)
-	now = now.Add(5*time.Second + time.Millisecond)
+	now = now.Add(6*time.Second + time.Millisecond)
 	if d := p.Decide(batch(pubA, pkt)); d.Allowed() != 1 {
 		t.Fatalf("outage past the window: %+v", d)
 	}
@@ -231,4 +234,193 @@ func FuzzParseFeed(f *testing.F) {
 			t.Fatalf("bounds not held: %d publishers, window %v", len(feed.Publishers), feed.CreditWindow)
 		}
 	})
+}
+
+// A feed generated in the future is refused and never pins the state; a
+// held feed the clock has fallen behind (a step back) counts as stale, and
+// then an older, genuine feed is accepted.
+func TestFundedFutureFeed(t *testing.T) {
+	f, err := newFunded(FundedRule{CreditWindowMs: 5000}, 1280)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t0 := time.Date(2026, 9, 28, 0, 0, 0, 0, time.UTC)
+	feedAt := func(gen time.Time, st string) *Feed {
+		t.Helper()
+		fd, err := ParseFeed([]byte(feedDocFor(gen, 0, 1, 1, map[[33]byte]string{pubA: st})))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fd
+	}
+	if err := f.Apply(feedAt(t0.Add(time.Hour), "dropped"), t0); !errors.Is(err, ErrFeedFuture) {
+		t.Fatalf("future feed: %v", err)
+	}
+	// Within the skew (a writer whose clock is a little ahead) is accepted.
+	if err := f.Apply(feedAt(t0.Add(time.Second), "funded"), t0); err != nil {
+		t.Fatalf("within the skew: %v", err)
+	}
+	for i := 1; i <= 3; i++ {
+		now := t0.Add(time.Duration(i) * 10 * time.Second)
+		if err := f.Apply(feedAt(now, "funded"), now); err != nil {
+			t.Fatalf("genuine feed %d: %v", i, err)
+		}
+		if st := f.State(pubA, now); st != FeedFunded {
+			t.Fatalf("genuine feed %d: %v", i, st)
+		}
+	}
+	// The router's clock steps back an hour: the held feed is an hour
+	// ahead, so it is stale, and the older genuine feed is not refused as
+	// regressed.
+	back := t0.Add(-time.Hour)
+	if st := f.State(pubA, back); st != FeedThrottled {
+		t.Fatalf("held feed ahead of the clock: %v", st)
+	}
+	if err := f.Apply(feedAt(back, "funded"), back); err != nil {
+		t.Fatalf("after a clock step back: %v", err)
+	}
+	if st := f.State(pubA, back); st != FeedFunded {
+		t.Fatalf("after a clock step back: %v", st)
+	}
+}
+
+// A document whose writer died, re-read every second, holds the state for
+// one credit window (plus the rounding) from its generated_at, not longer.
+func TestFundedStaleFileHoldsOneWindow(t *testing.T) {
+	f, err := newFunded(FundedRule{CreditWindowMs: 5000}, 1280)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t0 := time.Date(2026, 9, 28, 0, 0, 0, 0, time.UTC)
+	fd, err := ParseFeed([]byte(feedDocFor(t0, 0, 1, 1, map[[33]byte]string{pubA: "dropped"})))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i <= 12; i++ {
+		now := t0.Add(time.Duration(i) * time.Second)
+		_ = f.Apply(fd, now)
+		want := FeedDropped
+		if i > 6 { // 5 s window + 1 s rounding
+			want = FeedThrottled
+		}
+		if st := f.State(pubA, now); st != want {
+			t.Fatalf("t+%ds: %v, want %v", i, st, want)
+		}
+	}
+	if st := f.Status(t0.Add(12 * time.Second)); !st.Stale || st.Age != 12*time.Second {
+		t.Fatalf("status %+v", st)
+	}
+}
+
+// Past the credit window the bucket is never smaller than the rule's own
+// throttle, so a held feed's throttle of zero does not cut every publisher
+// off during an outage; a fresh feed's zero throttle still passes nothing.
+func TestFundedStaleThrottleFloor(t *testing.T) {
+	f, err := newFunded(FundedRule{CreditWindowMs: 2000, Throttle: &FeedThrottle{BytesPerSecond: 10_000, PacketsPerSecond: 10}}, 1280)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t0 := time.Date(2026, 9, 28, 0, 0, 0, 0, time.UTC)
+	fd, err := ParseFeed([]byte(feedDocFor(t0, 0, 0, 0, map[[33]byte]string{pubA: "throttled"})))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Apply(fd, t0); err != nil {
+		t.Fatal(err)
+	}
+	if f.take(pubA, 1, t0) {
+		t.Fatal("a fresh zero throttle passed a packet")
+	}
+	late := t0.Add(10 * time.Second)
+	if st := f.State(pubA, late); st != FeedThrottled {
+		t.Fatalf("past the window: %v", st)
+	}
+	if !f.take(pubA, 100, late) {
+		t.Fatal("past the window the rule's throttle passed nothing")
+	}
+	if st := f.Status(late); st.Throttle != (FeedThrottle{BytesPerSecond: 10_000, PacketsPerSecond: 10}) {
+		t.Fatalf("status throttle %+v", st.Throttle)
+	}
+}
+
+// Keys equal under encoding/json's Unicode folding are duplicates: U+017F
+// (long s) folds to s and U+212A (Kelvin sign) to k.
+func TestParseFeedUnicodeFoldDuplicate(t *testing.T) {
+	gen := time.Date(2026, 9, 28, 0, 0, 0, 0, time.UTC)
+	good := feedDocFor(gen, 1000, 1, 1, map[[33]byte]string{pubA: "dropped"})
+	for name, d := range map[string]string{
+		"long s":       strings.Replace(good, `"state":"dropped"`, `"state":"dropped","\u017ftate":"funded"`, 1),
+		"long s raw":   strings.Replace(good, `"state":"dropped"`, `"state":"dropped","ſtate":"funded"`, 1),
+		"kelvin":       strings.Replace(good, `"throttle":{`, `"Keep":1,"keep":2,"throttle":{`, 1),
+		"member ascii": strings.Replace(good, `"v":1}`, `"v":1,"V":1}`, 1),
+	} {
+		if _, err := ParseFeed([]byte(d)); !errors.Is(err, ErrFeed) {
+			t.Errorf("%s: err %v, want ErrFeed", name, err)
+		}
+	}
+	if foldKey("s\\tate") == foldKey("state") || foldKey("ſtate") != foldKey("STATE") || foldKey("K") != foldKey("k") {
+		t.Fatal("foldKey")
+	}
+}
+
+// BEEF-through forwards the object whole, so a throttled publisher's
+// bucket is spent for the whole object before the action is returned: an
+// object the bucket cannot pass is refused outright, never forwarded with
+// per-packet verdicts the router ignores. The same holds for the rate rule.
+func TestDecideFundedBEEFThrough(t *testing.T) {
+	p := mustParse(t, doc(func(s string) string {
+		s = strings.Replace(s, `"mtu": 1400,`, `"mtu": 1400, "funded": {"credit_window_ms": 5000},`, 1)
+		return strings.Replace(s, `"mode": {"strip_emit": true}`, `"mode": {"strip_emit": false, "beef_through": ["peer"]}`, 1)
+	}), certs{})
+	t0 := time.Date(2026, 9, 28, 0, 0, 0, 0, time.UTC)
+	now := t0
+	p.SetClock(func() time.Time { return now })
+	pkt := packet.BuildUDP(ap("[2001:db8:1::1]:1"), ap("[2001:db8:2::1]:5000"), 64, make([]byte, 100))
+	apply := func(st string, bps, pps uint64) {
+		t.Helper()
+		f, err := ParseFeed([]byte(feedDocFor(now, 0, bps, pps, map[[33]byte]string{pubA: st})))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := p.Funded().Apply(f, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	beef := func() *verify.Batch {
+		b := batch(pubA, pkt, pkt, pkt, pkt)
+		b.Mode = record.ModeBEEFThrough
+		return b
+	}
+	apply("funded", 0, 0)
+	if d := p.Decide(beef()); d.Action != ActionBEEFThrough || d.Allowed() != 4 {
+		t.Fatalf("funded: %+v", d)
+	}
+	// Throttled at one packet per second: the first object passes (it
+	// borrows the bucket down), the next four in the same second are
+	// refused whole.
+	apply("throttled", 1_000_000, 1)
+	if d := p.Decide(beef()); d.Action != ActionBEEFThrough || d.Allowed() != 4 {
+		t.Fatalf("throttled, first object: %+v", d)
+	}
+	for i := 0; i < 4; i++ {
+		d := p.Decide(beef())
+		if d.Action != ActionDrop || d.Reason != ReasonUnfundedThrottle || d.Allowed() != 0 {
+			t.Fatalf("throttled object %d: action %v reason %v allowed %d", i, d.Action, d.Reason, d.Allowed())
+		}
+	}
+	if n := p.Dropped(ReasonUnfundedThrottle); n != 16 {
+		t.Fatalf("counted %d unfunded_throttle drops, want 16", n)
+	}
+	// The debt of a 4-packet object at 1 pps refills in 4 s, then one
+	// object passes again: the average rate holds.
+	now = now.Add(2 * time.Second)
+	apply("throttled", 1_000_000, 1)
+	if d := p.Decide(beef()); d.Action != ActionDrop {
+		t.Fatalf("still in debt: %+v", d)
+	}
+	now = now.Add(2 * time.Second)
+	apply("throttled", 1_000_000, 1)
+	if d := p.Decide(beef()); d.Action != ActionBEEFThrough {
+		t.Fatalf("after the debt refilled: %+v", d)
+	}
 }
