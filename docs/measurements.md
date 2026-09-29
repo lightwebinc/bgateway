@@ -1039,3 +1039,54 @@ small fraction of large fragmented objects (here 1 % of 16-packet batches);
 the first 1 % run did not, so it varies run to run. This is a property of
 the plane's reassembly timeout and repair rate limits, recorded for the
 network, not something an application changes.
+
+### 11.4 Cross region with simulated distance (2026-09-29, 15:24 to 15:33 UTC)
+
+The lab's two fabrics share one host, so distance was simulated: `netem`
+added 70 ms each way to all traffic on the inter-fabric tunnel of both EU
+spines (ingress through an ifb, egress directly), with queues large enough
+never to drop. The measured round trip across the interconnect went from
+about 2 ms to 141 ms and back to 2 ms after removal. Same plan as 11.1: the
+US door sequenced, an EU edge delivered, the sink parked batches for their
+tree (default 2 s). The 1 % step injected loss at the EU delivery edge, as
+before, on top of the distance.
+
+| Window | Packets per batch | Delivered / sent | Lost | Refused | p50 | p99 | Max |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| simulated distance, clean 64 B | 1 | 8000 / 8000 | 0 | 0 | 73.74ms | 322.59ms | 503.69ms |
+| simulated distance, clean 64 B | 8 | 2500 / 2500 | 0 | 0 | 74.21ms | 79.12ms | 89.72ms |
+| simulated distance, clean 64 B | 16 | 1250 / 1250 | 0 | 0 | 75.73ms | 80.96ms | 88.51ms |
+| simulated distance, clean 64 B | 64 | 313 / 313 | 0 | 0 | 78.08ms | 83.82ms | 86.67ms |
+| simulated distance, clean 512 B | 1 | 8000 / 8000 | 0 | 0 | 73.74ms | 81.23ms | 107.72ms |
+| simulated distance, clean 512 B | 8 | 2500 / 2500 | 0 | 0 | 76.11ms | 156.75ms | 262.79ms |
+| simulated distance, clean 512 B | 16 | 1250 / 1250 | 0 | 0 | 79.33ms | 92.25ms | 108.52ms |
+| simulated distance, clean 512 B | 64 | 313 / 313 | 0 | 0 | 93.47ms | 268.41ms | 452.17ms |
+| simulated distance, clean 1280 B | 1 | 8000 / 8000 | 0 | 0 | 82.41ms | 240.03ms | 430.67ms |
+| simulated distance, clean 1280 B | 8 | 2502 / 2502 | 0 | 0 | 110.70ms | 887.96ms | 1080.05ms |
+| simulated distance, clean 1280 B | 16 | 1252 / 1252 | 0 | 0 | 164.24ms | 398.07ms | 435.91ms |
+| simulated distance, clean 1280 B | 64 | 314 / 314 | 0 | 0 | 169.93ms | 297.57ms | 338.30ms |
+| simulated distance, loss-1 1280 B | 1 | 7985 / 8000 | 15 | 0 | 107.72ms | 475.85ms | 749.72ms |
+| simulated distance, loss-1 1280 B | 8 | 2488 / 2502 | 14 | 0 | 171.48ms | 802.56ms | 1194.85ms |
+| simulated distance, loss-1 1280 B | 16 | 1244 / 1252 | 8 | 0 | 167.32ms | 2148.46ms | 2390.77ms |
+| simulated distance, loss-1 1280 B | 64 | 279 / 316 | 37 | 0 | 263.60ms | 2169.30ms | 2377.68ms |
+
+Repair counters at the EU delivery edge: clean window 1,306 gaps detected,
+43 NACKs, all closed, 0 unrecovered, 0 reassemblies abandoned, 0 sheds;
+1 % window 3,227 gaps, 1,725 NACKs, 3,169 closed, 0 unrecovered, **76
+reassemblies abandoned**, 0 sheds. Across both windows 372 batches parked for
+their tree and all 372 verified after a wait of p50 167 ms, p99 330 ms.
+
+**What it shows:**
+
+1. **Distance adds itself and nothing more on a clean path**: p50 rises by
+   about the 70 ms one-way delay, and delivery stays lossless (36,194 of
+   36,194).
+2. **Distance turns reassembly into the loss mechanism at 1 %**: 74 batches
+   lost (0.6 %), 37 of 316 64-packet batches (12 %), matching the 76
+   abandoned reassemblies with no unrecovered gap. Repairs from the far
+   fabric's retry caches cost a 140 ms round trip, and the edge's reassembly
+   gives up first. Same fabric, the same step lost 0 and then 14. This is
+   the strongest evidence so far that the reassembly timeout should scale
+   with repair round-trip time; it is the network's to decide.
+3. **Parking absorbs reordering from distance**: batches arriving before
+   their tree waited under 0.4 s and all verified, with no `tree_miss`.
