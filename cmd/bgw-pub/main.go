@@ -43,6 +43,9 @@
 //	-tree-listen    serve this publisher's own trees at GET /tree/<txid> as Atomic
 //	                BEEF on this address (empty = off), for a router's
 //	                -tree-fetch-url; it keeps serving treeLinger after the run
+//	-deliver        LAB ONLY: write each submission as the BRC-149 delivery record
+//	                the plane would hand a consumer (pubsink.Relay's framing), straight
+//	                to a router's -listen, with no plane in between
 package main
 
 import (
@@ -63,6 +66,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/lightwebinc/shard-common/objfmt"
+
 	"github.com/lightwebinc/bgateway/internal/carrier"
 	"github.com/lightwebinc/bgateway/internal/lab"
 	"github.com/lightwebinc/bgateway/internal/pubsink"
@@ -78,6 +83,7 @@ type config struct {
 	batchWait, phaseGap                               time.Duration
 	rate                                              float64
 	seqStart, seed                                    uint64
+	deliver                                           bool
 }
 
 // treeLinger is how long -tree-listen keeps serving after the last batch:
@@ -110,6 +116,7 @@ func main() {
 	flag.DurationVar(&c.phaseGap, "phase-gap", 2*time.Second, "pause between phases")
 	flag.IntVar(&c.treeEvery, "tree-every", 0, "also carry the tree (Atomic BEEF) in every Nth batch of a tree (0 = the first batch only)")
 	flag.StringVar(&c.treeListen, "tree-listen", "", "serve this publisher's own trees at GET /tree/<txid> (Atomic BEEF) on this address (empty = off)")
+	flag.BoolVar(&c.deliver, "deliver", false, "LAB ONLY: write delivery records straight to a router's -listen (no plane)")
 	flag.Parse()
 
 	for _, f := range strings.Split(phases, ",") {
@@ -226,6 +233,10 @@ func run(c config) error {
 	}
 	log.Printf("run seed %d, seq start %d", c.seed, c.seqStart)
 	w := &writer{addr: c.addr}
+	if c.deliver {
+		w.deliverTopic = c.topic
+		log.Printf("WARNING: -deliver writes delivery records straight to %s: no plane, lab only", c.addr)
+	}
 	defer w.close()
 
 	var tot totals
@@ -432,6 +443,22 @@ type writer struct {
 	addr    string
 	conn    net.Conn
 	retries int
+	// deliverTopic, when set, wraps each submission as a delivery record.
+	deliverTopic string
+}
+
+// deliveryWriter wraps each Write (one whole submission record) as the
+// BRC-149 delivery record a consumer electing topic receives.
+type deliveryWriter struct {
+	w     io.Writer
+	topic string
+}
+
+func (d deliveryWriter) Write(p []byte) (int, error) {
+	if _, err := d.w.Write(objfmt.EncodeBEEFDelivery(objfmt.TopicID(d.topic), p)); err != nil {
+		return 0, err
+	}
+	return len(p), nil
 }
 
 const maxAttempts = 5
@@ -456,7 +483,11 @@ func (w *writer) commit(ctx context.Context, pub *pubsink.Publisher, s *pubsink.
 			w.conn = conn
 		}
 		_ = w.conn.SetWriteDeadline(time.Now().Add(30 * time.Second))
-		err := pub.Commit(ctx, w.conn, s)
+		var out io.Writer = w.conn
+		if w.deliverTopic != "" {
+			out = deliveryWriter{w.conn, w.deliverTopic}
+		}
+		err := pub.Commit(ctx, out, s)
 		if err == nil {
 			return nil
 		}

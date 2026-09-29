@@ -66,6 +66,18 @@
 //	                are asked first
 //	-tree-fetch-timeout
 //	                bound on one tree fetch (0 = the default, 1s)
+//	-usage-listen   loopback address to serve the bflow usage tap on (GET
+//	                /v1/usage and /v1/bflow/usage; empty = off; docs/bflow-seam.md)
+//	-usage-period   usage tap period, whole seconds, aligned to the unix epoch
+//	-usage-ring     usage tap records held
+//	-usage-ring-bytes
+//	                bytes the usage tap's records may hold
+//	-usage-max-keys (publisher, topic, destination class) keys metered per
+//	                epoch (at most 2048); a batch that needs a key past it
+//	                is shed with reason unmetered
+//	-funded-feed    bflow's funded-state feed: http://<loopback IP>:<port>/v1/funded
+//	                or a file; needs a policy with a "funded" rule
+//	-funded-poll    funded-state feed poll interval
 package main
 
 import (
@@ -120,6 +132,9 @@ type config struct {
 	parkMax, parkMaxPerPub, parkMaxPerTree                              int
 	parkMaxBytes                                                        int64
 	treeFetchURL                                                        string
+	usageListen, fundedFeed                                             string
+	usagePeriod, fundedPoll                                             time.Duration
+	usageRing, usageRingBytes, usageMaxKeys                             int
 }
 
 // defaults is the configuration the flags start from: every bound at its
@@ -134,7 +149,9 @@ func defaults() config {
 		maxInFlight: DefaultMaxInFlight,
 		parkMaxAge:  verify.DefaultParkMaxAge, parkMax: verify.DefaultMaxParked, parkMaxBytes: verify.DefaultMaxParkedBytes,
 		parkMaxPerPub: verify.DefaultMaxParkedPerPublisher, parkMaxPerTree: verify.DefaultMaxParkedPerTree,
-		treeFetchTimeout: treesource.DefaultFetchTimeout,
+		treeFetchTimeout: treesource.DefaultFetchTimeout, usagePeriod: DefaultUsagePeriod,
+		usageRing: DefaultUsageRing, usageRingBytes: DefaultUsageRingByte,
+		usageMaxKeys: DefaultUsageMaxKeys, fundedPoll: DefaultFundedPoll,
 	}
 }
 
@@ -202,6 +219,13 @@ func parseArgs(args []string, stderr io.Writer) (config, error) {
 	fs.IntVar(&c.parkMaxPerTree, "park-max-per-tree", verify.DefaultMaxParkedPerTree, "parked batches waiting for one tree (at most -park-max; 0 = the default)")
 	fs.StringVar(&c.treeFetchURL, "tree-fetch-url", "", "on a tree miss, fetch GET <url>/tree/<txid> (Atomic BEEF) while the batches wait; the tree gets the full tree check before use (empty = no HTTP fetch)")
 	fs.DurationVar(&c.treeFetchTimeout, "tree-fetch-timeout", treesource.DefaultFetchTimeout, fmt.Sprintf("bound on one tree fetch, response included (0 = the default, at most %v)", capParkMaxAge))
+	fs.StringVar(&c.usageListen, "usage-listen", "", "loopback address to serve the bflow usage tap on: GET /v1/usage (JSON lines of bgw-v1 leaves) and /v1/bflow/usage (bflow's tap document); empty = off")
+	fs.DurationVar(&c.usagePeriod, "usage-period", DefaultUsagePeriod, "usage tap period: whole seconds, aligned to the unix epoch (match the bflow contract's interval_sec)")
+	fs.IntVar(&c.usageRing, "usage-ring", DefaultUsageRing, fmt.Sprintf("usage tap records held (at most %d)", capUsageRing))
+	fs.IntVar(&c.usageRingBytes, "usage-ring-bytes", DefaultUsageRingByte, "bytes the usage tap's records may hold (the newest record is always kept)")
+	fs.IntVar(&c.usageMaxKeys, "usage-max-keys", DefaultUsageMaxKeys, fmt.Sprintf("(publisher, topic, destination class) keys the usage tap meters per epoch; past it, a batch that needs a new key is shed (reason unmetered) and counted as overflow (at most %d)", capUsageMaxKeys))
+	fs.StringVar(&c.fundedFeed, "funded-feed", "", "bflow's funded-state feed, polled: http://<loopback IP>:<port>/v1/funded or a file; needs a policy with a \"funded\" rule")
+	fs.DurationVar(&c.fundedPoll, "funded-poll", DefaultFundedPoll, "funded-state feed poll interval")
 	fs.Usage = func() {
 		fmt.Fprint(stderr, usageHead)
 		fs.PrintDefaults()
@@ -334,7 +358,43 @@ func assemble(c config, stderr io.Writer) (*Router, *bca.Adapter, error) {
 	r.httpSrc = httpSrc
 	r.SetMeterPublishers(c.meterPublishers)
 	r.SetLimits(Limits{MaxConns: c.maxConns, IdleTimeout: c.idleTimeout, RecordTimeout: c.recordTimeout, MaxInFlight: c.maxInFlight})
+	if err := bflowSeams(r, c); err != nil {
+		_ = out.Close()
+		return nil, nil, err
+	}
 	return r, adapter, nil
+}
+
+// bflowSeams sets up the usage tap and the funded-state feed input.
+func bflowSeams(r *Router, c config) error {
+	if c.usageListen != "" {
+		if err := checkLoopback(c.usageListen); err != nil {
+			return fmt.Errorf("-usage-listen: %w", err)
+		}
+		if c.usageRing < 0 || c.usageRingBytes < 0 || c.usageMaxKeys < 0 {
+			return errors.New("usage tap bounds must not be negative")
+		}
+		tap, err := newUsageTap(usageConfig{Period: c.usagePeriod, MaxKeys: c.usageMaxKeys, RingSize: c.usageRing, RingBytes: c.usageRingBytes},
+			r.meter.classes.names, r.p.ID())
+		if err != nil {
+			return err
+		}
+		r.usage = tap
+	}
+	switch {
+	case c.fundedFeed != "":
+		ff, err := newFundedFeed(c.fundedFeed, r.p.Funded())
+		if err != nil {
+			return err
+		}
+		if c.fundedPoll < 0 {
+			return errors.New("-funded-poll must not be negative")
+		}
+		r.feed = ff
+	case r.p.Funded() != nil:
+		return errors.New("the policy has a \"funded\" rule, which needs -funded-feed (bflow's funded-state feed)")
+	}
+	return nil
 }
 
 func serve(ctx context.Context, c config, stdin io.Reader, stderr io.Writer) error {
@@ -352,6 +412,17 @@ func serve(ctx context.Context, c config, stdin io.Reader, stderr io.Writer) err
 	}
 	if r.httpSrc != nil {
 		extra = append(extra, func(w io.Writer) { writeTreeFetchMetrics(w, r.httpSrc) })
+	}
+	stopSeams, err := startSeams(ctx, r, c, stderr)
+	if err != nil {
+		return err
+	}
+	defer stopSeams()
+	if r.usage != nil {
+		extra = append(extra, func(w io.Writer) { r.usage.writeMetrics(printer(w)) })
+	}
+	if r.feed != nil {
+		extra = append(extra, func(w io.Writer) { r.feed.writeMetrics(printer(w)) })
 	}
 	if c.metrics != "" {
 		ln, err := net.Listen("tcp", c.metrics)
@@ -464,6 +535,51 @@ func writeTreeFetchMetrics(w io.Writer, s *treesource.HTTPTreeSource) {
 		fmt.Fprintf(bw, "bgw_router_tree_fetch_http_total{result=%q} %d\n", kv.result, kv.v)
 	}
 	fmt.Fprintf(bw, "# HELP bgw_router_tree_fetch_http_requests_total HTTP tree fetch requests sent.\n# TYPE bgw_router_tree_fetch_http_requests_total counter\nbgw_router_tree_fetch_http_requests_total %d\n", st.Requests)
+}
+
+// startSeams serves the usage tap, rolls its periods and polls the
+// funded-state feed until ctx ends or the returned stop runs.
+func startSeams(ctx context.Context, r *Router, c config, stderr io.Writer) (func(), error) {
+	ctx, cancel := context.WithCancel(ctx)
+	var stops []func()
+	stop := func() {
+		cancel()
+		for _, f := range stops {
+			f()
+		}
+	}
+	if r.usage != nil {
+		ln, err := net.Listen("tcp", c.usageListen)
+		if err != nil {
+			stop()
+			return nil, err
+		}
+		srv := &http.Server{Handler: r.usage.handler(), ReadHeaderTimeout: 5 * time.Second}
+		go func() { _ = srv.Serve(ln) }()
+		stops = append(stops, func() { _ = srv.Close() })
+		fmt.Fprintf(stderr, "bgw-router: usage tap on http://%s%s (period %v)\n", ln.Addr(), usageTapPath, r.usage.period)
+		go func() {
+			t := time.NewTicker(max(r.usage.period/8, 100*time.Millisecond))
+			defer t.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-t.C:
+					r.usage.roll()
+				}
+			}
+		}()
+	}
+	if r.feed != nil {
+		go r.feed.run(ctx, c.fundedPoll, stderr)
+	}
+	return stop, nil
+}
+
+// printer adapts a writer to the seams' metric writers.
+func printer(w io.Writer) func(string, ...any) {
+	return func(format string, args ...any) { fmt.Fprintf(w, format, args...) }
 }
 
 // metricsServer serves the router's counters, then each extra writer's.

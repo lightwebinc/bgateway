@@ -1,0 +1,224 @@
+# The bflow seam (R1.4)
+
+bflow is the pay-per-flow proof of concept (portfolio row F1). A publisher
+pays the router for forwarding through a pay-per-flow channel whose leaf
+schema is `bgw-v1` (design sections 1.2, 1.3 and 3.2 step 6). The router
+touches that channel at two points, and both are HTTP/JSON documents on
+loopback:
+
+- **the usage tap**: the router's own exact counters of what it forwarded,
+  read by bflow's meter;
+- **the funded-state feed**: bflow's gate, read by the router's `funded`
+  policy rule.
+
+bgateway does not import bflow. `go.mod` is unchanged, and the documents
+below are the whole contract. Both sides are proof of concept: every
+throttle rate, window and period here is a labelled example, not a
+commercial term.
+
+## The usage tap
+
+```text
+bgw-router ... -usage-listen 127.0.0.1:9741 -usage-period 60s
+```
+
+The tap is off unless `-usage-listen` names a loopback IP literal. It carries
+billing evidence and never leaves the host.
+
+| Flag | Default | Meaning |
+| --- | --- | --- |
+| `-usage-listen` | off | loopback address of the tap's own listener |
+| `-usage-period` | 60s | period, whole seconds, aligned to the unix epoch; set it to the contract's `interval_sec` |
+| `-usage-ring` | 256 | period records held (at most 65,536) |
+| `-usage-ring-bytes` | 16 MiB | bytes the records may hold; the newest record is always kept |
+| `-usage-max-keys` | 2,048 | keys metered per epoch (at most 2,048, bflow's leaves per record) |
+
+What is counted: every inner packet the router forwarded (strip-and-emit
+emitted it, or BEEF-through handed its batch on). Bytes are the inner packet
+bytes as the publisher sent them, before any rewrite. The key is (publisher,
+topic, destination class). The class is the one the router's metrics use:
+the longest `inner_dst` prefix or group that contains the destination, or a
+coarse class (`ipv6_multicast`, `ipv6_unicast`, `ipv4_multicast`,
+`ipv4_unicast`, `unparsed`). A batch counts once in every class it forwarded
+a packet to. Refused traffic is never counted.
+
+The router makes one record when a period closes (at the first read, tick or
+batch after its end). A period with no forwarded traffic makes no record.
+Each record holds one canonical `bgw-v1` leaf per key that forwarded in the
+period, sorted by publisher, topic and class:
+
+```json
+{"batches":2,"batches_cumulative":7,"bytes":2560,"bytes_cumulative":9000,
+ "dst_class":"2001:db8::/64","packets":2,"packets_cumulative":7,
+ "period_end":"2026-09-28T00:01:00Z","period_start":"2026-09-28T00:00:00Z",
+ "policy":"<64 hex: SHA-256 of the policy document>",
+ "publisher":"<66 hex: the batch's verified publisher key>",
+ "schema":"bgw-v1","topic":"tm_bgw_lab"}
+```
+
+(values are examples; a real leaf is one line). Deltas are the period's.
+Cumulatives run from the router's start, its **epoch** (unix seconds). A
+restart is a new epoch, and bflow's meter treats it as a counter reset.
+Leaves are canonical JSON, as bflow's `core/canon` defines it: members in
+key order, integers only, and strings that escape only `"`, `\` and the
+controls below 0x20.
+
+Two read-only endpoints serve the same ring:
+
+```text
+GET /v1/usage?since=<seq>&limit=<1..256>
+    JSON lines, one leaf per line; headers Bgw-Usage-Epoch and Bgw-Usage-Cursor
+GET /v1/bflow/usage?since=<seq>&limit=<1..256>
+    bflow's tap document v 1 (bflow internal/meter bgw.go):
+    {"cursor":n,"epoch":n,"records":[{"leaves":[...],"period_end":"...",
+     "period_start":"...","seq":n}],"v":1}
+```
+
+`seq` starts at 1 in each epoch. The cursor is the last record returned, so
+a reader resumes with `since=<cursor>`. A reader that fell behind the ring
+sees a gap in `seq` and heals from the next record's cumulatives. One
+response holds at most 4 MiB of leaves (bflow reads at most 8 MiB), and
+always at least one record. bflow daemons read the tap with
+`-meter bgw-tap:http://127.0.0.1:9741`.
+
+The tap holds at most `-usage-max-keys` (publisher, topic, destination
+class) keys in an epoch. The router reserves a batch's keys before it
+forwards the batch. A batch that needs a new key past the bound is shed,
+not forwarded: its packets are refused with stage `forward`, reason
+`unmetered`. Traffic the tap cannot bill is never carried free. Keys are
+held for the whole epoch, because an evicted key would restart its
+cumulative below the value bflow's meter holds, and a later cumulative that
+passed the old one would be undercounted.
+
+Periods only move forward. The clock is read under the tap's lock, and a
+time before the end of the last closed period, such as a clock stepped
+back, is counted in the open period. A closed period is never reopened.
+
+Metrics: `bgw_router_usage_records_total`,
+`bgw_router_usage_records_dropped_total`, `bgw_router_usage_overflow_total`
+(batches shed because their keys did not fit the key bound),
+`bgw_router_usage_keys`, `bgw_router_usage_ring_records`.
+
+## The funded-state feed and the `funded` rule
+
+```text
+bgw-router ... -funded-feed http://127.0.0.1:9602/v1/funded -funded-poll 1s
+```
+
+`-funded-feed` names bflow's feed: a plain `http` URL on a loopback IP
+literal (a `bflow-payee` or `bflow-agent`, `GET /v1/funded`), or a file that
+bflow writes atomically (`-feed-file`). The policy must carry a `funded`
+rule, and a policy that carries one needs `-funded-feed`:
+
+```json
+"funded": {
+  "unknown": "dropped",
+  "credit_window_ms": 0,
+  "throttle": {"bytes_per_second": 1280, "packets_per_second": 1}
+}
+```
+
+| Member | Default | Meaning |
+| --- | --- | --- |
+| `unknown` | `dropped` | state of a publisher the feed does not list (no channel): `dropped`, `throttled` or `funded` |
+| `credit_window_ms` | 0 | how long the last feed holds while the feed is stale or unreachable; 0 takes the feed's `credit_window_ms`, else one minute |
+| `throttle` | one MTU and one packet per second | the token bucket before the first feed arrives, and the floor of the bucket once the feed is stale; a fresh feed's own `throttle` replaces it |
+
+The router reads these members of the feed (bflow's golden,
+`internal/enforce/testdata/feed-v1.json`, is copied into
+`internal/policy/testdata/bflow-feed-v1.json`):
+
+- `v` must be 1;
+- `generated_at` is whole-second UTC;
+- `credit_window_ms`;
+- `throttle`: `bytes_per_second` and `packets_per_second`;
+- `publishers`: each publisher's `state`, which is `funded`, `throttled` or
+  `dropped`.
+
+bflow's gate already maps its channel states to these actions. A lapsed
+channel is `throttled` (the contract's `lapse_action`), and a delinquent one
+is `dropped` when its `delinquency_action` is `suspend` or `close`. The
+router applies them after verification and after the publisher and topic
+rules, against the batch's verified publisher key. A txid-only batch that
+waited in the park for its tree (`-park-max-age`) is decided when the park
+releases it, on the same path as a batch verified at once: policy B with
+the `funded` rule, then the usage tap's key reservation, then emit, then
+the tap's count of what was forwarded. A parked batch is never metered or
+forwarded before its policy decision.
+
+| Feed state | Router |
+| --- | --- |
+| `funded` | forwards under the rest of policy B |
+| `throttled` | forwards what the feed's token bucket allows per publisher; each packet over it is refused with reason `unfunded_throttle`. In BEEF-through mode the object is forwarded whole or not at all: the bucket is spent for the whole object before the decision (it may borrow below zero, so an object larger than the burst still passes at the average rate), and an object the bucket cannot pass is refused whole with the same reason. The `rate` rule works the same way there. |
+| `dropped` | refuses the batch with reason `unfunded` |
+
+**Fail functional.** A failed poll changes nothing, and so does a document
+that does not parse, one generated more than one second in the future of
+the router's clock (counted as `refused`), one older than a feed held that
+is still fresh, or one generated longer than the credit window ago.
+Freshness is always measured from the feed's own `generated_at`, never from
+when it was read, so a file whose writer died keeps parsing but never keeps
+the state fresh. The last applied state holds for the credit window plus
+one second (the whole-second rounding of `generated_at`). Past it every
+publisher is throttled, under a bucket no smaller than the rule's own
+`throttle` in each field: a funded publisher is never cut off by an outage
+alone, and a dropped one is not held dropped on stale evidence. A held feed
+that is more than one second ahead of the router's clock (the clock stepped
+back) counts as stale, and an older genuine feed is then accepted, so no
+single document can pin the state. Before the first feed arrives every
+publisher is throttled under the rule's own throttle. The first good feed
+restores the listed states at once.
+
+Input bounds: the document is read to at most 8 MiB before it is parsed.
+Then a token scan bounds the depth to 4 and the members to 262,144, and
+refuses duplicate keys (keys equal under `encoding/json`'s Unicode case
+folding count as duplicates, because it would merge them: `ſtate` with a
+long s folds to `state`), non-integer numbers and trailing
+data. Only then is the document decoded. Each publisher key must be 66
+lowercase hex characters, and the strict secp256k1 parser must accept it. It
+refuses x >= p, which go-sdk v1.5.2 lets through. At most 65,536 publishers
+are read.
+
+Metrics: `bgw_router_policy_dropped_packets_total{reason="unfunded"}` and
+`{reason="unfunded_throttle"}`, the same reasons per publisher and class in
+`bgw_router_publisher_packets_refused_total`,
+`bgw_router_funded_feed_polls_total{result="ok|error|refused|stale"}`,
+`bgw_router_funded_feed_stale`, `bgw_router_funded_feed_age_seconds` (from
+the held feed's `generated_at`),
+`bgw_router_funded_credit_window_seconds`, and
+`bgw_router_funded_publishers{state=...}`.
+
+## Running it over loopback
+
+`bgw-pub -deliver` writes each submission as the delivery record the plane
+would hand a consumer, straight to a router's `-listen` (the loopback
+relay's framing, no plane: lab only). With `-trust-any-root` on the router
+and `-identity` naming the publisher's lab key, the whole loop runs on one
+host:
+
+- `cmd/bgw-router/seam_test.go` runs the router over TCP with a fake feed
+  and the tap: funded, throttled, dropped, an outage held for the credit
+  window and then throttled, and recovered. It also checks that the tap's
+  leaves account for every forwarded byte.
+- bflow's `internal/seam` test runs this repository's `bgw-router` and
+  `bgw-pub` binaries against a bflow payee, payer and verify-only agent.
+  The binaries' directory is named by `BGW_SEAM_BIN`, and the test skips
+  without it. The router's tap feeds the payee and the agent, and the
+  agent's feed gates the router. A publisher that stops paying is
+  throttled, then dropped, and it is forwarded again once it pays.
+
+## Left to a commercial implementation
+
+- the throttle rates and credit windows;
+- whether a publisher without a channel is refused, throttled or carried;
+- one feed per router versus an operator-wide funded evaluation;
+- per-topic or per-class pricing of the leaves;
+- evicting idle usage keys within an epoch (it needs a reset signal per key
+  that bflow's meter honours), rather than holding them to the key bound and
+  shedding past it;
+- whether a publisher that was dropped, or had no channel, before a feed
+  outage stays dropped past the credit window (bflow's own gate keeps a drop
+  the payer caused; this router throttles every publisher once the feed is
+  stale);
+- a tap reader that is not on the router's host (the tap is loopback only
+  here).
