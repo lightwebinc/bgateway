@@ -284,19 +284,22 @@ bgw-router: -flows needs -headers: a certified address's header is checked again
 
 A working run needs a descriptor whose registering tree is mined on a chain
 the router's `-headers` holds as whole headers, and inner packets sourced
-from the certified address. `bgw-pub` does not mint certified sources (its
-synthetic packets come from `2001:db8::1`), so the end-to-end path is driven
-by the router's tests, which build two publishers on a lab chain, write
-their descriptors and a whole-header `-headers` file, and run the router
-with `-flows` and `-bca-lab-bits`:
+from the certified address. In lab mode `bgw-pub` mints no certified
+sources (its synthetic packets come from `2001:db8::1`); with `-chain-home`
+it does, on a real lab node's chain ([the next section](#real-chain-trees-on-a-lab-node)).
+On one host the end-to-end path is driven by the router's tests: the first
+five build two publishers on a lab chain, write their descriptors and a
+whole-header `-headers` file, and run the router with `-flows` and
+`-bca-lab-bits`; `TestRealChainTrees` runs the real-chain path against an
+in-process node that mines real headers:
 
 ```sh
-go test -count=1 -run 'Certified|HeadersFileWholeHeaders' -v ./cmd/bgw-router
+go test -count=1 -run 'Certified|HeadersFileWholeHeaders|RealChain' -v ./cmd/bgw-router
 ```
 
 ```text
 === RUN   TestCertifiedSourcesTCP
---- PASS: TestCertifiedSourcesTCP (0.31s)
+--- PASS: TestCertifiedSourcesTCP (0.32s)
 === RUN   TestCertifiedRunFlags
 --- PASS: TestCertifiedRunFlags (0.31s)
 === RUN   TestCertifiedNeedsWholeHeaders
@@ -304,7 +307,9 @@ go test -count=1 -run 'Certified|HeadersFileWholeHeaders' -v ./cmd/bgw-router
 === RUN   TestCertifiedPolicyNeedsFlows
 --- PASS: TestCertifiedPolicyNeedsFlows (0.01s)
 === RUN   TestHeadersFileWholeHeaders
---- PASS: TestHeadersFileWholeHeaders (0.01s)
+--- PASS: TestHeadersFileWholeHeaders (0.02s)
+=== RUN   TestRealChainTrees
+--- PASS: TestRealChainTrees (0.60s)
 PASS
 ```
 
@@ -315,6 +320,131 @@ publisher's batch claiming the first one's address (refused).
 `TestCertifiedRunFlags` drives the same check through the command's flags
 with `-flows` naming one descriptor file. The descriptor's schema is in
 [configuration.md](configuration.md#the-flow-descriptor).
+
+## Real-chain trees on a lab node
+
+`bgw-pub chain` mints bgateway's funding trees on a real lab node's chain (a
+Teranode devnet or regtest; never mainnet) and keeps them in a home
+directory outside any repository; `bgw-pub -chain-home` then spends them. It
+needs the node's JSON-RPC and asset API, and an arcade (or the node's
+`sendrawtransaction`) to settle through. The endpoints below are
+placeholders, and the output is from the devnet run of
+[measurements.md](measurements.md) section 13 with txids, block hashes,
+heights and the addresses' interface identifiers elided.
+
+```sh
+RPC=http://node.example:21292/ ASSET=http://node.example:20090 ARCADE=http://arcade.example:8080
+LABHOME=$HOME/.bgw-lab                             # outside any repository
+$BGW/bgw-pub chain init -home $LABHOME
+( umask 077; echo "$RPC_USER:$RPC_PASS" > $LABHOME/rpc-auth )   # the node's RPC credentials, never printed
+$BGW/bgw-pub chain fund -home $LABHOME -rpc $RPC -asset $ASSET -blocks 1
+```
+
+```text
+created /home/you/.bgw-lab
+identity key 02...
+fund address m...
+mined 1 block(s), tip H -> H+1, coinbase outputs added 1
+  block <block hash>
+pool: 1 output(s), 456845 sat, spendable 0 sat, immature 1 (next matures at height H+101)
+```
+
+The funding address is the testnet and regtest form (starting with `m` or
+`n`); a mainnet form is refused before anything is mined. The coinbase is
+what the block collected (on devnet, its fees alone) and is spendable once
+100 blocks bury it: on a chain that mines on its own, wait; otherwise mine
+them too (`-blocks 101` in the first place). Once it matures, mint a tree:
+
+```sh
+$BGW/bgw-pub chain mint -home $LABHOME -asset $ASSET -settle arcade:$ARCADE -outputs 256
+```
+
+```text
+bgw-pub: funding tree <txid>: 256 outputs of 1 sat, registration for 2001:db8:0:1::/64, fee 12864 sat, 12862 bytes
+bgw-pub: funding tree <txid>: settling via arcade:http://arcade.example:8080 (12862 bytes)
+bgw-pub: funding tree <txid>: mined at height T
+bgw-pub: funding tree <txid>: mined at height T in block <block hash> (header hash 2 leading zero bits); certified address 2001:db8:0:1:<iid>
+tree <txid>
+  height T, block <block hash>
+  header hash leading zero bits 2
+  outputs 256 x 1 sat, fee 12864 sat
+  certified address 2001:db8:0:1:<iid> (prefix 2001:db8:0:1::/64, topic tm_bgw_lab)
+  flow descriptor /home/you/.bgw-lab/flows/tm_bgw_lab.json
+```
+
+The fee came from the pool and the change went back to it (`chain status`
+shows both). The router trusts exactly the headers it is given: export the
+whole headers of the trees' blocks (and whatever else it should trust), and
+read the leading zero bits the export reports, the most `-bca-lab-bits` may
+ask for:
+
+```sh
+$BGW/bgw-pub chain headers -asset $ASSET -from $((T - 8)) -out headers.txt
+```
+
+```text
+bgw-pub: exported 10 whole headers, heights T-8 to T+1; nBits 207fffff; header hash leading zero bits min 1, max 3 (bits:headers 1:3 2:5 3:2); a router's -bca-lab-bits at most 1 certifies under every one
+```
+
+The router, with a policy that requires certified sources in the
+registered /64, the home's flow descriptors, and the lab rule at 1 bit; the
+publisher writes straight to it (`-deliver`, no plane), each batch's packets
+from the certified address of the tree it spends (`-src certified`, the
+default with `-chain-home`). `udpcount.py` is the counter from
+[the router example](#the-router-with-a-policy-and-a-udp-emitter).
+
+```sh
+PUB=$($BGW/bgw-pub chain status -home $LABHOME | awk '/^identity key/ {print $3}')
+printf '{"publisher": {"allow": ["%s"]}, "topic": ["tm_bgw_lab"],
+ "inner_src": [{"prefix": "2001:db8:0:1::/64", "certified": true}],
+ "inner_dst": {"prefixes": ["2001:db8::/48"]}, "mtu": 1500}\n' "$PUB" > policy.json
+python3 udpcount.py 9000 & UDP=$!
+$BGW/bgw-router -policy policy.json -headers headers.txt -flows $LABHOME/flows -bca-lab-bits 1 \
+  -listen '[::1]:8740' -emit 'udp:[::1]:9000' -metrics '[::1]:9740' & ROUTER=$!
+sleep 1
+$BGW/bgw-pub -chain-home $LABHOME -deliver -addr '[::1]:8740' -batch-packets 8 -batch-wait 20ms -count 2400 -log send.log
+curl -s 'http://[::1]:9740/metrics' | grep -v '^#' | grep -v ' 0$' | grep -E 'records|accepted|tree|bca|emitted'
+```
+
+```text
+bgw-pub: real-chain trees from /home/you/.bgw-lab, publisher 02...
+bgw-pub: done: batches 300, packets 2400, packet bytes 3072000, submission bytes 3196035, trees 2, build failures 0, dropped packets 0, rewrites 0
+bgw_router_records_total 300
+bgw_router_accepted_total 300
+bgw_router_trees_verified_total 2
+bgw_router_tree_checks_total 2
+bgw_router_tree_cache_hits_total 298
+bgw_router_trees 2
+bgw_router_emitted_packets_total 2400
+bgw_router_bca_certified_total 2400
+bgw_router_bca_certified_cached_total 2398
+bgw_router_bca_full_verifies_total 2
+bgw_router_bca_addresses 2
+```
+
+That run spent all 256 outputs of one tree and 44 of a second, each batch's
+packets from its own tree's address. The same publisher with `-src` set to
+another address in the /64 has every batch verified and every packet
+refused:
+
+```sh
+$BGW/bgw-pub -chain-home $LABHOME -src 2001:db8:0:1:<another iid> -deliver -addr '[::1]:8740' \
+  -batch-packets 8 -batch-wait 20ms -count 80 -log send.log
+curl -s 'http://[::1]:9740/metrics' | grep -E '^bgw_router_(accepted_total|emitted_packets_total|policy_dropped_packets_total\{reason="not_certified"\}|bca_refused_total\{reason="unregistered"\})'
+kill $ROUTER
+```
+
+```text
+bgw_router_accepted_total 310
+bgw_router_policy_dropped_packets_total{reason="not_certified"} 80
+bgw_router_emitted_packets_total 2400
+bgw_router_bca_refused_total{reason="unregistered"} 80
+```
+
+Each run starts at the first output no earlier run took (they are reserved
+in the home 16 at a time), so a router never sees one output spent twice.
+The publisher never mines or mints: with no tree left it stops, and
+`bgw-pub chain mint` makes the next.
 
 ## The BCA mainnet demo
 

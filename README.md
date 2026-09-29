@@ -55,7 +55,7 @@ walks through every command on loopback, with the output each one gives.
 | Command | What it is |
 | --- | --- |
 | `bgw-router` | The router: BRC-149 delivery records in, verified inner packets out (TUN, UDP or discard), with policy B, parking, tree fetch, certified sources and the bflow seams |
-| `bgw-pub` | The measurement publisher: synthetic or pcap packets, batched and minted from a lab funding tree, written to a plane ingress; can serve its own trees |
+| `bgw-pub` | The measurement publisher: synthetic or pcap packets, batched and minted from a lab funding tree (or, `-chain-home`, a tree mined on a real lab node's chain), written to a plane ingress; can serve its own trees. `bgw-pub chain` funds, mints and keeps those real-chain trees and exports the router's headers |
 | `bgw-sink` | The measurement sink on a consumer's BEEF lane (optionally verifying and parking); `report` joins the send and receive logs, `relay` stands in for the plane on one host |
 | `bgw-bench` | The router end to end on one host, publisher process to router over loopback, swept over backends, batch shapes and core counts |
 | `bgw-bca-mainnet` | A Bitcoin-Certified Address under the paper's mainnet work rule, on a lab chain ground to real difficulty 1 |
@@ -109,6 +109,15 @@ epics) has run locally, on one shared host over loopback, and on devnet:
   (`cmd/bgw-bca-mainnet`, [docs/measurements.md](docs/measurements.md)
   section 12). Devnet-mined trees pass only `bca.Lab` (regtest-level
   difficulty).
+- Done on devnet (owner ruling G8, 2026-09-29): real funding trees.
+  `bgw-pub chain` funded a lab home with one mined coinbase and minted two of
+  bgateway's own funding trees on devnet's chain (the fee through bcommon's
+  `producer.Payer`, settled through arcade, proven); `bgw-pub -chain-home`
+  spent them into a router trusting only exported devnet headers, under the
+  lab rule at 1 bit (what devnet's regtest-level headers support): 310 of
+  310 batches verified against the real trees, BUMPs and headers, 2,400
+  certified inner sources forwarded, and a spoofed source refused
+  ([docs/measurements.md](docs/measurements.md) section 13).
 - Waits on the owner: a geographic cross-region run (the lab's regions are
   virtual machines on one host).
 - Re-based onto bcommon v0.1.0 (E1): the reader-side flow key derivation,
@@ -119,7 +128,10 @@ epics) has run locally, on one shared host over loopback, and on devnet:
   bcommon"). The library's registry assigns bgateway the `gw` tags and the
   `[1, "bgateway"]` protocol it already used, provisional until they are
   first committed on chain. Nothing here is frozen: every record, carrier
-  and descriptor it writes may change before then.
+  and descriptor it writes may change before then (the devnet trees of
+  section 13 are on a lab chain, not a commitment). Now on bcommon v0.2.0,
+  whose `producer` package pays the real-chain trees' fees; the lab home's
+  funding key id `fund` is not in the registry yet.
 
 ## Licence
 

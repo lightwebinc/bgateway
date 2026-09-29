@@ -1178,3 +1178,112 @@ also shows why `Params.Chain` matters (`internal/bca/README.md`): a
 difficulty-1 header over a given root costs seconds to minutes on one host,
 so under `bca.Mainnet` at sec 0 without the chain check, re-grinding the
 header is a cheap way to a new certified address.
+
+## 13. Real funding trees on devnet (2026-09-29, 20:43 to 20:48 UTC)
+
+Owner-approved (ruling G8): mint bgateway's funding trees on devnet's real
+chain and verify certified addresses against real devnet headers under the
+lab rule. Every tree in the sections above is on the synthetic lab chain.
+The tools are `bgw-pub chain` and `bgw-pub -chain-home`
+([architecture.md](architecture.md#real-chain-trees-lab)); the commands are
+in [examples.md](examples.md#real-chain-trees-on-a-lab-node).
+
+**Funding.** A lab home (0700, outside the repository) funded itself with
+one block mined through the node's `generatetoaddress` to its own funding
+key, a testnet and regtest address. The coinbase paid 456,845 satoshis
+(devnet's coinbase carries its block's fees alone), and it matured under
+devnet's own blocks, one about every 30 s, 100 blocks later. One block was
+mined in all, of the 110 the ruling allowed.
+
+**Two trees**, bgateway's own (`carrier.BuildTree`: 1-satoshi funding
+outputs under the flow key, the registration output for one /64, change
+back to the home), the fee taken from the pool through bcommon's
+`producer.Payer` at 1 satoshi a byte, settled through arcade and proven
+with `Payer.SettleAndWait`:
+
+| Tree | Funding outputs | Size | Fee | Mint, build to proof | Mined | Header hash leading zero bits |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | 256 x 1 sat | 12,862 B | 12,864 sat | 5.3 s | the next block | 2 |
+| 2 | 128 x 1 sat | 6,589 B | 6,591 sat | 23.4 s | the next block | 2 |
+
+Before each tree was kept, the header of its block was read whole from the
+node and checked (its hash, its work against its own nBits, the tree's BUMP
+reaching its Merkle root), and the certified address derived from it was
+verified under `bca.Lab(1)` with that header bound. The pool ended at
+437,004 satoshis, the coinbase less both trees' outputs and fees to the
+satoshi.
+
+**Devnet's headers.** Every devnet header at the time (the whole chain,
+close to 19,000 headers) carries nBits `0x207fffff`, regtest's target,
+just under 2^255: about half of all hashes meet it, and every one that does
+has its top bit clear. Their leading zero bits:
+
+| Zero bits | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 15 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Share of headers | 50.6 % | 24.9 % | 11.9 % | 6.4 % | 3.1 % | 1.5 % | 0.82 % | 0.45 % | 0.14 % | 0.074 % | 0.058 % | 0.016 % | 0.005 % |
+
+That is the geometric distribution a hash under that target gives. The
+minimum is 1, so `-bca-lab-bits 1` is the rule devnet's headers support; a
+given header may carry more (both trees' carried 2).
+
+**The loopback run.** On the lab host, `bgw-pub -chain-home` wrote delivery
+records straight to `bgw-router` (`-deliver`, no plane). The router was
+given only the exported whole headers of ten consecutive devnet blocks, the
+last two the trees' (`bgw-pub chain headers`), the home's flow descriptor
+(`-flows`),
+`-bca-lab-bits 1`, and a policy admitting only the home's identity and
+requiring certified inner sources in the registered /64. Batches of 8
+synthetic 1,280-byte IPv6/UDP packets at 1,000 packets a second, each
+batch's packets from the certified address of the tree it spends:
+
+| Run | Batches | Verified | Refused by verify | Packets certified and emitted | Packets refused by policy |
+| --- | --- | --- | --- | --- | --- |
+| certified sources, both trees (all 256 outputs of tree 1, 44 of tree 2) | 300 | 300 | 0 | 2,400 (2,048 from tree 1's address, 352 from tree 2's) | 0 |
+| spoofed source: another address in the same /64 | 10 | 10 | 0 | 0 | 80 `not_certified` (BCA: 80 `unregistered`) |
+
+The router's counters over both runs: 310 records, 310 accepted, 310
+signatures, 2 tree checks (one per tree, its BUMP verified against the
+exported real header) and 308 tree cache hits, 0 refusals under every verify
+reason, nothing parked; 2,400 inner sources certified, 2 full BCA
+verifications (one per tree's address) and 2,398 answers from the checker's
+cache. The UDP counter behind the router received exactly 2,400 datagrams
+(3,072,000 bytes, hop limit 63): 2,048 from tree 1's certified address, 352
+from tree 2's, none from the spoofed run.
+
+**Two controls**, 10 batches each from the second tree, each against a
+fresh router:
+
+| Router | Verified | Refused by verify | Packets emitted | BCA refusals |
+| --- | --- | --- | --- | --- |
+| `-bca-lab-bits 3` (the trees' headers carry 2) | 10 | 0 | 0 of 80 | 8 `work`, 72 `rate_limited` (a refusal is not cached, so the per-publisher cold-check limiter took the rest) |
+| `-headers` without the two trees' blocks | 0 | 1 `bad_proof` (the tree-carrying batch), 9 `tree_miss` (parked; the descriptor's copy of the tree failed the same check; expired at 2 s) | 0 of 80 | none (nothing verified) |
+
+**What it shows.**
+
+1. bgateway's own funding tree, registration output and all, mints,
+   settles and proves on a real chain through bcommon's `producer.Payer`,
+   paid from a pool funded by mined coinbase.
+2. A router that trusts only real devnet headers verifies every batch
+   against the real tree, its real BUMP and the real header, certifies the
+   inner sources the trees register (across a tree change, each tree with
+   its own address), and refuses a spoofed source in the same /64 while its
+   batches verify.
+3. The checks rest on the header: without the trees' blocks in `-headers`
+   nothing verifies, and a lab rule above the header's work refuses every
+   address.
+
+**What it does not.**
+
+- Under the lab rule at 1 bit the work prices nothing (devnet's target is
+  regtest's): an address here costs a mined registering tree, a fee of
+  6,591 to 12,864 satoshis at 1 satoshi a byte, not the paper's work.
+  Section 12 has the paper's rule, on a synthetic difficulty-1 chain.
+- The headers came from the node the trees were mined through. The export
+  checks their links and work, not their truth against an independent
+  source; the router trusts its operator's file.
+- The plane was not in the path (a loopback direct write), so this says
+  nothing about delivery; section 11 does.
+- The funding outputs hold 1 satoshi each: a carrier is never mined, so
+  their value is bookkeeping.
+
+Raw logs, txids, heights and block hashes are kept outside this repository.

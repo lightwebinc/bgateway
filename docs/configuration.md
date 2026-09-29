@@ -183,7 +183,9 @@ most 64 MiB:
 A whole-header line registers the header and its root. Certified addresses
 need whole headers: the checker binds a certified header byte for byte to
 the one this file holds at the proof's height. A second line for a height
-is refused, so the file can never trust two blocks at one height.
+is refused, so the file can never trust two blocks at one height. For a lab
+node's chain, `bgw-pub chain headers` writes this file
+([below](#bgw-pub-chain)).
 
 ## The flow descriptor
 
@@ -235,11 +237,66 @@ bgw-pub [flags]
 | `-seed` | `0` | run seed for the lab chain and funder key (`0` = random per run; the send log header records it). Two runs with the same seed and `-identity` spend the same outpoints, which a router refuses as double spends |
 | `-seq-start` | `0` | first batch seq (`0` = the current unix microseconds, unique across runs) |
 | `-deliver` | `false` | LAB ONLY: write each submission as the BRC-149 delivery record the plane would hand a consumer, straight to a router's `-listen` or a sink's `-addr`, with no plane in between |
+| `-chain-home` | none | LAB ONLY: spend the funding trees minted on a real node's chain and kept in this home (`bgw-pub chain mint`) instead of minting lab trees. It never mines and never mints; with no tree left it stops. `-lab-depth`, `-tree-outputs`, `-seed` and `-identity` shape lab trees and are refused with it |
+| `-src` | none | the synthetic packets' IPv6 source: an address, or `certified`, the certified address of the tree each batch spends (needs `-chain-home`, where it is the default; each packet's UDP checksum is recomputed). Empty in lab mode is `2001:db8::1`. Not with `-pcap` |
 
 The identity key for the default `-identity` is
 `037c915e4692113478b55052e5c0fefdc705af5c89396b7e2ee53ce4159f5c3b35`, a lab
 key derived from a public label; the router's usage tap and its metrics
 (first 16 hex characters) name publishers by this key.
+
+## bgw-pub chain
+
+```text
+bgw-pub chain init    -home DIR
+bgw-pub chain fund    -home DIR -rpc URL -asset URL -blocks N
+bgw-pub chain mint    -home DIR -asset URL -settle arcade:URL|rpc [-rpc URL] [flags]
+bgw-pub chain prove   -home DIR -asset URL [flags]
+bgw-pub chain status  -home DIR [-asset URL]
+bgw-pub chain headers -asset URL -from HEIGHT [-to HEIGHT] [-out FILE]
+```
+
+LAB ONLY: bgateway funding trees minted on a real node's chain (a Teranode
+devnet or regtest), kept in a home directory
+([architecture.md](architecture.md#real-chain-trees-lab)). No endpoint has a
+default.
+
+| Command | What it does |
+| --- | --- |
+| `init` | creates the home: a new lab identity key and an empty coin pool. The directory must not exist, or be empty and 0700; it must not be inside a repository. Prints the identity key and the funding address |
+| `fund` | mines `-blocks` blocks through the node's `generatetoaddress`, paying the home's funding key (a testnet and regtest address, version 0x6f; a mainnet form is refused), and adds their coinbase to the pool. A coinbase is spendable once 100 blocks bury it |
+| `mint` | mints one funding tree: fee from the pool, settled, its proof awaited, the certified address derived from the real header and verified under the lab rule, the flow descriptor written. Prints the tree's txid, height, block, the header's leading zero bits, the certified address and the descriptor's path |
+| `prove` | waits again for a tree whose mint ended after it was settled but before its proof arrived, and finishes it |
+| `status` | the identity, the funding address, the pool (spendable and immature at the node's tip with `-asset`) and every tree with its reserved outputs |
+| `headers` | writes whole headers for heights `-from` to `-to` as a router's `-headers` file, after checking each (its hash, its link to the next, its work against its own nBits, both ends against the heights the node names); reports the headers' nBits and leading zero bits |
+
+| Flag | Commands | Default | Notes |
+| --- | --- | --- | --- |
+| `-home` | all but `headers` | none, required | the home directory |
+| `-rpc` | `fund`, `mint` | none | the node's JSON-RPC URL; `mint` needs it only with `-settle rpc` |
+| `-rpc-auth` | `fund`, `mint` | the home's `rpc-auth` when it exists | a file holding the node's RPC credentials as one line `user:password`, mode 0600 (a file with any group or other permission is refused). Read, never printed or logged; no credentials at all is allowed |
+| `-asset` | `fund`, `mint`, `prove`, `headers`; optional for `status` | none | the node's asset API base URL |
+| `-settle` | `mint` | none, required | `arcade:URL` (an ARC-compatible arcade: `POST /tx`, `GET /tx/{id}`) or `rpc` (the node's `sendrawtransaction` at `-rpc`) |
+| `-blocks` | `fund` | none, required | blocks to mine, 1 to 1000 |
+| `-batch` | `fund` | `30` | blocks per `generatetoaddress` call |
+| `-outputs` | `mint` | `64` | funding outputs in the tree (M), 1 to 4096 |
+| `-sats` | `mint` | `1` | satoshis in each funding output |
+| `-topic` | `mint` | `tm_bgw_lab` | the topic whose flow descriptor names the tree (`flows/<topic>.json`, one per topic, naming every tree minted under it and the addresses of the 8 most recent) |
+| `-prefix` | `mint` | `2001:db8:0:1::/64` | the /64 the registration names: the certified address's subnet |
+| `-modifiers` | `mint` | `8` | modifiers the registration commits to, 1 to 32 |
+| `-lab-bits` | `mint`, `prove` | `1` | LAB ONLY: the lab work rule the certified address is verified under against the real header. A tree whose header has fewer leading zero bits is still kept (it is mined), and the command says so and exits non-zero. A router's `-bca-lab-bits` must not ask for more than the header carries |
+| `-timeout` | `mint`, `prove` | `10m0s` | the wait for the tree's proof |
+| `-poll` | `mint`, `prove` | `5s` | how often the node is asked whether the tree mined |
+| `-from`, `-to` | `headers` | none, and the tip | the heights to export (at most 100,000) |
+| `-out` | `headers` | `-` (stdout) | the headers file, written only when every header checks |
+
+The fee is bcommon's default policy, 1 satoshi a byte with a 250 satoshi
+floor, and the change goes back to the home's funding key. The home's
+files: `identity.json` (the lab key) and `wallet.json` (the pool), both
+bcommon's embedded wallet; `bgateway.json` (the trees: raw tree, BUMP,
+block, whole header, the header's leading zero bits, modifiers, prefix,
+address, reserved outputs); `flows/`; `lock`; and `rpc-auth` when the
+operator puts it there. None of it belongs in a repository.
 
 ## bgw-sink
 
@@ -318,7 +375,8 @@ starts with `RESULT` and is key=value.
 
 ## Environment
 
-The commands read no environment variables. Around them:
+The commands read no environment variables (a node's RPC credentials come
+from a file, `bgw-pub chain -rpc-auth`). Around them:
 
 - The Makefile exports `GOWORK=off`, `GOPROXY=off` and `GOFLAGS=-mod=mod`:
   the workspace is off and nothing is fetched. `FUZZTIME` sets `make fuzz`'s

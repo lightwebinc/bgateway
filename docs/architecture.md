@@ -16,7 +16,7 @@ refer to `design.md`.
 | Command | Role | Package |
 | --- | --- | --- |
 | `bgw-router` | The router: reads BRC-149 delivery records from a TCP listener or a file, verifies, applies policy B, rewrites and emits; serves Prometheus text, the bflow usage tap, and reads bflow's funded-state feed | `cmd/bgw-router` over `internal/verify`, `internal/policy`, `internal/emit`, `internal/treesource`, `internal/bca`, `internal/flowdesc` |
-| `bgw-pub` | The measurement publisher: synthetic IPv6/UDP or pcap packets, batched under the section 3.1 window, one carrier per batch from a lab funding tree, written as BRC-149 submission records to a plane ingress; optionally serves its own trees over HTTP | `internal/pubsink` (publisher, batcher, packet sources, tree store) |
+| `bgw-pub` | The measurement publisher: synthetic IPv6/UDP or pcap packets, batched under the section 3.1 window, one carrier per batch from a lab funding tree or (`-chain-home`) a tree minted on a real node's chain, written as BRC-149 submission records to a plane ingress; optionally serves its own trees over HTTP. `bgw-pub chain` funds, mints and keeps the real-chain trees and exports the headers a router trusts | `internal/pubsink` (publisher, batcher, packet sources, tree store), `internal/realtree` (the real-chain home) |
 | `bgw-sink` | The measurement sink on a consumer's BEEF lane: stamps arrivals, optionally verifies (`spv-anyroot`) and parks, writes one receive log line per batch. `bgw-sink report` joins a send log and a receive log; `bgw-sink relay` is a loopback stand-in for the plane | `internal/pubsink` (sink, relay, report) |
 | `bgw-bench` | The router end to end on one host: a publisher process writing delivery records over loopback into a router stage, swept over ECDSA backends, batch shapes and core counts | `cmd/bgw-bench` |
 | `bgw-bca-mainnet` | A Bitcoin-Certified Address verified under the paper's exact mainnet work rule, on a lab chain whose block is ground to real difficulty 1 | `internal/bca`, `internal/lab` |
@@ -24,8 +24,10 @@ refer to `design.md`.
 `bgw-pub`, `bgw-sink` and `bgw-bench` are measurement tools on a synthetic
 lab chain (`internal/lab`): their funding trees carry real Merkle paths to
 ground headers that no node knows, so a receiver can measure SPV cost but
-cannot anchor trust in them. `bgw-router` is the product the research is
-about.
+cannot anchor trust in them. `bgw-pub -chain-home` is the exception: its
+trees are mined on a real lab node's chain (a devnet), so a router can trust
+exactly that chain's headers ([Real-chain trees](#real-chain-trees-lab)).
+`bgw-router` is the product the research is about.
 
 ## The two transactions
 
@@ -326,6 +328,100 @@ chains. Construction, work rules, measurements and the patent note:
 [internal/bca/README.md](../internal/bca/README.md). The mainnet rule on a
 difficulty-1 lab chain: [measurements.md](measurements.md) section 12.
 
+## Real-chain trees (lab)
+
+Every other tree in this repository is mined on the synthetic lab chain.
+`internal/realtree` (driven by `bgw-pub chain`) mints bgateway's own funding
+trees on a real node's chain instead: a Teranode devnet or regtest, never
+mainnet. It exists so a router can verify batches, and certify inner
+sources, against headers a real chain produced.
+
+```text
+   bgw-pub chain init    home: lab identity key, coin pool (0700, outside any repository)
+   bgw-pub chain fund    generatetoaddress to the home's funding key ─▶ coinbase in the pool
+                         (spendable once 100 blocks bury it)
+   bgw-pub chain mint    fee coin from the pool (producer.Payer.Take)
+                         ─▶ carrier.BuildTree: M funding outputs, the registration output, change
+                         ─▶ recorded pending ─▶ settled (arcade or sendrawtransaction), proof
+                            awaited (Payer.SettleAndWait) ─▶ change back to the pool
+                         ─▶ the block's whole header read and checked ─▶ certified address
+                            derived and verified under bca.Lab against that header
+                         ─▶ the tree, BUMP, header and address kept; flow descriptor written
+   bgw-pub chain headers whole headers for a height range ─▶ the router's -headers file
+   bgw-pub -chain-home   spends the home's trees (never mines, never mints)
+```
+
+**The home** holds bcommon's embedded wallet (`bwallet`: `identity.json`,
+the lab key, and `wallet.json`, the coin pool, both 0600) under bgateway's
+protocol with the key id `fund` (counterparty self; a lab key id, to be
+registered in bcommon's registry beside `flow` before any use off a lab
+chain), the minted trees (`bgateway.json`), one flow descriptor per topic
+(`flows/<topic>.json`), and optionally the node's RPC credentials
+(`rpc-auth`, one line, 0600, read and never printed). `chain init` refuses
+a directory inside a repository, and one that already exists unless it is
+empty and private; every command refuses a home with any group or other
+permission, and holds a lock on it while it runs, so two processes never
+take the same outputs. The identity key never leaves the wallet: the trees
+and every carrier are signed through it (its BRC-100 `CreateSignature`),
+which costs a key derivation per carrier that the lab publisher's cached
+flow key does not.
+
+**Funding** is bcommon's `bwallet.FundFromCoinbase`: blocks mined through
+the node's JSON-RPC `generatetoaddress`, paying the funding key's testnet
+and regtest address (version 0x6f; a mainnet-encoded address is refused
+before anything is mined), each block's coinbase added to the pool. A
+coinbase is spendable once 100 blocks bury it, whoever mines them, so on a
+chain that mines on its own one funding block is enough. Mining and minting
+are deliberate steps; publishing never spends coin.
+
+**Minting** takes the fee coin from the pool through bcommon's
+`producer.Payer` and builds the tree with this repository's
+`carrier.BuildTree` (bcommon's `mint.FundingTree` has no registration
+output), paying a fee by bcommon's fee policy (`mint.DefaultFees`, 1
+satoshi a byte with a 250 satoshi floor) withheld from the change
+(`TreeParams.Fee`), and the change paid back to the funding key. The tree
+is written to the home as pending before it is settled; `Payer.SettleAndWait`
+submits it (to an arcade, `POST /tx`, or the node's `sendrawtransaction`)
+and polls the node's asset API until its proof is served. A settlement that
+was never accepted is forgotten and its coin returned to the pool; one
+accepted but not proven when the wait ends stays pending, blocks the next
+mint, and `chain prove` waits for it again. Once proven, the change enters
+the pool (spendable at once), the header of the block that mined the tree is
+read whole (`GET /api/v1/header/<hash>`) and checked (it hashes to the block
+the node names at that height, meets its own nBits target, and its Merkle
+root is where the tree's BUMP leads), and the certified address of the
+registration's first modifier is derived from that header and verified with
+`bca.Verify` under `bca.Lab(-lab-bits)` with the header bound as the chain.
+Under the lab rule nothing is ground: the header's work is what the chain
+gave it, and `-lab-bits` must not exceed its leading zero bits.
+
+**Publishing** from the home (`bgw-pub -chain-home DIR`) hands the proven
+trees to the publisher (`pubsink.TreeSource`), oldest first, each from its
+first output no earlier run took. Outputs are reserved in the state file 16
+at a time before they are spent, so a later run never reuses one (a router
+refuses a second carrier on one output as `double_spend`); a run, or a
+crash, leaves at most 16 reserved outputs unspent. By default each synthetic packet's source is rewritten to the
+certified address of the tree its batch spends (the UDP checksum
+recomputed), because a router certifies an address only under the batch's
+own funding tree; `-src ADDR` sends from any address instead, which is how a
+spoofed source is tried. A publisher that runs out of trees stops; it never
+mints.
+
+**Headers.** `chain headers` writes the router's `-headers` file for a
+height range: the block the node names at the top height, every header back
+to the bottom linked by its previous-block hash and meeting its own nBits,
+and the bottom one checked against the block the node names there; nothing
+is written unless every check passes. It also reports the headers'
+leading zero bits, which bound the router's `-bca-lab-bits`. The node is
+trusted to tell the truth about its chain; this is a lab tool, and a
+router's `-headers` stays a file it reads, with no node access of its own.
+
+`internal/fakenode` stands in for the node and an arcade in the tests: a
+chain that mines real headers over real Merkle trees, serving the RPC, the
+asset API and arcade's two routes, and checking every submission's scripts,
+spent outputs and coinbase maturity as a node would. The measured run on
+devnet is [measurements.md](measurements.md) section 13.
+
 ## The bflow seam
 
 bflow is the pay-per-flow proof of concept. The router touches its channel
@@ -348,7 +444,8 @@ The whole contract, its bounds and its failure behaviour are in
 
 `-headers` is the router's trust anchor: a file of `HEIGHT MERKLE_ROOT` or
 `HEIGHT HEADER` lines naming the blocks it trusts
-([configuration.md](configuration.md#the-headers-file)). `-trust-any-root`
+([configuration.md](configuration.md#the-headers-file)); for a lab node's
+chain, `bgw-pub chain headers` writes it. `-trust-any-root`
 replaces it with a tracker that accepts every root: the SPV cost is paid
 but trust is not anchored, which is what a measurement against a lab chain
 needs and nothing else does. The two are exclusive, and `-flows` requires
@@ -386,6 +483,11 @@ for byte to the one bcommon builds):
 | `cbor` | The batch record's canonical CBOR codec |
 | `guard.ParseBUMP` | The flow descriptors' BUMPs, walked before go-sdk parses them |
 | `commit.NodeHash` | The BCA modifier tree's RFC 6962 node hash |
+| `producer.Payer` | The real-chain tree's fee: `Take` a pool coin, `GiveBack` it when the tree never reaches the network, `SettleAndWait` or `Await` the proof, `Change` back into the pool (`internal/realtree`) |
+| `bwallet` (`Embedded`, `Pool`, `Profile`, `FundFromCoinbase`) | The real-chain home: the lab identity key and coin pool, the funding key, and funding by mined coinbase |
+| `nodeapi` (`RPC`, `Asset`) | The node's JSON-RPC and asset API (tip, block list, blocks, placement, BUMPs) |
+| `publish` (`Arcade`, `RPCSettler`) | The settlement leg a tree is submitted through |
+| `mint` (`Input`, `Fees`) | The fee input's shape and the fee policy |
 
 What stays here, and why:
 
@@ -399,6 +501,8 @@ What stays here, and why:
 | The record's bounds walk (`internal/record/guard.go`) | The record's own bounds (256 packets, 64 map pairs, 8 levels) are not bcommon's |
 | The modifier tree's leaves and proof | A modifier is 16 bytes (bcommon hashes 32-byte leaves), and the proof is RFC 9162's index form, where bcommon's path carries a side per step |
 | `FlowSigner` | bcommon derives private keys only inside a wallet |
+| The real-chain tree's minting (`internal/realtree`) | bcommon's `producer.Trees` mints `mint.FundingTree`, which has no registration output, and does not derive a certified address |
+| The whole-header reads and the headers export | bcommon v0.2.0's asset client reads headers as JSON (hash, root, height) only; a certified address binds the whole 80 bytes |
 
 The go-sdk requirement stays exactly v1.5.2, as bcommon's does. On the
 record decode, bcommon's codec used less CPU than the one it replaced
@@ -425,7 +529,9 @@ record bgateway writes has one.
 | `internal/emit` | Strip-and-emit (TUN or UDP) with NPTv6, DSCP and hop-limit rewrite; BEEF-through is an interface only |
 | `internal/bca` | Bitcoin-Certified Addresses and the router's cached, rate-limited checker |
 | `internal/flowdesc` | The flow descriptor: publisher key, topic, funding trees and BCA parameters |
-| `internal/pubsink` | The measurement harness: batcher, lab publisher, packet sources, sink, loopback relay, tree store, and the send and receive log join |
+| `internal/pubsink` | The measurement harness: batcher, lab publisher (or one over a tree source and a wallet signer), packet sources, sink, loopback relay, tree store, and the send and receive log join |
+| `internal/realtree` | Real-chain trees for the lab: the home (wallet, pool, trees, lock), funding by mined coinbase, minting through `producer.Payer`, the certified address against the real header, the flow descriptor, the publisher's tree source, and the headers export |
+| `internal/fakenode` | Tests only: a node and an arcade in process, mining real headers over real Merkle trees |
 | `internal/docscheck` | Tests only: every `bench/` file the documents cite exists and is not gitignored |
 | `cmd/*` | The five commands above |
 | `bench/` | `bench/run.sh` (every benchmark and the end-to-end loop), `bench/summarize.py`, the drivers of the runs made outside it (`bench/router-driver.sh`, `bench/trusted-driver.sh`), the GoBDK comparison module `bench/gobdkraw/`, and the recorded runs the documents cite in `bench/results/` |
