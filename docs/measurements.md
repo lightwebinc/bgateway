@@ -630,6 +630,7 @@ STAGES=record bench/run.sh              # BenchmarkDecode8x1280 and BenchmarkDec
 OUT=bench/out/gobdkraw STAGES="host gobdkraw" bench/run.sh   # the GoBDK raw comparison (section 7), from the nested module
 BEFORE_SRC=/path/to/before-copy bench/trusted-driver.sh > trusted.txt   # the section 10 before and after run
 GOWORK=off go run -tags bdk ./cmd/bgw-bench -cpus 1,8 -shapes 64x1280 -backends bdk -runs 3
+GOWORK=off go run ./cmd/bgw-bca-mainnet -seed 1   # BCA under the mainnet rule, difficulty 1 (section 12)
 ```
 
 Without cgo or the GoBDK library the bdk rows are absent; the other rows
@@ -1039,3 +1040,87 @@ small fraction of large fragmented objects (here 1 % of 16-packet batches);
 the first 1 % run did not, so it varies run to run. This is a property of
 the plane's reassembly timeout and repair rate limits, recorded for the
 network, not something an application changes.
+
+## 12. BCA under the mainnet rule on a synthetic difficulty-1 chain
+
+Every certified address elsewhere in this document is under `bca.Lab`. This
+section runs the paper's exact rule, `bca.Mainnet` (the leftmost 16*(sec+2)
+bits of the header's double SHA-256 are zero, sec = floor(log2(difficulty)/16)
+from nBits), on a lab chain whose block carries real Bitcoin difficulty 1.
+
+```sh
+GOWORK=off go run ./cmd/bgw-bca-mainnet -seed 1
+BGW_GRIND=1 GOWORK=off go test ./cmd/bgw-bca-mainnet -run GrindReproduces -v
+```
+
+`cmd/bgw-bca-mainnet` funds a publisher on a lab chain, builds its
+16-output registering funding tree (with a BCA registration output), and
+mines the tree into a block of 2^20 leaves whose header carries nBits
+`0x1d00ffff` (target `00000000ffff0000...`). `lab.Chain.MineTarget` grinds
+that header's nonce and timestamp on every core until its hash meets the
+target; the header keeps the block's Merkle root, so the tree's BUMP still
+reaches it. The search order is fixed and the result is its first match, so
+a seed always yields the same header whatever the worker count. The command
+then generates the publisher's address with `bca.Generate` and verifies it
+with `bca.Verify`.
+
+The recorded run, seed 1, 2026-09-29 15:28:22 to 15:28:34 UTC
+(`bench/results/bca-mainnet/run-seed1.txt`; the header's 80 bytes are
+`bench/results/bca-mainnet/header.bin`):
+
+| Item | Value |
+| --- | --- |
+| nBits, difficulty, sec | `0x1d00ffff`, 1, 0 (Mainnet requires 32 leading zero bits) |
+| Header hash | `00000000220cf8d2...b493c247`, 34 leading zero bits, meets the nBits target |
+| Grind | first match at search index 91,218,123; 242,671,819 hashes by 72 workers in 11.9 s, 20.3 million hashes per second |
+| Address | `2001:db8:0:1:18f8:ceec:526f:710c`, sec 0 |
+| `bca.Mainnet` | VERIFIED; also VERIFIED with the chain check (`Params.Chain`) |
+| Same address, a lab header over the same block (regtest bits, 10 zero bits) | REFUSED under `bca.Mainnet`: `ErrWork`, 10 leading zero bits where sec 0 needs 32 |
+| That lab header's own address | VERIFIED under `bca.Lab(8)`, REFUSED under `bca.Mainnet` (`ErrWork`) |
+
+Seed 1 was lucky: its match came at about 2 % of the expected 2^32 hashes.
+Three more seeds (`bench/results/bca-mainnet/run-seed2.txt` to `run-seed4.txt`,
+15:28 to 15:36 UTC) all VERIFIED:
+
+| Seed | First match at search index | Grind time | Hash rate | Zero bits |
+| --- | --- | --- | --- | --- |
+| 1 | 91,218,123 (0.02 x 2^32) | 11.9 s | 20.3 M/s | 34 |
+| 2 | 8,870,389,479 (2.07 x 2^32, third timestamp) | 351.3 s | 25.5 M/s | 34 |
+| 3 | 566,744,707 (0.13 x 2^32) | 34.6 s | 16.4 M/s | 36 |
+| 4 | 662,560,381 (0.15 x 2^32) | 42.5 s | 21.0 M/s | 36 |
+
+One grind worker costs a median 887 ns per candidate header (1.13 million
+per second; `BenchmarkGrindTarget`, `-count 5`, in
+`bench/results/bca-mainnet/grind-bench.txt`); it hashes the header's fixed
+first 64 bytes once and resumes from that state. The host was busy (load
+average 32 to 218 across the four runs, counting the grind's own 72 threads,
+and 109 to 119 around the benchmark with nothing of ours running), so 72
+workers gave 16 to 25 million hashes per second. At 20 million per second
+the expected 2^32 hashes take about 3.6 minutes.
+
+The default test suite checks the mainnet path on every run without
+grinding: `cmd/bgw-bca-mainnet/testdata/difficulty1.json` records seed 1's
+tree, BUMP, block root and header, the tests verify the address from those
+bytes under `bca.Mainnet`, check that the seed rebuilds exactly that tree,
+BUMP and root, and check the refusals above. `BGW_GRIND=1` re-runs the grind
+and requires it to reproduce the recorded header (it did, in 25 s).
+
+**What it proves.** `bca.Verify` under the paper's exact rule, with no lab
+relaxation, accepts an address whose registering tree sits under a header
+carrying real difficulty-1 nBits and real difficulty-1 work; sec from those
+nBits is 0, and the rule's 32 zero bits at sec 0 are exactly difficulty-1
+proof of work. The registration, transaction proof, modifier proof, chain
+check and Hash1 all hold under that header, and the same address with a lab
+header in its place is refused for its work.
+
+**What it does not.** The chain is synthetic: the lab holds the header store,
+and the block's other leaves and the previous block are the lab's. Only sec 0
+is exercised; sec 1 needs difficulty 65,536 and 48 zero bits, about 2^16
+times this work (months on this host). Devnet's real chain mines at
+regtest-level difficulty (nBits `0x207fffff`, whose target needs only the
+top bit clear, about 1 leading zero bit), so trees mined on devnet pass only
+the Lab rule. Mainnet-level difficulty today is far beyond any lab. The run
+also shows why `Params.Chain` matters (`internal/bca/README.md`): a
+difficulty-1 header over a given root costs seconds to minutes on one host,
+so under `bca.Mainnet` at sec 0 without the chain check, re-grinding the
+header is a cheap way to a new certified address.

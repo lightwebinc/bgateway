@@ -37,9 +37,12 @@ host, loopback only:
   fix re-run ([docs/measurements.md](docs/measurements.md) section 11).
   Not yet measured on devnet: the router's own parking and tree fetch (the
   sink's parking was).
-- Waits on the owner: BCA under the mainnet work rule, which needs real
-  mined registering trees (every certified address here is under
-  `bca.Lab`), and a geographic cross-region run (the lab's regions are
+- Done in the lab: BCA under the paper's exact mainnet work rule, on a
+  synthetic chain whose block carries real difficulty-1 work
+  (`cmd/bgw-bca-mainnet`, [docs/measurements.md](docs/measurements.md)
+  section 12). Devnet-mined trees pass only `bca.Lab` (regtest-level
+  difficulty).
+- Waits on the owner: a geographic cross-region run (the lab's regions are
   virtual machines on one host).
 - Waits on E1 (bcommon): re-basing onto bcommon v0.1.0 when it is tagged
   (this repository builds on go-sdk v1.5.2 directly until then), and the
@@ -129,7 +132,7 @@ listed by `-h` with their defaults.
 | --- | --- |
 | `internal/tags` | Provisional PushDrop tags and the BRC-42/43 protocol triple |
 | `internal/record` | The batch record: a deterministic CBOR codec with a parse guard (`Decode`, and `DecodeTrusted` for a caller already holding the verified publisher key) |
-| `internal/lab` | A synthetic chain for tests: header store, Merkle proofs, ground headers, keys |
+| `internal/lab` | A synthetic chain for tests: header store, Merkle proofs, ground headers (to a few zero bits or, on every core, a real nBits target), keys |
 | `internal/carrier` | The funding tree, the non-final batch carrier, and their BEEF and BRC-149 encodings |
 | `internal/backends` | Signature verifiers for go-sdk: default, decred, and native BDK (`-tags bdk`) |
 | `internal/verify` | The router's verification pipeline: object bound, BEEF decode, tree check once per tree, spent set, the one input signature; the park for txid-only batches whose tree is not known yet |
@@ -145,6 +148,7 @@ listed by `-h` with their defaults.
 | `cmd/bgw-pub` | The measurement publisher (BRC-149 submissions to a plane ingress); `-tree-listen` serves its trees at `/tree/<txid>`, `-tree-every N` repeats the tree every Nth batch (default 0: first batch only) |
 | `cmd/bgw-sink` | The measurement sink on a consumer's BEEF lane (`-verify` parks txid-only batches up to `-park-max-age`); `report` joins the logs, `relay` stands in for the plane |
 | `cmd/bgw-bench` | The router end to end on one host (publisher process to router over loopback) |
+| `cmd/bgw-bca-mainnet` | BCA under the paper's mainnet work rule on a lab chain ground to real difficulty 1 |
 
 ## Scripts
 

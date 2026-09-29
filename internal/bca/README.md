@@ -102,6 +102,13 @@ header must be the one its chain holds at the proof's height; that is what
 makes each address cost a mined registering transaction. Nothing outside
 tests and lab tools should construct `Lab` params.
 
+**Mainnet on a lab chain.** `lab.Chain.MineTarget` mines a block whose
+header carries real nBits and meets their target, ground on every core. At
+difficulty 1 (`0x1d00ffff`, sec 0, 32 zero bits, about 2^32 hashes) that takes
+seconds to minutes on one host, and `cmd/bgw-bca-mainnet` shows an address
+under such a header VERIFIED by `Mainnet` and the same address under a lab
+header refused (`docs/measurements.md` section 12).
+
 ## Modifier tree hashing (our choice)
 
 The paper does not specify how the modifier tree is hashed. This package uses

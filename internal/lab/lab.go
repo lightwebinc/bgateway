@@ -251,8 +251,21 @@ func NewChain(seed uint64, depth int) *Chain {
 // Mine places tx in the next block, sets tx.MerklePath, and returns the
 // block's header and height.
 func (c *Chain) Mine(tx *transaction.Transaction) (*block.Header, uint32, error) {
-	if tx == nil {
-		return nil, 0, errors.New("lab: nil transaction")
+	return c.MineWith(tx, func(h *block.Header) error {
+		_, err := Grind(h, c.GrindBits)
+		return err
+	})
+}
+
+// MineWith is Mine with the header's work left to finish: it places tx in
+// the next block, builds the header over the block's Merkle root (regtest
+// bits, zero nonce), and calls finish, which may set any field but the
+// Merkle root (a grinder sets the bits, nonce and timestamp; a test may set
+// a header recorded earlier). It then registers the header and sets
+// tx.MerklePath. finish must not call c's methods.
+func (c *Chain) MineWith(tx *transaction.Transaction, finish func(h *block.Header) error) (*block.Header, uint32, error) {
+	if tx == nil || finish == nil {
+		return nil, 0, errors.New("lab: nil transaction or finish")
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -262,8 +275,11 @@ func (c *Chain) Mine(tx *transaction.Transaction) (*block.Header, uint32, error)
 		return nil, 0, err
 	}
 	h := NewHeader(c.prev, root, c.time+600)
-	if _, err := Grind(h, c.GrindBits); err != nil {
+	if err := finish(h); err != nil {
 		return nil, 0, err
+	}
+	if h.MerkleRoot != root {
+		return nil, 0, errors.New("lab: finish changed the header's Merkle root")
 	}
 	c.Store.RegisterHeader(height, h)
 	c.height, c.prev, c.time = height, h.Hash(), h.Timestamp

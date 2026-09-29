@@ -1,0 +1,15 @@
+# BenchmarkGrindTarget: one grind worker's cost per candidate header (midstate resumed, two SHA-256 compressions per candidate)
+# command: GOWORK=off go test ./internal/lab/ -run '^$' -bench GrindTarget -benchtime 5x -count 5
+# started 2026-09-29T15:38:10Z, load average 118.65 128.23 80.25
+goos: linux
+goarch: amd64
+pkg: github.com/lightwebinc/bgateway/internal/lab
+cpu: Intel(R) Xeon(R) CPU E5-2699 v3 @ 2.30GHz
+BenchmarkGrindTarget-72    	       5	 428834671 ns/op	       826.2 ns/hash
+BenchmarkGrindTarget-72    	       5	 460400694 ns/op	       887.1 ns/hash
+BenchmarkGrindTarget-72    	       5	 468341656 ns/op	       902.4 ns/hash
+BenchmarkGrindTarget-72    	       5	 471771654 ns/op	       909.0 ns/hash
+BenchmarkGrindTarget-72    	       5	 439018571 ns/op	       845.9 ns/hash
+PASS
+ok  	github.com/lightwebinc/bgateway/internal/lab	11.381s
+# finished 2026-09-29T15:38:22Z, load average 108.74 125.56 80.15
