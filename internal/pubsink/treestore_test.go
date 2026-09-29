@@ -148,7 +148,10 @@ func TestSinkParkExpiry(t *testing.T) {
 		subs = append(subs, s.Submission)
 	}
 	v, _ := NewSPVVerifier(chain.Store, 0)
-	v.SetPark(verify.ParkOptions{MaxAge: 40 * time.Millisecond})
+	// Long enough for tree two's Atomic batch to verify and release its
+	// parked batches on a loaded host under -race (a verify there can take
+	// tens of milliseconds); tree one's batches still expire.
+	v.SetPark(verify.ParkOptions{MaxAge: time.Second})
 	sink, _ := NewSink(SinkConfig{Topics: []string{testTopic}, Verifier: v, Log: recvLog, Host: "h"})
 	var stream []byte
 	// Tree one: its Atomic batch (0) is lost. Tree two: its Atomic batch
