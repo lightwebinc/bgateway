@@ -235,9 +235,10 @@ fast the fetch answers), and the rest found it held. Each parked batch was
 checked before it parked, its one signature included, under its claimed
 publisher's flow key, and that check stood on release
 (`bgw_router_signatures_carried_total`), so every batch still cost one
-signature. Had the fetch failed, it would have been retried up to
-`-tree-fetch-attempts` times (3) while the batches waited; with every fetch
-slot busy it would have queued (`-tree-fetch-queue`, 64). Run the same thing
+signature. Had the fetch failed, it would have been tried up to
+`-tree-fetch-attempts` times in all (3: the first and two retries) while the
+batches waited; with every fetch slot busy it would have queued
+(`-tree-fetch-queue`, 64). Run the same thing
 without `-tree-fetch-url` and every batch parks, waits out `-park-max-age`
 (2 s) and is refused:
 
