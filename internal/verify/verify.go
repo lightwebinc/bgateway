@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"sync"
 
 	"github.com/bsv-blockchain/go-sdk/chainhash"
 	ec "github.com/bsv-blockchain/go-sdk/primitives/ec"
@@ -40,6 +41,16 @@ type Options struct {
 	// identity hash their registration names), so a later wrong claim on
 	// one is refused without a tree check; zero means DefaultMaxRefuted.
 	MaxRefuted int
+	// Park bounds the txid-only batches the asynchronous API parks while
+	// their tree is unknown; zero fields take the defaults
+	// (DefaultParkMaxAge and the DefaultMaxParked family).
+	Park ParkOptions
+	// Source, when set, is asked for a parked batch's tree on a miss.
+	Source TreeSource
+	// MaxFetches bounds the tree fetches in flight; zero means
+	// DefaultMaxFetches. A miss past it starts no fetch: its batches wait
+	// for the tree-carrying batch or expire.
+	MaxFetches int
 }
 
 // Verifier verifies carriers. It is safe for concurrent use.
@@ -53,6 +64,24 @@ type Verifier struct {
 	admit     func([33]byte) bool
 	counters  Counters
 	flights   flights
+
+	park       *Park[*parkedBatch]
+	source     TreeSource
+	maxFetches int
+	fetchMu    sync.Mutex
+	fetching   map[chainhash.Hash]struct{}
+	// fetchIdle is closed while no fetch is in flight.
+	fetchIdle chan struct{}
+}
+
+// parkedBatch is a txid-only batch waiting for its tree: what the pipeline
+// needs to run again from the top, and where its result goes.
+type parkedBatch struct {
+	ctx     context.Context
+	object  []byte
+	topic   string
+	topicID *[32]byte
+	done    func(*Batch, error)
 }
 
 // New returns a Verifier.
@@ -63,7 +92,14 @@ func New(o Options) (*Verifier, error) {
 	if o.Path != PathDirect && o.Path != PathInterpreter {
 		return nil, fmt.Errorf("verify: unknown path %d", o.Path)
 	}
-	v := &Verifier{tracker: o.Tracker, path: o.Path, maxObject: o.MaxObject, cache: o.Cache, pending: o.Pending, refuted: newRefutedCache(o.MaxRefuted), admit: o.Admit}
+	v := &Verifier{tracker: o.Tracker, path: o.Path, maxObject: o.MaxObject, cache: o.Cache, pending: o.Pending, refuted: newRefutedCache(o.MaxRefuted), admit: o.Admit,
+		source: o.Source, maxFetches: o.MaxFetches, fetching: make(map[chainhash.Hash]struct{})}
+	if v.maxFetches <= 0 {
+		v.maxFetches = DefaultMaxFetches
+	}
+	v.park = NewPark(o.Park, v.dropParked)
+	v.fetchIdle = make(chan struct{})
+	close(v.fetchIdle)
 	if v.maxObject <= 0 {
 		v.maxObject = carrier.MaxObjectOpen
 	}
@@ -132,26 +168,36 @@ func (v *Verifier) VerifyTopic(ctx context.Context, object []byte, topic string)
 // bare object).
 func (v *Verifier) VerifyDelivery(ctx context.Context, rec []byte) (b *Batch, err error) {
 	defer v.recoverInto(&b, &err)
+	obj, topic, topicID, r := v.splitDelivery(rec)
+	if r != nil {
+		return nil, v.refused(r)
+	}
+	return v.run(ctx, obj, topic, topicID)
+}
+
+// splitDelivery frames a delivery record and finds the object and the topic
+// it must carry: a name, or for a bare object the TopicID.
+func (v *Verifier) splitDelivery(rec []byte) (obj []byte, topic string, topicID *[32]byte, r *Refusal) {
 	if len(rec) > objfmt.BEEFDeliveryHeaderSize+objfmt.BEEFRecordMaxEnvelope+v.maxObject {
-		return nil, v.refused(refuse(ReasonOversize, fmt.Errorf("delivery record of %d bytes", len(rec))))
+		return nil, "", nil, refuse(ReasonOversize, fmt.Errorf("delivery record of %d bytes", len(rec)))
 	}
 	id, payload, n, derr := objfmt.DecodeBEEFDelivery(rec)
 	if derr != nil || n != len(rec) {
-		return nil, v.refused(refuse(ReasonDelivery, fmt.Errorf("framing: %v (%d of %d bytes)", derr, n, len(rec))))
+		return nil, "", nil, refuse(ReasonDelivery, fmt.Errorf("framing: %v (%d of %d bytes)", derr, n, len(rec)))
 	}
 	obj, topics, serr := objfmt.SplitBEEFPayload(payload)
 	if serr != nil {
-		return nil, v.refused(refuse(ReasonDelivery, serr))
+		return nil, "", nil, refuse(ReasonDelivery, serr)
 	}
 	if topics == nil {
-		return v.run(ctx, obj, "", &id)
+		return obj, "", &id, nil
 	}
 	for _, t := range topics {
 		if objfmt.TopicID(t) == id {
-			return v.run(ctx, obj, t, nil)
+			return obj, t, nil, nil
 		}
 	}
-	return nil, v.refused(refuse(ReasonDelivery, errors.New("delivery TopicID names none of the record's topics")))
+	return nil, "", nil, refuse(ReasonDelivery, errors.New("delivery TopicID names none of the record's topics"))
 }
 
 func (v *Verifier) recoverInto(b **Batch, err *error) {
@@ -166,9 +212,19 @@ func (v *Verifier) refused(r *Refusal) *Refusal {
 	return r
 }
 
-func (v *Verifier) run(ctx context.Context, object []byte, topic string, topicID *[32]byte) (b *Batch, err error) {
-	defer v.recoverInto(&b, &err)
-	b, r := v.verify(ctx, object, topic, topicID)
+// run is the synchronous pipeline: a txid-only batch whose tree is unknown
+// is refused at once (ReasonTreeUnknown). A tree it makes known releases any
+// batches parked for it.
+func (v *Verifier) run(ctx context.Context, object []byte, topic string, topicID *[32]byte) (*Batch, error) {
+	var c checked
+	b, r := v.attempt(ctx, object, topic, topicID, nil, &c)
+	b, err := v.settle(b, r)
+	v.wake(&c)
+	return b, err
+}
+
+// settle counts one outcome.
+func (v *Verifier) settle(b *Batch, r *Refusal) (*Batch, error) {
 	if r != nil {
 		return nil, v.refused(r)
 	}
@@ -176,11 +232,42 @@ func (v *Verifier) run(ctx context.Context, object []byte, topic string, topicID
 	return b, nil
 }
 
-func (v *Verifier) verify(ctx context.Context, object []byte, topic string, topicID *[32]byte) (_ *Batch, r *Refusal) {
+// attempt is verify with a panic recovered into ReasonPanic.
+func (v *Verifier) attempt(ctx context.Context, object []byte, topic string, topicID *[32]byte, hint *Tree, c *checked) (b *Batch, r *Refusal) {
+	defer func() {
+		if p := recover(); p != nil {
+			b, r = nil, refuse(ReasonPanic, fmt.Errorf("%v", p))
+			c.wait = nil
+		}
+	}()
+	return v.verify(ctx, object, topic, topicID, hint, c)
+}
+
+// checked is what one pass of the pipeline learned beside its result.
+type checked struct {
+	// treeID is the funding tree the carrier spends, once parsed.
+	treeID chainhash.Hash
+	// tree is that tree once known (held, pending, or verified by this
+	// pass), even when the batch was then refused.
+	tree *Tree
+	// retired: the tree is retired.
+	retired bool
+	// wait is the decoded carrier when the refusal is ReasonTreeUnknown for
+	// a txid-only carrier whose tree is unknown: the batch may park.
+	wait *transaction.Transaction
+}
+
+// verify runs the pipeline on one object. hint, when set, is a tree that
+// passed the full tree check (a fetch) and stands in for a tree the object
+// does not carry and the caches no longer hold.
+func (v *Verifier) verify(ctx context.Context, object []byte, topic string, topicID *[32]byte, hint *Tree, c *checked) (_ *Batch, r *Refusal) {
 	// A refusal made once the tree is known names its publisher (the
 	// derivation bound it), for per-publisher metering.
 	var t *Tree
 	defer func() {
+		if t != nil {
+			c.tree = t
+		}
 		if r != nil && t != nil {
 			r.Publisher, r.HasPublisher = t.Publisher, true
 		}
@@ -212,6 +299,7 @@ func (v *Verifier) verify(ctx context.Context, object []byte, topic string, topi
 	}
 	in := tx.Inputs[0]
 	treeID, vout := *in.SourceTXID, in.SourceTxOutIndex
+	c.treeID = treeID
 	if vout >= carrier.MaxTreeOutputs {
 		return nil, refuse(ReasonNotFunding, fmt.Errorf("output %d is past any tree", vout))
 	}
@@ -227,6 +315,7 @@ func (v *Verifier) verify(ctx context.Context, object []byte, topic string, topi
 	pending := false
 	switch st {
 	case Retired:
+		c.retired = true
 		return nil, refuse(ReasonTreeRetired, nil)
 	case Present:
 		v.counters.CacheHits.Add(1)
@@ -241,6 +330,15 @@ func (v *Verifier) verify(ctx context.Context, object []byte, topic string, topi
 		}
 		parent := in.SourceTransaction
 		if parent == nil {
+			if hint != nil && hint.Txid == treeID {
+				t = hint
+				if v.cache.Stale(t.Height) {
+					return nil, refuse(ReasonTreeRetired, nil)
+				}
+				pending = true
+				break
+			}
+			c.wait = tx
 			return nil, refuse(ReasonTreeUnknown, fmt.Errorf("tree %s", treeID))
 		}
 		// Before any tree work: the outpoint must name an output of the
@@ -513,6 +611,7 @@ func (v *Verifier) AddTree(ctx context.Context, tree *transaction.Transaction, p
 		if t.Publisher != p {
 			return nil, refuse(ReasonWrongPublisher, errors.New("tree held for another publisher"))
 		}
+		v.wake(&checked{treeID: *txid, tree: t})
 		return t, nil
 	} else if st == Retired {
 		return nil, refuse(ReasonTreeRetired, nil)
@@ -543,5 +642,6 @@ func (v *Verifier) AddTree(ctx context.Context, tree *transaction.Transaction, p
 	if held.Publisher != p {
 		return nil, refuse(ReasonWrongPublisher, errors.New("tree held for another publisher"))
 	}
+	v.wake(&checked{treeID: *txid, tree: held})
 	return held, nil
 }

@@ -25,8 +25,15 @@ const (
 	// gone, so its carriers are refused rather than replayable.
 	ReasonTreeRetired
 	// ReasonTreeUnknown: the tree is not cached and the BEEF carries it as a
-	// txid only. A real router fetches it by lookup and calls AddTree.
+	// txid only. The synchronous API refuses at once; the asynchronous API
+	// parks the batch and refuses it so only when its tree has not arrived
+	// (in a tree-carrying batch, by AddTree or by a TreeSource fetch) within
+	// the park's age. The harness's logs call it tree_miss.
 	ReasonTreeUnknown
+	// ReasonParkFull: a parked batch was evicted by a park bound (entries,
+	// bytes, per publisher or per tree), or was larger than the whole byte
+	// bound.
+	ReasonParkFull
 	// ReasonUnproven: the tree came in full but without a BUMP.
 	ReasonUnproven
 	// ReasonBadProof: the tree's BUMP does not verify against the headers.
@@ -74,6 +81,7 @@ var reasonNames = [numReasons]string{
 	ReasonShape:          "shape",
 	ReasonTreeRetired:    "tree_retired",
 	ReasonTreeUnknown:    "tree_unknown",
+	ReasonParkFull:       "park_full",
 	ReasonUnproven:       "unproven",
 	ReasonBadProof:       "bad_proof",
 	ReasonNotTree:        "not_tree",
@@ -154,6 +162,16 @@ type Counters struct {
 	// check ran.
 	RefutedHits atomic.Uint64
 	Signatures  atomic.Uint64
+	// TreeFetches counts tree fetches started on a miss (a TreeSource);
+	// TreeFetchFailures those that returned no tree or a tree that failed
+	// its check for every parked claim; TreesFetched those whose tree
+	// passed the check and released its parked batches.
+	TreeFetches       atomic.Uint64
+	TreeFetchFailures atomic.Uint64
+	TreesFetched      atomic.Uint64
+	// CallbackPanics counts panics recovered in a caller's done callback
+	// (the asynchronous API).
+	CallbackPanics atomic.Uint64
 }
 
 // Refused returns the count for one reason.
