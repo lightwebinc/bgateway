@@ -13,17 +13,19 @@ import (
 	"github.com/bsv-blockchain/go-sdk/transaction"
 )
 
-// recSrc serves a set of trees, each optionally gated, failing each txid's
-// first fails calls with a retryable error, and records every call.
+// recSrc serves a set of trees, failing each txid's first fails calls with
+// a retryable error at once, then waiting for the txid's gate if it has
+// one, and records every call and its deadline.
 type recSrc struct {
 	trees map[chainhash.Hash]*transaction.Transaction
 	gate  map[chainhash.Hash]chan struct{}
 	fails int
 	down  bool // every call fails with a retryable error
 
-	mu    sync.Mutex
-	calls []chainhash.Hash
-	per   map[chainhash.Hash]int
+	mu        sync.Mutex
+	calls     []chainhash.Hash
+	per       map[chainhash.Hash]int
+	deadlines []time.Time
 }
 
 func newRecSrc(trees ...*transaction.Transaction) *recSrc {
@@ -37,19 +39,21 @@ func newRecSrc(trees ...*transaction.Transaction) *recSrc {
 func (s *recSrc) FetchTree(ctx context.Context, txid chainhash.Hash, _ [33]byte) (*transaction.Transaction, error) {
 	s.mu.Lock()
 	s.calls = append(s.calls, txid)
+	dl, _ := ctx.Deadline()
+	s.deadlines = append(s.deadlines, dl)
 	s.per[txid]++
 	n := s.per[txid]
 	g := s.gate[txid]
 	s.mu.Unlock()
+	if s.down || n <= s.fails {
+		return nil, errors.New("source down")
+	}
 	if g != nil {
 		select {
 		case <-g:
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}
-	}
-	if s.down || n <= s.fails {
-		return nil, errors.New("source down")
 	}
 	tr, ok := s.trees[txid]
 	if !ok {
@@ -339,5 +343,36 @@ func TestFetchLimitsDefaults(t *testing.T) {
 	slots, queue, attempts := newV(t, f, PathDirect).FetchLimits()
 	if slots != DefaultMaxFetches || queue != 64 || attempts != 3 || DefaultFetchQueue != 64 || DefaultFetchAttempts != 3 {
 		t.Fatalf("limits %d %d %d", slots, queue, attempts)
+	}
+}
+
+// TestRulingG3FetchEndsAtDeadline: a fetch, a retry included, ends when the
+// last batch waiting for its tree would expire, not a park's age after it
+// started.
+func TestRulingG3FetchEndsAtDeadline(t *testing.T) {
+	f := newFx(t, 107, "deadline publisher", 8)
+	src := newRecSrc(f.tree)
+	src.fails = 1
+	src.gate[*f.tree.TxID()] = make(chan struct{}) // never opens: every call waits for its context
+	const age = 1600 * time.Millisecond            // a 200 ms first retry
+	v := newV(t, f, PathDirect, func(o *Options) { o.Source, o.Park.MaxAge = src, age })
+	_, v2 := f.batches(t, 1)
+	c := newCollector(1)
+	v.VerifyTopicAsync(context.Background(), v2[0], testTopic, c.done(1))
+	parked := time.Now()
+	if r := c.next(t); reasonOf(r.err) != ReasonTreeMiss {
+		t.Fatalf("want tree_miss, got %v", r.err)
+	}
+	drain(t, v)
+	src.mu.Lock()
+	dls := append([]time.Time(nil), src.deadlines...)
+	src.mu.Unlock()
+	if len(dls) < 2 {
+		t.Fatalf("%d calls, want a retry", len(dls))
+	}
+	for i, dl := range dls {
+		if dl.IsZero() || dl.After(parked.Add(age)) {
+			t.Fatalf("call %d ends %v after the batch's deadline", i, dl.Sub(parked.Add(age)))
+		}
 	}
 }

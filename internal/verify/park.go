@@ -603,6 +603,18 @@ func (p *Park[T]) FetchAttempts(tree chainhash.Hash) (waiting bool, attempts int
 	return false, 0
 }
 
+// Deadline is when the youngest entry waiting for tree reaches MaxAge: the
+// last moment anything waits for it, unless another entry parks for it.
+func (p *Park[T]) Deadline(tree chainhash.Hash) (time.Time, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	pt := p.byTree[tree]
+	if pt == nil || pt.l.Len() == 0 {
+		return time.Time{}, false
+	}
+	return pt.l.Back().Value.(*parkEntry[T]).at.Add(p.o.MaxAge), true
+}
+
 // Claims returns the distinct publishers claimed by the entries waiting for
 // tree, oldest first (at most MaxPerTree), and whether each was known when
 // it parked.

@@ -400,3 +400,24 @@ func TestParkFetchAttempt(t *testing.T) {
 		t.Fatalf("a fresh wait inherited the old record: %v", v)
 	}
 }
+
+// TestParkDeadline: a tree's deadline is its youngest entry's expiry, and
+// there is none once nothing waits.
+func TestParkDeadline(t *testing.T) {
+	p := NewPark(ParkOptions{MaxAge: time.Hour}, func(int, Reason) {})
+	if _, ok := p.Deadline(hashN(1)); ok {
+		t.Fatal("a deadline with nothing waiting")
+	}
+	p.Put(hashN(1), pubN(1), true, 1, 0)
+	d1, _ := p.Deadline(hashN(1))
+	time.Sleep(2 * time.Millisecond)
+	p.Put(hashN(1), pubN(1), true, 1, 1)
+	d2, ok := p.Deadline(hashN(1))
+	if !ok || !d2.After(d1) || time.Until(d2) > time.Hour {
+		t.Fatalf("deadlines %v %v", d1, d2)
+	}
+	p.Release(hashN(1), func(int) {})
+	if _, ok := p.Deadline(hashN(1)); ok {
+		t.Fatal("a deadline after release")
+	}
+}

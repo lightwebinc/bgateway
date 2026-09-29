@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/bsv-blockchain/go-sdk/chainhash"
 )
@@ -258,7 +259,13 @@ func (v *Verifier) fetch(txid chainhash.Hash, claim [33]byte) {
 		}
 		v.fetchDone(txid, retry)
 	}()
-	ctx, cancel := context.WithTimeout(v.base, v.park.Options().MaxAge)
+	// A fetch ends when the last batch waiting for its tree would expire,
+	// and never runs longer than the park's age.
+	deadline := time.Now().Add(v.park.Options().MaxAge)
+	if d, ok := v.park.Deadline(txid); ok && d.Before(deadline) {
+		deadline = d
+	}
+	ctx, cancel := context.WithDeadline(v.base, deadline)
 	defer cancel()
 	tree, err := v.source.FetchTree(ctx, txid, claim)
 	if err != nil || tree == nil || tree.MerklePath == nil {
