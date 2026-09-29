@@ -12,7 +12,10 @@ import (
 
 // documents are the files that cite recorded output, relative to the
 // repository root.
-var documents = []string{"README.md", "docs/measurements.md", "docs/r1.1-runbook.md", "internal/bca/README.md"}
+var documents = []string{
+	"README.md", "docs/architecture.md", "docs/configuration.md", "docs/examples.md",
+	"docs/measurements.md", "docs/r1.1-runbook.md", "internal/bca/README.md",
+}
 
 var cited = regexp.MustCompile("`(bench/[^`\\s]+)`")
 

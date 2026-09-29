@@ -1,0 +1,340 @@
+# Configuration
+
+Every setting is a flag, so a unit file or a container command is the whole
+configuration. The commands read **no environment variables**. The flag
+lists below are taken from each command's `-h`; a bound given as "at most"
+is enforced at startup, and a value past it is refused rather than clipped.
+
+The files a router reads (the policy document, the headers file, flow
+descriptors, the funded-state feed) are described after the flags.
+
+## bgw-router
+
+```text
+bgw-router -policy FILE (-headers FILE | -trust-any-root) (-listen ADDR | -in FILE) [flags]
+```
+
+The router refuses to start without `-policy`, without exactly one of
+`-listen` and `-in`, and without exactly one of `-headers` and
+`-trust-any-root`. It has no default listener: every address is given
+explicitly.
+
+### Input
+
+| Flag | Default | Notes |
+| --- | --- | --- |
+| `-listen` | none | TCP address to read delivery-record streams from (a plane consumer's BEEF lane) |
+| `-in` | none | a file of back-to-back delivery records to read instead (`-` is stdin). The router drains parked batches, writes its counters to stderr and exits |
+| `-limit` | `open` | object bound: `open` (1 MiB) or `authenticated` (8 MiB). Also bounds a fetched tree's response |
+| `-max-conns` | `64` | concurrent delivery connections; one past it is accepted and closed at once |
+| `-idle-timeout` | `10m0s` | close a connection that sends no record header for this long (`0` = never) |
+| `-record-timeout` | `1m0s` | close a connection that does not finish a record this long after its header (`0` = never) |
+| `-max-inflight` | `67108864` (64 MiB) | bytes held by records being read or handled, across every connection (raised to one whole record) |
+
+### Trust
+
+| Flag | Default | Notes |
+| --- | --- | --- |
+| `-headers` | none | the blocks this router trusts: a file of `HEIGHT MERKLE_ROOT_HEX` or `HEIGHT HEADER_HEX` lines (see [the headers file](#the-headers-file)); whole headers are needed to bind certified addresses |
+| `-trust-any-root` | `false` | LAB MEASUREMENT ONLY: accept every Merkle root. SPV cost is paid but trust is not anchored. Exclusive with `-headers`; logs a warning |
+| `-flows` | none | a flow descriptor file, or a directory of `*.json` descriptors: the publishers' BCA parameters, for `certified` inner_src rules, and their registering trees as a tree source. Needs `-headers` |
+| `-bca-lab-bits` | `0` | LAB ONLY: certify addresses under the lab proof-of-work rule with this minimum of leading zero header bits (`0` = the paper's rule, 16 x (sec + 2) zero bits). Needs `-flows`; logs a warning |
+
+A policy with a `certified` inner_src rule refuses to load without
+`-flows`, and says so. At startup the router warns for every descriptor
+whose registering header `-headers` does not hold as a whole header, or
+holds as a different header: those addresses will be refused (fail closed).
+
+### Verification
+
+| Flag | Default | Notes |
+| --- | --- | --- |
+| `-sig-path` | `direct` | `direct` (the FORKID sighash plus one ECDSA verify) or `interpreter` (go-sdk's script engine) |
+| `-backend` | `default` | ECDSA backend: `default` (go-sdk), `decred`, or `bdk` (the BSV node's native secp256k1, only in a binary built with `-tags bdk` and cgo; the container image is pure Go and has no `bdk`) |
+
+### Tree cache and pending trees
+
+| Flag | Default | Bound | Notes |
+| --- | --- | --- | --- |
+| `-max-trees` | `4096` | at most 1048576 | funding trees held; an evicted tree is retired and its carriers refused |
+| `-max-trees-per-publisher` | `256` | | trees one publisher may hold; past it, that publisher's least recently used tree is evicted |
+| `-max-pending` | `1024` | at most 1048576 | pending trees: BUMP and derivation verified, no signed carrier yet |
+| `-max-pending-bytes` | `16777216` (16 MiB) | at most 1073741824 (1 GiB) | estimated bytes the pending trees hold; a larger tree is never held pending |
+| `-max-pending-per-publisher` | `8` | at most `-max-pending` | pending trees of one publisher; past it, its own least recently used goes |
+
+A pending bound of `0` takes the default; a negative bound, or one above its
+cap, is refused.
+
+### Park and tree fetch
+
+| Flag | Default | Bound | Notes |
+| --- | --- | --- | --- |
+| `-park-max-age` | `2s` | at most `1m0s` | how long a txid-only batch whose tree is not known yet waits for it (the tree-carrying batch, or a fetch) before it is refused as `tree_unknown`; sized from the measured repair tail |
+| `-park-max` | `4096` | at most 1048576 | batches parked at once; past it the oldest is refused as `park_full` |
+| `-park-max-bytes` | `33554432` (32 MiB) | at most 1073741824 (1 GiB) | bytes the parked batches hold |
+| `-park-max-per-publisher` | `1024` | at most `-park-max` | parked batches of one claimed publisher |
+| `-park-max-per-tree` | `256` | at most `-park-max` | parked batches waiting for one tree |
+| `-tree-fetch-url` | none | | on a tree miss, `GET <url>/tree/<txid>` (Atomic BEEF) while the batches wait; the tree gets the full tree check before use. With `-flows`, the descriptors' trees are asked first |
+| `-tree-fetch-timeout` | `1s` | at most `1m0s` | one tree fetch, response included |
+
+A park bound of `0` takes the default. Claims the router cannot tie to a
+verified tree, the allow list or a flow descriptor hold at most a quarter of
+the park and evict only each other. The HTTP fetch sends one request per
+txid, remembers misses for 5 s, and is rate limited per known publisher
+(4 per second, burst 8), across every unknown claim together (2 per second,
+burst 4) and globally (32 per second, burst 32); those rates are built in,
+not flags.
+
+### Emit and metrics
+
+| Flag | Default | Notes |
+| --- | --- | --- |
+| `-policy` | none, required | the policy B document ([below](#the-policy-document)) |
+| `-emit` | `discard` | `udp:HOST:PORT` (each inner packet as one datagram's payload), `tun:NAME` (Linux; needs `CAP_NET_ADMIN` or a persistent device), or `discard` |
+| `-metrics` | none (off) | address to serve Prometheus text on at `/metrics` |
+| `-meter-publishers` | `64` | publishers metered under their own label, by verified bytes; the rest are `other` (`0` = every publisher is `other`, at most 1024) |
+
+### The bflow seam
+
+| Flag | Default | Notes |
+| --- | --- | --- |
+| `-usage-listen` | none (off) | a loopback IP literal and port to serve the usage tap on: `GET /v1/usage` (JSON lines of `bgw-v1` leaves) and `/v1/bflow/usage` (bflow's tap document); anything not loopback is refused |
+| `-usage-period` | `1m0s` | tap period, whole seconds, aligned to the unix epoch (match the bflow contract's `interval_sec`) |
+| `-usage-ring` | `256` | tap records held (at most 65536) |
+| `-usage-ring-bytes` | `16777216` (16 MiB) | bytes the tap's records may hold (the newest record is always kept) |
+| `-usage-max-keys` | `2048` | (publisher, topic, destination class) keys metered per epoch (at most 2048); a batch that needs a new key past it is shed with reason `unmetered` |
+| `-funded-feed` | none | bflow's funded-state feed, polled: `http://<loopback IP>:<port>/v1/funded`, or a file. Needs a policy with a `funded` rule, and a policy with one needs this flag |
+| `-funded-poll` | `1s` | feed poll interval |
+
+The contract behind these flags, the leaf and feed formats, and the
+failure behaviour are in [bflow-seam.md](bflow-seam.md).
+
+## The policy document
+
+A JSON object, at most 1 MiB. Unknown fields and trailing data are refused,
+so a typo cannot silently widen what a router forwards. Empty allow lists
+fail closed: a policy with no topics serves none, and one with no
+`inner_src` or `inner_dst` prefixes forwards nothing.
+
+| Member | Type | Meaning |
+| --- | --- | --- |
+| `publisher` | `{"allow": [...], "block": [...], "any_funded": bool}` | identity keys as 66 hex characters (compressed). `block` wins; `any_funded` admits every publisher not blocked |
+| `topic` | `[string]` | the topics served |
+| `inner_src` | `[{"prefix": "...", "certified": bool}]` | prefixes allowed as inner source; the longest match decides; `certified` also requires a Bitcoin-Certified Address (needs `-flows`) |
+| `inner_dst` | `{"prefixes": [...], "groups": [...]}` | unicast prefixes forwarded, and multicast groups allowed for re-emission (each must be a multicast prefix) |
+| `proto_port` | `{"default": "allow" or "deny", "rules": [...]}` | an ordered 5-tuple filter; the first matching rule decides. A rule has `proto`, `src`, `dst`, `src_ports`, `dst_ports` (a port or `LOW-HIGH`) and a required `action`; zero or empty fields match anything, and a rule with ports never matches a packet without them |
+| `rewrite` | `{"nptv6": [...], "dscp": n, "decrement_hop_limit": bool}` | NPTv6 rules `{"inside", "outside", "field": "src" or "dst"}` (two IPv6 prefixes of one length, /1 to /48); DSCP 0 to 63; the hop limit is decremented unless set `false` |
+| `mtu` | integer | the largest inner packet accepted, 20 to 9000; `0` means 1280 |
+| `rate` | `{"packets_per_second", "bytes_per_second", "burst_packets", "burst_bytes", "max_batch_packets"}` | a per-publisher token bucket; `0` is unlimited. A burst left at 0 is one second of the rate (at least one packet, and the MTU for bytes); an explicit burst below that is refused |
+| `mode` | `{"strip_emit": bool, "beef_through": [...]}` | strip-and-emit is on unless set `false`; BEEF-through next hops (not built) |
+| `mixed_families` | bool | allow a batch to mix IPv4 and IPv6 packets |
+| `max_age_ms` | integer | the router's own age policy: a batch created longer ago is dropped as `late` |
+| `allow_source_routed` | bool | admit packets whose header destination is not their final one (an IPv6 Routing header with segments left, an IPv4 source route); off by default |
+| `funded` | `{"unknown", "credit_window_ms", "throttle"}` | gate every publisher on bflow's funded-state feed ([bflow-seam.md](bflow-seam.md)); `credit_window_ms` at most 24 h |
+| `terms` | any | carried for the commercial layer; not read |
+
+A minimal policy for the lab publisher's synthetic packets (source
+`2001:db8::1`, destination `2001:db8::2`):
+
+```json
+{
+  "publisher": {"any_funded": true},
+  "topic": ["tm_bgw_lab"],
+  "inner_src": [{"prefix": "2001:db8::/48"}],
+  "inner_dst": {"prefixes": ["2001:db8::/48"]},
+  "proto_port": {"default": "allow"},
+  "rewrite": {"nptv6": [{"inside": "2001:db8::/48", "outside": "2001:db8:99::/48", "field": "src"}]},
+  "mtu": 1500
+}
+```
+
+The router's usage tap names the policy by the SHA-256 of this document.
+
+## The headers file
+
+One block per line, blank lines and lines starting with `#` skipped, at
+most 64 MiB:
+
+```text
+# HEIGHT MERKLE_ROOT (64 hex, the usual reversed chainhash order)
+1001 <64 hex characters>
+# HEIGHT HEADER (the whole 80-byte header in wire order, 160 hex characters)
+1002 <160 hex characters>
+```
+
+A whole-header line registers the header and its root. Certified addresses
+need whole headers: the checker binds a certified header byte for byte to
+the one this file holds at the proof's height. A second line for a height
+is refused, so the file can never trust two blocks at one height.
+
+## The flow descriptor
+
+One JSON document per file (a directory of `*.json` files makes a store of
+at most 1024). Version 1 is the prototype's schema, not a frozen format:
+
+| Member | Meaning |
+| --- | --- |
+| `version` | `1` |
+| `publisher` | the compressed identity key, 66 hex |
+| `topic` | the flow's topic |
+| `trees` | the funding tree txids (at most 1024) |
+| `registrations` | per registering tree (at most 8): `tx` (the raw transaction, hex), `header` (the 80-byte header of the block that mined it, hex), `bump` (its BRC-74 path in that block, hex) |
+| `addresses` | per certified address: `address`, `prefix` (a /64), `registration` (the registering tree's txid), `modifier` (16 bytes, hex), `collision_count` (0 to 2), `modifier_proof` (`index`, `size`, `path`) |
+
+Parsing is strict and bounded: unknown and duplicate keys, and keys not
+spelled in lowercase ASCII letters and underscores, are refused; every list
+and hex string is bounded before it is decoded. The package checks structure
+and internal consistency; whether an address is certified is the router's
+checker's question, asked per inner packet. In the design a descriptor is a
+committed record of the publisher, fetched through lookup; that is not built.
+
+## bgw-pub
+
+```text
+bgw-pub [flags]
+```
+
+| Flag | Default | Notes |
+| --- | --- | --- |
+| `-addr` | `[::1]:8725` | ingress TCP address: the plane's open port (8725) or the BEEF lane (8728) |
+| `-topic` | `tm_bgw_lab` | the one topic every submission names (1 to 64 bytes) |
+| `-batch-packets` | `8` | batch size in packets (maxPackets, 1 to 256); a comma list runs one phase per size, e.g. `1,8,16,64` |
+| `-batch-bytes` | `983040` | batch packet-byte bound (maxBytes), 9000 to 983040 |
+| `-batch-wait` | `5ms` | batch time bound from its first packet (maxWait), above 0. The publisher warns when a batch size cannot fill in time at `-rate` |
+| `-packet-size` | `1280` | synthetic IPv6/UDP packet size, 56 to 9000 bytes |
+| `-pcap` | none | read packets from this classic pcap file instead (pcapng is refused; reopened per phase) |
+| `-rate` | `1000` | packets per second offered to the batcher (`0` = as fast as possible) |
+| `-count` | `1000` | packets per phase (`0` = until interrupted; one phase only) |
+| `-phase-gap` | `2s` | pause between phases |
+| `-log` | `bgw-send.log` | send log path (`-` = stdout); appended to |
+| `-mode` | `strip` | batch record mode: `strip`, `beef` or `either` |
+| `-limit` | `open` | object bound: `open` (1 MiB) or `authenticated` (8 MiB) |
+| `-lab-depth` | `20` | synthetic BUMP depth of the lab funding trees, 1 to 32 |
+| `-tree-outputs` | `256` | funding outputs per lab tree (M), 1 to 4096 |
+| `-tree-every` | `0` | also carry the tree (Atomic BEEF) in every Nth batch of a tree (`0` = the first batch only) |
+| `-tree-listen` | none (off) | serve this publisher's own trees at `GET /tree/<txid>` (Atomic BEEF) on this address, for a router's `-tree-fetch-url`. It serves the 64 most recent trees, and keeps serving 3 s after the run |
+| `-identity` | `bgw-pub lab publisher` | label the lab identity key is derived from |
+| `-seed` | `0` | run seed for the lab chain and funder key (`0` = random per run; the send log header records it). Two runs with the same seed and `-identity` spend the same outpoints, which a router refuses as double spends |
+| `-seq-start` | `0` | first batch seq (`0` = the current unix microseconds, unique across runs) |
+| `-deliver` | `false` | LAB ONLY: write each submission as the BRC-149 delivery record the plane would hand a consumer, straight to a router's `-listen` or a sink's `-addr`, with no plane in between |
+
+The identity key for the default `-identity` is
+`037c915e4692113478b55052e5c0fefdc705af5c89396b7e2ee53ce4159f5c3b35`, a lab
+key derived from a public label; the router's usage tap and its metrics
+(first 16 hex characters) name publishers by this key.
+
+## bgw-sink
+
+```text
+bgw-sink [flags]                             listen and log (the default)
+bgw-sink report -send FILE -recv FILE        join a send log and a receive log
+bgw-sink relay -listen ADDR -to ADDR         loopback stand-in for the plane
+```
+
+### Listen
+
+| Flag | Default | Notes |
+| --- | --- | --- |
+| `-addr` | `[::1]:9171` | listen address of the consumer's BEEF lane (the edge listener dials it) |
+| `-topic` | `tm_bgw_lab` | elected topic names, comma separated |
+| `-log` | `bgw-recv.log` | receive log path (`-` = stdout); appended to |
+| `-verify` | `none` | `none`, or `spv-anyroot`: signatures and Merkle paths computed with every root accepted, so it measures verify cost and never trust |
+| `-park-max-age` | `2s` | with `-verify`: how long a txid-only batch waits for its tree before it is logged as `tree_miss` (`0` = the default; at most `1m`) |
+| `-backend` | `default` | ECDSA verifier: `default`, `decred`, or `bdk` (with `-tags bdk`) |
+| `-limit` | `open` | object bound: `open` (1 MiB) or `authenticated` (8 MiB) |
+| `-count` | `0` | exit after this many batches (`0` = until interrupted) |
+| `-queue` | `64` | per-connection handler queue depth |
+| `-idle` | `10m0s` | drop a lane connection idle this long (the edge redials) |
+
+### report
+
+| Flag | Default | Notes |
+| --- | --- | --- |
+| `-send` | `bgw-send.log` | send log (from bgw-pub) |
+| `-recv` | `bgw-recv.log` | receive log (from bgw-sink) |
+| `-out` | `-` | report path (`-` = stdout) |
+
+### relay
+
+| Flag | Default | Notes |
+| --- | --- | --- |
+| `-listen` | `[::1]:8725` | where bgw-pub connects |
+| `-to` | `[::1]:9171` | where bgw-sink listens; one connection is dialled per publisher connection |
+
+The relay forwards each submission record as a delivery record. It exists
+to rehearse a run on one host; its numbers say nothing about the plane.
+
+## bgw-bench
+
+| Flag | Default | Notes |
+| --- | --- | --- |
+| `-backends` | `all` | comma-separated ECDSA backends, or every one compiled in |
+| `-shapes` | `1x1280,16x1280,64x1280,64x64` | batch shapes COUNTxSIZE: 1 to 256 packets of 48 to 9000 bytes |
+| `-cpus` | `1,2,4,8,16` | core counts (GOMAXPROCS, and one stream per core) |
+| `-duration` | `10s` | measured time per phase |
+| `-warmup` | `2s` | unmeasured time before each phase's measurement |
+| `-runs` | `3` | times the whole sweep is repeated |
+| `-tree` | `256` | funding tree outputs (records per replayed cycle) |
+| `-sig-path` | `direct` | `direct` or `interpreter` |
+| `-publisher` | `proc` | publisher placement: `proc` (a separate process) or `inproc` (goroutines in the router's process) |
+| `-publish-to`, `-publish-file`, `-streams` | | internal: the re-executed publisher process's arguments (loopback only) |
+
+Every result line starting with `RESULT` is key=value for scripts.
+
+## bgw-bca-mainnet
+
+| Flag | Default | Notes |
+| --- | --- | --- |
+| `-seed` | `1` | seed of the lab chain, keys, modifiers and tree |
+| `-depth` | `20` | height of the synthetic block's Merkle tree (2^depth leaves) |
+| `-outputs` | `16` | funding tree outputs |
+| `-workers` | `0` | grind goroutines (`0` = GOMAXPROCS) |
+| `-lab-bits` | `8` | leading zero bits the lab header is ground to |
+| `-from` | none | take the difficulty-1 header, seed, depth and outputs from this recorded fixture instead of grinding |
+| `-fixture` | none | write this run's fixture (JSON) here |
+| `-header` | none | write the difficulty-1 header's 80 bytes here |
+
+The exit status is 0 only when the address is VERIFIED under the mainnet
+rule and the lab header's variant is refused for its work. The last line
+starts with `RESULT` and is key=value.
+
+## Environment
+
+The commands read no environment variables. Around them:
+
+- The Makefile exports `GOWORK=off`, `GOPROXY=off` and `GOFLAGS=-mod=mod`:
+  the workspace is off and nothing is fetched. `FUZZTIME` sets `make fuzz`'s
+  time per target; `IMAGE`, `VERSION` and `MODPROXY` set the image name, tag
+  and local module proxy of `make docker-build`.
+- `BGW_GRIND=1` makes `go test ./cmd/bgw-bca-mainnet` re-run the grind and
+  require it to reproduce the recorded header.
+- `scripts/devnet-r1.1.sh`, `scripts/collect-repair.sh`,
+  `scripts/docker-smoke.sh` and `bench/run.sh` read their own settings from
+  the environment; each script's header lists them. The devnet steps refuse
+  to run unless `R1_OWNER_APPROVED=yes`.
+
+## Metrics
+
+`bgw-router -metrics ADDR` serves Prometheus text at `/metrics`; `-in` mode
+writes the same text to stderr at the end. Every series is `bgw_router_*`:
+
+| Area | Series |
+| --- | --- |
+| Input | `records_total`, `framing_errors_total`, `connections`, `connections_refused_total`, `accept_errors_total`, `stream_timeouts_total`, `budget_refused_total`, `inflight_bytes` |
+| Verify | `accepted_total`, `refused_total{reason}`, `signatures_total`, `tree_checks_total`, `trees_verified_total`, `tree_cache_hits_total`, `tree_pending_hits_total`, `tree_refuted_hits_total`, `trees`, `trees_evicted_total`, `trees_pending`, `trees_pending_bytes`, `trees_pending_evicted_total`, `callback_panics_total` |
+| Park and fetch | `parked_total`, `park_released_total{outcome}`, `park_expired_total`, `park_full_total`, `park_refused_total`, `parked`, `parked_bytes`, `parked_unknown`, `tree_fetches_total`, `tree_fetch_failures_total`, `tree_fetch_skipped_total`, `tree_fetch_retries_total`, `trees_fetched_total`, `tree_fetch_http_total{result}`, `tree_fetch_http_requests_total` |
+| Policy and emit | `policy_allowed_packets_total`, `policy_dropped_packets_total{reason}`, `rewrite_dropped_packets_total{reason}`, `emitted_packets_total`, `emit_errors_total`, `beef_through_errors_total`, `seq_gaps_total`, `seq_regressions_total` |
+| Per publisher | `publisher_batches_forwarded_total`, `publisher_packets_forwarded_total`, `publisher_bytes_forwarded_total`, `publisher_batches_refused_total`, `publisher_batch_bytes_refused_total`, `publisher_packets_refused_total`, `publisher_bytes_refused_total`, `meter_publisher_slots`, `meter_slot_promotions_total` |
+| Certified addresses | `bca_certified_total`, `bca_certified_cached_total`, `bca_full_verifies_total`, `bca_cert_cache_hits_total`, `bca_refused_total{reason}`, `bca_addresses` |
+| bflow seam | `usage_records_total`, `usage_records_dropped_total`, `usage_overflow_total`, `usage_keys`, `usage_ring_records`, `funded_feed_polls_total{result}`, `funded_feed_stale`, `funded_feed_age_seconds`, `funded_credit_window_seconds`, `funded_publishers{state}` |
+
+The verify refusal reasons, in pipeline order: `delivery`, `oversize`,
+`malformed`, `shape`, `tree_retired`, `tree_unknown`, `park_full`,
+`unproven`, `bad_proof`, `not_tree`, `wrong_publisher`, `not_funding`,
+`blocked`, `double_spend`, `mineable`, `not_record`, `fee`, `signature`,
+`record`, `topic`, `panic`. The policy drop reasons: `publisher`, `topic`,
+`mode`, `late`, `batch_size`, `mixed_families`, `malformed`, `mtu`, `src`,
+`not_certified`, `dst`, `group`, `proto_port`, `rate`, `source_route`,
+`unfunded`, `unfunded_throttle`. A slot that passes to a heavier publisher
+folds the lighter one's counts into `other`, so a sum over any metered
+family never goes down.

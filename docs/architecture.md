@@ -1,0 +1,332 @@
+# Architecture
+
+A publisher, the BEEF object plane, and routers. The publisher batches IP
+packets into unmined carrier transactions and publishes each one once; the
+plane delivers it to every router whose consumer elected the topic; each
+router verifies the batch and emits its inner packets. Nothing here holds
+state of record: every structure a router keeps is a bounded cache that a
+restart empties.
+
+The design, and the rulings that shaped it, are in the operations repository
+at `docs/apps/bgateway/` (`design.md`, `decisions.md`); section numbers below
+refer to `design.md`.
+
+## Components
+
+| Command | Role | Package |
+| --- | --- | --- |
+| `bgw-router` | The router: reads BRC-149 delivery records from a TCP listener or a file, verifies, applies policy B, rewrites and emits; serves Prometheus text, the bflow usage tap, and reads bflow's funded-state feed | `cmd/bgw-router` over `internal/verify`, `internal/policy`, `internal/emit`, `internal/treesource`, `internal/bca`, `internal/flowdesc` |
+| `bgw-pub` | The measurement publisher: synthetic IPv6/UDP or pcap packets, batched under the section 3.1 window, one carrier per batch from a lab funding tree, written as BRC-149 submission records to a plane ingress; optionally serves its own trees over HTTP | `internal/pubsink` (publisher, batcher, packet sources, tree store) |
+| `bgw-sink` | The measurement sink on a consumer's BEEF lane: stamps arrivals, optionally verifies (`spv-anyroot`) and parks, writes one receive log line per batch. `bgw-sink report` joins a send log and a receive log; `bgw-sink relay` is a loopback stand-in for the plane | `internal/pubsink` (sink, relay, report) |
+| `bgw-bench` | The router end to end on one host: a publisher process writing delivery records over loopback into a router stage, swept over ECDSA backends, batch shapes and core counts | `cmd/bgw-bench` |
+| `bgw-bca-mainnet` | A Bitcoin-Certified Address verified under the paper's exact mainnet work rule, on a lab chain whose block is ground to real difficulty 1 | `internal/bca`, `internal/lab` |
+
+`bgw-pub`, `bgw-sink` and `bgw-bench` are measurement tools on a synthetic
+lab chain (`internal/lab`): their funding trees carry real Merkle paths to
+ground headers that no node knows, so a receiver can measure SPV cost but
+cannot anchor trust in them. `bgw-router` is the product the research is
+about.
+
+## The two transactions
+
+**The funding tree** is mined. It has M outputs locked to the publisher's
+flow key under the funding tag, plus one BCA registration output (the
+identity hash, the modifier root and the subnet prefix a certified address
+is derived under). The flow key is derived from the publisher's identity key
+under BRC-42/43 with the counterparty "anyone", so a router derives the lock
+key from the identity key alone.
+
+**The batch carrier** is never mined. Input 0 spends one tree output with
+nSequence 0 under an nLockTime of 2100-01-01, so it is non-final and cannot
+be mined before then; the fee is zero; output 0 is a PushDrop holding the
+batch record. The input's signature is SIGHASH_ALL|FORKID, which covers output 0
+and so the record: the record carries no signature of its own. SPV still
+verifies a carrier through its proven tree, because nothing in the
+verification path reads finality.
+
+**The batch record** (`internal/record`) is a deterministic CBOR map: magic,
+publisher key, topic, a sequence number per publisher and topic, the mode
+(BEEF-through, strip-and-emit, or either), the raw IP packets (up to 256, up
+to 9,000 bytes each), a created time in unix microseconds, and 8 bytes of
+salt. Decoding is strict: the input must be the exact deterministic encoding
+of what it decodes to, and every bound is checked before anything is
+allocated.
+
+The PushDrop tags (`gw` 0x01 and 0x04) and the BRC-43 protocol name in
+`internal/tags` are **provisional** until the bcommon tag and protocol
+registry assigns them (boundary decision D10; bgateway uses `gw` because the
+design's `bg` collides with borg). Nothing in this repository is frozen:
+every record, carrier and descriptor it writes may change when the registry
+rules.
+
+## Data flow: publisher, plane, router
+
+```text
+   bgw-pub
+     packets ─▶ batcher (maxPackets, maxBytes, maxWait)
+             ─▶ carrier: the first batch of a tree as Atomic BEEF (tree + BUMP),
+                         the rest as BEEF V2 with the tree txid-only
+             ─▶ BRC-149 submission record, one topic ══▶ plane ingress (8725)
+
+   plane
+     ingress ─▶ fan-out ─▶ edge ══ BRC-149 delivery record ══▶ consumer's BEEF lane
+                           (TopicID[32], u32 BE length, the submission record verbatim)
+
+   bgw-router
+     stream ─▶ Handle ─▶ verify ─▶ policy B ─▶ usage reserve ─▶ rewrite ─▶ emit
+                           │                                              TUN, UDP, discard
+                           └─ tree unknown ─▶ park ─▶ tree source ─▶ released through
+                                                                       the same path
+```
+
+A tree's first batch carries the tree and its BUMP (Atomic BEEF, BRC-95);
+every later batch carries the tree as a txid-only parent (BEEF V2, BRC-96),
+which is what makes the steady batch small. `bgw-pub -tree-every N` also
+carries the tree in every Nth batch, and `-tree-listen` serves the
+publisher's trees by txid for a router that missed one.
+
+The delivery record carries the TopicID and the payload, but no ContentID:
+the frame ContentID check (section 3.2 step 3) is the plane edge's, and a
+router reading delivery records relies on it.
+
+The router's input is bounded before verification starts: concurrent
+connections (`-max-conns`), the wait for a record header (`-idle-timeout`),
+the time to finish a record (`-record-timeout`), the bytes held by records
+in flight across every connection (`-max-inflight`), and the object bound
+(`-limit`: 1 MiB open, 8 MiB authenticated). Sequence numbers are tracked
+per publisher and topic for the metrics only (gaps and regressions); a
+replay is refused by the spent set, and lateness is the policy's age rule.
+
+## The verify pipeline
+
+`internal/verify` runs each delivery record through its checks cheapest
+first, and every refusal is a reason with its own counter
+(`bgw_router_refused_total{reason=...}`):
+
+1. **Framing and bound**: the delivery record's framing, and its TopicID
+   naming one of the submission record's topics (`delivery`); the object
+   bound (`oversize`).
+2. **BEEF decode** (`malformed`) and the **carrier shape**: one input, one
+   output, and no Merkle proof of its own, since a carrier is never mined
+   (`shape`).
+3. **Admission**: a publisher policy B's publisher rule refuses is dropped
+   before any tree work or signature (`blocked`). On a miss the claim is
+   read from the record for this.
+4. **Tree membership, once per tree**: a held tree is found by txid; an
+   evicted one is retired and its carriers refused (`tree_retired`); an
+   unknown txid-only tree parks the batch (below). A tree that arrived in
+   the BEEF is checked once: the spent output must be funding-shaped (a
+   byte compare with output 0's lock, `not_funding`), the BUMP must verify
+   against the router's headers (`unproven`, `bad_proof`), the layout must
+   be a funding tree (the tags, one key, the registration output;
+   `not_tree`), and the claimed publisher must derive the tree's key and
+   its registration (`wrong_publisher`).
+5. **The spent set**: the output is within the tree's M funding outputs
+   (`not_funding`) and not already spent by an accepted carrier
+   (`double_spend`).
+6. **The carrier**: non-final (`mineable`), output 0 a record PushDrop under
+   the tree's key (`not_record`) carrying the whole input value (`fee`).
+7. **ONE input signature** under the tree output's key (`signature`): by
+   default the FORKID sighash and one ECDSA verification (`-sig-path
+   direct`), or go-sdk's script interpreter (`-sig-path interpreter`).
+   Only then is the output marked spent.
+8. **The record**: it decodes (`record`), its publisher is the tree's
+   (`wrong_publisher`), and its topic is the delivery's (`topic`).
+
+A panic anywhere in the pipeline is recovered and counted (`panic`) as a
+second layer; the parse guards come first.
+
+Three bounded caches keep a forged carrier from costing more than one tree
+check. **Held trees** (`-max-trees`, `-max-trees-per-publisher`) carry their
+spent sets; an evicted tree is retired and its carriers refused
+(`tree_retired`), never re-verified, so eviction cannot open a replay.
+**Pending trees** (`-max-pending`, `-max-pending-bytes`,
+`-max-pending-per-publisher`) hold a tree whose BUMP and derivation verified
+but that no signed carrier has spent yet: copies of a carrier with a bad
+signature cost the tree check once and can never evict a held tree. A tree
+check that refuted the claimed publisher leaves the registration's identity
+hash in a small **refuted** cache, so copies claiming anyone else are
+refused by a hash compare. On a held tree, the carrier's keys are compared
+as bytes with the cached flow key rather than parsed.
+
+The ECDSA backend is go-sdk's default, the decred verifier (`-backend
+decred`), or the BSV node's native secp256k1 through GoBDK (`-backend bdk`,
+built with `-tags bdk`, cgo only). The measured costs of each, and of every
+step above, are in [measurements.md](measurements.md) sections 3 to 7.
+
+## Parking and tree sources
+
+A txid-only batch whose tree the router does not hold yet is **parked**,
+not refused: the plane repairs loss and can reorder, so a later batch can
+arrive before the tree-carrying one. The park (`internal/verify/park.go`)
+holds it until the tree arrives, in a tree-carrying batch or from a tree
+source, for at most `-park-max-age` (default 2 s, sized from the measured
+repair tail; [measurements.md](measurements.md) section 11.2). It is bounded
+by entries, bytes, per claimed publisher and per tree; a batch a bound
+evicts is refused as `park_full`, and one whose tree never came is refused
+as `tree_unknown`. Claims the router cannot tie to a verified tree, the
+allow list or a flow descriptor share a quarter of the park and evict only
+each other, so a flood of forged records under random claims cannot evict a
+real publisher's parked batches.
+
+The batch that makes the tree known verifies first and releases the rest in
+arrival order. A released batch takes exactly the path of a batch verified
+at once: policy B (with the `funded` rule), the usage tap's key reservation,
+rewrite and emit.
+
+On a miss the router asks its **tree sources** (`internal/treesource`)
+while the batches wait:
+
+- the flow descriptors' registering trees (`-flows`), parsed once at
+  startup;
+- then `GET <-tree-fetch-url>/tree/<txid>`, which returns the tree as
+  Atomic BEEF (the form `bgw-pub -tree-listen` serves). Every fetch is
+  bounded: the response by `-limit`, the time by `-tree-fetch-timeout`, one
+  request in flight per txid, a negative cache for misses, a rate per known
+  publisher, one shared rate for every unknown claim, and a global rate. A
+  failed fetch is retried after a backoff while batches still wait.
+
+Neither source is trusted. A returned tree gets the full tree check, and is
+held pending until a signed carrier spends it.
+
+The harness parks the same way: `bgw-sink -verify spv-anyroot` parks
+txid-only batches for `-park-max-age`, logs how long each waited
+(`parked_us`), and logs `tree_miss` only for a batch whose tree never came.
+
+## Policy B
+
+The policy document (`internal/policy`, section 3.3; the schema is in
+[configuration.md](configuration.md#the-policy-document)) decides what a
+verified batch may do. Unknown fields are refused, so a typo cannot widen
+what a router forwards, and empty allow lists fail closed. It checks:
+
+1. **Batch rules**: the publisher (allow list, block list, or any funded
+   publisher), the topic, the `funded` rule when present (`unfunded` for a
+   dropped publisher), the mode, the router's own age policy
+   (`max_age_ms`; lateness is the router's decision, the plane always
+   repairs), the batch size, and mixed address families.
+2. **Per packet**: a bounded parse of the inner IPv4 or IPv6 header
+   (`internal/policy/packet`), the MTU, the inner source prefix (longest
+   match; a `certified` prefix also needs the source to be a certified
+   address), the destination prefixes and multicast groups, the ordered
+   5-tuple filter, and source routing (refused unless allowed).
+3. **Rates**: a per-publisher token bucket in packets and bytes, and the
+   `funded` rule's throttle for a throttled publisher.
+
+A strip-and-emit batch is decided packet by packet; a BEEF-through batch is
+forwarded whole or not at all. Every drop is counted per reason
+(`bgw_router_policy_dropped_packets_total`) and per publisher and
+destination class.
+
+## Emit
+
+`internal/emit` writes each allowed inner packet out, after the rewriter
+applies the policy's rewrite rules: RFC 6296 NPTv6 checksum-neutral prefix
+translation of the source or destination, an optional DSCP, and the hop
+limit (TTL) decrement that makes the router a hop (a packet whose hop limit
+would reach zero is dropped).
+
+| `-emit` | Where the packets go |
+| --- | --- |
+| `tun:NAME` | A Linux TUN device, no packet-information header, so they enter the kernel's IP stack as if received on that interface. Needs `CAP_NET_ADMIN` or a device made persistent for this user |
+| `udp:HOST:PORT` | Each packet as the payload of one UDP datagram to a fixed address, byte for byte as it would leave a TUN device; for tests and the lab |
+| `discard` | Counted and dropped (the default) |
+
+BEEF-through (handing the verified object to a next hop) is an interface
+only; a policy that selects it counts the batch under
+`bgw_router_beef_through_errors_total`.
+
+## Certified addresses
+
+A router that emits inner packets needs to know an inner source belongs to
+the publisher that signed the batch. A policy `inner_src` rule marked
+`certified` requires each such source to be a **Bitcoin-Certified Address**
+(section 4): an IPv6 address whose interface identifier is derived from one
+of the publisher's committed modifiers, the header of the block that mined
+its registering funding tree, the subnet prefix and a collision count, so
+forging one costs mining a registering transaction rather than grinding a
+hash.
+
+The router learns each publisher's parameters from its **flow descriptor**
+(`internal/flowdesc`, `-flows`): the publisher key, the topic, the funding
+tree txids, and per registering tree its raw transaction, block header and
+BUMP; per address its prefix, modifier, collision count and modifier proof.
+For now a descriptor is a local JSON file; in the design it is a committed
+record of the publisher, fetched through lookup, and that is not built.
+
+The checker (`internal/bca`) binds each certified header to the router's
+own `-headers` (whole 80-byte header lines, not roots only), checks the
+proofs and the work rule, and caches: certified addresses by one map
+lookup, verified certs by one SHA-256 pass, and cold checks rate limited
+per publisher so a spoofing publisher throttles only itself. The paper's
+rule is `bca.Mainnet`; `-bca-lab-bits` selects the lab relaxation for lab
+chains. Construction, work rules, measurements and the patent note:
+[internal/bca/README.md](../internal/bca/README.md). The mainnet rule on a
+difficulty-1 lab chain: [measurements.md](measurements.md) section 12.
+
+## The bflow seam
+
+bflow is the pay-per-flow proof of concept. The router touches its channel
+at two points, both HTTP/JSON on loopback, and imports nothing from it:
+
+- **the usage tap** (`-usage-listen`): the router's own exact counters of
+  what it forwarded, as canonical `bgw-v1` leaves per (publisher, topic,
+  destination class) per period, read by bflow's meter. A batch whose keys
+  the tap cannot hold is shed rather than carried free;
+- **the funded-state feed** (`-funded-feed`): bflow's gate, polled and read
+  by the policy's `funded` rule. Funded publishers pass, throttled ones get
+  the feed's token bucket, dropped ones are refused. A feed that stays
+  stale or unreachable past its credit window throttles every publisher
+  rather than cutting any off.
+
+The whole contract, its bounds and its failure behaviour are in
+[bflow-seam.md](bflow-seam.md).
+
+## Trust
+
+`-headers` is the router's trust anchor: a file of `HEIGHT MERKLE_ROOT` or
+`HEIGHT HEADER` lines naming the blocks it trusts
+([configuration.md](configuration.md#the-headers-file)). `-trust-any-root`
+replaces it with a tracker that accepts every root: the SPV cost is paid
+but trust is not anchored, which is what a measurement against a lab chain
+needs and nothing else does. The two are exclusive, and `-flows` requires
+`-headers`.
+
+## Measurement harness
+
+`bgw-pub` writes one send log line per batch and `bgw-sink` one receive log
+line; `bgw-sink report` joins them into loss, duplicates, reordering,
+verify cost, and latency percentiles per batch size and encoding. Latency
+is the sink's arrival clock minus the publisher's created clock, so across
+hosts it is only as good as the clock sync between them. `bgw-sink relay`
+stands in for the plane on one host for rehearsals; its numbers say nothing
+about the plane. Nothing in the harness disables or bypasses the plane's
+NACK repair.
+
+- [measurements.md](measurements.md): the R1.0 router measurements on one
+  host, and the R1.1 plane runs on devnet and in the lab.
+- [r1.1-runbook.md](r1.1-runbook.md): the R1.1 devnet procedure;
+  `scripts/devnet-r1.1.sh` prints it, rehearses it over loopback, and runs
+  one step only with the owner's approval.
+
+## Package map
+
+| Package | What |
+| --- | --- |
+| `internal/tags` | Provisional PushDrop tags and the BRC-42/43 protocol triple |
+| `internal/record` | The batch record: a deterministic CBOR codec with a parse guard (`Decode`, and `DecodeTrusted` for a caller already holding the verified publisher key) |
+| `internal/lab` | A synthetic chain for tests: header store, Merkle proofs, ground headers (to a few zero bits or, on every core, a real nBits target), keys |
+| `internal/carrier` | The funding tree, the non-final batch carrier, and their BEEF and BRC-149 encodings |
+| `internal/backends` | Signature verifiers for go-sdk: default, decred, and native BDK (`-tags bdk`) |
+| `internal/verify` | The verification pipeline: object bound, BEEF decode, tree check once per tree, spent set, the one input signature; the park for txid-only batches whose tree is not known yet |
+| `internal/treesource` | Tree sources for a miss: the flow descriptors' trees, and an HTTP fetch of Atomic BEEF by txid |
+| `internal/policy` | The policy record schema, read as policy B on the router (publishers, topics, inner sources and destinations, rates, rewrites, age policy, the `funded` rule) |
+| `internal/policy/packet` | Bounded header parse of one raw inner IPv4 or IPv6 packet, and test packet builders |
+| `internal/emit` | Strip-and-emit (TUN or UDP) with NPTv6, DSCP and hop-limit rewrite; BEEF-through is an interface only |
+| `internal/bca` | Bitcoin-Certified Addresses and the router's cached, rate-limited checker |
+| `internal/flowdesc` | The flow descriptor: publisher key, topic, funding trees and BCA parameters |
+| `internal/pubsink` | The measurement harness: batcher, lab publisher, packet sources, sink, loopback relay, tree store, and the send and receive log join |
+| `internal/docscheck` | Tests only: every `bench/` file the documents cite exists and is not gitignored |
+| `cmd/*` | The five commands above |
+| `bench/` | `bench/run.sh` (every benchmark and the end-to-end loop), `bench/summarize.py`, the drivers of the runs made outside it (`bench/router-driver.sh`, `bench/trusted-driver.sh`), the GoBDK comparison module `bench/gobdkraw/`, and the recorded runs the documents cite in `bench/results/` |
+| `scripts/` | `devnet-r1.1.sh` (the R1.1 procedure), `collect-repair.sh` (the plane's NACK and repair counters for a run window; print-only unless approved), `docker-smoke.sh` (the image end to end), `gen-third-party-licenses.py` (`LICENSE-THIRD-PARTY`) |
