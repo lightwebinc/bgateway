@@ -20,9 +20,12 @@ host, loopback only:
   NPTv6), policy B, the Bitcoin-Certified Address check under the lab work
   rule, the R1.0 router measurements (`docs/measurements.md`) and the R1.1
   procedure rehearsed over loopback (`docs/r1.1-runbook.md`).
+- R1.4, the pay-per-flow binding to bflow (proof of concept), is done over
+  loopback: the router's usage tap of `bgw-v1` leaves and its `funded`
+  policy rule, which reads bflow's funded-state feed
+  ([docs/bflow-seam.md](docs/bflow-seam.md)).
 - Waits on the owner: the R1.0 and R1.1 devnet run (an owner stop point;
-  the runbook's questions Q1 to Q4 need rulings first), the R1.4
-  pay-per-flow binding (`bgw-v1` leaf, not started), and BCA under the
+  the runbook's questions Q1 to Q4 need rulings first), and BCA under the
   mainnet work rule, which needs real mined registering trees (every
   certified address here is under `bca.Lab`).
 - Waits on E1 (bcommon): re-basing onto bcommon v0.1.0 when it is tagged
@@ -37,6 +40,8 @@ host, loopback only:
 - [docs/r1.1-runbook.md](docs/r1.1-runbook.md): the R1.1 devnet run (plane
   latency and the repair tail), for the owner to approve. Devnet runs are an
   owner stop point.
+- [docs/bflow-seam.md](docs/bflow-seam.md): the usage tap and the funded
+  rule, the two HTTP/JSON seams to bflow (R1.4).
 - [internal/bca/README.md](internal/bca/README.md): Bitcoin-Certified
   Addresses, the lab relaxation of the work rule, and the patent note.
 

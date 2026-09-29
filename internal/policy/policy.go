@@ -2,6 +2,7 @@ package policy
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -69,6 +70,12 @@ type Config struct {
 	// destination, so such a packet could reach a destination the rule does
 	// not name.
 	AllowSourceRouted bool `json:"allow_source_routed"`
+	// Funded, when present, gates every publisher on the pay-per-flow
+	// funded-state feed (bflow, design section 3.2 step 6): a funded
+	// publisher passes, a throttled one gets the feed's token bucket, a
+	// dropped one is refused. The router reads the feed with -funded-feed
+	// (funded.go and docs/bflow-seam.md).
+	Funded *FundedRule `json:"funded,omitempty"`
 }
 
 // PublisherRule is the publisher allow or block list.
@@ -174,13 +181,20 @@ const (
 	ReasonProtoPort
 	ReasonRate
 	ReasonSourceRoute
+	// ReasonUnfunded: the funded-state feed says the publisher is dropped
+	// (a delinquent channel, or no channel at all).
+	ReasonUnfunded
+	// ReasonUnfundedThrottle: the publisher is throttled (a lapsed channel,
+	// or a stale feed past its credit window) and the packet was over the
+	// throttle's token bucket.
+	ReasonUnfundedThrottle
 	numReasons
 )
 
 var reasonNames = [numReasons]string{
 	"none", "publisher", "topic", "mode", "late", "batch_size", "mixed_families",
 	"malformed", "mtu", "src", "not_certified", "dst", "group", "proto_port", "rate",
-	"source_route",
+	"source_route", "unfunded", "unfunded_throttle",
 }
 
 func (r Reason) String() string {
@@ -278,6 +292,8 @@ type Policy struct {
 	cert       CertChecker
 	maxAge     time.Duration
 	rate       *limiter
+	funded     *Funded
+	id         [32]byte
 	now        func() time.Time
 	dropped    [numReasons]atomic.Uint64
 	allowedCnt atomic.Uint64
@@ -314,7 +330,12 @@ func Parse(data []byte, cert CertChecker) (*Policy, error) {
 	if dec.More() {
 		return nil, errors.New("policy: trailing data after the document")
 	}
-	return New(c, cert)
+	p, err := New(c, cert)
+	if err != nil {
+		return nil, err
+	}
+	p.id = sha256.Sum256(data)
+	return p, nil
 }
 
 func parseKeys(list []string) (map[[33]byte]struct{}, error) {
@@ -479,8 +500,27 @@ func New(c Config, cert CertChecker) (*Policy, error) {
 	}
 	p.stripEmit = c.Mode.StripEmit == nil || *c.Mode.StripEmit
 	p.maxAge = time.Duration(c.MaxAgeMs) * time.Millisecond
+	if c.Funded != nil {
+		if p.funded, err = newFunded(*c.Funded, p.mtu); err != nil {
+			return nil, err
+		}
+	}
+	doc, err := json.Marshal(c)
+	if err != nil {
+		return nil, fmt.Errorf("policy: %w", err)
+	}
+	p.id = sha256.Sum256(doc)
 	return p, nil
 }
+
+// ID is the policy's identity in a usage leaf (bflow bgw-v1 "policy"):
+// SHA-256 of the document as Parse read it, or of the configuration's JSON
+// for a policy built with New.
+func (p *Policy) ID() [32]byte { return p.id }
+
+// Funded returns the funded-state rule's state, or nil when the policy has
+// no funded rule. The router feeds it with Funded.Apply.
+func (p *Policy) Funded() *Funded { return p.funded }
 
 // Config returns the policy's document.
 func (p *Policy) Config() Config { return p.cfg }
@@ -530,6 +570,14 @@ func (p *Policy) Decide(b *verify.Batch) Decision {
 	if _, ok := p.topics[b.Topic]; !ok {
 		return p.dropAll(b, ReasonTopic)
 	}
+	// The funded rule reads the batch's verified publisher: a refusal is
+	// counted against the key whose tree the carrier spent.
+	fs := FeedFunded
+	if p.funded != nil {
+		if fs = p.funded.State(b.Publisher, p.now()); fs == FeedDropped {
+			return p.dropAll(b, ReasonUnfunded)
+		}
+	}
 	action := p.action(b.Mode)
 	if action == ActionDrop {
 		return p.dropAll(b, ReasonMode)
@@ -572,6 +620,9 @@ func (p *Policy) Decide(b *verify.Batch) Decision {
 	}
 	for i := range d.Packets {
 		v := &d.Packets[i]
+		if v.Reason == ReasonNone && fs == FeedThrottled && !p.funded.take(b.Publisher, len(b.Packets[i]), p.now()) {
+			v.Reason = ReasonUnfundedThrottle
+		}
 		if v.Reason == ReasonNone && p.rate != nil && !p.rate.take(b.Publisher, len(b.Packets[i]), p.now()) {
 			v.Reason = ReasonRate
 		}

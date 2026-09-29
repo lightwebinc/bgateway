@@ -38,6 +38,9 @@
 //	                the same trees and spend the same outpoints, which a router refuses
 //	                as double spends: never reuse a seed across runs a router will see.
 //	-phase-gap      pause between phases
+//	-deliver        LAB ONLY: write each submission as the BRC-149 delivery record
+//	                the plane would hand a consumer (pubsink.Relay's framing), straight
+//	                to a router's -listen, with no plane in between
 package main
 
 import (
@@ -57,6 +60,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/lightwebinc/shard-common/objfmt"
+
 	"github.com/lightwebinc/bgateway/internal/carrier"
 	"github.com/lightwebinc/bgateway/internal/lab"
 	"github.com/lightwebinc/bgateway/internal/pubsink"
@@ -70,6 +75,7 @@ type config struct {
 	batchWait, phaseGap                               time.Duration
 	rate                                              float64
 	seqStart, seed                                    uint64
+	deliver                                           bool
 }
 
 func main() {
@@ -95,6 +101,7 @@ func main() {
 	flag.StringVar(&c.identity, "identity", "bgw-pub lab publisher", "label the lab identity key is derived from")
 	flag.Uint64Var(&c.seed, "seed", 0, "run seed for the lab chain and funder key (0 = random per run)")
 	flag.DurationVar(&c.phaseGap, "phase-gap", 2*time.Second, "pause between phases")
+	flag.BoolVar(&c.deliver, "deliver", false, "LAB ONLY: write delivery records straight to a router's -listen (no plane)")
 	flag.Parse()
 
 	for _, f := range strings.Split(phases, ",") {
@@ -190,6 +197,10 @@ func run(c config) error {
 	}
 	log.Printf("run seed %d, seq start %d", c.seed, c.seqStart)
 	w := &writer{addr: c.addr}
+	if c.deliver {
+		w.deliverTopic = c.topic
+		log.Printf("WARNING: -deliver writes delivery records straight to %s: no plane, lab only", c.addr)
+	}
 	defer w.close()
 
 	var tot totals
@@ -373,6 +384,22 @@ type writer struct {
 	addr    string
 	conn    net.Conn
 	retries int
+	// deliverTopic, when set, wraps each submission as a delivery record.
+	deliverTopic string
+}
+
+// deliveryWriter wraps each Write (one whole submission record) as the
+// BRC-149 delivery record a consumer electing topic receives.
+type deliveryWriter struct {
+	w     io.Writer
+	topic string
+}
+
+func (d deliveryWriter) Write(p []byte) (int, error) {
+	if _, err := d.w.Write(objfmt.EncodeBEEFDelivery(objfmt.TopicID(d.topic), p)); err != nil {
+		return 0, err
+	}
+	return len(p), nil
 }
 
 const maxAttempts = 5
@@ -397,7 +424,11 @@ func (w *writer) commit(ctx context.Context, pub *pubsink.Publisher, s *pubsink.
 			w.conn = conn
 		}
 		_ = w.conn.SetWriteDeadline(time.Now().Add(30 * time.Second))
-		err := pub.Commit(ctx, w.conn, s)
+		var out io.Writer = w.conn
+		if w.deliverTopic != "" {
+			out = deliveryWriter{w.conn, w.deliverTopic}
+		}
+		err := pub.Commit(ctx, out, s)
 		if err == nil {
 			return nil
 		}

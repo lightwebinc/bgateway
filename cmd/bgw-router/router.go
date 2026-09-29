@@ -49,6 +49,11 @@ type Router struct {
 	seq   map[seqKey]uint64
 
 	meter *meter
+
+	// usage is the bflow usage tap (nil when off); feed polls the
+	// funded-state feed into the policy's funded rule (nil when off).
+	usage *usageTap
+	feed  *fundedFeed
 }
 
 type seqKey struct {
@@ -204,6 +209,9 @@ func (r *Router) Handle(ctx context.Context, rec []byte) {
 		t.refused = &refKey{stagePolicy, d.Reason.String()}
 	}
 	r.meter.accepted(b.Publisher, weight, t)
+	if r.usage != nil {
+		r.usage.add(b.Publisher, b.Topic, t)
+	}
 }
 
 // trackSeq meters sequence gaps (loss visible to the router) and regressions
