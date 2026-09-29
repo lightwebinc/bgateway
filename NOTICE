@@ -1,0 +1,79 @@
+bgateway
+Copyright 2026 Lightweb Inc. (https://lightweb.net)
+
+=========================================================================
+
+This software carries IP packets in batches inside unmined BSV carrier
+transactions, delivered over the BEEF object plane. A publisher batches
+raw IP packets, signs one carrier per batch that spends one output of a
+funding tree, and publishes it once onto the plane. A router reads the
+delivery stream, checks each batch with SPV and one ECDSA signature,
+applies its policy, and emits the inner packets onto a TUN device or as
+UDP datagrams. The repository also carries the measurement harness used
+to profile the plane under that load.
+
+This product includes software developed at Lightweb Inc. and licensed
+under the Apache License, Version 2.0 (see LICENSE).
+
+=========================================================================
+Third-Party Standards
+
+This software reads and writes objects conforming to published standards
+maintained by BSV Blockchain, and to companion specifications of the BSV
+multicast transaction distribution stack:
+
+  BRC-42:  BSV Key Derivation Scheme (BKDS)
+  BRC-43:  Security Levels, Protocol IDs, Key IDs and Counterparties
+  BRC-62:  Background Evaluation Extended Format (BEEF) Transactions
+  BRC-74:  BSV Unified Merkle Path (BUMP) Format
+  BRC-95:  Atomic BEEF Transactions
+  BRC-96:  BEEF V2, Txid Only Extension
+  BSV Blockchain Standards Repository
+  https://github.com/bsv-blockchain/BRCs/
+
+  BRC-148: Multicast Shard Domain Partitioning and the BEEF Object Plane
+  BRC-149: Multicast BEEF Object Frame Format
+  https://github.com/lightwebinc/bsv-multicast/
+
+=========================================================================
+Third-Party Methods
+
+The inner source address check implements Bitcoin-Certified Addresses as
+described in Ducroux, "IPv6 Bitcoin-Certified Addresses" (IEEE FNWF 2023,
+arXiv 2311.15842). The construction is the subject of patent application
+WO2024115335A1. This software implements the mechanism from the paper's
+description and copies no code; internal/bca/README.md states the
+construction and the choices made where the paper is unspecified.
+
+=========================================================================
+Third-Party Software
+
+This product includes third-party software, distributed under the terms
+of their respective licenses. Each dependency retains its own copyright;
+this notice does not modify those licenses.
+
+The list below names the significant ones. It is NOT the complete set:
+a statically linked binary contains every module it imports, directly or
+not, and LICENSE-THIRD-PARTY reproduces every one of their licenses
+verbatim. That file is generated from what the binaries actually link
+rather than maintained by hand, and it ships inside the container image,
+because nearly every license here requires its own text to reach whoever
+receives a binary and static linking discards the files they live in.
+
+  github.com/lightwebinc/shard-common            Apache License 2.0
+  github.com/bsv-blockchain/go-sdk               Open BSV License Version 5
+  github.com/decred/dcrd/dcrec/secp256k1/v4      ISC License
+  github.com/fxamacker/cbor/v2                   MIT License
+
+© BSV Association,
+
+The attribution line above is reproduced verbatim as the Open BSV License
+Version 5 requires it, for github.com/bsv-blockchain/go-sdk. Two terms of
+that license are worth stating in plain words, because they do not match
+the permissive licenses beside it in the table: the grant is made on a
+revocable basis, and the software it covers, together with anything
+derived from it, must only be used on the BSV Blockchains. Those terms
+bind this product's use of that dependency. They do not extend to
+Lightweb Inc.'s own source, which is Apache-2.0 as stated above.
+
+=========================================================================
