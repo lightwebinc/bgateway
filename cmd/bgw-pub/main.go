@@ -38,6 +38,11 @@
 //	                the same trees and spend the same outpoints, which a router refuses
 //	                as double spends: never reuse a seed across runs a router will see.
 //	-phase-gap      pause between phases
+//	-tree-every     also carry the tree (Atomic BEEF) in every Nth batch of a tree,
+//	                not only its first (0 = the first batch only)
+//	-tree-listen    serve this publisher's own trees at GET /tree/<txid> as Atomic
+//	                BEEF on this address (empty = off), for a router's
+//	                -tree-fetch-url; it keeps serving treeLinger after the run
 package main
 
 import (
@@ -50,6 +55,7 @@ import (
 	"io"
 	"log"
 	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"strconv"
@@ -65,12 +71,19 @@ import (
 
 type config struct {
 	addr, topic, pcap, logPath, mode, limit, identity string
+	treeListen                                        string
 	phases                                            []int
 	batchBytes, packetSize, count, labDepth, treeOuts int
+	treeEvery                                         int
 	batchWait, phaseGap                               time.Duration
 	rate                                              float64
 	seqStart, seed                                    uint64
 }
+
+// treeLinger is how long -tree-listen keeps serving after the last batch:
+// longer than a router's default park age, so a fetch for the last trees
+// is still answered.
+const treeLinger = 3 * time.Second
 
 func main() {
 	log.SetFlags(0)
@@ -95,6 +108,8 @@ func main() {
 	flag.StringVar(&c.identity, "identity", "bgw-pub lab publisher", "label the lab identity key is derived from")
 	flag.Uint64Var(&c.seed, "seed", 0, "run seed for the lab chain and funder key (0 = random per run)")
 	flag.DurationVar(&c.phaseGap, "phase-gap", 2*time.Second, "pause between phases")
+	flag.IntVar(&c.treeEvery, "tree-every", 0, "also carry the tree (Atomic BEEF) in every Nth batch of a tree (0 = the first batch only)")
+	flag.StringVar(&c.treeListen, "tree-listen", "", "serve this publisher's own trees at GET /tree/<txid> (Atomic BEEF) on this address (empty = off)")
 	flag.Parse()
 
 	for _, f := range strings.Split(phases, ",") {
@@ -118,6 +133,9 @@ func run(c config) error {
 	}
 	if c.rate < 0 {
 		return errors.New("-rate must not be negative")
+	}
+	if c.treeEvery < 0 {
+		return errors.New("-tree-every must not be negative")
 	}
 	mode, err := parseMode(c.mode)
 	if err != nil {
@@ -168,6 +186,22 @@ func run(c config) error {
 		defer f.Close()
 		logw = f
 	}
+	var trees *pubsink.TreeStore
+	if c.treeListen != "" {
+		trees = pubsink.NewTreeStore(0)
+		_, stopTrees, err := serveTrees(c.treeListen, trees)
+		if err != nil {
+			return err
+		}
+		defer func() {
+			log.Printf("serving trees %v more for late fetches", treeLinger)
+			select {
+			case <-ctx.Done():
+			case <-time.After(treeLinger):
+			}
+			stopTrees()
+		}()
+	}
 	chain := lab.NewChain(c.seed, c.labDepth)
 	pub, err := pubsink.NewPublisher(ctx, pubsink.PublisherConfig{
 		Identity:    lab.Key(c.identity),
@@ -179,6 +213,8 @@ func run(c config) error {
 		SeqStart:    c.seqStart,
 		Log:         logw,
 		Seed:        c.seed,
+		TreeEvery:   c.treeEvery,
+		Trees:       trees,
 	})
 	if err != nil {
 		return err
@@ -211,6 +247,29 @@ func run(c config) error {
 	log.Printf("done: batches %d, packets %d, packet bytes %d, submission bytes %d, trees %d, build failures %d, dropped packets %d, rewrites %d",
 		tot.batches, tot.packets, tot.packetBytes, tot.wireBytes, pub.Trees(), tot.buildFail, tot.dropped, w.retries)
 	return nil
+}
+
+// serveTrees serves store at addr until the returned stop is called, and
+// returns the address it listens on. Only trees this publisher built are in
+// the store.
+func serveTrees(addr string, store *pubsink.TreeStore) (net.Addr, func(), error) {
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return nil, nil, fmt.Errorf("-tree-listen: %w", err)
+	}
+	mux := http.NewServeMux()
+	mux.Handle(pubsink.TreePath, store)
+	srv := &http.Server{
+		Handler:           mux,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      10 * time.Second,
+		IdleTimeout:       time.Minute,
+		MaxHeaderBytes:    8 << 10,
+	}
+	go func() { _ = srv.Serve(ln) }()
+	log.Printf("serving trees at http://%s%s<txid>", ln.Addr(), pubsink.TreePath)
+	return ln.Addr(), func() { _ = srv.Close() }, nil
 }
 
 type totals struct {

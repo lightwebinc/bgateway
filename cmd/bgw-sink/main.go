@@ -21,7 +21,12 @@
 //	          interpreter on the carrier's input (the one ECDSA signature), with
 //	          every root accepted (lab trees sit on a synthetic chain), so it
 //	          measures verify cost and never trust; a failure is logged with its
-//	          reason (tree_miss, script, ...)
+//	          reason (tree_miss, script, ...). A txid-only batch whose tree is
+//	          not cached yet parks, as on the router, until its tree's Atomic
+//	          batch verifies; its line then carries parked_us, and only a batch
+//	          whose tree did not arrive within -park-max-age is tree_miss
+//	-park-max-age how long a parked batch waits for its tree (0 = the router's
+//	          default, 2s)
 //	-backend  ECDSA verifier: default, decred, or bdk (built with -tags bdk)
 //	-limit    object bound: open (1 MiB) or authenticated (8 MiB)
 //	-count    exit after this many batches (0 = until interrupted)
@@ -52,6 +57,7 @@ import (
 	"github.com/lightwebinc/bgateway/internal/backends"
 	"github.com/lightwebinc/bgateway/internal/carrier"
 	"github.com/lightwebinc/bgateway/internal/pubsink"
+	"github.com/lightwebinc/bgateway/internal/verify"
 )
 
 func main() {
@@ -77,14 +83,18 @@ func listen(args []string) error {
 	addr := fs.String("addr", "[::1]:9171", "listen address of the consumer's BEEF lane")
 	topics := fs.String("topic", "tm_bgw_lab", "elected topic names, comma separated")
 	logPath := fs.String("log", "bgw-recv.log", `receive log path ("-" = stdout)`)
-	verify := fs.String("verify", "none", "none, or spv-anyroot (verify cost; roots are not checked)")
+	verifyMode := fs.String("verify", "none", "none, or spv-anyroot (verify cost; roots are not checked)")
 	backend := fs.String("backend", string(backends.Default), "ECDSA verifier: default, decred, or bdk")
 	limit := fs.String("limit", "open", "object bound: open (1 MiB) or authenticated (8 MiB)")
 	count := fs.Uint64("count", 0, "exit after this many batches (0 = until interrupted)")
 	queue := fs.Int("queue", pubsink.DefaultQueue, "per-connection handler queue depth")
 	idle := fs.Duration("idle", pubsink.DefaultIdle, "drop a lane connection idle this long")
+	parkAge := fs.Duration("park-max-age", verify.DefaultParkMaxAge, "with -verify: how long a txid-only batch waits for its tree before it is logged as tree_miss (0 = the default)")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if *parkAge < 0 || *parkAge > time.Minute {
+		return fmt.Errorf("-park-max-age %v: want 0 to 1m", *parkAge)
 	}
 	lim := carrier.MaxObjectOpen
 	switch *limit {
@@ -98,17 +108,20 @@ func listen(args []string) error {
 		return fmt.Errorf("-backend %q is not in this binary (have %v)", *backend, backends.Available())
 	}
 	var ver pubsink.Verifier
-	switch *verify {
+	var spvv *pubsink.SPVVerifier
+	switch *verifyMode {
 	case "none":
 	case "spv-anyroot":
 		v, err := pubsink.NewSPVVerifier(&spv.GullibleHeadersClient{}, lim)
 		if err != nil {
 			return err
 		}
-		ver = v
+		v.SetPark(verify.ParkOptions{MaxAge: *parkAge})
+		ver, spvv = v, v
 		log.Printf("verify spv-anyroot on backend %s: signatures and Merkle paths are computed, roots are NOT checked (lab chain); this measures cost, not trust", *backend)
+		log.Printf("txid-only batches whose tree is not cached park for up to %v", v.ParkOptions().MaxAge)
 	default:
-		return fmt.Errorf("-verify %q: want none or spv-anyroot", *verify)
+		return fmt.Errorf("-verify %q: want none or spv-anyroot", *verifyMode)
 	}
 	var names []string
 	for _, t := range strings.Split(*topics, ",") {
@@ -167,6 +180,15 @@ func listen(args []string) error {
 		}
 	}()
 	err = sink.Serve(ctx, ln)
+	if spvv != nil {
+		// Parked batches get their lines within the park's age.
+		dctx, dcancel := context.WithTimeout(context.Background(), spvv.ParkOptions().MaxAge+time.Second)
+		if derr := spvv.Drain(dctx); derr != nil {
+			log.Printf("parked batches not finished: %v", derr)
+		}
+		dcancel()
+		log.Printf("park: %+v", spvv.ParkStats())
+	}
 	log.Printf("stopped: %+v", sink.Stats())
 	return err
 }
