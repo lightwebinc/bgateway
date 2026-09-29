@@ -252,8 +252,8 @@ held pending until a signed carrier spends it.
 The harness parks the same way: `bgw-sink -verify spv-anyroot` parks
 txid-only batches for `-park-max-age`, logs how long each waited
 (`parked_us`), and logs `tree_miss` only for a batch whose tree never came.
-It measures and forwards nothing, and does not check batches before they
-park.
+It forwards nothing (it is a measurement tool), and it does not check
+batches before they park.
 
 ## Policy B
 
