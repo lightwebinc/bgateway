@@ -14,12 +14,12 @@ import (
 // tree carries the tree (Atomic BEEF); the rest name it by txid (BEEF V2).
 // When repair delays or loses that first batch, the txid-only batches
 // behind it arrive first. The synchronous API refuses them at once
-// (ReasonTreeUnknown); the asynchronous API parks them in a bounded Park
+// (ReasonTreeMiss); the asynchronous API parks them in a bounded Park
 // until the tree arrives, in a tree-carrying batch, by AddTree, or by a
 // TreeSource fetch started on the miss, and then verifies each through the
 // whole pipeline (tree membership, spent set, the one ECDSA verification,
 // the record). A batch whose tree does not arrive within the park's age is
-// refused ReasonTreeUnknown, exactly as without the park; one evicted by a
+// refused ReasonTreeMiss, exactly as without the park; one evicted by a
 // park bound, or with no room to park, is refused ReasonParkFull.
 //
 // Order. The batch that makes a tree known (it carries the tree) verifies
@@ -125,7 +125,7 @@ func (v *Verifier) parkBatch(ctx context.Context, object []byte, topic string, t
 		return r
 	}
 	if v.closed.Load() {
-		return refuse(ReasonTreeUnknown, errors.New("verifier closed"))
+		return refuse(ReasonTreeMiss, errors.New("verifier closed"))
 	}
 	pb := &parkedBatch{ctx: ctx, object: object, topic: topic, done: done}
 	if topicID != nil {
@@ -327,7 +327,7 @@ func (v *Verifier) fetch(txid chainhash.Hash, claim [33]byte) {
 		return
 	}
 	// A tree below the retired watermark is refused for its batches now,
-	// as tree_retired, not left to expire as tree_unknown.
+	// as tree_retired, not left to expire as tree_miss.
 	if v.cache.Stale(tree.MerklePath.BlockHeight) {
 		v.refuseParked(txid, ReasonTreeRetired, "fetched tree is below the retired watermark")
 		return
@@ -360,7 +360,7 @@ func (v *Verifier) fetch(txid chainhash.Hash, claim [33]byte) {
 }
 
 // Close stops the asynchronous API for a shutdown: fetches in flight are
-// cancelled, what is parked is refused now as ReasonTreeUnknown, a later
+// cancelled, what is parked is refused now as ReasonTreeMiss, a later
 // arrival is not parked, and Close waits until every release, expiry and
 // fetch has finished (Drain), or ctx ends. It is safe to call more than
 // once.
@@ -388,7 +388,7 @@ func (v *Verifier) Drain(ctx context.Context) error {
 	}
 }
 
-// ExpireParked refuses every parked batch now as ReasonTreeUnknown (a
+// ExpireParked refuses every parked batch now as ReasonTreeMiss (a
 // shutdown).
 func (v *Verifier) ExpireParked() { v.park.ExpireAll() }
 

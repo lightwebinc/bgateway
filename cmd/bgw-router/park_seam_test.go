@@ -75,7 +75,7 @@ func TestParkedBatchesPassTheSeams(t *testing.T) {
 		"bgw_router_accepted_total 24",
 		"bgw_router_parked_total 10",
 		`bgw_router_park_released_total{outcome="verified"} 10`,
-		`bgw_router_refused_total{reason="tree_unknown"} 0`,
+		`bgw_router_refused_total{reason="tree_miss"} 0`,
 		`bgw_router_policy_dropped_packets_total{reason="unfunded"} 8`,
 		"bgw_router_emitted_packets_total 16",
 	} {

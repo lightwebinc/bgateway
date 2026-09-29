@@ -45,7 +45,7 @@ const (
 // park's.
 type ParkOptions struct {
 	// MaxAge is how long an entry may wait for its tree before it is
-	// refused as ReasonTreeUnknown.
+	// refused as ReasonTreeMiss.
 	MaxAge time.Duration
 	// MaxEntries bounds the entries parked at once.
 	MaxEntries int
@@ -107,7 +107,7 @@ type ParkStats struct {
 	// outcome of their verification (counted by the caller, which verifies).
 	ReleasedVerified uint64
 	ReleasedRefused  uint64
-	// Expired counts entries refused as ReasonTreeUnknown at MaxAge.
+	// Expired counts entries refused as ReasonTreeMiss at MaxAge.
 	Expired uint64
 	// Full counts parked entries evicted by a bound (ReasonParkFull).
 	Full uint64
@@ -164,7 +164,7 @@ type parkTree struct {
 // parked (larger than the byte bound alone, or an unknown claim's entry
 // that would have to evict a known one) is refused to the caller, who
 // refuses it as ReasonParkFull; an entry that reaches MaxAge is dropped
-// with ReasonTreeUnknown, exactly the refusal it would have had without the
+// with ReasonTreeMiss, exactly the refusal it would have had without the
 // park.
 //
 // Release hands a tree's entries to the caller oldest first, and keeps
@@ -446,10 +446,10 @@ func (p *Park[T]) expire(now time.Time) {
 	}
 	p.scheduleLocked(now)
 	p.mu.Unlock()
-	p.dropAll(out, ReasonTreeUnknown)
+	p.dropAll(out, ReasonTreeMiss)
 }
 
-// ExpireAll drops every entry now as ReasonTreeUnknown (a shutdown).
+// ExpireAll drops every entry now as ReasonTreeMiss (a shutdown).
 func (p *Park[T]) ExpireAll() {
 	p.mu.Lock()
 	var out []T
@@ -457,7 +457,7 @@ func (p *Park[T]) ExpireAll() {
 		out = append(out, p.removeLocked(f.Value.(*parkEntry[T])))
 	}
 	p.mu.Unlock()
-	p.dropAll(out, ReasonTreeUnknown)
+	p.dropAll(out, ReasonTreeMiss)
 }
 
 // Release hands every entry waiting for tree to fn, oldest first, in the

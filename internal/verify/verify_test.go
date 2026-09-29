@@ -223,7 +223,7 @@ func refusalCases(t *testing.T) ([]refusalCase, *lab.HeaderStore) {
 		{name: "inflated BUMP count v2", obj: inflated, want: ReasonMalformed},
 		{name: "inflated BUMP count atomic", obj: atomInfl, want: ReasonMalformed},
 		{name: "trailing byte", prelude: [][]byte{first}, obj: trailing, want: ReasonMalformed},
-		{name: "txid-only unknown tree", obj: good, want: ReasonTreeUnknown},
+		{name: "txid-only unknown tree", obj: good, want: ReasonTreeMiss},
 		{name: "unproven tree", obj: unproven, want: ReasonUnproven},
 		{name: "bad proof", obj: first, mods: []func(*Options){emptyTracker}, want: ReasonBadProof},
 		{name: "wrong publisher on miss", obj: wrongMiss, want: ReasonWrongPublisher},
@@ -331,8 +331,8 @@ func TestAddTreeAfterUnknown(t *testing.T) {
 	f := newFx(t, 41, "lookup", 4)
 	v := newV(t, f, PathDirect)
 	obj := v2BEEF(t, f.carrier(t, 0, f.record(t, 1, nil)))
-	if _, err := v.Verify(ctx, obj); reasonOf(err) != ReasonTreeUnknown {
-		t.Fatalf("want tree_unknown: %v", err)
+	if _, err := v.Verify(ctx, obj); reasonOf(err) != ReasonTreeMiss {
+		t.Fatalf("want tree_miss: %v", err)
 	}
 	stranger := lab.Key("not the owner").PubKey()
 	if _, err := v.AddTree(ctx, f.tree, stranger); reasonOf(err) != ReasonWrongPublisher {

@@ -117,9 +117,9 @@ func TestParkReleaseOnAtomic(t *testing.T) {
 		t.Fatalf("stats %+v", st)
 	}
 	vc := v.Counters()
-	if vc.Accepted.Load() != 4 || vc.Refused(ReasonTreeUnknown) != 0 || vc.Signatures.Load() != 4 || vc.TreeChecks.Load() != 1 {
-		t.Fatalf("accepted %d, tree_unknown %d, signatures %d, tree checks %d",
-			vc.Accepted.Load(), vc.Refused(ReasonTreeUnknown), vc.Signatures.Load(), vc.TreeChecks.Load())
+	if vc.Accepted.Load() != 4 || vc.Refused(ReasonTreeMiss) != 0 || vc.Signatures.Load() != 4 || vc.TreeChecks.Load() != 1 {
+		t.Fatalf("accepted %d, tree_miss %d, signatures %d, tree checks %d",
+			vc.Accepted.Load(), vc.Refused(ReasonTreeMiss), vc.Signatures.Load(), vc.TreeChecks.Load())
 	}
 	if v.Cache().SpentCount(*f.tree.TxID()) != 4 {
 		t.Fatal("spent set")
@@ -134,7 +134,7 @@ func TestParkSyncUnchanged(t *testing.T) {
 	v := newV(t, f, PathDirect)
 	ctx := context.Background()
 	first, v2 := f.batches(t, 2)
-	if _, err := v.VerifyTopic(ctx, v2[0], testTopic); reasonOf(err) != ReasonTreeUnknown {
+	if _, err := v.VerifyTopic(ctx, v2[0], testTopic); reasonOf(err) != ReasonTreeMiss {
 		t.Fatalf("sync miss: %v", err)
 	}
 	if v.ParkStats().Parked != 0 {
@@ -203,9 +203,9 @@ func TestParkDelivery(t *testing.T) {
 	}
 }
 
-// TestParkExpiryRefusesTreeUnknown: a batch whose tree never arrives is
+// TestParkExpiryRefusesTreeMiss: a batch whose tree never arrives is
 // refused exactly as without the park, after the park's age.
-func TestParkExpiryRefusesTreeUnknown(t *testing.T) {
+func TestParkExpiryRefusesTreeMiss(t *testing.T) {
 	f := newFx(t, 65, "park publisher", 8)
 	v := newV(t, f, PathDirect, func(o *Options) { o.Park.MaxAge = 40 * time.Millisecond })
 	_, v2 := f.batches(t, 1)
@@ -213,13 +213,13 @@ func TestParkExpiryRefusesTreeUnknown(t *testing.T) {
 	start := time.Now()
 	v.VerifyTopicAsync(context.Background(), v2[0], testTopic, c.done(1))
 	r := c.next(t)
-	if reasonOf(r.err) != ReasonTreeUnknown || time.Since(start) < 40*time.Millisecond {
+	if reasonOf(r.err) != ReasonTreeMiss || time.Since(start) < 40*time.Millisecond {
 		t.Fatalf("expiry: %v after %v", r.err, time.Since(start))
 	}
 	if st := v.ParkStats(); st.Expired != 1 || st.Len != 0 {
 		t.Fatalf("stats %+v", st)
 	}
-	if v.Counters().Refused(ReasonTreeUnknown) != 1 || v.Counters().Signatures.Load() != 0 {
+	if v.Counters().Refused(ReasonTreeMiss) != 1 || v.Counters().Signatures.Load() != 0 {
 		t.Fatal("expiry counters")
 	}
 }
@@ -398,7 +398,7 @@ func TestParkReleaseOnFetch(t *testing.T) {
 }
 
 // TestParkFetchFailure: a source that fails leaves the batches to expire as
-// ReasonTreeUnknown, and a wrong tree is refused without use.
+// ReasonTreeMiss, and a wrong tree is refused without use.
 func TestParkFetchFailure(t *testing.T) {
 	f := newFx(t, 70, "park publisher", 8)
 	other := newFxOn(t, f.chain, "park stranger", 4)
@@ -415,8 +415,8 @@ func TestParkFetchFailure(t *testing.T) {
 			_, v2 := f.batches(t, 1)
 			c := newCollector(1)
 			v.VerifyTopicAsync(context.Background(), v2[0], testTopic, c.done(1))
-			if r := c.next(t); reasonOf(r.err) != ReasonTreeUnknown {
-				t.Fatalf("want tree_unknown, got %v", r.err)
+			if r := c.next(t); reasonOf(r.err) != ReasonTreeMiss {
+				t.Fatalf("want tree_miss, got %v", r.err)
 			}
 			drain(t, v)
 			vc := v.Counters()
@@ -510,7 +510,7 @@ func TestParkConcurrent(t *testing.T) {
 	}
 	drain(t, v)
 	c.none(t)
-	if c.calls.Load() != n+1 || v.Counters().Accepted.Load() != n+1 || v.Counters().Refused(ReasonTreeUnknown) != 0 {
+	if c.calls.Load() != n+1 || v.Counters().Accepted.Load() != n+1 || v.Counters().Refused(ReasonTreeMiss) != 0 {
 		t.Fatalf("calls %d, accepted %d", c.calls.Load(), v.Counters().Accepted.Load())
 	}
 	st := v.ParkStats()

@@ -75,7 +75,7 @@ rules.
    bgw-router
      stream ─▶ Handle ─▶ verify ─▶ policy B ─▶ usage reserve ─▶ rewrite ─▶ emit
                            │                                              TUN, UDP, discard
-                           └─ tree unknown ─▶ park ─▶ tree source ─▶ released through
+                           └─ tree miss ─▶ park ─▶ tree source ─▶ released through
                                                                        the same path
 ```
 
@@ -164,7 +164,7 @@ source, for at most `-park-max-age` (default 2 s, sized from the measured
 repair tail; [measurements.md](measurements.md) section 11.2). It is bounded
 by entries, bytes, per claimed publisher and per tree; a batch a bound
 evicts is refused as `park_full`, and one whose tree never came is refused
-as `tree_unknown`. Claims the router cannot tie to a verified tree, the
+as `tree_miss`. Claims the router cannot tie to a verified tree, the
 allow list or a flow descriptor share a quarter of the park and evict only
 each other, so a flood of forged records under random claims cannot evict a
 real publisher's parked batches.

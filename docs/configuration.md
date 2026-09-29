@@ -69,7 +69,7 @@ cap, is refused.
 
 | Flag | Default | Bound | Notes |
 | --- | --- | --- | --- |
-| `-park-max-age` | `2s` | at most `1m0s` | how long a txid-only batch whose tree is not known yet waits for it (the tree-carrying batch, or a fetch) before it is refused as `tree_unknown`; sized from the measured repair tail |
+| `-park-max-age` | `2s` | at most `1m0s` | how long a txid-only batch whose tree is not known yet waits for it (the tree-carrying batch, or a fetch) before it is refused as `tree_miss`; sized from the measured repair tail |
 | `-park-max` | `4096` | at most 1048576 | batches parked at once; past it the oldest is refused as `park_full` |
 | `-park-max-bytes` | `33554432` (32 MiB) | at most 1073741824 (1 GiB) | bytes the parked batches hold |
 | `-park-max-per-publisher` | `1024` | at most `-park-max` | parked batches of one claimed publisher |
@@ -329,7 +329,7 @@ writes the same text to stderr at the end. Every series is `bgw_router_*`:
 | bflow seam | `usage_records_total`, `usage_records_dropped_total`, `usage_overflow_total`, `usage_keys`, `usage_ring_records`, `funded_feed_polls_total{result}`, `funded_feed_stale`, `funded_feed_age_seconds`, `funded_credit_window_seconds`, `funded_publishers{state}` |
 
 The verify refusal reasons, in pipeline order: `delivery`, `oversize`,
-`malformed`, `shape`, `tree_retired`, `tree_unknown`, `park_full`,
+`malformed`, `shape`, `tree_retired`, `tree_miss`, `park_full`,
 `unproven`, `bad_proof`, `not_tree`, `wrong_publisher`, `not_funding`,
 `blocked`, `double_spend`, `mineable`, `not_record`, `fee`, `signature`,
 `record`, `topic`, `panic`. The policy drop reasons: `publisher`, `topic`,

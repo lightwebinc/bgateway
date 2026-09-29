@@ -309,7 +309,7 @@ func (s *multiSrc) FetchTree(ctx context.Context, txid chainhash.Hash, _ [33]byt
 }
 
 // TestParkFetchedStaleTree: a fetched tree below the retired watermark
-// refuses its batches as tree_retired at once, not tree_unknown at expiry.
+// refuses its batches as tree_retired at once, not tree_miss at expiry.
 func TestParkFetchedStaleTree(t *testing.T) {
 	f := newFx(t, 86, "stale publisher", 8)
 	cache := NewTreeCache(1, 1)
@@ -351,7 +351,7 @@ func TestParkFetchNothingWaiting(t *testing.T) {
 		t.Fatalf("evicted: %d %v", r.tag, r.err)
 	}
 	close(gate)
-	if r := c.next(t); r.tag != 2 || reasonOf(r.err) != ReasonTreeUnknown {
+	if r := c.next(t); r.tag != 2 || reasonOf(r.err) != ReasonTreeMiss {
 		// g's tree is not served: it expires (the default age is 2 s).
 		t.Fatalf("g: %d %v", r.tag, r.err)
 	}
@@ -383,11 +383,11 @@ func TestVerifierClose(t *testing.T) {
 	if time.Since(start) > 2*time.Second {
 		t.Fatalf("Close took %v: the fetch was not cancelled", time.Since(start))
 	}
-	if r := c.next(t); reasonOf(r.err) != ReasonTreeUnknown {
+	if r := c.next(t); reasonOf(r.err) != ReasonTreeMiss {
 		t.Fatalf("parked batch: %v", r.err)
 	}
 	v.VerifyTopicAsync(context.Background(), v2[1], testTopic, c.done(2))
-	if r := c.next(t); reasonOf(r.err) != ReasonTreeUnknown {
+	if r := c.next(t); reasonOf(r.err) != ReasonTreeMiss {
 		t.Fatalf("after close: %v", r.err)
 	}
 	if st := v.ParkStats(); st.Parked != 1 || st.Len != 0 {

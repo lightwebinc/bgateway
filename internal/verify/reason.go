@@ -24,12 +24,12 @@ const (
 	// ReasonTreeRetired: the tree was evicted from the cache; its spent set is
 	// gone, so its carriers are refused rather than replayable.
 	ReasonTreeRetired
-	// ReasonTreeUnknown: the tree is not cached and the BEEF carries it as a
+	// ReasonTreeMiss: the tree is not cached and the BEEF carries it as a
 	// txid only. The synchronous API refuses at once; the asynchronous API
 	// parks the batch and refuses it so only when its tree has not arrived
 	// (in a tree-carrying batch, by AddTree or by a TreeSource fetch) within
-	// the park's age. The harness's logs call it tree_miss.
-	ReasonTreeUnknown
+	// the park's age. The harness's logs use the same name.
+	ReasonTreeMiss
 	// ReasonParkFull: a parked batch was evicted by a park bound (entries,
 	// bytes, per publisher, per tree, or the unknown claims' share), or the
 	// batch could not be parked at all (larger than the whole byte bound,
@@ -81,7 +81,7 @@ var reasonNames = [numReasons]string{
 	ReasonMalformed:      "malformed",
 	ReasonShape:          "shape",
 	ReasonTreeRetired:    "tree_retired",
-	ReasonTreeUnknown:    "tree_unknown",
+	ReasonTreeMiss:       "tree_miss",
 	ReasonParkFull:       "park_full",
 	ReasonUnproven:       "unproven",
 	ReasonBadProof:       "bad_proof",

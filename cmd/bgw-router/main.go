@@ -56,7 +56,7 @@
 //	-record-timeout read the rest of a record within this (0 = none)
 //	-max-inflight   bytes held by records in flight across connections
 //	-park-max-age   how long a txid-only batch whose tree is unknown waits for
-//	                its tree before it is refused as tree_unknown (0 = the
+//	                its tree before it is refused as tree_miss (0 = the
 //	                default, 2s, sized from the R1.1 repair tail)
 //	-park-max, -park-max-bytes, -park-max-per-publisher, -park-max-per-tree
 //	                the park's bounds (0 = the default); a batch evicted by
@@ -212,7 +212,7 @@ func parseArgs(args []string, stderr io.Writer) (config, error) {
 	fs.Int64Var(&c.maxPendingBytes, "max-pending-bytes", verify.DefaultMaxPendingBytes, fmt.Sprintf("estimated bytes the pending trees may hold; a tree larger than this is never held pending (0 = the default, at most %d)", capMaxPendingBytes))
 	fs.IntVar(&c.maxPendingPerPub, "max-pending-per-publisher", verify.DefaultMaxPendingPerPublisher, "pending trees one publisher may hold (at most -max-pending); past it, that publisher's least recently used pending tree is evicted (0 = the default)")
 	fs.IntVar(&c.meterPublishers, "meter-publishers", DefaultMeterPublishers, fmt.Sprintf("publishers metered under their own label, by verified bytes; the rest are \"other\" (0 = every publisher is \"other\", at most %d)", maxMeterPublishers))
-	fs.DurationVar(&c.parkMaxAge, "park-max-age", verify.DefaultParkMaxAge, fmt.Sprintf("how long a txid-only batch whose tree is not known yet waits for it (the tree-carrying batch, or a fetch) before it is refused as tree_unknown; sized from the measured repair tail (0 = the default, at most %v)", capParkMaxAge))
+	fs.DurationVar(&c.parkMaxAge, "park-max-age", verify.DefaultParkMaxAge, fmt.Sprintf("how long a txid-only batch whose tree is not known yet waits for it (the tree-carrying batch, or a fetch) before it is refused as tree_miss; sized from the measured repair tail (0 = the default, at most %v)", capParkMaxAge))
 	fs.IntVar(&c.parkMax, "park-max", verify.DefaultMaxParked, fmt.Sprintf("batches parked at once; past it the oldest is refused as park_full (0 = the default, at most %d)", capMaxParked))
 	fs.Int64Var(&c.parkMaxBytes, "park-max-bytes", verify.DefaultMaxParkedBytes, fmt.Sprintf("bytes the parked batches may hold (0 = the default, at most %d)", capMaxParkedBytes))
 	fs.IntVar(&c.parkMaxPerPub, "park-max-per-publisher", verify.DefaultMaxParkedPerPublisher, "parked batches one claimed publisher may hold (at most -park-max; 0 = the default)")

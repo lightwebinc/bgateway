@@ -22,7 +22,7 @@ packets.
        delivery record ─▶ verify ─▶ policy B ─▶ rewrite ─▶ emit ─▶ TUN or UDP
                           │  tree BUMP once per tree, spent set,
                           │  ONE input signature per batch
-                          └─ tree unknown ─▶ park ◀── tree source
+                          └─ tree miss ─▶ park ◀── tree source
                                                       (flow descriptors, GET /tree/<txid>)
        usage tap ──▶ bflow meter          bflow funded-state feed ──▶ policy B
 ```

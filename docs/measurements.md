@@ -986,8 +986,8 @@ behaviour the plane showed, and a re-run is needed to measure the fix.
   confirm or resize the default. The batch that makes the tree known
   verifies first and releases the rest; every other batch of the tree is
   verified in arrival order (a batch arriving while its tree's queue
-  drains joins the queue). Expiry refuses as before (`tree_unknown` on the
-  router, `tree_miss` in the harness); a bound evicts with `park_full`.
+  drains joins the queue). Expiry refuses as before (`tree_miss`, on the
+  router and in the harness); a bound evicts with `park_full`.
   Claims the router cannot tie to a verified tree, the allow list or a
   flow descriptor share a quarter of the park and evict only each other,
   so a flood of forged records under random claims cannot evict a real

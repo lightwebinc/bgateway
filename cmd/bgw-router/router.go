@@ -145,7 +145,7 @@ func (r *Router) SetLimits(l Limits) {
 func (r *Router) Limits() Limits { return r.lim }
 
 // SetParking turns parking on (the default) or off. With it off, a txid-only
-// batch whose tree is unknown is refused at once as tree_unknown. Call it
+// batch whose tree is unknown is refused at once as tree_miss. Call it
 // before Serve or ReadStream.
 func (r *Router) SetParking(on bool) { r.noPark = !on }
 
@@ -515,7 +515,7 @@ func (r *Router) WriteMetrics(w io.Writer) {
 	fmt.Fprintf(bw, "# HELP bgw_router_park_released_total Parked batches released when their tree arrived, by the outcome of their verification.\n# TYPE bgw_router_park_released_total counter\n")
 	fmt.Fprintf(bw, "bgw_router_park_released_total{outcome=\"verified\"} %d\n", ps.ReleasedVerified)
 	fmt.Fprintf(bw, "bgw_router_park_released_total{outcome=\"refused\"} %d\n", ps.ReleasedRefused)
-	counter("bgw_router_park_expired_total", "Parked batches whose tree did not arrive within the park's age (refused as tree_unknown).", ps.Expired)
+	counter("bgw_router_park_expired_total", "Parked batches whose tree did not arrive within the park's age (refused as tree_miss).", ps.Expired)
 	counter("bgw_router_park_full_total", "Parked batches evicted by a park bound (refused as park_full).", ps.Full)
 	counter("bgw_router_park_refused_total", "Batches not parked: too large, or an unknown claim's batch with no room in its share (refused as park_full).", ps.Refused)
 	fmt.Fprintf(bw, "# HELP bgw_router_parked Batches parked now.\n# TYPE bgw_router_parked gauge\nbgw_router_parked %d\n", ps.Len)

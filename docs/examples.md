@@ -237,7 +237,7 @@ without `-tree-fetch-url` and every batch parks, waits out `-park-max-age`
 ```text
 bgw_router_records_total 49
 bgw_router_accepted_total 0
-bgw_router_refused_total{reason="tree_unknown"} 49
+bgw_router_refused_total{reason="tree_miss"} 49
 bgw_router_parked_total 49
 bgw_router_park_expired_total 49
 ```

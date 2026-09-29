@@ -137,7 +137,7 @@ func TestParkBounds(t *testing.T) {
 	})
 }
 
-// TestParkExpiry: an entry reaching MaxAge is dropped as ReasonTreeUnknown,
+// TestParkExpiry: an entry reaching MaxAge is dropped as ReasonTreeMiss,
 // in arrival order, and Wait returns once every drop has been handled.
 func TestParkExpiry(t *testing.T) {
 	var d dropRec
@@ -155,7 +155,7 @@ func TestParkExpiry(t *testing.T) {
 		t.Fatalf("expired after %v", el)
 	}
 	for i := range 3 {
-		if r, ok := d.reason(i); !ok || r != ReasonTreeUnknown {
+		if r, ok := d.reason(i); !ok || r != ReasonTreeMiss {
 			t.Fatalf("entry %d: %v %v", i, r, ok)
 		}
 	}
@@ -170,7 +170,7 @@ func TestParkExpiry(t *testing.T) {
 	if err := p.Wait(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if r, _ := d.reason(7); r != ReasonTreeUnknown {
+	if r, _ := d.reason(7); r != ReasonTreeMiss {
 		t.Fatal("second expiry")
 	}
 }

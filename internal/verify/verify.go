@@ -231,7 +231,7 @@ func (v *Verifier) refused(r *Refusal) *Refusal {
 }
 
 // run is the synchronous pipeline: a txid-only batch whose tree is unknown
-// is refused at once (ReasonTreeUnknown). A tree it makes known releases any
+// is refused at once (ReasonTreeMiss). A tree it makes known releases any
 // batches parked for it.
 func (v *Verifier) run(ctx context.Context, object []byte, topic string, topicID *[32]byte) (*Batch, error) {
 	var c checked
@@ -270,7 +270,7 @@ type checked struct {
 	tree *Tree
 	// retired: the tree is retired.
 	retired bool
-	// wait is the decoded carrier when the refusal is ReasonTreeUnknown for
+	// wait is the decoded carrier when the refusal is ReasonTreeMiss for
 	// a txid-only carrier whose tree is unknown, or (queued) for a carrier
 	// whose tree is known but has batches queued: the batch may park.
 	wait *transaction.Transaction
@@ -285,7 +285,7 @@ type checked struct {
 // queue marks a batch whose tree is known to join its tree's queue.
 func (c *checked) queue(tx *transaction.Transaction, treeID chainhash.Hash) *Refusal {
 	c.wait, c.queued = tx, true
-	return refuse(ReasonTreeUnknown, fmt.Errorf("tree %s: queued behind its parked batches", treeID))
+	return refuse(ReasonTreeMiss, fmt.Errorf("tree %s: queued behind its parked batches", treeID))
 }
 
 // verify runs the pipeline on one object. hint, when set, is a tree that
@@ -376,7 +376,7 @@ func (v *Verifier) verify(ctx context.Context, object []byte, topic string, topi
 				break
 			}
 			c.wait = tx
-			return nil, refuse(ReasonTreeUnknown, fmt.Errorf("tree %s", treeID))
+			return nil, refuse(ReasonTreeMiss, fmt.Errorf("tree %s", treeID))
 		}
 		// Before any tree work: the outpoint must name an output of the
 		// attached tree that carries output 0's lock. The registration
@@ -478,7 +478,7 @@ func (v *Verifier) verify(ctx context.Context, object []byte, topic string, topi
 	case st == Retired:
 		return nil, refuse(ReasonTreeRetired, nil)
 	case st != Present:
-		return nil, refuse(ReasonTreeUnknown, errors.New("tree dropped during verification"))
+		return nil, refuse(ReasonTreeMiss, errors.New("tree dropped during verification"))
 	case !fresh:
 		return nil, refuse(ReasonDoubleSpend, fmt.Errorf("%s:%d", treeID, vout))
 	}
@@ -634,7 +634,7 @@ func (v *Verifier) checkTree(ctx context.Context, tree *transaction.Transaction,
 }
 
 // AddTree verifies a tree fetched out of band (by lookup, after a
-// ReasonTreeUnknown refusal) for publisher, and caches it. A tree already held
+// ReasonTreeMiss refusal) for publisher, and caches it. A tree already held
 // keeps its spent set; a tree already pending is promoted without a second
 // check.
 func (v *Verifier) AddTree(ctx context.Context, tree *transaction.Transaction, publisher *ec.PublicKey) (*Tree, error) {

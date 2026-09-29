@@ -150,7 +150,7 @@ func TestParkReorderedStreamTCP(t *testing.T) {
 			text := waitMetrics(t, r,
 				"bgw_router_records_total 24",
 				fmt.Sprintf("bgw_router_accepted_total %d", c.accepted),
-				fmt.Sprintf(`bgw_router_refused_total{reason="tree_unknown"} %d`, c.missed),
+				fmt.Sprintf(`bgw_router_refused_total{reason="tree_miss"} %d`, c.missed),
 				fmt.Sprintf("bgw_router_parked_total %d", c.parked),
 				fmt.Sprintf(`bgw_router_park_released_total{outcome="verified"} %d`, c.parked),
 				fmt.Sprintf("bgw_router_emitted_packets_total %d", c.accepted),
@@ -178,7 +178,7 @@ func TestParkReorderedStreamTCP(t *testing.T) {
 // TestParkLostAtomicRun: tree b's Atomic batch is lost. With
 // -tree-fetch-url on a publisher's tree server (bgw-pub -tree-listen) the
 // tree is fetched, checked and its seven batches released; without it they
-// expire as tree_unknown after -park-max-age, exactly the refusal R1.1
+// expire as tree_miss after -park-max-age, exactly the refusal R1.1
 // counted. The fetch case gates the tree server until all seven have
 // parked, so the counts do not race the fetch.
 func TestParkLostAtomicRun(t *testing.T) {
@@ -233,7 +233,7 @@ func TestParkLostAtomicRun(t *testing.T) {
 		for _, line := range []string{
 			"bgw_router_records_total 23",
 			"bgw_router_accepted_total 23",
-			`bgw_router_refused_total{reason="tree_unknown"} 0`,
+			`bgw_router_refused_total{reason="tree_miss"} 0`,
 			"bgw_router_parked_total 7",
 			`bgw_router_park_released_total{outcome="verified"} 7`,
 			"bgw_router_parked 0",
@@ -258,7 +258,7 @@ func TestParkLostAtomicRun(t *testing.T) {
 		}
 		for _, line := range []string{
 			"bgw_router_accepted_total 16",
-			`bgw_router_refused_total{reason="tree_unknown"} 7`,
+			`bgw_router_refused_total{reason="tree_miss"} 7`,
 			"bgw_router_parked_total 7",
 			"bgw_router_park_expired_total 7",
 			"bgw_router_tree_fetches_total 0",
@@ -280,7 +280,7 @@ func TestParkLostAtomicRun(t *testing.T) {
 		}
 		for _, line := range []string{
 			"bgw_router_accepted_total 23",
-			`bgw_router_refused_total{reason="tree_unknown"} 0`,
+			`bgw_router_refused_total{reason="tree_miss"} 0`,
 			"bgw_router_parked 0",
 			"bgw_router_records_total 23",
 		} {
