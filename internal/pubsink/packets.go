@@ -151,3 +151,23 @@ func CheckUDP6(p []byte) error {
 	}
 	return nil
 }
+
+// SetSource rewrites an IPv6/UDP packet's source address to src and
+// recomputes its UDP checksum. The packet must be IPv6 carrying UDP directly
+// (no extension headers) with a payload length that matches, the shape
+// SyntheticSource makes; anything else is refused unchanged.
+func SetSource(p []byte, src netip.Addr) error {
+	if !src.Is6() || src.Is4In6() {
+		return fmt.Errorf("%w: source %v is not an IPv6 address", ErrPacket, src)
+	}
+	if len(p) < IPv6HeaderSize+UDPHeaderSize || p[0]>>4 != 6 || p[6] != 17 ||
+		int(binary.BigEndian.Uint16(p[4:6])) != len(p)-IPv6HeaderSize {
+		return fmt.Errorf("%w: only an IPv6 packet carrying UDP directly can take a certified source", ErrPacket)
+	}
+	a := src.As16()
+	copy(p[8:24], a[:])
+	u := p[IPv6HeaderSize:]
+	u[6], u[7] = 0, 0
+	binary.BigEndian.PutUint16(u[6:8], udp6Checksum(p))
+	return nil
+}

@@ -8,9 +8,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/netip"
 	"os"
 	"time"
 
+	"github.com/bsv-blockchain/go-sdk/chainhash"
 	ec "github.com/bsv-blockchain/go-sdk/primitives/ec"
 	"github.com/bsv-blockchain/go-sdk/transaction"
 	"github.com/lightwebinc/shard-common/objfmt"
@@ -89,21 +91,65 @@ type PublisherConfig struct {
 	// Trees, when set, receives every tree the publisher mints, for serving
 	// by txid (bgw-pub -tree-listen).
 	Trees *TreeStore
+	// Signer, when set, signs the trees and carriers in place of a
+	// FlowSigner over Identity, which must then be nil: a wallet holding the
+	// identity key (bgw-pub's real-chain mode signs through its home's
+	// embedded wallet, which never hands the key out).
+	Signer carrier.Signer
+	// Source, when set, supplies the funding trees in place of Chain, which
+	// must then be nil: trees minted, mined and proven elsewhere (a real
+	// chain). The publisher never mints then.
+	Source TreeSource
+	// CertifiedSource rewrites every packet's IPv6 source address to the
+	// certified address of the tree its batch spends (a SourceTree's
+	// Certified), so a router's certified inner_src rule, which binds an
+	// address to the batch's own funding tree, sees the address that tree
+	// registers. Each packet must be IPv6 carrying UDP directly (as the
+	// synthetic source makes them); its UDP checksum is recomputed. Needs
+	// Source.
+	CertifiedSource bool
+}
+
+// SourceTree is a funding tree a TreeSource supplies.
+type SourceTree struct {
+	// Tx is the tree, carrying its proof (Tx.MerklePath).
+	Tx *transaction.Transaction
+	// M is its funding outputs, and Next the first one not yet spent.
+	M, Next int
+	// Height is the block that mined it.
+	Height uint32
+	// Certified is the certified address its registration output makes (the
+	// zero Addr when it has none).
+	Certified netip.Addr
+}
+
+// TreeSource supplies a Publisher's funding trees when they are not minted
+// on a lab chain.
+type TreeSource interface {
+	// NextTree returns a tree with outputs left that it has not returned
+	// before to this publisher, or an error when none is left.
+	NextTree(ctx context.Context) (*SourceTree, error)
+	// Use is called before the carrier spending output vout of tree txid is
+	// built, and an error stops that batch: it is how a source keeps an
+	// output from being spent twice across runs.
+	Use(txid chainhash.Hash, vout int) error
 }
 
 type treeState struct {
 	tx    *transaction.Transaction
+	id    chainhash.Hash
 	m     int
 	next  int
 	txid  string
-	first bool // the next batch is the tree's first
+	first bool       // the next batch is the tree's first
+	addr  netip.Addr // the tree's certified address (source trees only)
 }
 
 // Publisher builds one carrier per batch and writes its submission record.
 // It is not safe for concurrent use.
 type Publisher struct {
 	cfg      PublisherConfig
-	signer   *carrier.FlowSigner
+	signer   carrier.Signer
 	funder   *ec.PrivateKey
 	pub      [33]byte
 	pubTag   string
@@ -123,8 +169,14 @@ type Sent struct {
 
 // NewPublisher checks cfg, mints the first tree, and writes the log header.
 func NewPublisher(ctx context.Context, cfg PublisherConfig) (*Publisher, error) {
-	if cfg.Identity == nil || cfg.Chain == nil {
-		return nil, fmt.Errorf("%w: identity and chain are required", carrier.ErrParams)
+	if (cfg.Identity == nil) == (cfg.Signer == nil) {
+		return nil, fmt.Errorf("%w: exactly one of identity and signer is required", carrier.ErrParams)
+	}
+	if (cfg.Chain == nil) == (cfg.Source == nil) {
+		return nil, fmt.Errorf("%w: exactly one of chain and tree source is required", carrier.ErrParams)
+	}
+	if cfg.CertifiedSource && cfg.Source == nil {
+		return nil, fmt.Errorf("%w: a certified source address needs a tree source", carrier.ErrParams)
 	}
 	if len(cfg.Topic) < 1 || len(cfg.Topic) > objfmt.BEEFMaxTopicLen {
 		return nil, fmt.Errorf("%w: topic %q", carrier.ErrParams, cfg.Topic)
@@ -166,29 +218,49 @@ func NewPublisher(ctx context.Context, cfg PublisherConfig) (*Publisher, error) 
 		}
 		cfg.Seed = binary.BigEndian.Uint64(b[:])
 	}
-	signer, err := carrier.NewFlowSigner(cfg.Identity)
-	if err != nil {
-		return nil, err
-	}
 	p := &Publisher{
 		cfg:      cfg,
-		signer:   signer,
-		funder:   lab.Key(fmt.Sprintf("bgateway pubsink lab funder %x seed %d", cfg.Identity.PubKey().Compressed(), cfg.Seed)),
+		signer:   cfg.Signer,
 		seq:      cfg.SeqStart,
 		lowWater: max(1, cfg.TreeOutputs/4),
 	}
-	copy(p.pub[:], cfg.Identity.PubKey().Compressed())
+	var identity *ec.PublicKey
+	if cfg.Identity != nil {
+		signer, err := carrier.NewFlowSigner(cfg.Identity)
+		if err != nil {
+			return nil, err
+		}
+		p.signer = signer
+		identity = cfg.Identity.PubKey()
+	} else {
+		id, err := carrier.IdentityKey(ctx, cfg.Signer)
+		if err != nil {
+			return nil, err
+		}
+		identity = id
+	}
+	if cfg.Chain != nil {
+		p.funder = lab.Key(fmt.Sprintf("bgateway pubsink lab funder %x seed %d", identity.Compressed(), cfg.Seed))
+	}
+	copy(p.pub[:], identity.Compressed())
 	p.pubTag = PubTag(p.pub)
 	if cfg.Log != nil {
+		chain, depth, outputs := "lab", "-", fmt.Sprint(cfg.TreeOutputs)
+		if cfg.Chain != nil {
+			depth = fmt.Sprint(cfg.Chain.Depth)
+		} else {
+			chain, outputs = "real", "-"
+		}
 		if err := writeHeader(cfg.Log, logKindSend, cfg.Host, cfg.Topic,
-			"pub", p.pubTag, "tree_outputs", fmt.Sprint(cfg.TreeOutputs),
-			"bump_depth", fmt.Sprint(cfg.Chain.Depth), "limit", fmt.Sprint(cfg.Limit),
+			"pub", p.pubTag, "tree_outputs", outputs,
+			"bump_depth", depth, "limit", fmt.Sprint(cfg.Limit),
 			"seed", fmt.Sprint(cfg.Seed), "seq_start", fmt.Sprint(cfg.SeqStart),
-			"tree_every", fmt.Sprint(cfg.TreeEvery),
+			"tree_every", fmt.Sprint(cfg.TreeEvery), "chain", chain,
 			"start_us", fmt.Sprint(cfg.Now().UnixMicro())); err != nil {
 			return nil, err
 		}
 	}
+	var err error
 	if p.cur, err = p.mint(ctx); err != nil {
 		return nil, err
 	}
@@ -246,8 +318,12 @@ func (p *Publisher) Trees() int { return p.trees }
 // NextSeq is the seq the next batch will carry.
 func (p *Publisher) NextSeq() uint64 { return p.seq }
 
-// mint funds, builds and mines one tree on the lab chain.
+// mint funds, builds and mines one tree on the lab chain, or takes the next
+// tree from the tree source.
 func (p *Publisher) mint(ctx context.Context) (*treeState, error) {
+	if p.cfg.Source != nil {
+		return p.fromSource(ctx)
+	}
 	m := p.cfg.TreeOutputs
 	src, unlock, err := p.cfg.Chain.Fund(p.funder, uint64(m)+1)
 	if err != nil {
@@ -268,11 +344,49 @@ func (p *Publisher) mint(ctx context.Context) (*treeState, error) {
 			return nil, fmt.Errorf("pubsink: serve tree: %w", err)
 		}
 	}
-	t := &treeState{tx: tree, m: m, txid: tree.TxID().String(), first: true}
+	t := &treeState{tx: tree, id: *tree.TxID(), m: m, first: true}
+	t.txid = t.id.String()
 	if p.cfg.Log != nil {
 		// A comment line: the full txid, so runs can be checked for a reused
 		// outpoint (send lines carry a 16-digit prefix).
 		if _, err := fmt.Fprintf(p.cfg.Log, "# bgw-tree txid=%s outputs=%d height=%d seed=%d\n", t.txid, m, height, p.cfg.Seed); err != nil {
+			return nil, fmt.Errorf("pubsink: send log: %w", err)
+		}
+	}
+	return t, nil
+}
+
+// fromSource takes the next tree from the tree source. The tree must be a
+// funding tree under this publisher's flow key, carrying its proof, with
+// outputs left.
+func (p *Publisher) fromSource(ctx context.Context) (*treeState, error) {
+	st, err := p.cfg.Source.NextTree(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("pubsink: next tree: %w", err)
+	}
+	if st == nil || st.Tx == nil || st.Tx.MerklePath == nil {
+		return nil, fmt.Errorf("%w: the tree source gave a tree without its proof", carrier.ErrParams)
+	}
+	sh, err := carrier.ReadTree(st.Tx)
+	if err != nil {
+		return nil, fmt.Errorf("pubsink: source tree: %w", err)
+	}
+	if st.M < 1 || st.M > sh.M || st.Next < 0 || st.Next >= st.M {
+		return nil, fmt.Errorf("%w: source tree of %d funding outputs offered as %d from %d", carrier.ErrParams, sh.M, st.M, st.Next)
+	}
+	if p.cfg.CertifiedSource && !st.Certified.Is6() {
+		return nil, fmt.Errorf("%w: source tree %s has no certified address", carrier.ErrParams, st.Tx.TxID())
+	}
+	p.trees++
+	if p.cfg.Trees != nil {
+		if err := p.cfg.Trees.Add(st.Tx); err != nil {
+			return nil, fmt.Errorf("pubsink: serve tree: %w", err)
+		}
+	}
+	t := &treeState{tx: st.Tx, id: *st.Tx.TxID(), m: st.M, next: st.Next, first: true, addr: st.Certified}
+	t.txid = t.id.String()
+	if p.cfg.Log != nil {
+		if _, err := fmt.Fprintf(p.cfg.Log, "# bgw-tree txid=%s outputs=%d height=%d next=%d chain=real address=%s\n", t.txid, st.M, st.Height, st.Next, st.Certified); err != nil {
 			return nil, fmt.Errorf("pubsink: send log: %w", err)
 		}
 	}
@@ -284,7 +398,9 @@ func (p *Publisher) mint(ctx context.Context) (*treeState, error) {
 // exhaustion costs nothing on the batch path. Commit calls it after each
 // write; a caller may call it between batches too.
 func (p *Publisher) Prepare(ctx context.Context) error {
-	if p.spare != nil || p.cur.m-p.cur.next > p.lowWater {
+	if p.spare != nil || p.cur.m-p.cur.next > p.lowWater || p.cfg.Source != nil {
+		// A tree source's next tree is taken at exhaustion: taking it early
+		// would reserve it for this run whether or not the run reaches it.
 		return nil
 	}
 	t, err := p.mint(ctx)
@@ -318,6 +434,22 @@ func (p *Publisher) Build(ctx context.Context, b *Batch) (*Sent, error) {
 	if b == nil || len(b.Packets) == 0 {
 		return nil, ErrBatcherEmpty
 	}
+	t, vout, err := p.take(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if p.cfg.CertifiedSource {
+		for _, pk := range b.Packets {
+			if err := SetSource(pk, t.addr); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if p.cfg.Source != nil {
+		if err := p.cfg.Source.Use(t.id, vout); err != nil {
+			return nil, err
+		}
+	}
 	now := p.cfg.Now()
 	created := uint64(now.UnixMicro())
 	rec := &record.Record{
@@ -332,10 +464,6 @@ func (p *Publisher) Build(ctx context.Context, b *Batch) (*Sent, error) {
 		return nil, fmt.Errorf("pubsink: salt: %w", err)
 	}
 	recBytes, err := rec.Encode()
-	if err != nil {
-		return nil, err
-	}
-	t, vout, err := p.take(ctx)
 	if err != nil {
 		return nil, err
 	}
