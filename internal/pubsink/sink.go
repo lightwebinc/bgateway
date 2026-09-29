@@ -43,7 +43,10 @@ type SinkConfig struct {
 	// Limit is the object bound; zero means carrier.MaxObjectOpen. A
 	// delivery payload may exceed it by at most objfmt.BEEFRecordMaxEnvelope.
 	Limit int
-	// Verifier, when set, is called on every object and timed.
+	// Verifier, when set, is called on every object and timed. A
+	// ParkingVerifier parks a txid-only object whose tree is not known yet;
+	// its receive line is written when the outcome is known, with the time
+	// it waited (parked_us).
 	Verifier Verifier
 	// Log receives the receive log; nil means no log.
 	Log io.Writer
@@ -303,21 +306,41 @@ func (s *Sink) handle(ctx context.Context, conn int, topicID [32]byte, payload [
 	for _, p := range rec.Packets {
 		e.PacketBytes += len(p)
 	}
+	if pv, ok := s.cfg.Verifier.(ParkingVerifier); ok {
+		// The payload buffer is this record's own, so the object may be
+		// retained while it is parked; the line is written on the outcome.
+		pv.VerifyParked(ctx, topicID, object, func(o Outcome) {
+			e := e
+			e.VerifyNs = o.Cost.Nanoseconds()
+			e.ParkedUs = o.Parked.Microseconds()
+			if o.Parked > 0 && e.ParkedUs == 0 {
+				e.ParkedUs = 1
+			}
+			s.verified(&e, o.Err, len(object))
+			s.write(e.line())
+		})
+		return
+	}
 	if s.cfg.Verifier != nil {
 		start := time.Now()
 		verr := s.cfg.Verifier.Verify(ctx, topicID, object)
 		e.VerifyNs = time.Since(start).Nanoseconds()
-		if verr != nil {
-			e.Verify = "fail"
-			e.VerifyReason = VerifyReason(verr)
-			s.st.vfail.Add(1)
-			s.errorf("sink: verify seq %d (%s, %d bytes): %v", e.Seq, e.Encoding, len(object), verr)
-		} else {
-			e.Verify = "ok"
-			s.st.vok.Add(1)
-		}
+		s.verified(&e, verr, len(object))
 	}
 	s.write(e.line())
+}
+
+// verified records a verify outcome on e.
+func (s *Sink) verified(e *RecvEntry, verr error, objectBytes int) {
+	if verr != nil {
+		e.Verify = "fail"
+		e.VerifyReason = VerifyReason(verr)
+		s.st.vfail.Add(1)
+		s.errorf("sink: verify seq %d (%s, %d bytes): %v", e.Seq, e.Encoding, objectBytes, verr)
+		return
+	}
+	e.Verify = "ok"
+	s.st.vok.Add(1)
 }
 
 func (s *Sink) write(line string) {

@@ -269,7 +269,9 @@ func TestReportSeparatesRefused(t *testing.T) {
 		subs = append(subs, s.Submission)
 	}
 	v, _ := NewSPVVerifier(chain.Store, 0)
-	sink, _ := NewSink(SinkConfig{Topics: []string{testTopic}, Verifier: v, Log: &recvLog, Host: "h"})
+	// The synchronous path (no parking): what R1.1 measured.
+	sink, _ := NewSink(SinkConfig{Topics: []string{testTopic}, Verifier: VerifierFunc(v.Verify), Log: &recvLog, Host: "h"})
+	sendText := sendLog.String()
 	var stream []byte
 	for _, i := range []int{1, 2, 3, 0} { // the Atomic batch repaired late
 		stream = append(stream, objfmt.EncodeBEEFDelivery(objfmt.TopicID(testTopic), subs[i])...)
@@ -293,6 +295,37 @@ func TestReportSeparatesRefused(t *testing.T) {
 		if !strings.Contains(out.String(), want) {
 			t.Fatalf("report lacks %q:\n%s", want, out.String())
 		}
+	}
+	if strings.Contains(out.String(), "parked for their tree") {
+		t.Fatal("an unparked run reports parking")
+	}
+
+	// The same stream through the parking path: the three txid-only
+	// batches wait, the late Atomic batch releases them, none is refused.
+	pv, _ := NewSPVVerifier(chain.Store, 0)
+	var parkedLog bytes.Buffer
+	psink, _ := NewSink(SinkConfig{Topics: []string{testTopic}, Verifier: pv, Log: &parkedLog, Host: "h"})
+	if err := psink.ServeConn(ctx, bytes.NewReader(stream)); err != nil {
+		t.Fatal(err)
+	}
+	sendLog.Reset()
+	for _, l := range strings.SplitAfter(sendText, "\n") {
+		sendLog.WriteString(l)
+	}
+	rep, err = JoinReaders(&sendLog, &parkedLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Verified != 4 || rep.Refused != 0 || rep.VerifyReasons[ReasonTreeMiss] != 0 || rep.Parked != 3 || rep.ParkedVerified != 3 || rep.ParkWait.N != 3 {
+		t.Fatalf("parked report %+v", rep)
+	}
+	out.Reset()
+	_ = rep.Write(&out)
+	if !strings.Contains(out.String(), "parked for their tree 3: verified after the wait 3, refused after the wait 0, expired as tree_miss 0, park_full 0") {
+		t.Fatalf("parked report text:\n%s", out.String())
+	}
+	if st := pv.ParkStats(); st.Parked != 3 || st.ReleasedVerified != 3 {
+		t.Fatalf("park stats %+v", st)
 	}
 }
 

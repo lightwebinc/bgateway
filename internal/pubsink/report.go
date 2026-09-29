@@ -91,6 +91,13 @@ type Report struct {
 	VerifySkip      int
 	// VerifyReasons counts failed verifies by reason (tree_miss, script, ...).
 	VerifyReasons map[string]int
+	// Parked counts receive lines a parking verifier held for their tree;
+	// of those, ParkedVerified verified after the wait, ParkExpired were
+	// refused as tree_miss when the tree did not arrive in time, ParkFull
+	// were evicted by a park bound, and ParkedRefused failed verification
+	// for another reason once released. ParkWait is the time they waited.
+	Parked, ParkedVerified, ParkedRefused, ParkExpired, ParkFull int
+	ParkWait                                                     Percentiles
 	// Verified is distinct sent batches that arrived and that some verify
 	// accepted; Refused is those that arrived and none accepted. Both are
 	// zero when no verify ran. Sent minus Verified is lost or refused.
@@ -199,7 +206,7 @@ func Join(send, recv *Logs) *Report {
 	verifyRan := map[batchKey]bool{}
 	verifyOK := map[batchKey]bool{}
 	highest := map[string]uint64{}
-	var all, verify []int64
+	var all, verify, parkWait []int64
 	lat := map[int][]int64{}
 	win := map[int][]int64{}
 	queue := map[int][]int64{}
@@ -208,6 +215,20 @@ func Join(send, recv *Logs) *Report {
 		e := &recvs[i]
 		rep.Received++
 		k := batchKey{e.Pub, e.Seq}
+		if e.ParkedUs > 0 {
+			rep.Parked++
+			parkWait = append(parkWait, e.ParkedUs)
+			switch {
+			case e.Verify == "ok":
+				rep.ParkedVerified++
+			case e.VerifyReason == ReasonTreeMiss:
+				rep.ParkExpired++
+			case e.VerifyReason == ReasonParkFull:
+				rep.ParkFull++
+			default:
+				rep.ParkedRefused++
+			}
+		}
 		switch e.Verify {
 		case "ok":
 			rep.VerifyOK++
@@ -286,6 +307,7 @@ func Join(send, recv *Logs) *Report {
 	}
 	rep.Latency = percentiles(all)
 	rep.VerifyUs = percentiles(verify)
+	rep.ParkWait = percentiles(parkWait)
 	for enc, v := range byEnc {
 		rep.ByEncoding[enc] = percentiles(v)
 	}
@@ -324,8 +346,13 @@ func (r *Report) warn() {
 			r.OutpointReuse))
 	}
 	if n := r.VerifyReasons[ReasonTreeMiss]; n > 0 {
-		r.Warnings = append(r.Warnings, fmt.Sprintf(
-			"%d verifies failed as tree_miss: a txid-only batch arrived before its tree's Atomic batch (reordering, or the Atomic batch was lost or repaired late)", n))
+		if r.Parked > 0 {
+			r.Warnings = append(r.Warnings, fmt.Sprintf(
+				"%d verifies failed as tree_miss: a txid-only batch whose tree's Atomic batch did not arrive within the park's age (lost, or repaired later than the wait); %d more waited and verified", n, r.ParkedVerified))
+		} else {
+			r.Warnings = append(r.Warnings, fmt.Sprintf(
+				"%d verifies failed as tree_miss: a txid-only batch arrived before its tree's Atomic batch (reordering, or the Atomic batch was lost or repaired late)", n))
+		}
 	}
 }
 
@@ -393,6 +420,11 @@ func (r *Report) Write(w io.Writer) error {
 			fmt.Fprintf(&b, " %s %d", k, r.VerifyReasons[k])
 		}
 		fmt.Fprintf(&b, "\n")
+	}
+	if r.Parked > 0 {
+		w := r.ParkWait
+		fmt.Fprintf(&b, "parked for their tree %d: verified after the wait %d, refused after the wait %d, expired as tree_miss %d, park_full %d; wait p50 %s p99 %s max %s\n",
+			r.Parked, r.ParkedVerified, r.ParkedRefused, r.ParkExpired, r.ParkFull, us(w.P50), us(w.P99), us(w.Max))
 	}
 	if r.VerifyUs.N > 0 {
 		v := r.VerifyUs

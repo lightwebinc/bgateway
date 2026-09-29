@@ -86,9 +86,12 @@ type RecvEntry struct {
 	ContentID    [32]byte // SHA-256d of the delivered payload
 	TopicOK      bool     // the delivered TopicID is an expected topic and the record's topic hashes to it
 	Verify       string   // ok, fail or skip
-	VerifyReason string   // on fail: tree_miss, encoding, carrier_proven, proof, script, unproven, shape, other
+	VerifyReason string   // on fail: tree_miss, park_full, encoding, carrier_proven, proof, script, unproven, shape, other
 	VerifyNs     int64
 	Conn         int
+	// ParkedUs is how long a parking verifier held the object for its tree
+	// (0: never parked). Logs that predate it carry none.
+	ParkedUs int64
 }
 
 // RecvErr is one object the sink could not turn into a batch.
@@ -141,8 +144,8 @@ func (e *RecvEntry) line() string {
 	if e.TopicOK {
 		ok = 1
 	}
-	return fmt.Sprintf("%s pub=%s seq=%d created_us=%d arrival_us=%d packets=%d packet_bytes=%d object_bytes=%d payload_bytes=%d encoding=%s content_id=%x topic_ok=%d verify=%s verify_reason=%s verify_ns=%d conn=%d\n",
-		verbRecv, e.Pub, e.Seq, e.CreatedUs, e.ArrivalUs, e.Packets, e.PacketBytes, e.ObjectBytes, e.PayloadBytes, e.Encoding, e.ContentID, ok, e.Verify, clean(e.VerifyReason), e.VerifyNs, e.Conn)
+	return fmt.Sprintf("%s pub=%s seq=%d created_us=%d arrival_us=%d packets=%d packet_bytes=%d object_bytes=%d payload_bytes=%d encoding=%s content_id=%x topic_ok=%d verify=%s verify_reason=%s verify_ns=%d conn=%d parked_us=%d\n",
+		verbRecv, e.Pub, e.Seq, e.CreatedUs, e.ArrivalUs, e.Packets, e.PacketBytes, e.ObjectBytes, e.PayloadBytes, e.Encoding, e.ContentID, ok, e.Verify, clean(e.VerifyReason), e.VerifyNs, e.Conn, e.ParkedUs)
 }
 
 func (e *RecvErr) line() string {
@@ -392,6 +395,14 @@ func (f kv) recv() (RecvEntry, error) {
 	errs = append(errs, err)
 	e.ContentID, err = f.cid("content_id")
 	errs = append(errs, err)
+	// A field a later harness added: optional, so older logs still join.
+	if _, ok := f["parked_us"]; ok {
+		e.ParkedUs, err = f.i64("parked_us")
+		errs = append(errs, err)
+		if e.ParkedUs < 0 {
+			errs = append(errs, errors.New("parked_us out of range"))
+		}
+	}
 	return e, errors.Join(errs...)
 }
 

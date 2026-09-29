@@ -81,6 +81,14 @@ type PublisherConfig struct {
 	// router refuses as a postage double spend). Zero means crypto/rand.
 	// The send log header records it.
 	Seed uint64
+	// TreeEvery, when positive, also carries the tree (Atomic BEEF) in
+	// every TreeEvery-th batch of a tree, not only its first, so a router
+	// that missed the first batch recovers the tree from a later one. Zero
+	// means the first batch only.
+	TreeEvery int
+	// Trees, when set, receives every tree the publisher mints, for serving
+	// by txid (bgw-pub -tree-listen).
+	Trees *TreeStore
 }
 
 type treeState struct {
@@ -139,6 +147,9 @@ func NewPublisher(ctx context.Context, cfg PublisherConfig) (*Publisher, error) 
 	if cfg.SeqStart == 0 {
 		cfg.SeqStart = 1
 	}
+	if cfg.TreeEvery < 0 {
+		return nil, fmt.Errorf("%w: tree every %d batches", carrier.ErrParams, cfg.TreeEvery)
+	}
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
@@ -173,6 +184,7 @@ func NewPublisher(ctx context.Context, cfg PublisherConfig) (*Publisher, error) 
 			"pub", p.pubTag, "tree_outputs", fmt.Sprint(cfg.TreeOutputs),
 			"bump_depth", fmt.Sprint(cfg.Chain.Depth), "limit", fmt.Sprint(cfg.Limit),
 			"seed", fmt.Sprint(cfg.Seed), "seq_start", fmt.Sprint(cfg.SeqStart),
+			"tree_every", fmt.Sprint(cfg.TreeEvery),
 			"start_us", fmt.Sprint(cfg.Now().UnixMicro())); err != nil {
 			return nil, err
 		}
@@ -251,6 +263,11 @@ func (p *Publisher) mint(ctx context.Context) (*treeState, error) {
 		return nil, fmt.Errorf("pubsink: mine tree: %w", err)
 	}
 	p.trees++
+	if p.cfg.Trees != nil {
+		if err := p.cfg.Trees.Add(tree); err != nil {
+			return nil, fmt.Errorf("pubsink: serve tree: %w", err)
+		}
+	}
 	t := &treeState{tx: tree, m: m, txid: tree.TxID().String(), first: true}
 	if p.cfg.Log != nil {
 		// A comment line: the full txid, so runs can be checked for a reused
@@ -328,7 +345,7 @@ func (p *Publisher) Build(ctx context.Context, b *Batch) (*Sent, error) {
 	}
 	var obj []byte
 	enc := EncodingV2
-	if t.first {
+	if t.first || (p.cfg.TreeEvery > 0 && vout%p.cfg.TreeEvery == 0) {
 		enc = EncodingAtomic
 		obj, err = carrier.AtomicBEEF(k)
 	} else {
