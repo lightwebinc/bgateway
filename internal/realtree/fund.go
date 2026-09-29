@@ -1,10 +1,13 @@
 package realtree
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 
+	"github.com/bsv-blockchain/go-sdk/chainhash"
+	base58 "github.com/bsv-blockchain/go-sdk/compat/base58"
 	"github.com/lightwebinc/bcommon/bwallet"
 )
 
@@ -22,9 +25,43 @@ type FundResult struct {
 	Blocks []string
 }
 
-// FundAddress is the address the home's coinbase is mined to (the testnet
-// form, which a lab node's generatetoaddress takes).
-func (h *Home) FundAddress() (string, error) { return h.Signer().FundAddress(false) }
+// FundAddress is the address the home's coinbase is mined to: the
+// testnet and regtest form (P2PKH version byte 0x6f, starting with m or n),
+// which a lab node's generatetoaddress takes. A mainnet-encoded address
+// (version 0x00, starting with 1) is refused, never mined to.
+func (h *Home) FundAddress() (string, error) {
+	sg := h.Signer()
+	if sg.Mainnet {
+		return "", errors.New("realtree: the home's signer is set for mainnet; a lab home mines to a testnet or regtest address")
+	}
+	addr, err := sg.FundAddress(false)
+	if err != nil {
+		return "", err
+	}
+	if err := checkLabAddress(addr); err != nil {
+		return "", err
+	}
+	return addr, nil
+}
+
+// testnetP2PKH is the P2PKH version byte of testnet and regtest.
+const testnetP2PKH = 0x6f
+
+// checkLabAddress refuses anything but a testnet or regtest P2PKH address:
+// 25 bytes of base58check (the checksum verified) with version byte 0x6f,
+// which always renders starting with m or n.
+func checkLabAddress(addr string) error {
+	bad := fmt.Errorf("realtree: fund address %q is not a testnet or regtest P2PKH address (version 0x6f, starting with m or n)", addr)
+	b, err := base58.Decode(addr)
+	if err != nil || len(b) != 25 || b[0] != testnetP2PKH || (addr[0] != 'm' && addr[0] != 'n') {
+		return bad
+	}
+	sum := chainhash.DoubleHashB(b[:21])
+	if !bytes.Equal(sum[:4], b[21:]) {
+		return bad
+	}
+	return nil
+}
 
 // Fund mines blocks through the node's generatetoaddress, paying the home's
 // funding key, and adds each block's coinbase outputs that pay it to the
@@ -36,6 +73,11 @@ func (h *Home) Fund(ctx context.Context, n Node, blocks, batch int) (*FundResult
 	}
 	if blocks < 1 || blocks > MaxFundBlocks {
 		return nil, fmt.Errorf("realtree: fund %d blocks: want 1 to %d", blocks, MaxFundBlocks)
+	}
+	// bwallet derives the address it mines to from the signer's Mainnet
+	// (false for the home); check that address before any block is mined.
+	if _, err := h.FundAddress(); err != nil {
+		return nil, err
 	}
 	tip, err := n.Asset.BestHeader(ctx)
 	if err != nil {

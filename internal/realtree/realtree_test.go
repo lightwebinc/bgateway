@@ -149,6 +149,32 @@ func TestInitOpen(t *testing.T) {
 	}
 }
 
+// The fund address is the testnet and regtest form, and nothing else is
+// ever mined to.
+func TestFundAddressIsLab(t *testing.T) {
+	h, err := Init(homeDir(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	addr, err := h.FundAddress()
+	if err != nil || (addr[0] != 'm' && addr[0] != 'n') {
+		t.Fatalf("fund address %q: %v", addr, err)
+	}
+	main, err := h.Signer().FundAddress(true)
+	if err != nil || main[0] != '1' {
+		t.Fatalf("mainnet form %q: %v", main, err)
+	}
+	for _, bad := range []string{main, "", "n", "mkZASZHdSgYRA7oWhdDvX57GWy13fAJq3x"} {
+		if err := checkLabAddress(bad); err == nil {
+			t.Fatalf("%q accepted", bad)
+		}
+	}
+	if err := checkLabAddress(addr); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // TestReadRPCAuth: one private line "user:password"; no refusal quotes the
 // file.
 func TestReadRPCAuth(t *testing.T) {
