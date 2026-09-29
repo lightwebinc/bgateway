@@ -109,12 +109,15 @@ epics) has run locally, on one shared host over loopback, and on devnet:
   difficulty).
 - Waits on the owner: a geographic cross-region run (the lab's regions are
   virtual machines on one host).
-- Waits on E1 (bcommon): re-basing onto bcommon v0.1.0 when it is tagged
-  (this repository builds on go-sdk v1.5.2 directly until then), and the
-  library's tag and protocol registry replacing the provisional `gw` tags
-  and protocol names in `internal/tags`. Nothing here is frozen: every
-  record, carrier and descriptor it writes may change when the registry
-  rules.
+- Re-based onto bcommon v0.1.0 (E1): the reader-side flow key derivation,
+  the carrier's lock time and sequence, the record's canonical CBOR, the
+  BUMP guard and the RFC 6962 node hash come from the library, with every
+  wire format byte-identical; go-sdk stays pinned at exactly v1.5.2
+  ([docs/architecture.md](docs/architecture.md), "What comes from
+  bcommon"). The library's registry assigns bgateway the `gw` tags and the
+  `[1, "bgateway"]` protocol it already used, provisional until they are
+  first committed on chain. Nothing here is frozen: every record, carrier
+  and descriptor it writes may change before then.
 
 ## Licence
 

@@ -21,17 +21,19 @@ import (
 	"github.com/bsv-blockchain/go-sdk/transaction"
 	sighash "github.com/bsv-blockchain/go-sdk/transaction/sighash"
 	"github.com/bsv-blockchain/go-sdk/wallet"
+	bcarrier "github.com/lightwebinc/bcommon/carrier"
 
 	"github.com/lightwebinc/bgateway/internal/tags"
 )
 
-// LockTime is 2100-01-01T00:00:00Z as a Unix time. With a non-final input a
-// transaction carrying it cannot be mined before then.
-const LockTime uint32 = 4102444800
+// LockTime is 2100-01-01T00:00:00Z as a Unix time, bcommon's carrier lock
+// time. With a non-final input a transaction carrying it cannot be mined
+// before then.
+const LockTime uint32 = bcarrier.LockTime
 
-// Sequence is the carrier input's nSequence: non-final, so LockTime is in
-// force.
-const Sequence uint32 = 0
+// Sequence is the carrier input's nSequence (bcommon's): non-final, so
+// LockTime is in force.
+const Sequence uint32 = bcarrier.Sequence
 
 // SigHash is the carrier input's sighash type. ALL covers output 0, and so
 // the record, which is why the record carries no signature of its own.

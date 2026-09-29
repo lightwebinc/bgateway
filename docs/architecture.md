@@ -50,14 +50,17 @@ publisher key, topic, a sequence number per publisher and topic, the mode
 to 9,000 bytes each), a created time in unix microseconds, and 8 bytes of
 salt. Decoding is strict: the input must be the exact deterministic encoding
 of what it decodes to, and every bound is checked before anything is
-allocated.
+allocated. The codec is bcommon's canonical CBOR (`bcommon/cbor`), behind
+the record's own bounds walk.
 
-The PushDrop tags (`gw` 0x01 and 0x04) and the BRC-43 protocol name in
-`internal/tags` are **provisional** until the bcommon tag and protocol
-registry assigns them (boundary decision D10; bgateway uses `gw` because the
-design's `bg` collides with borg). Nothing in this repository is frozen:
-every record, carrier and descriptor it writes may change when the registry
-rules.
+The PushDrop tags (`gw` 0x01 and 0x04) and the BRC-43 protocol
+`[1, "bgateway"]` with key id `flow` in `internal/tags` are the ones
+bcommon's tag and protocol registry assigns to bgateway (boundary decision
+D10; the design's `bg` prefix collides with another application's). The
+registry marks them **provisional** until bgateway first commits them on
+chain. The record magic (`bgw` 0x01) is not in the registry. Nothing in this
+repository is frozen: every record, carrier and descriptor it writes may
+change before that first commitment.
 
 ## Data flow: publisher, plane, router
 
@@ -309,12 +312,50 @@ NACK repair.
   `scripts/devnet-r1.1.sh` prints it, rehearses it over loopback, and runs
   one step only with the owner's approval.
 
+## What comes from bcommon
+
+bgateway builds on bcommon v0.1.0 (`github.com/lightwebinc/bcommon`, the
+overlay applications' common library) for what the two share, with every
+wire format byte-identical to before (the record's golden vector and the
+recorded BCA fixture are unchanged, and a test holds the funding lock byte
+for byte to the one bcommon builds):
+
+| From bcommon | Used for |
+| --- | --- |
+| `pushdrop.Derivation.ExpectedLockingKey`, `pushdrop.Anyone` | The reader-side flow key derivation (`tags.Flow`, `carrier.ExpectedFlowKey`) |
+| `carrier.LockTime`, `carrier.Sequence` | The carrier's finality: nLockTime 4102444800, nSequence 0 |
+| `cbor` | The batch record's canonical CBOR codec |
+| `guard.ParseBUMP` | The flow descriptors' BUMPs, walked before go-sdk parses them |
+| `commit.NodeHash` | The BCA modifier tree's RFC 6962 node hash |
+
+What stays here, and why:
+
+| Kept | Why |
+| --- | --- |
+| The lock builders (`FundingLock`, `RegistrationLock`, `RecordLock`) | bcommon builds a lock only through a wallet; the router and the lab publisher build them from the public flow key (M outputs, one key) |
+| The strict PushDrop readers | bcommon reads through go-sdk's decoder, which admits non-minimal pushes and parses a compressed key without the x < p check; here each key passes decred's strict parse, and one encoding per key is what lets a tree's outputs be compared as bytes |
+| The carrier (`BuildCarrier`, `ParseCarrierUnder`) | bcommon's carrier signs its record in a PushDrop field; bgateway's record has no field signature (the input's SIGHASH_ALL covers it), a different wire format |
+| The funding tree (`BuildTree`, `ReadTree`) | The registration output after the M funding outputs; bcommon's `mint.FundingTree` has none |
+| The BEEF guard (`internal/verify/guard.go`) | bcommon has no BEEF-level guard; it relies on go-sdk v1.5.2's parser |
+| The record's bounds walk (`internal/record/guard.go`) | The record's own bounds (256 packets, 64 map pairs, 8 levels) are not bcommon's |
+| The modifier tree's leaves and proof | A modifier is 16 bytes (bcommon hashes 32-byte leaves), and the proof is RFC 9162's index form, where bcommon's path carries a side per step |
+| `FlowSigner` | bcommon derives private keys only inside a wallet |
+
+The go-sdk requirement stays exactly v1.5.2, as bcommon's does. On the
+record decode, bcommon's codec used less CPU than the one it replaced
+(about 47 to 53 us against 59 to 72 us per trusted 8x1280 decode, on an
+oversubscribed host) with 91 allocations against 43
+(`bench/results/router/record-bcommon.txt`). The one input class the new
+codec refuses that the old one took is an unknown key's value holding a
+negative integer below -2^63, which bcommon's CBOR subset does not carry; no
+record bgateway writes has one.
+
 ## Package map
 
 | Package | What |
 | --- | --- |
-| `internal/tags` | Provisional PushDrop tags and the BRC-42/43 protocol triple |
-| `internal/record` | The batch record: a deterministic CBOR codec with a parse guard (`Decode`, and `DecodeTrusted` for a caller already holding the verified publisher key) |
+| `internal/tags` | The PushDrop tags and the BRC-42/43 protocol triple bcommon's registry assigns (provisional until first committed on chain), and the flow derivation as a `bcommon/pushdrop.Derivation` |
+| `internal/record` | The batch record: a deterministic CBOR codec on `bcommon/cbor` with a parse guard (`Decode`, and `DecodeTrusted` for a caller already holding the verified publisher key) |
 | `internal/lab` | A synthetic chain for tests: header store, Merkle proofs, ground headers (to a few zero bits or, on every core, a real nBits target), keys |
 | `internal/carrier` | The funding tree, the non-final batch carrier, and their BEEF and BRC-149 encodings |
 | `internal/backends` | Signature verifiers for go-sdk: default, decred, and native BDK (`-tags bdk`) |

@@ -26,6 +26,7 @@ import (
 
 	"github.com/bsv-blockchain/go-sdk/chainhash"
 	"github.com/bsv-blockchain/go-sdk/transaction"
+	"github.com/lightwebinc/bcommon/guard"
 
 	"github.com/lightwebinc/bgateway/internal/flowdesc"
 	"github.com/lightwebinc/bgateway/internal/verify"
@@ -84,7 +85,7 @@ func (s *FlowDescTreeSource) FetchTree(_ context.Context, txid chainhash.Hash, _
 	if err != nil {
 		return nil, err
 	}
-	if tx.MerklePath, err = transaction.NewMerklePathFromBinary(ft.bump); err != nil {
+	if tx.MerklePath, err = guard.ParseBUMP(ft.bump, flowdesc.MaxBUMPBytes); err != nil {
 		return nil, err
 	}
 	return tx, nil

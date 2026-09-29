@@ -14,11 +14,15 @@
 //	7  salt      bytes  8 random bytes, keep txids unique across equal batches
 //
 // Keys above 7 are preserved on decode and re-emitted on encode, and ignored
-// by readers. Decoding is strict: the input must be the exact deterministic
-// encoding of what it decodes to (it is re-encoded and compared byte for byte),
-// and indefinite lengths, duplicate keys, tags and floats are refused. Every
-// bound is checked before anything is allocated: the raw length first, then a
-// structural walk of the bytes (guard.go), then the decoder's own limits.
+// by readers. The codec is bcommon's deterministic CBOR (package
+// github.com/lightwebinc/bcommon/cbor), whose decoder refuses anything that
+// is not canonical. Decoding is strict: the input must be the exact
+// deterministic encoding of what it decodes to (it is also re-encoded and
+// compared byte for byte), and indefinite lengths, duplicate keys, tags and
+// floats are refused. Every bound is checked before anything is allocated:
+// the raw length first, then a structural walk of the bytes (guard.go), which
+// holds the record's own bounds (packets, map pairs, nesting), then the
+// decoder's.
 package record
 
 import (
@@ -28,7 +32,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/decred/dcrd/dcrec/secp256k1/v4"
-	"github.com/fxamacker/cbor/v2"
+	"github.com/lightwebinc/bcommon/cbor"
 )
 
 // Bounds. A record that exceeds any of them is refused by Encode, Decode and
@@ -52,10 +56,11 @@ const (
 	MaxTopicLen = 64
 
 	// maxMapPairs bounds every CBOR map in the record (the eight known keys
-	// leave room for unknown ones). fxamacker's floor for this limit is 16.
+	// leave room for unknown ones).
 	maxMapPairs = 64
 	// maxNestedLevels bounds nesting; the record itself uses two (the map and
-	// the packets array). fxamacker's floor for this limit is 4.
+	// the packets array). It is below the CBOR decoder's own bound
+	// (cbor.MaxDepth).
 	maxNestedLevels = 8
 )
 
@@ -105,6 +110,9 @@ var (
 	ErrPublisherMismatch = errors.New("record: publisher is not the expected key")
 )
 
+// RawMessage is one CBOR data item exactly as it is encoded.
+type RawMessage []byte
+
 // Record is a decoded batch record.
 type Record struct {
 	Publisher [PublisherSize]byte
@@ -116,38 +124,7 @@ type Record struct {
 	Salt      [SaltSize]byte
 	// Unknown holds keys above 7 with their values exactly as encoded (each
 	// value is itself deterministic CBOR). Encode re-emits them.
-	Unknown map[uint64]cbor.RawMessage
-}
-
-var (
-	encMode cbor.EncMode
-	decMode cbor.DecMode
-	// anyDecMode decodes an unknown value generically so that its canonical
-	// form can be checked.
-	anyDecMode cbor.DecMode
-)
-
-func init() {
-	var err error
-	if encMode, err = cbor.CoreDetEncOptions().EncMode(); err != nil {
-		panic(err)
-	}
-	opts := cbor.DecOptions{
-		DupMapKey:        cbor.DupMapKeyEnforcedAPF,
-		IndefLength:      cbor.IndefLengthForbidden,
-		TagsMd:           cbor.TagsForbidden,
-		MaxArrayElements: MaxPackets,
-		MaxMapPairs:      maxMapPairs,
-		MaxNestedLevels:  maxNestedLevels,
-		UTF8:             cbor.UTF8RejectInvalid,
-	}
-	if decMode, err = opts.DecMode(); err != nil {
-		panic(err)
-	}
-	opts.MapKeyByteString = cbor.MapKeyByteStringAllowed
-	if anyDecMode, err = opts.DecMode(); err != nil {
-		panic(err)
-	}
+	Unknown map[uint64]RawMessage
 }
 
 // Validate checks the record's own rules: every bound, the publisher key is a
@@ -195,27 +172,56 @@ func (r *Record) validateRest() error {
 
 // checkUnknown requires an unknown value to be one well-formed item that the
 // guard admits and that is already in deterministic form.
-func checkUnknown(v cbor.RawMessage) error {
+func checkUnknown(v RawMessage) error {
+	_, err := unknownValue(v)
+	return err
+}
+
+// unknownValue checks an unknown value as checkUnknown does and returns it
+// decoded.
+func unknownValue(v RawMessage) (cbor.Value, error) {
 	if len(v) == 0 || len(v) > MaxRecordSize {
-		return fmt.Errorf("%w: unknown value of %d bytes", ErrMalformed, len(v))
+		return nil, fmt.Errorf("%w: unknown value of %d bytes", ErrMalformed, len(v))
 	}
 	n, err := guardItem(v, 0, 2) // an unknown value sits one level inside the record map
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if n != len(v) {
-		return fmt.Errorf("%w: %d trailing bytes in unknown value", ErrMalformed, len(v)-n)
+		return nil, fmt.Errorf("%w: %d trailing bytes in unknown value", ErrMalformed, len(v)-n)
 	}
-	var generic any
-	if err := anyDecMode.Unmarshal(v, &generic); err != nil {
-		return classify(err)
-	}
-	canon, err := encMode.Marshal(generic)
+	// The decoder refuses what is not canonical, so a value it returns is
+	// one whose encoding is exactly v.
+	val, err := cbor.DecodeValue(v)
 	if err != nil {
-		return fmt.Errorf("%w: %v", ErrShape, err)
+		return nil, classify(err)
 	}
-	if !bytes.Equal(canon, v) {
-		return ErrNonCanonical
+	if err := scalarKeys(val); err != nil {
+		return nil, err
+	}
+	return val, nil
+}
+
+// scalarKeys refuses a map, anywhere in v, keyed by an array or a map: a
+// value no reader can hold as a map key.
+func scalarKeys(v cbor.Value) error {
+	switch x := v.(type) {
+	case []cbor.Value:
+		for _, e := range x {
+			if err := scalarKeys(e); err != nil {
+				return err
+			}
+		}
+	case cbor.Map:
+		for _, p := range x {
+			switch p.Key.(type) {
+			case []cbor.Value, cbor.Map:
+				return fmt.Errorf("%w: a map key that is an array or a map", ErrMalformed)
+			}
+			if err := scalarKeys(p.Val); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }
@@ -236,19 +242,33 @@ func (r *Record) Encode() ([]byte, error) {
 }
 
 func (r *Record) marshal() ([]byte, error) {
-	m := make(map[uint64]any, 8+len(r.Unknown))
-	m[KeyMagic] = []byte(Magic)
-	m[KeyPublisher] = r.Publisher[:]
-	m[KeyTopic] = r.Topic
-	m[KeySeq] = r.Seq
-	m[KeyMode] = uint64(r.Mode)
-	m[KeyPackets] = r.Packets
-	m[KeyCreated] = r.Created
-	m[KeySalt] = r.Salt[:]
-	for k, v := range r.Unknown {
-		m[k] = v
+	pkts := make([]cbor.Value, len(r.Packets))
+	for i, p := range r.Packets {
+		pkts[i] = p
 	}
-	b, err := encMode.Marshal(m)
+	m := make(cbor.Map, 0, 8+len(r.Unknown))
+	m = append(m,
+		cbor.Pair{Key: uint64(KeyMagic), Val: []byte(Magic)},
+		cbor.Pair{Key: uint64(KeyPublisher), Val: r.Publisher[:]},
+		cbor.Pair{Key: uint64(KeyTopic), Val: r.Topic},
+		cbor.Pair{Key: uint64(KeySeq), Val: r.Seq},
+		cbor.Pair{Key: uint64(KeyMode), Val: uint64(r.Mode)},
+		cbor.Pair{Key: uint64(KeyPackets), Val: pkts},
+		cbor.Pair{Key: uint64(KeyCreated), Val: r.Created},
+		cbor.Pair{Key: uint64(KeySalt), Val: r.Salt[:]},
+	)
+	// An unknown value is written as it came: decoded here and encoded again
+	// by the same canonical rules, which gives back the same bytes.
+	for k, raw := range r.Unknown {
+		v, err := unknownValue(raw)
+		if err != nil {
+			return nil, fmt.Errorf("record: encode: unknown key %d: %w", k, err)
+		}
+		m = append(m, cbor.Pair{Key: k, Val: v})
+	}
+	// Encode sorts the pairs by their encoded keys (the core deterministic
+	// order).
+	b, err := cbor.Encode(m)
 	if err != nil {
 		return nil, fmt.Errorf("record: encode: %w", err)
 	}
@@ -294,36 +314,64 @@ func decode(b, trusted []byte) (*Record, error) {
 		return nil, fmt.Errorf("%w: not a map", ErrShape)
 	}
 
-	var raw map[uint64]cbor.RawMessage
-	if err := decMode.Unmarshal(b, &raw); err != nil {
+	v, err := cbor.DecodeValue(b)
+	if err != nil {
 		return nil, classify(err)
+	}
+	m, ok := v.(cbor.Map)
+	if !ok {
+		return nil, fmt.Errorf("%w: not a map", ErrShape)
 	}
 
 	r := &Record{}
-	var magic, publisher, salt []byte
-	var mode uint64
-	fields := []struct {
-		key uint64
-		dst any
-	}{
-		{KeyMagic, &magic},
-		{KeyPublisher, &publisher},
-		{KeyTopic, &r.Topic},
-		{KeySeq, &r.Seq},
-		{KeyMode, &mode},
-		{KeyPackets, &r.Packets},
-		{KeyCreated, &r.Created},
-		{KeySalt, &salt},
-	}
-	for _, f := range fields {
-		v, ok := raw[f.key]
+	var known [KeySalt + 1]cbor.Value
+	var have [KeySalt + 1]bool
+	for _, p := range m {
+		k, ok := p.Key.(uint64)
 		if !ok {
-			return nil, fmt.Errorf("%w: key %d missing", ErrShape, f.key)
+			return nil, fmt.Errorf("%w: map key is %T, not an unsigned integer", ErrShape, p.Key)
 		}
-		if err := decMode.Unmarshal(v, f.dst); err != nil {
-			return nil, fmt.Errorf("key %d: %w", f.key, classify(err))
+		if k <= KeySalt {
+			known[k], have[k] = p.Val, true
+			continue
 		}
-		delete(raw, f.key)
+		// The decoder refused what is not canonical, so this is the value's
+		// encoding exactly as it came.
+		raw, err := cbor.Encode(p.Val)
+		if err != nil {
+			return nil, fmt.Errorf("key %d: %w", k, classify(err))
+		}
+		if r.Unknown == nil {
+			r.Unknown = make(map[uint64]RawMessage)
+		}
+		r.Unknown[k] = raw
+	}
+	for k := range known {
+		if !have[k] {
+			return nil, fmt.Errorf("%w: key %d missing", ErrShape, k)
+		}
+	}
+	magic, ok1 := known[KeyMagic].([]byte)
+	publisher, ok2 := known[KeyPublisher].([]byte)
+	topic, ok3 := known[KeyTopic].(string)
+	seq, ok4 := known[KeySeq].(uint64)
+	mode, ok5 := known[KeyMode].(uint64)
+	packets, ok6 := known[KeyPackets].([]cbor.Value)
+	created, ok7 := known[KeyCreated].(uint64)
+	salt, ok8 := known[KeySalt].([]byte)
+	for i, ok := range []bool{ok1, ok2, ok3, ok4, ok5, ok6, ok7, ok8} {
+		if !ok {
+			return nil, fmt.Errorf("key %d: %w: %T", i, ErrShape, known[i])
+		}
+	}
+	r.Topic, r.Seq, r.Created = topic, seq, created
+	r.Packets = make([][]byte, len(packets))
+	for i, pv := range packets {
+		p, ok := pv.([]byte)
+		if !ok {
+			return nil, fmt.Errorf("key %d: %w: packet %d is %T", KeyPackets, ErrShape, i, pv)
+		}
+		r.Packets[i] = p
 	}
 	if string(magic) != Magic {
 		return nil, ErrMagic
@@ -340,12 +388,6 @@ func decode(b, trusted []byte) (*Record, error) {
 		return nil, fmt.Errorf("%w: mode %d", ErrField, mode)
 	}
 	r.Mode = Mode(mode)
-	if len(raw) > 0 {
-		r.Unknown = make(map[uint64]cbor.RawMessage, len(raw))
-		for k, v := range raw {
-			r.Unknown[k] = append(cbor.RawMessage(nil), v...)
-		}
-	}
 
 	if trusted == nil {
 		err = r.Validate()
@@ -367,21 +409,19 @@ func decode(b, trusted []byte) (*Record, error) {
 	return r, nil
 }
 
-// classify maps a decoder error onto the record's sentinels. The guard has
-// already refused most of what the decoder would, so this is the second layer.
+// classify maps a CBOR decoder error onto the record's sentinels. The guard
+// has already refused most of what the decoder would, so this is the second
+// layer.
 func classify(err error) error {
-	var dup *cbor.DupMapKeyError
-	var typ *cbor.UnmarshalTypeError
-	var syn *cbor.SyntaxError
-	var semantic *cbor.SemanticError
 	switch {
-	case errors.As(err, &dup):
+	case errors.Is(err, cbor.ErrDuplicateKey):
 		return fmt.Errorf("%w: %v", ErrDuplicateKey, err)
-	case errors.As(err, &typ):
-		return fmt.Errorf("%w: %v", ErrShape, err)
-	case errors.As(err, &syn):
-		return fmt.Errorf("%w: %v", ErrMalformed, err)
-	case errors.As(err, &semantic):
+	case errors.Is(err, cbor.ErrNotCanonical), errors.Is(err, cbor.ErrKeyOrder):
+		return fmt.Errorf("%w: %v", ErrNonCanonical, err)
+	case errors.Is(err, cbor.ErrDepth):
+		return fmt.Errorf("%w: %v", ErrBounds, err)
+	case errors.Is(err, cbor.ErrUnsupported):
+		// Past the guard, only a negative integer below -2^63.
 		return fmt.Errorf("%w: %v", ErrShape, err)
 	default:
 		return fmt.Errorf("%w: %v", ErrMalformed, err)

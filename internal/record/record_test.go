@@ -9,7 +9,7 @@ import (
 	"testing"
 
 	ec "github.com/bsv-blockchain/go-sdk/primitives/ec"
-	"github.com/fxamacker/cbor/v2"
+	"github.com/lightwebinc/bcommon/cbor"
 )
 
 // testPublisher is a fixed key: SHA-256 of a label as the private scalar.
@@ -88,9 +88,9 @@ func TestRoundTrip(t *testing.T) {
 
 func TestUnknownKeysPreserved(t *testing.T) {
 	r := validRecord(t)
-	r.Unknown = map[uint64]cbor.RawMessage{
+	r.Unknown = map[uint64]RawMessage{
 		8:    mustCBOR(t, "future"),
-		1000: mustCBOR(t, map[uint64]any{1: []byte{9}, 2: uint64(3)}),
+		1000: mustCBOR(t, cbor.Map{{Key: uint64(1), Val: []byte{9}}, {Key: uint64(2), Val: uint64(3)}}),
 	}
 	b, err := r.Encode()
 	if err != nil {
@@ -109,9 +109,9 @@ func TestUnknownKeysPreserved(t *testing.T) {
 	}
 }
 
-func mustCBOR(t testing.TB, v any) cbor.RawMessage {
+func mustCBOR(t testing.TB, v cbor.Value) RawMessage {
 	t.Helper()
-	b, err := encMode.Marshal(v)
+	b, err := cbor.Encode(v)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -290,7 +290,7 @@ func TestDecodeRefusals(t *testing.T) {
 // are not a point).
 func TestDecodeTrusted(t *testing.T) {
 	r := validRecord(t)
-	r.Unknown = map[uint64]cbor.RawMessage{9: mustCBOR(t, "kept")}
+	r.Unknown = map[uint64]RawMessage{9: mustCBOR(t, "kept")}
 	b, err := r.Encode()
 	if err != nil {
 		t.Fatal(err)
@@ -353,9 +353,9 @@ func TestEncodeRefusals(t *testing.T) {
 		big.Packets[i] = make([]byte, MaxPacketSize)
 	}
 	lowKey := validRecord(t)
-	lowKey.Unknown = map[uint64]cbor.RawMessage{7: mustCBOR(t, uint64(1))}
+	lowKey.Unknown = map[uint64]RawMessage{7: mustCBOR(t, uint64(1))}
 	badUnknown := validRecord(t)
-	badUnknown.Unknown = map[uint64]cbor.RawMessage{9: {0x18, 0x01}}
+	badUnknown.Unknown = map[uint64]RawMessage{9: {0x18, 0x01}}
 	var nilRec *Record
 
 	cases := []struct {

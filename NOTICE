@@ -60,10 +60,10 @@ rather than maintained by hand, and it ships inside the container image,
 because nearly every license here requires its own text to reach whoever
 receives a binary and static linking discards the files they live in.
 
+  github.com/lightwebinc/bcommon                 Apache License 2.0
   github.com/lightwebinc/shard-common            Apache License 2.0
   github.com/bsv-blockchain/go-sdk               Open BSV License Version 5
   github.com/decred/dcrd/dcrec/secp256k1/v4      ISC License
-  github.com/fxamacker/cbor/v2                   MIT License
 
 © BSV Association,
 

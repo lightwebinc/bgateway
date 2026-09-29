@@ -10,8 +10,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/fxamacker/cbor/v2"
 )
 
 var update = flag.Bool("update", false, "rewrite the golden vectors under testdata")
@@ -34,7 +32,7 @@ func goldenRecord(t testing.TB) *Record {
 	r.Mode = ModeEither
 	r.Created = 1_790_000_000_123_456
 	r.Salt = [SaltSize]byte{0xde, 0xad, 0xbe, 0xef, 0x00, 0x01, 0x02, 0x03}
-	r.Unknown = map[uint64]cbor.RawMessage{8: mustCBOR(t, "reserved-for-later")}
+	r.Unknown = map[uint64]RawMessage{8: mustCBOR(t, "reserved-for-later")}
 	return r
 }
 

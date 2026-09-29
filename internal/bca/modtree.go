@@ -7,6 +7,7 @@ import (
 	"math/bits"
 
 	ec "github.com/bsv-blockchain/go-sdk/primitives/ec"
+	"github.com/lightwebinc/bcommon/commit"
 
 	"github.com/lightwebinc/bgateway/internal/carrier"
 )
@@ -30,10 +31,13 @@ type Modifier [ModifierSize]byte
 // choice. Domain separation means a leaf can never be presented as an inner
 // node (or the reverse), and the RFC 6962 shape needs no padding for n that
 // is not a power of two.
-const (
-	leafPrefix = 0x00
-	nodePrefix = 0x01
-)
+//
+// The node hash is bcommon's (commit.NodeHash). The leaf hash is this
+// package's own: a modifier is 16 bytes, and bcommon's commit.LeafHash hashes
+// 32-byte leaves. The tree and its audit path are built over leaf hashes
+// here, and the proof is RFC 9162's index form (the flow descriptor's
+// modifier_proof), where bcommon's commit.Path carries a side per step.
+const leafPrefix = 0x00
 
 func leafHash(m Modifier) [32]byte {
 	var b [1 + ModifierSize]byte
@@ -42,13 +46,7 @@ func leafHash(m Modifier) [32]byte {
 	return sha256.Sum256(b[:])
 }
 
-func nodeHash(l, r [32]byte) [32]byte {
-	var b [1 + 64]byte
-	b[0] = nodePrefix
-	copy(b[1:], l[:])
-	copy(b[33:], r[:])
-	return sha256.Sum256(b[:])
-}
+func nodeHash(l, r [32]byte) [32]byte { return commit.NodeHash(l, r) }
 
 // split is the largest power of two strictly less than n (n >= 2).
 func split(n int) int { return 1 << (bits.Len(uint(n-1)) - 1) }

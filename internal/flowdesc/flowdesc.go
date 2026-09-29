@@ -16,6 +16,7 @@ import (
 	"github.com/bsv-blockchain/go-sdk/chainhash"
 	"github.com/bsv-blockchain/go-sdk/transaction"
 	"github.com/decred/dcrd/dcrec/secp256k1/v4"
+	"github.com/lightwebinc/bcommon/guard"
 
 	"github.com/lightwebinc/bgateway/internal/carrier"
 	"github.com/lightwebinc/bgateway/internal/record"
@@ -415,8 +416,10 @@ func fromWire(w *wireDescriptor) (*Descriptor, error) {
 }
 
 // checkBUMPHead reads a BUMP's leading block height varint and tree height
-// byte, refusing a height above MaxBUMPHeight before go-sdk sizes anything
-// from it.
+// byte, refusing a height of 0 or above MaxBUMPHeight (bcommon's guard admits
+// up to 64). The whole BUMP is then walked by bcommon's guard.ParseBUMP,
+// which refuses any count the bytes cannot encode and any trailing byte
+// before go-sdk sizes anything, and parses it under a recover.
 func checkBUMPHead(b []byte) error {
 	if len(b) < 2 {
 		return errors.New("truncated")
@@ -458,7 +461,7 @@ func registrationFromWire(field string, w *wireRegistration) (_ *Registration, e
 	if err := checkBUMPHead(raw); err != nil {
 		return nil, refuse("%s.bump: %v", field, err)
 	}
-	if r.BUMP, err = parseBUMP(raw); err != nil {
+	if r.BUMP, err = guard.ParseBUMP(raw, MaxBUMPBytes); err != nil {
 		return nil, refuse("%s.bump: %v", field, err)
 	}
 	if !bytes.Equal(r.BUMP.Bytes(), raw) {
@@ -483,17 +486,6 @@ func registrationFromWire(field string, w *wireRegistration) (_ *Registration, e
 		return nil, refuse("%s.bump: does not name the transaction %s at level 0", field, r.Txid)
 	}
 	return r, nil
-}
-
-// parseBUMP is go-sdk's parser under a recover, as a second layer behind the
-// length and height checks.
-func parseBUMP(b []byte) (mp *transaction.MerklePath, err error) {
-	defer func() {
-		if r := recover(); r != nil {
-			mp, err = nil, fmt.Errorf("parse: %v", r)
-		}
-	}()
-	return transaction.NewMerklePathFromBinary(b)
 }
 
 func addressFromWire(field string, w *wireAddress) (*Address, error) {

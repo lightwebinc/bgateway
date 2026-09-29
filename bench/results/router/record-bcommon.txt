@@ -1,0 +1,59 @@
+# Batch record codec: fxamacker/cbor (old) against bcommon/cbor v0.1.0 (new), 2026-09-29
+# Host: 72 logical CPUs, shared; load average 589 to 603 during the runs (heavily oversubscribed), so wall times overlap.
+# 1. Wall time: prebuilt test binaries of internal/record run alternately, -benchtime 1s -count 3, three rounds.
+== old
+BenchmarkDecodeTrusted8x1280-72    	    7293	    173781 ns/op	  59.53 MB/s	   34327 B/op	      43 allocs/op
+BenchmarkDecodeTrusted8x1280-72    	    9400	    140408 ns/op	  73.69 MB/s	   34503 B/op	      43 allocs/op
+BenchmarkDecodeTrusted8x1280-72    	    9027	    118029 ns/op	  87.66 MB/s	   34250 B/op	      43 allocs/op
+BenchmarkDecode8x1280-72           	    7551	    149498 ns/op	  69.21 MB/s	   34662 B/op	      44 allocs/op
+BenchmarkDecode8x1280-72           	   10000	    180357 ns/op	  57.36 MB/s	   34508 B/op	      44 allocs/op
+BenchmarkDecode8x1280-72           	   10000	    156348 ns/op	  66.17 MB/s	   34450 B/op	      44 allocs/op
+== new
+BenchmarkDecodeTrusted8x1280-72    	   10000	    122584 ns/op	  84.40 MB/s	   48236 B/op	      91 allocs/op
+BenchmarkDecodeTrusted8x1280-72    	   10000	    111861 ns/op	  92.49 MB/s	   48234 B/op	      91 allocs/op
+BenchmarkDecodeTrusted8x1280-72    	   12289	     97347 ns/op	 106.28 MB/s	   48234 B/op	      91 allocs/op
+BenchmarkDecode8x1280-72           	    8816	    153111 ns/op	  67.57 MB/s	   48314 B/op	      92 allocs/op
+BenchmarkDecode8x1280-72           	   10000	    141327 ns/op	  73.21 MB/s	   48313 B/op	      92 allocs/op
+BenchmarkDecode8x1280-72           	    7598	    158830 ns/op	  65.14 MB/s	   48313 B/op	      92 allocs/op
+== old
+BenchmarkDecodeTrusted8x1280-72    	   10000	    100969 ns/op	 102.47 MB/s	   34446 B/op	      43 allocs/op
+BenchmarkDecodeTrusted8x1280-72    	   10000	    103421 ns/op	 100.04 MB/s	   34400 B/op	      43 allocs/op
+BenchmarkDecodeTrusted8x1280-72    	    8959	    123841 ns/op	  83.54 MB/s	   34252 B/op	      43 allocs/op
+BenchmarkDecode8x1280-72           	    6820	    149013 ns/op	  69.43 MB/s	   34634 B/op	      44 allocs/op
+BenchmarkDecode8x1280-72           	   10000	    159981 ns/op	  64.67 MB/s	   34552 B/op	      44 allocs/op
+BenchmarkDecode8x1280-72           	    7027	    164131 ns/op	  63.03 MB/s	   34444 B/op	      44 allocs/op
+== new
+BenchmarkDecodeTrusted8x1280-72    	   10312	    113383 ns/op	  91.25 MB/s	   48236 B/op	      91 allocs/op
+BenchmarkDecodeTrusted8x1280-72    	   10000	    124948 ns/op	  82.80 MB/s	   48234 B/op	      91 allocs/op
+BenchmarkDecodeTrusted8x1280-72    	    9345	    119417 ns/op	  86.64 MB/s	   48233 B/op	      91 allocs/op
+BenchmarkDecode8x1280-72           	    8616	    145884 ns/op	  70.92 MB/s	   48313 B/op	      92 allocs/op
+BenchmarkDecode8x1280-72           	   10000	    152416 ns/op	  67.88 MB/s	   48313 B/op	      92 allocs/op
+BenchmarkDecode8x1280-72           	    9518	    171499 ns/op	  60.33 MB/s	   48313 B/op	      92 allocs/op
+== old
+BenchmarkDecodeTrusted8x1280-72    	   11041	    110751 ns/op	  93.42 MB/s	   34476 B/op	      43 allocs/op
+BenchmarkDecodeTrusted8x1280-72    	   10000	    120975 ns/op	  85.52 MB/s	   34409 B/op	      43 allocs/op
+BenchmarkDecodeTrusted8x1280-72    	   10000	    104050 ns/op	  99.43 MB/s	   34370 B/op	      43 allocs/op
+BenchmarkDecode8x1280-72           	    7597	    146645 ns/op	  70.55 MB/s	   34510 B/op	      44 allocs/op
+BenchmarkDecode8x1280-72           	   10000	    174166 ns/op	  59.40 MB/s	   34519 B/op	      44 allocs/op
+BenchmarkDecode8x1280-72           	    5005	    213734 ns/op	  48.41 MB/s	   34537 B/op	      44 allocs/op
+== new
+BenchmarkDecodeTrusted8x1280-72    	   10000	    103004 ns/op	 100.44 MB/s	   48236 B/op	      91 allocs/op
+BenchmarkDecodeTrusted8x1280-72    	   10000	    102239 ns/op	 101.19 MB/s	   48234 B/op	      91 allocs/op
+BenchmarkDecodeTrusted8x1280-72    	   10000	    113702 ns/op	  90.99 MB/s	   48233 B/op	      91 allocs/op
+BenchmarkDecode8x1280-72           	   10000	    152883 ns/op	  67.67 MB/s	   48313 B/op	      92 allocs/op
+BenchmarkDecode8x1280-72           	   10000	    165947 ns/op	  62.35 MB/s	   48314 B/op	      92 allocs/op
+BenchmarkDecode8x1280-72           	    8426	    164535 ns/op	  62.88 MB/s	   48314 B/op	      92 allocs/op
+
+# 2. Process CPU for 20000 decodes each (-benchtime 20000x, GOMAXPROCS=1; includes GC and setup), alternately, three rounds.
+old DecodeTrusted8x1280 user 1.43 sys 0.07
+old Decode8x1280 user 2.23 sys 0.06
+new DecodeTrusted8x1280 user 0.99 sys 0.04
+new Decode8x1280 user 1.63 sys 0.07
+old DecodeTrusted8x1280 user 1.21 sys 0.04
+old Decode8x1280 user 1.75 sys 0.08
+new DecodeTrusted8x1280 user 0.94 sys 0.03
+new Decode8x1280 user 1.88 sys 0.06
+old DecodeTrusted8x1280 user 1.18 sys 0.07
+old Decode8x1280 user 2.14 sys 0.05
+new DecodeTrusted8x1280 user 1.05 sys 0.05
+new Decode8x1280 user 1.62 sys 0.05

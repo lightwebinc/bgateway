@@ -64,20 +64,16 @@ func FlowKey(ctx context.Context, s Signer) (*ec.PublicKey, error) {
 	return r.PublicKey, nil
 }
 
-// anyone is the reader's key deriver over the "anyone" key; it holds no
-// secret, so one is shared.
-var anyone = wallet.NewKeyDeriver(nil)
-
 // ExpectedFlowKey is the reader-side derivation: the flow key a publisher
 // with identity key publisher must lock its tree outputs to, derived from the
-// public identity key alone (the anyone key's deriver, counterparty the
-// publisher, forSelf false). A router computes it once per tree.
+// public identity key alone (bcommon's pushdrop.Derivation.ExpectedLockingKey
+// under tags.Flow: the anyone key's deriver, counterparty the publisher,
+// forSelf false). A router computes it once per tree.
 func ExpectedFlowKey(publisher *ec.PublicKey) (*ec.PublicKey, error) {
 	if publisher == nil {
 		return nil, errors.New("carrier: nil publisher key")
 	}
-	return anyone.DerivePublicKey(tags.Protocol, tags.KeyIDFlow,
-		wallet.Counterparty{Type: wallet.CounterpartyTypeOther, Counterparty: publisher}, false)
+	return tags.Flow.ExpectedLockingKey(publisher)
 }
 
 // ErrScope is returned by FlowSigner for a request outside the flow
