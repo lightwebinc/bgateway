@@ -133,6 +133,9 @@ type Park[T any] struct {
 	idle chan struct{}
 
 	parked, relOK, relBad, expired, full atomic.Uint64
+	// entries mirrors all.Len(), so Waiting on an empty park (the steady
+	// state, asked once per verified batch) takes no lock.
+	entries atomic.Int64
 }
 
 // NewPark returns a park under o. drop is called once for every entry the
@@ -197,6 +200,7 @@ func (p *Park[T]) Put(tree chainhash.Hash, pub [33]byte, size int64, v T) (ok, f
 	}
 	e.pubEl = pl.PushBack(e)
 	p.bytes += size
+	p.entries.Add(1)
 	// Evicted entries stay busy until dropped.
 	p.addBusyLocked(1)
 	if p.all.Len() == 1 {
@@ -225,6 +229,7 @@ func (p *Park[T]) removeLocked(e *parkEntry[T]) T {
 		}
 	}
 	p.bytes -= e.size
+	p.entries.Add(-1)
 	return e.v
 }
 
@@ -341,6 +346,9 @@ func (p *Park[T]) Released(verified bool) {
 
 // Waiting reports whether any entry waits for tree.
 func (p *Park[T]) Waiting(tree chainhash.Hash) bool {
+	if p.entries.Load() == 0 {
+		return false
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.byTree[tree] != nil
