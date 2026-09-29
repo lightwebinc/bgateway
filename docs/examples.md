@@ -229,8 +229,15 @@ bgw_router_tree_fetch_http_total{result="miss"} 0
 ...
 ```
 
-Every one of the 49 batches that arrived was accepted: three parked while
-one fetch brought the tree, and the rest found it held. Run the same thing
+Every one of the 49 batches that arrived was accepted: the first few parked
+while one fetch brought the tree (three in this run; how many depends on how
+fast the fetch answers), and the rest found it held. Each parked batch was
+checked before it parked, its one signature included, under its claimed
+publisher's flow key, and that check stood on release
+(`bgw_router_signatures_carried_total`), so every batch still cost one
+signature. Had the fetch failed, it would have been retried up to
+`-tree-fetch-attempts` times (3) while the batches waited; with every fetch
+slot busy it would have queued (`-tree-fetch-queue`, 64). Run the same thing
 without `-tree-fetch-url` and every batch parks, waits out `-park-max-age`
 (2 s) and is refused:
 
