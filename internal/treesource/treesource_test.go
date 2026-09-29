@@ -334,13 +334,14 @@ func TestHTTPTreeSourceOneInFlight(t *testing.T) {
 	}
 }
 
-// TestHTTPTreeSourceRate: one claimed publisher gets Burst requests, then
-// Rate per second; another publisher is not affected; the limiter's
+// TestHTTPTreeSourceRate: one known claimed publisher gets Burst requests,
+// then Rate per second; another publisher is not affected; the limiter's
 // entries are bounded.
 func TestHTTPTreeSourceRate(t *testing.T) {
 	srv := newServer(t, func(w http.ResponseWriter, _ *http.Request) { http.NotFound(w, nil) })
 	now := time.Unix(1000, 0)
-	s := newHTTP(t, HTTPOptions{Base: srv.URL, Rate: 1, Burst: 2, MaxPublishers: 2, Now: func() time.Time { return now }})
+	s := newHTTP(t, HTTPOptions{Base: srv.URL, Rate: 1, Burst: 2, MaxPublishers: 2, Now: func() time.Time { return now },
+		Known: func([33]byte) bool { return true }})
 	ctx := context.Background()
 	a, b, c := [33]byte{2, 1}, [33]byte{2, 2}, [33]byte{2, 3}
 	for i := byte(0); i < 2; i++ {
@@ -367,6 +368,50 @@ func TestHTTPTreeSourceRate(t *testing.T) {
 	}
 }
 
+// TestHTTPTreeSourceUnknownAndGlobal is the review's fetch flood: records
+// under random claims naming random trees each ask for a fetch. Unknown
+// claims share one small bucket, so the flood sends UnknownBurst requests
+// and no more, and a known publisher's fetch still goes out; the global
+// bucket bounds every request whatever the claims.
+func TestHTTPTreeSourceUnknownAndGlobal(t *testing.T) {
+	srv := newServer(t, func(w http.ResponseWriter, _ *http.Request) { http.NotFound(w, nil) })
+	now := time.Unix(1000, 0)
+	victim := [33]byte{2, 0xaa}
+	s := newHTTP(t, HTTPOptions{Base: srv.URL, UnknownRate: 1, UnknownBurst: 3, GlobalRate: 1, GlobalBurst: 6,
+		Now: func() time.Time { return now }, Known: func(p [33]byte) bool { return p == victim }})
+	ctx := context.Background()
+	for i := range 200 {
+		_, _ = s.FetchTree(ctx, chainhash.Hash{0xf1, byte(i)}, [33]byte{3, byte(i), byte(i >> 8)})
+	}
+	if srv.hits.Load() != 3 || s.Stats().RateLimited != 197 {
+		t.Fatalf("flood sent %d requests, %d limited", srv.hits.Load(), s.Stats().RateLimited)
+	}
+	s.mu.Lock()
+	n := len(s.pubs)
+	s.mu.Unlock()
+	if n != 0 {
+		t.Fatalf("unknown claims took %d limiter entries", n)
+	}
+	if _, err := s.FetchTree(ctx, chainhash.Hash{0xaa}, victim); errors.Is(err, ErrRateLimited) || errors.Is(err, ErrGlobalLimit) {
+		t.Fatalf("the known publisher's fetch was limited: %v", err)
+	}
+	// Known claims each have a bucket, but all share the global one: 6 in
+	// all, 4 already spent.
+	for i := range 4 {
+		_, err := s.FetchTree(ctx, chainhash.Hash{0xbb, byte(i)}, victim)
+		if want := i >= 2; errors.Is(err, ErrGlobalLimit) != want {
+			t.Fatalf("known request %d: %v", i, err)
+		}
+	}
+	if srv.hits.Load() != 6 || s.Stats().GlobalLimit != 2 {
+		t.Fatalf("%d requests, %d globally limited", srv.hits.Load(), s.Stats().GlobalLimit)
+	}
+	now = now.Add(time.Second)
+	if _, err := s.FetchTree(ctx, chainhash.Hash{0xcc}, [33]byte{3, 0xcc}); errors.Is(err, ErrRateLimited) || errors.Is(err, ErrGlobalLimit) {
+		t.Fatalf("the buckets did not refill: %v", err)
+	}
+}
+
 // TestHTTPTreeSourceOptions refuses bases and bounds that are not usable.
 func TestHTTPTreeSourceOptions(t *testing.T) {
 	for _, base := range []string{"", "ftp://h/", "http://", "http://h/?q=1", "http://u:p@h/", "::"} {
@@ -378,23 +423,31 @@ func TestHTTPTreeSourceOptions(t *testing.T) {
 		{Base: "http://h", Timeout: -1},
 		{Base: "http://h", MaxResponse: carrier.MaxObjectAuthenticated + 1},
 		{Base: "http://h", Rate: -1},
+		{Base: "http://h", UnknownRate: -1},
+		{Base: "http://h", GlobalBurst: -1},
 	} {
 		if _, err := NewHTTPTreeSource(o); err == nil {
 			t.Fatalf("options %+v accepted", o)
 		}
 	}
 	s := newHTTP(t, HTTPOptions{Base: "http://h"})
-	if o := s.Options(); o.Timeout != DefaultFetchTimeout || o.MaxResponse != DefaultMaxResponse || o.Rate != DefaultRate {
+	if o := s.Options(); o.Timeout != DefaultFetchTimeout || o.MaxResponse != DefaultMaxResponse || o.Rate != DefaultRate ||
+		o.UnknownRate != DefaultUnknownRate || o.UnknownBurst != DefaultUnknownBurst || o.GlobalRate != DefaultGlobalRate || o.GlobalBurst != DefaultGlobalBurst {
 		t.Fatalf("defaults %+v", o)
 	}
 }
 
 // TestHTTPTreeSourceReleasesParked: a verifier with an HTTP tree source
 // fetches a missed tree while its txid-only batches wait, checks it, and
-// releases them verified.
+// releases them verified, in arrival order. The server answers only once
+// both batches have parked, so the test does not race the fetch.
 func TestHTTPTreeSourceReleasesParked(t *testing.T) {
 	l := newLabTree(t, 46, "http source publisher")
-	srv := newServer(t, serveTree(l.beef))
+	gate := make(chan struct{})
+	srv := newServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		<-gate
+		_, _ = w.Write(l.beef)
+	})
 	src := Sources{&FlowDescTreeSource{trees: map[chainhash.Hash]flowTree{}}, newHTTP(t, HTTPOptions{Base: srv.URL})}
 	v, err := verify.New(verify.Options{Tracker: l.chain.Store, Source: src})
 	if err != nil {
@@ -408,6 +461,10 @@ func TestHTTPTreeSourceReleasesParked(t *testing.T) {
 	for vout := uint32(1); vout <= 2; vout++ {
 		v.VerifyTopicAsync(context.Background(), l.v2(t, vout), topic, func(b *verify.Batch, err error) { out <- res{b, err} })
 	}
+	if st := v.ParkStats(); st.Len != 2 {
+		t.Fatalf("parked %+v", st)
+	}
+	close(gate)
 	for want := uint32(1); want <= 2; want++ {
 		select {
 		case r := <-out:

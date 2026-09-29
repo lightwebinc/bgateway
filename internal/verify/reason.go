@@ -31,8 +31,9 @@ const (
 	// the park's age. The harness's logs call it tree_miss.
 	ReasonTreeUnknown
 	// ReasonParkFull: a parked batch was evicted by a park bound (entries,
-	// bytes, per publisher or per tree), or was larger than the whole byte
-	// bound.
+	// bytes, per publisher, per tree, or the unknown claims' share), or the
+	// batch could not be parked at all (larger than the whole byte bound,
+	// or an unknown claim's batch with no room in its share).
 	ReasonParkFull
 	// ReasonUnproven: the tree came in full but without a BUMP.
 	ReasonUnproven
@@ -169,6 +170,10 @@ type Counters struct {
 	TreeFetches       atomic.Uint64
 	TreeFetchFailures atomic.Uint64
 	TreesFetched      atomic.Uint64
+	// TreeFetchSkipped counts fetches not started because MaxFetches were
+	// in flight; TreeFetchRetries fetches started again after a failure.
+	TreeFetchSkipped atomic.Uint64
+	TreeFetchRetries atomic.Uint64
 	// CallbackPanics counts panics recovered in a caller's done callback
 	// (the asynchronous API).
 	CallbackPanics atomic.Uint64

@@ -210,6 +210,14 @@ func (c *TreeCache) Get(txid chainhash.Hash) (*Tree, Lookup) {
 	return nil, Absent
 }
 
+// HoldsPublisher reports whether a tree of pub is held.
+func (c *TreeCache) HoldsPublisher(pub [33]byte) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	_, ok := c.perPub[pub]
+	return ok
+}
+
 // Stale reports whether a tree not held that was mined at height would be
 // refused by the monotone guard. It is a cheap check before a tree is
 // verified; Insert applies the same rule.

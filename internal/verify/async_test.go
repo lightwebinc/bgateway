@@ -78,6 +78,8 @@ func (f *fx) forgedV2(t *testing.T, vout uint32, seq uint64) []byte {
 	return withUnlock(t, k, other.Inputs[0].UnlockingScript)
 }
 
+func knowAll([33]byte) bool { return true }
+
 func drain(t *testing.T, v *Verifier) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -238,7 +240,9 @@ func TestParkBoundsRefuseParkFull(t *testing.T) {
 		{"bytes", ParkOptions{MaxAge: time.Hour, MaxBytes: 3 * int64(len(v2[0])+parkOverhead)}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			v := newV(t, f, PathDirect, func(o *Options) { o.Park = tc.o })
+			// The publisher is known (as a router's allow list would say),
+			// so the whole park's bounds apply, not the unknown share's.
+			v := newV(t, f, PathDirect, func(o *Options) { o.Park, o.Known = tc.o, knowAll })
 			c := newCollector(8)
 			for i, o := range v2 {
 				v.VerifyTopicAsync(ctx, o, testTopic, c.done(i+1))
@@ -265,7 +269,7 @@ func TestParkBoundsRefuseParkFull(t *testing.T) {
 		if r := c.next(t); reasonOf(r.err) != ReasonParkFull {
 			t.Fatalf("oversize: %v", r.err)
 		}
-		if st := v.ParkStats(); st.Full != 1 || st.Parked != 0 {
+		if st := v.ParkStats(); st.Refused != 1 || st.Full != 0 || st.Parked != 0 {
 			t.Fatalf("stats %+v", st)
 		}
 	})
@@ -415,8 +419,15 @@ func TestParkFetchFailure(t *testing.T) {
 				t.Fatalf("want tree_unknown, got %v", r.err)
 			}
 			drain(t, v)
-			if v.Counters().TreeFetchFailures.Load() != 1 || v.Counters().TreeChecks.Load() != 0 {
-				t.Fatal("failure counters")
+			vc := v.Counters()
+			// An error is retried while the batch waits; a definite miss
+			// and a wrong tree are not.
+			retried := name == "error"
+			if vc.TreeFetchFailures.Load() < 1 || vc.TreeChecks.Load() != 0 || (vc.TreeFetchRetries.Load() > 0) != retried {
+				t.Fatalf("failures %d, tree checks %d, retries %d", vc.TreeFetchFailures.Load(), vc.TreeChecks.Load(), vc.TreeFetchRetries.Load())
+			}
+			if !retried && vc.TreeFetches.Load() != 1 {
+				t.Fatalf("fetches %d", vc.TreeFetches.Load())
 			}
 		})
 	}

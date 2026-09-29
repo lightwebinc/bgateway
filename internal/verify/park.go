@@ -15,15 +15,18 @@ import (
 // DefaultParkMaxAge is sized from the R1.1 devnet repair tail
 // (docs/measurements.md section 11). A tree-carrying batch of a 256-output
 // tree is its batch plus about 13.6 KB (the tree and its BUMP), so even a
-// 1-packet one is about 15 KB, the size of the 8 to 16-packet rows. At
-// 0.1 % injected loss the slowest batch of any size arrived about 0.5 s
-// late (one NACK round); at 1 % the 8-packet rows (about 10 KB) had a max
-// of 0.50 s same region and 0.57 s cross region, and only the larger rows
-// reached 2 to 4 s. Two seconds covers the whole 0.1 % tail and the 1 %
-// tail at the tree-carrying batch's size with margin, while holding parked
-// bytes for at most that long; a tree still later than that is a job for a
-// tree fetch (TreeSource), not a longer wait. Lateness stays the router's
-// own decision: repair is never disabled or shortened for it.
+// 1-packet one is about 15 KB, between the 8-packet rows (about 10 KB) and
+// the 16-packet rows (about 20 KB). At 0.1 % injected loss the slowest batch
+// of any size arrived about 0.5 s late (one NACK round). At 1 % the 8-packet
+// rows had a max of 0.50 s same region and 0.57 s cross region, but the
+// 16-packet rows reached a p99 of 3.58 s and a max of 4.0 s same region and
+// a max of 2.07 s cross region. Two seconds therefore covers the 0.1 % tail
+// and the 8-packet 1 % row, not the 16-packet 1 % row: a tree later than
+// that is left to a tree fetch (TreeSource) or to a publisher carrying the
+// tree more often (bgw-pub -tree-every), not to a longer wait. The devnet
+// re-run should report the parked wait distribution (the harness's
+// parked_us, p99 and max) to confirm or resize this default. Lateness stays
+// the router's own decision: repair is never disabled or shortened for it.
 const (
 	DefaultParkMaxAge            = 2 * time.Second
 	DefaultMaxParked             = 4096
@@ -32,10 +35,14 @@ const (
 	// DefaultMaxParkedPerTree is one publisher's lab tree: 256 outputs, so
 	// at most 255 txid-only batches can wait behind its first.
 	DefaultMaxParkedPerTree = 256
+	// DefaultUnknownShareDiv sets the unknown share's default: a quarter of
+	// the entries and of the bytes.
+	DefaultUnknownShareDiv = 4
 )
 
 // ParkOptions bound a Park. A non-positive field takes its default; the
-// per-publisher and per-tree bounds are never above MaxEntries.
+// per-publisher, per-tree and unknown bounds are never above the whole
+// park's.
 type ParkOptions struct {
 	// MaxAge is how long an entry may wait for its tree before it is
 	// refused as ReasonTreeUnknown.
@@ -51,6 +58,12 @@ type ParkOptions struct {
 	MaxPerPublisher int
 	// MaxPerTree bounds the entries waiting for one tree.
 	MaxPerTree int
+	// MaxUnknownEntries and MaxUnknownBytes bound the share of the park
+	// that entries of unknown claims may hold (a claim the caller cannot
+	// tie to a verified tree, the allow list or a flow descriptor). Zero
+	// means a quarter of MaxEntries and of MaxBytes.
+	MaxUnknownEntries int
+	MaxUnknownBytes   int64
 }
 
 func (o ParkOptions) withDefaults() ParkOptions {
@@ -69,12 +82,24 @@ func (o ParkOptions) withDefaults() ParkOptions {
 	if o.MaxPerTree <= 0 {
 		o.MaxPerTree = DefaultMaxParkedPerTree
 	}
+	if o.MaxUnknownEntries <= 0 {
+		o.MaxUnknownEntries = max(o.MaxEntries/DefaultUnknownShareDiv, 1)
+	}
+	if o.MaxUnknownBytes <= 0 {
+		o.MaxUnknownBytes = max(o.MaxBytes/DefaultUnknownShareDiv, 1)
+	}
 	o.MaxPerPublisher = min(o.MaxPerPublisher, o.MaxEntries)
 	o.MaxPerTree = min(o.MaxPerTree, o.MaxEntries)
+	o.MaxUnknownEntries = min(o.MaxUnknownEntries, o.MaxEntries)
+	o.MaxUnknownBytes = min(o.MaxUnknownBytes, o.MaxBytes)
 	return o
 }
 
-// ParkStats is a snapshot of a Park's counters and gauges.
+// ParkStats is a snapshot of a Park's counters and gauges. Every entry
+// accepted is, at any moment, exactly one of released, expired, evicted or
+// still held: Parked = ReleasedVerified + ReleasedRefused + Expired + Full
+// + Len once every drop has been handled. Refused entries were never
+// parked.
 type ParkStats struct {
 	// Parked counts entries accepted into the park.
 	Parked uint64
@@ -84,34 +109,70 @@ type ParkStats struct {
 	ReleasedRefused  uint64
 	// Expired counts entries refused as ReasonTreeUnknown at MaxAge.
 	Expired uint64
-	// Full counts entries refused as ReasonParkFull: evicted by a bound, or
-	// larger than the byte bound alone.
+	// Full counts parked entries evicted by a bound (ReasonParkFull).
 	Full uint64
-	// Len and Bytes are what the park holds now.
-	Len   int
-	Bytes int64
+	// Refused counts entries not parked at all (the caller refuses them as
+	// ReasonParkFull): larger than the byte bound alone, or an unknown
+	// claim's entry with no room left in its share.
+	Refused uint64
+	// Len and Bytes are what the park holds now; Unknown is how many of
+	// those entries are unknown claims'.
+	Len     int
+	Bytes   int64
+	Unknown int
 }
 
 type parkEntry[T any] struct {
 	v      T
 	tree   chainhash.Hash
 	pub    [33]byte
+	known  bool
 	size   int64
 	at     time.Time
+	seq    uint64
 	el     *list.Element
 	treeEl *list.Element
 	pubEl  *list.Element
+	unkEl  *list.Element
+}
+
+// parkTree is what the park knows about one tree while entries wait for it.
+type parkTree struct {
+	l *list.List
+	// unknown counts the entries of unknown claims in l.
+	unknown int
+	// fetchAt is when a fetch for the tree was last due (FetchDue).
+	fetchAt time.Time
 }
 
 // Park holds values that wait for a funding tree: a txid-only carrier whose
 // tree is not known yet. It is bounded by entries, bytes, entries per
-// claimed publisher and entries per tree, and by age. A bound that would be
-// passed evicts the oldest entry in its scope (that tree's, that
-// publisher's, or the whole park's); an evicted entry and an entry larger
-// than the whole byte bound are dropped with ReasonParkFull, and an entry
-// that reaches MaxAge is dropped with ReasonTreeUnknown, exactly the refusal
-// it would have had without the park. Release hands every entry of one tree
-// to the caller, oldest first.
+// claimed publisher and entries per tree, and by age.
+//
+// A claim is known or unknown, as the caller says when it parks: known
+// when the caller can tie it to something verified (a tree it holds, its
+// allow list, its flow descriptors), unknown otherwise. Entries of unknown
+// claims share a bounded part of the park (MaxUnknownEntries and
+// MaxUnknownBytes) and can only evict each other: a flood of forged records
+// under random claims churns that share and never evicts a known claim's
+// entry. A known claim's entry evicts an unknown claim's first, and
+// otherwise the oldest entry of the claim that holds the most, so a forger
+// using a real publisher's claim is held to that claim's quota. Within one
+// tree an unknown claim's entry likewise evicts only unknown claims'.
+//
+// An evicted entry is dropped with ReasonParkFull; an entry that cannot be
+// parked (larger than the byte bound alone, or an unknown claim's entry
+// that would have to evict a known one) is refused to the caller, who
+// refuses it as ReasonParkFull; an entry that reaches MaxAge is dropped
+// with ReasonTreeUnknown, exactly the refusal it would have had without the
+// park.
+//
+// Release hands a tree's entries to the caller oldest first, and keeps
+// handing over entries parked for that tree while it runs, so one goroutine
+// at a time handles one tree's entries, in the order they were parked.
+// While entries wait for a tree or a release of it runs (Queued), a caller
+// that wants arrival order parks a new arrival for that tree rather than
+// handling it directly.
 //
 // The park holds values only: it never touches a tree cache, so nothing
 // parked can evict a held or pending tree. Drops are made outside the lock,
@@ -121,21 +182,27 @@ type Park[T any] struct {
 	o    ParkOptions
 	drop func(T, Reason)
 
-	mu     sync.Mutex
-	all    *list.List
-	byTree map[chainhash.Hash]*list.List
-	byPub  map[[33]byte]*list.List
-	bytes  int64
-	timer  *time.Timer
+	mu        sync.Mutex
+	all       *list.List
+	unknown   *list.List
+	unkBytes  int64
+	byTree    map[chainhash.Hash]*parkTree
+	byPub     map[[33]byte]*list.List
+	releasing map[chainhash.Hash]struct{}
+	bytes     int64
+	seq       uint64
+	timer     *time.Timer
 	// busy counts entries parked plus entries taken whose handling has not
 	// finished; idle is closed while busy is zero.
 	busy int
 	idle chan struct{}
 
-	parked, relOK, relBad, expired, full atomic.Uint64
-	// entries mirrors all.Len(), so Waiting on an empty park (the steady
-	// state, asked once per verified batch) takes no lock.
+	parked, relOK, relBad, expired, full, refused atomic.Uint64
+	// entries mirrors all.Len() and nrel len(releasing), so Waiting and
+	// Queued on an idle park (the steady state, asked once per verified
+	// batch) take no lock.
 	entries atomic.Int64
+	nrel    atomic.Int64
 }
 
 // NewPark returns a park under o. drop is called once for every entry the
@@ -144,61 +211,85 @@ func NewPark[T any](o ParkOptions, drop func(v T, why Reason)) *Park[T] {
 	idle := make(chan struct{})
 	close(idle)
 	return &Park[T]{
-		o:      o.withDefaults(),
-		drop:   drop,
-		all:    list.New(),
-		byTree: make(map[chainhash.Hash]*list.List),
-		byPub:  make(map[[33]byte]*list.List),
-		idle:   idle,
+		o:         o.withDefaults(),
+		drop:      drop,
+		all:       list.New(),
+		unknown:   list.New(),
+		byTree:    make(map[chainhash.Hash]*parkTree),
+		byPub:     make(map[[33]byte]*list.List),
+		releasing: make(map[chainhash.Hash]struct{}),
+		idle:      idle,
 	}
 }
 
 // Options returns the bounds as the park applies them.
 func (p *Park[T]) Options() ParkOptions { return p.o }
 
-// Put parks v, waiting for tree, claimed by pub, holding size bytes. It
-// evicts the oldest entry of the tree, then of the publisher, then of the
-// park, until every bound holds with v in. It returns ok false, and drops
-// nothing, when v alone is larger than the byte bound; the caller refuses v
-// with ReasonParkFull (counted here). first reports that v is the only
-// entry waiting for tree, so a caller starts at most one fetch per wait.
-func (p *Park[T]) Put(tree chainhash.Hash, pub [33]byte, size int64, v T) (ok, first bool) {
+// Put parks v, waiting for tree, claimed by pub, holding size bytes; known
+// says whether the claim is known (see Park). It evicts, within the bounds'
+// scopes and the shares' rules, until every bound holds with v in. It
+// returns false, and evicts nothing, when v cannot be parked: larger than
+// the byte bound, or an unknown claim's entry that would have to evict a
+// known claim's; the caller refuses v as ReasonParkFull (counted here as
+// Refused).
+func (p *Park[T]) Put(tree chainhash.Hash, pub [33]byte, known bool, size int64, v T) bool {
 	size = max(size, 0)
-	if size > p.o.MaxBytes {
-		p.full.Add(1)
-		return false, false
-	}
 	now := time.Now()
 	var evicted []T
 	p.mu.Lock()
-	if tl := p.byTree[tree]; tl != nil {
-		for tl.Len() >= p.o.MaxPerTree {
-			evicted = append(evicted, p.removeLocked(tl.Front().Value.(*parkEntry[T])))
+	if !p.fitsLocked(tree, known, size) {
+		p.mu.Unlock()
+		p.refused.Add(1)
+		return false
+	}
+	// The tree's bound: an unknown claim's entry evicts only unknown
+	// claims' (fitsLocked checked one exists).
+	if pt := p.byTree[tree]; pt != nil {
+		for pt.l.Len() >= p.o.MaxPerTree {
+			evicted = append(evicted, p.removeLocked(p.oldestInTreeLocked(pt, !known)))
 		}
 	}
+	// The claim's own bound: its own oldest.
 	if pl := p.byPub[pub]; pl != nil {
 		for pl.Len() >= p.o.MaxPerPublisher {
 			evicted = append(evicted, p.removeLocked(pl.Front().Value.(*parkEntry[T])))
 		}
 	}
+	// The unknown share: unknown claims evict each other.
+	if !known {
+		for p.unknown.Len() > 0 && (p.unknown.Len() >= p.o.MaxUnknownEntries || p.unkBytes+size > p.o.MaxUnknownBytes) {
+			evicted = append(evicted, p.removeLocked(p.unknown.Front().Value.(*parkEntry[T])))
+		}
+	}
+	// The whole park: an unknown claim's entry first, else (only for a
+	// known newcomer) the oldest of the claim holding the most.
 	for p.all.Len() > 0 && (p.all.Len() >= p.o.MaxEntries || p.bytes+size > p.o.MaxBytes) {
-		evicted = append(evicted, p.removeLocked(p.all.Front().Value.(*parkEntry[T])))
+		if f := p.unknown.Front(); f != nil {
+			evicted = append(evicted, p.removeLocked(f.Value.(*parkEntry[T])))
+			continue
+		}
+		evicted = append(evicted, p.removeLocked(p.largestClaimLocked().Front().Value.(*parkEntry[T])))
 	}
-	e := &parkEntry[T]{v: v, tree: tree, pub: pub, size: size, at: now}
+	p.seq++
+	e := &parkEntry[T]{v: v, tree: tree, pub: pub, known: known, size: size, at: now, seq: p.seq}
 	e.el = p.all.PushBack(e)
-	tl := p.byTree[tree]
-	if tl == nil {
-		tl = list.New()
-		p.byTree[tree] = tl
+	pt := p.byTree[tree]
+	if pt == nil {
+		pt = &parkTree{l: list.New()}
+		p.byTree[tree] = pt
 	}
-	e.treeEl = tl.PushBack(e)
-	first = tl.Len() == 1
+	e.treeEl = pt.l.PushBack(e)
 	pl := p.byPub[pub]
 	if pl == nil {
 		pl = list.New()
 		p.byPub[pub] = pl
 	}
 	e.pubEl = pl.PushBack(e)
+	if !known {
+		e.unkEl = p.unknown.PushBack(e)
+		p.unkBytes += size
+		pt.unknown++
+	}
 	p.bytes += size
 	p.entries.Add(1)
 	// Evicted entries stay busy until dropped.
@@ -209,16 +300,68 @@ func (p *Park[T]) Put(tree chainhash.Hash, pub [33]byte, size int64, v T) (ok, f
 	p.mu.Unlock()
 	p.parked.Add(1)
 	p.dropAll(evicted, ReasonParkFull)
-	return true, first
+	return true
+}
+
+// fitsLocked reports whether an entry can be parked at all: it fits the
+// byte bound, and an unknown claim's entry never has to evict a known
+// claim's.
+func (p *Park[T]) fitsLocked(tree chainhash.Hash, known bool, size int64) bool {
+	if size > p.o.MaxBytes {
+		return false
+	}
+	if known {
+		return true
+	}
+	if size > p.o.MaxUnknownBytes {
+		return false
+	}
+	if pt := p.byTree[tree]; pt != nil && pt.l.Len() >= p.o.MaxPerTree && pt.unknown == 0 {
+		return false
+	}
+	knownLen, knownBytes := p.all.Len()-p.unknown.Len(), p.bytes-p.unkBytes
+	return knownLen < p.o.MaxEntries && knownBytes+size <= p.o.MaxBytes
+}
+
+// oldestInTreeLocked is the tree's oldest entry, or with unknownOnly its
+// oldest unknown claim's entry (at most MaxPerTree are walked).
+func (p *Park[T]) oldestInTreeLocked(pt *parkTree, unknownOnly bool) *parkEntry[T] {
+	if !unknownOnly || pt.unknown == 0 {
+		return pt.l.Front().Value.(*parkEntry[T])
+	}
+	for f := pt.l.Front(); f != nil; f = f.Next() {
+		if e := f.Value.(*parkEntry[T]); !e.known {
+			return e
+		}
+	}
+	return pt.l.Front().Value.(*parkEntry[T])
+}
+
+// largestClaimLocked is the entries of the claim holding the most; on a
+// tie, the one whose oldest entry is oldest. It walks the claims, at most
+// MaxEntries of them, and is reached only when known claims fill the whole
+// park.
+func (p *Park[T]) largestClaimLocked() *list.List {
+	var best *list.List
+	for _, pl := range p.byPub {
+		if best == nil || pl.Len() > best.Len() ||
+			(pl.Len() == best.Len() && pl.Front().Value.(*parkEntry[T]).seq < best.Front().Value.(*parkEntry[T]).seq) {
+			best = pl
+		}
+	}
+	return best
 }
 
 // removeLocked unlinks e and returns its value. It does not change busy:
 // the entry stays busy until whoever took it has handled it (finish).
 func (p *Park[T]) removeLocked(e *parkEntry[T]) T {
 	p.all.Remove(e.el)
-	if tl := p.byTree[e.tree]; tl != nil {
-		tl.Remove(e.treeEl)
-		if tl.Len() == 0 {
+	if pt := p.byTree[e.tree]; pt != nil {
+		pt.l.Remove(e.treeEl)
+		if !e.known {
+			pt.unknown--
+		}
+		if pt.l.Len() == 0 {
 			delete(p.byTree, e.tree)
 		}
 	}
@@ -227,6 +370,10 @@ func (p *Park[T]) removeLocked(e *parkEntry[T]) T {
 		if pl.Len() == 0 {
 			delete(p.byPub, e.pub)
 		}
+	}
+	if !e.known {
+		p.unknown.Remove(e.unkEl)
+		p.unkBytes -= e.size
 	}
 	p.bytes -= e.size
 	p.entries.Add(-1)
@@ -313,26 +460,62 @@ func (p *Park[T]) ExpireAll() {
 	p.dropAll(out, ReasonTreeUnknown)
 }
 
-// Release removes every entry waiting for tree and calls fn on each, oldest
-// first, in the caller's goroutine. It returns how many it released. The
-// caller counts each outcome with Released.
+// Release hands every entry waiting for tree to fn, oldest first, in the
+// caller's goroutine, and goes on handing over entries parked for tree
+// while it runs, until none is left. If another Release of tree is running
+// it returns 0 at once: that one takes what is parked. It returns how many
+// it handed over. The caller counts each outcome with Released.
 func (p *Park[T]) Release(tree chainhash.Hash, fn func(T)) int {
 	p.mu.Lock()
-	tl := p.byTree[tree]
-	if tl == nil {
+	if _, busy := p.releasing[tree]; busy || p.byTree[tree] == nil {
 		p.mu.Unlock()
 		return 0
 	}
-	out := make([]T, 0, tl.Len())
-	for f := tl.Front(); f != nil; f = tl.Front() {
-		out = append(out, p.removeLocked(f.Value.(*parkEntry[T])))
+	p.releasing[tree] = struct{}{}
+	p.nrel.Add(1)
+	marked := true
+	defer func() {
+		// Only a panic in fn leaves the mark (and the lock released).
+		if marked {
+			p.mu.Lock()
+			p.unmarkLocked(tree)
+			p.mu.Unlock()
+		}
+	}()
+	n := 0
+	for {
+		pt := p.byTree[tree]
+		if pt == nil {
+			// The mark is cleared under the same lock hold that saw the
+			// tree empty, so an entry parked after this is released by its
+			// own parker's Release, never stranded.
+			p.unmarkLocked(tree)
+			marked = false
+			p.mu.Unlock()
+			return n
+		}
+		out := make([]T, 0, pt.l.Len())
+		for f := pt.l.Front(); f != nil; f = pt.l.Front() {
+			out = append(out, p.removeLocked(f.Value.(*parkEntry[T])))
+		}
+		p.mu.Unlock()
+		n += len(out)
+		p.handOver(out, fn)
+		p.mu.Lock()
 	}
-	p.mu.Unlock()
-	defer p.finish(len(out))
-	for _, v := range out {
+}
+
+func (p *Park[T]) unmarkLocked(tree chainhash.Hash) {
+	delete(p.releasing, tree)
+	p.nrel.Add(-1)
+}
+
+// handOver calls fn on each of vs, marking them finished even if fn panics.
+func (p *Park[T]) handOver(vs []T, fn func(T)) {
+	defer p.finish(len(vs))
+	for _, v := range vs {
 		fn(v)
 	}
-	return len(out)
 }
 
 // Released counts one released entry's outcome.
@@ -354,25 +537,59 @@ func (p *Park[T]) Waiting(tree chainhash.Hash) bool {
 	return p.byTree[tree] != nil
 }
 
-// Claims returns the distinct publishers claimed by the entries waiting for
-// tree, oldest first (at most MaxPerTree).
-func (p *Park[T]) Claims(tree chainhash.Hash) [][33]byte {
+// Queued reports whether entries wait for tree or a Release of it is
+// running: a new arrival for tree then parks behind them to keep arrival
+// order.
+func (p *Park[T]) Queued(tree chainhash.Hash) bool {
+	if p.entries.Load() == 0 && p.nrel.Load() == 0 {
+		return false
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	tl := p.byTree[tree]
-	if tl == nil {
-		return nil
+	if _, ok := p.releasing[tree]; ok {
+		return true
 	}
-	var out [][33]byte
+	return p.byTree[tree] != nil
+}
+
+// FetchDue reports whether a fetch of tree should start now: entries wait
+// for it and none was due within backoff. A true answer records now, so
+// concurrent callers start at most one fetch per backoff per tree. The
+// record lives only while entries wait for the tree.
+func (p *Park[T]) FetchDue(tree chainhash.Hash, now time.Time, backoff time.Duration) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	pt := p.byTree[tree]
+	if pt == nil {
+		return false
+	}
+	if !pt.fetchAt.IsZero() && now.Sub(pt.fetchAt) < backoff {
+		return false
+	}
+	pt.fetchAt = now
+	return true
+}
+
+// Claims returns the distinct publishers claimed by the entries waiting for
+// tree, oldest first (at most MaxPerTree), and whether each was known when
+// it parked.
+func (p *Park[T]) Claims(tree chainhash.Hash) (pubs [][33]byte, known []bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	pt := p.byTree[tree]
+	if pt == nil {
+		return nil, nil
+	}
 	seen := make(map[[33]byte]struct{}, 1)
-	for f := tl.Front(); f != nil; f = f.Next() {
-		pub := f.Value.(*parkEntry[T]).pub
-		if _, ok := seen[pub]; !ok {
-			seen[pub] = struct{}{}
-			out = append(out, pub)
+	for f := pt.l.Front(); f != nil; f = f.Next() {
+		e := f.Value.(*parkEntry[T])
+		if _, ok := seen[e.pub]; !ok {
+			seen[e.pub] = struct{}{}
+			pubs = append(pubs, e.pub)
+			known = append(known, e.known)
 		}
 	}
-	return out
+	return pubs, known
 }
 
 // Wait blocks until nothing is parked and every release, expiry and
@@ -392,7 +609,7 @@ func (p *Park[T]) Wait(ctx context.Context) error {
 // Stats returns the counters and gauges.
 func (p *Park[T]) Stats() ParkStats {
 	p.mu.Lock()
-	n, b := p.all.Len(), p.bytes
+	n, b, u := p.all.Len(), p.bytes, p.unknown.Len()
 	p.mu.Unlock()
 	return ParkStats{
 		Parked:           p.parked.Load(),
@@ -400,7 +617,9 @@ func (p *Park[T]) Stats() ParkStats {
 		ReleasedRefused:  p.relBad.Load(),
 		Expired:          p.expired.Load(),
 		Full:             p.full.Load(),
+		Refused:          p.refused.Load(),
 		Len:              n,
 		Bytes:            b,
+		Unknown:          u,
 	}
 }

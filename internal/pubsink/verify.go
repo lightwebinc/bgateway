@@ -243,6 +243,9 @@ const parkObjectOverhead = 512
 
 func (v *SPVVerifier) parkObject(ctx context.Context, object []byte, tree chainhash.Hash, miss *transaction.Transaction, done func(Outcome)) error {
 	// The park's per-publisher bound counts the record's claimed publisher.
+	// The harness measures its own lab publishers, so every claim is
+	// treated as known (the router's shares for unknown claims are not
+	// needed here).
 	var claim [33]byte
 	if _, rb, ok := carrier.DecodeRecordLock(miss.Outputs[0].LockingScript); ok {
 		if rec, err := record.Decode(rb); err == nil {
@@ -250,7 +253,7 @@ func (v *SPVVerifier) parkObject(ctx context.Context, object []byte, tree chainh
 		}
 	}
 	p := &spvParked{ctx: ctx, object: object, at: time.Now(), done: done}
-	if ok, _ := v.park.Put(tree, claim, int64(len(object))+parkObjectOverhead, p); !ok {
+	if !v.park.Put(tree, claim, true, int64(len(object))+parkObjectOverhead, p) {
 		return ErrParkFull
 	}
 	if v.cached(tree) != nil {

@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/bsv-blockchain/go-sdk/chainhash"
 	ec "github.com/bsv-blockchain/go-sdk/primitives/ec"
@@ -48,9 +50,16 @@ type Options struct {
 	// Source, when set, is asked for a parked batch's tree on a miss.
 	Source TreeSource
 	// MaxFetches bounds the tree fetches in flight; zero means
-	// DefaultMaxFetches. A miss past it starts no fetch: its batches wait
-	// for the tree-carrying batch or expire.
+	// DefaultMaxFetches. A miss past it starts no fetch (counted as
+	// TreeFetchSkipped); the next batch to park for the tree after the
+	// backoff tries again, and otherwise its batches wait for the
+	// tree-carrying batch or expire.
 	MaxFetches int
+	// Known, when set, vouches for claimed publishers the verifier holds no
+	// tree of yet (a router's allow list and flow descriptors). A known
+	// claim's parked batches are never evicted by an unknown claim's (see
+	// Park); it authenticates nothing.
+	Known func(pub [33]byte) bool
 }
 
 // Verifier verifies carriers. It is safe for concurrent use.
@@ -72,6 +81,13 @@ type Verifier struct {
 	fetching   map[chainhash.Hash]struct{}
 	// fetchIdle is closed while no fetch is in flight.
 	fetchIdle chan struct{}
+	// fetchBackoff is the least time between two fetches of one tree.
+	fetchBackoff time.Duration
+	known        func([33]byte) bool
+	// base is every fetch's parent context; Close cancels it.
+	base   context.Context
+	cancel context.CancelFunc
+	closed atomic.Bool
 }
 
 // parkedBatch is a txid-only batch waiting for its tree: what the pipeline
@@ -93,11 +109,13 @@ func New(o Options) (*Verifier, error) {
 		return nil, fmt.Errorf("verify: unknown path %d", o.Path)
 	}
 	v := &Verifier{tracker: o.Tracker, path: o.Path, maxObject: o.MaxObject, cache: o.Cache, pending: o.Pending, refuted: newRefutedCache(o.MaxRefuted), admit: o.Admit,
-		source: o.Source, maxFetches: o.MaxFetches, fetching: make(map[chainhash.Hash]struct{})}
+		source: o.Source, maxFetches: o.MaxFetches, fetching: make(map[chainhash.Hash]struct{}), known: o.Known}
 	if v.maxFetches <= 0 {
 		v.maxFetches = DefaultMaxFetches
 	}
 	v.park = NewPark(o.Park, v.dropParked)
+	v.fetchBackoff = max(v.park.Options().MaxAge/FetchBackoffDiv, minFetchBackoff)
+	v.base, v.cancel = context.WithCancel(context.Background())
 	v.fetchIdle = make(chan struct{})
 	close(v.fetchIdle)
 	if v.maxObject <= 0 {
@@ -253,8 +271,21 @@ type checked struct {
 	// retired: the tree is retired.
 	retired bool
 	// wait is the decoded carrier when the refusal is ReasonTreeUnknown for
-	// a txid-only carrier whose tree is unknown: the batch may park.
+	// a txid-only carrier whose tree is unknown, or (queued) for a carrier
+	// whose tree is known but has batches queued: the batch may park.
 	wait *transaction.Transaction
+	// async is an input: a fresh arrival on the asynchronous API, which
+	// queues behind its tree's parked batches (Park.Queued) to keep
+	// arrival order.
+	async bool
+	// queued: the refusal is that queueing, not a miss.
+	queued bool
+}
+
+// queue marks a batch whose tree is known to join its tree's queue.
+func (c *checked) queue(tx *transaction.Transaction, treeID chainhash.Hash) *Refusal {
+	c.wait, c.queued = tx, true
+	return refuse(ReasonTreeUnknown, fmt.Errorf("tree %s: queued behind its parked batches", treeID))
 }
 
 // verify runs the pipeline on one object. hint, when set, is a tree that
@@ -318,13 +349,19 @@ func (v *Verifier) verify(ctx context.Context, object []byte, topic string, topi
 		c.retired = true
 		return nil, refuse(ReasonTreeRetired, nil)
 	case Present:
+		if c.async && v.park.Queued(treeID) {
+			return nil, c.queue(tx, treeID)
+		}
 		v.counters.CacheHits.Add(1)
 	case Absent:
 		if t = v.pending.Get(treeID); t != nil {
-			v.counters.PendingHits.Add(1)
 			if v.cache.Stale(t.Height) {
 				return nil, refuse(ReasonTreeRetired, nil)
 			}
+			if c.async && v.park.Queued(treeID) {
+				return nil, c.queue(tx, treeID)
+			}
+			v.counters.PendingHits.Add(1)
 			pending = true
 			break
 		}

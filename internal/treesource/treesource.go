@@ -10,7 +10,9 @@
 //   - HTTPTreeSource fetches GET <base>/tree/<txid> returning the tree as
 //     Atomic BEEF (BRC-95), the form bgw-pub -tree-listen serves. Every
 //     fetch is bounded: response size, timeout, one request in flight per
-//     txid, a negative cache for misses, and a rate per claimed publisher.
+//     txid, a negative cache for misses, a rate per known claimed
+//     publisher, one shared rate for every unknown claim, and a global
+//     rate.
 //
 // Neither source is trusted. The verifier checks a returned tree's txid, its
 // BUMP against its chain tracker, its shape and its derivation before any

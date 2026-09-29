@@ -35,9 +35,18 @@ const (
 	// DefaultMaxNegative bounds the remembered misses.
 	DefaultMaxNegative = 4096
 	// DefaultRate and DefaultBurst are the requests per second, and the
-	// burst, one claimed publisher may cause.
+	// burst, one known claimed publisher may cause.
 	DefaultRate  = 4.0
 	DefaultBurst = 8
+	// DefaultUnknownRate and DefaultUnknownBurst are the requests per
+	// second, and the burst, that every unknown claim together may cause
+	// (HTTPOptions.Known): random claims share one small bucket.
+	DefaultUnknownRate  = 2.0
+	DefaultUnknownBurst = 4
+	// DefaultGlobalRate and DefaultGlobalBurst bound every request the
+	// source sends, whatever the claim.
+	DefaultGlobalRate  = 32.0
+	DefaultGlobalBurst = 32
 	// DefaultMaxPublishers bounds the rate limiter's entries (least recently
 	// used first out).
 	DefaultMaxPublishers = 1024
@@ -51,6 +60,7 @@ const TreePath = "/tree/"
 var (
 	ErrNegative    = fmt.Errorf("treesource: remembered miss: %w", verify.ErrTreeNotFound)
 	ErrRateLimited = errors.New("treesource: the publisher's fetch rate is spent")
+	ErrGlobalLimit = errors.New("treesource: the source's fetch rate is spent")
 	ErrOversize    = fmt.Errorf("treesource: response exceeds the bound: %w", verify.ErrTreeNotFound)
 )
 
@@ -58,14 +68,28 @@ var (
 type HTTPOptions struct {
 	// Base is http:// or https:// with a host and an optional path prefix.
 	// Required.
-	Base          string
-	Timeout       time.Duration
-	MaxResponse   int64
-	NegativeTTL   time.Duration
-	MaxNegative   int
+	Base        string
+	Timeout     time.Duration
+	MaxResponse int64
+	NegativeTTL time.Duration
+	MaxNegative int
+	// Rate and Burst bound one known claim's requests.
 	Rate          float64
 	Burst         int
 	MaxPublishers int
+	// UnknownRate and UnknownBurst bound all unknown claims' requests
+	// together.
+	UnknownRate  float64
+	UnknownBurst int
+	// GlobalRate and GlobalBurst bound all requests.
+	GlobalRate  float64
+	GlobalBurst int
+	// Known reports whether a claimed publisher is known (for a router,
+	// verify.Verifier.KnownClaim: it holds a verified tree of the claim,
+	// or the allow list or a flow descriptor names it). A known claim gets
+	// its own bucket; every other claim shares the unknown bucket. Nil
+	// means every claim is unknown.
+	Known func(pub [33]byte) bool
 	// Client, when set, replaces the default client (no redirects, no
 	// proxy, Timeout on the whole exchange).
 	Client *http.Client
@@ -82,7 +106,8 @@ type HTTPStats struct {
 	Errors       uint64 // requests that failed otherwise (timeout, network, status)
 	Shared       uint64 // calls answered by a request already in flight for the txid
 	NegativeHits uint64 // calls answered by the negative cache
-	RateLimited  uint64 // calls refused by the per-publisher rate
+	RateLimited  uint64 // calls refused by their claim's rate (a known claim's, or the unknown claims' shared one)
+	GlobalLimit  uint64 // calls refused by the source's global rate
 }
 
 // HTTPTreeSource fetches trees as Atomic BEEF over HTTP. It is safe for
@@ -98,8 +123,10 @@ type HTTPTreeSource struct {
 	negList *list.List
 	pubs    map[[33]byte]*list.Element
 	pubList *list.List
+	unknown bucket
+	global  bucket
 
-	requests, found, misses, errs, shared, negHits, limited atomic.Uint64
+	requests, found, misses, errs, shared, negHits, limited, globalLimited atomic.Uint64
 }
 
 type httpCall struct {
@@ -134,7 +161,8 @@ func NewHTTPTreeSource(o HTTPOptions) (*HTTPTreeSource, error) {
 	if (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.RawQuery != "" || u.Fragment != "" || u.User != nil {
 		return nil, fmt.Errorf("treesource: base %q is not http(s)://host[:port][/path]", o.Base)
 	}
-	if o.Timeout < 0 || o.MaxResponse < 0 || o.NegativeTTL < 0 || o.MaxNegative < 0 || o.Rate < 0 || o.Burst < 0 || o.MaxPublishers < 0 {
+	if o.Timeout < 0 || o.MaxResponse < 0 || o.NegativeTTL < 0 || o.MaxNegative < 0 || o.Rate < 0 || o.Burst < 0 || o.MaxPublishers < 0 ||
+		o.UnknownRate < 0 || o.UnknownBurst < 0 || o.GlobalRate < 0 || o.GlobalBurst < 0 {
 		return nil, errors.New("treesource: bounds must not be negative")
 	}
 	if o.Timeout == 0 {
@@ -161,6 +189,18 @@ func NewHTTPTreeSource(o HTTPOptions) (*HTTPTreeSource, error) {
 	if o.MaxPublishers == 0 {
 		o.MaxPublishers = DefaultMaxPublishers
 	}
+	if o.UnknownRate == 0 {
+		o.UnknownRate = DefaultUnknownRate
+	}
+	if o.UnknownBurst == 0 {
+		o.UnknownBurst = DefaultUnknownBurst
+	}
+	if o.GlobalRate == 0 {
+		o.GlobalRate = DefaultGlobalRate
+	}
+	if o.GlobalBurst == 0 {
+		o.GlobalBurst = DefaultGlobalBurst
+	}
 	s := &HTTPTreeSource{
 		base:    strings.TrimSuffix(u.String(), "/"),
 		o:       o,
@@ -175,6 +215,9 @@ func NewHTTPTreeSource(o HTTPOptions) (*HTTPTreeSource, error) {
 	if s.now == nil {
 		s.now = time.Now
 	}
+	start := s.now()
+	s.unknown = bucket{tokens: float64(o.UnknownBurst), last: start}
+	s.global = bucket{tokens: float64(o.GlobalBurst), last: start}
 	if s.client == nil {
 		tr := http.DefaultTransport.(*http.Transport).Clone()
 		tr.Proxy = nil
@@ -202,13 +245,16 @@ func (s *HTTPTreeSource) Stats() HTTPStats {
 		Shared:       s.shared.Load(),
 		NegativeHits: s.negHits.Load(),
 		RateLimited:  s.limited.Load(),
+		GlobalLimit:  s.globalLimited.Load(),
 	}
 }
 
 // FetchTree implements verify.TreeSource. A call for a txid already being
 // fetched waits for that request instead of sending another; a remembered
-// miss and a publisher past its rate are answered at once.
+// miss, a claim past its rate and a source past its global rate are
+// answered at once, and only a request actually sent spends a token.
 func (s *HTTPTreeSource) FetchTree(ctx context.Context, txid chainhash.Hash, publisher [33]byte) (*transaction.Transaction, error) {
+	known := s.o.Known != nil && s.o.Known(publisher)
 	now := s.now()
 	s.mu.Lock()
 	if s.negativeLocked(txid, now) {
@@ -229,10 +275,14 @@ func (s *HTTPTreeSource) FetchTree(ctx context.Context, txid chainhash.Hash, pub
 		}
 		return verify.DecodeTreeBEEF(c.body, txid, int(s.o.MaxResponse))
 	}
-	if !s.allowLocked(publisher, now) {
+	if err := s.allowLocked(publisher, known, now); err != nil {
 		s.mu.Unlock()
-		s.limited.Add(1)
-		return nil, ErrRateLimited
+		if errors.Is(err, ErrGlobalLimit) {
+			s.globalLimited.Add(1)
+		} else {
+			s.limited.Add(1)
+		}
+		return nil, err
 	}
 	c := &httpCall{done: make(chan struct{})}
 	s.flights[txid] = c
@@ -329,27 +379,41 @@ func (s *HTTPTreeSource) putNegativeLocked(txid chainhash.Hash, now time.Time) {
 	s.neg[txid] = s.negList.PushBack(&negEntry{txid: txid, expires: now.Add(s.o.NegativeTTL)})
 }
 
-// allowLocked takes one token from publisher's bucket.
-func (s *HTTPTreeSource) allowLocked(publisher [33]byte, now time.Time) bool {
-	el, ok := s.pubs[publisher]
-	if !ok {
-		for s.pubList.Len() >= s.o.MaxPublishers {
-			back := s.pubList.Back()
-			delete(s.pubs, back.Value.(*bucket).pub)
-			s.pubList.Remove(back)
+// allowLocked takes one token from the claim's bucket (a known claim's own,
+// else the unknown claims' shared one) and one from the global bucket, or
+// neither.
+func (s *HTTPTreeSource) allowLocked(publisher [33]byte, known bool, now time.Time) error {
+	claim, rate, burst := &s.unknown, s.o.UnknownRate, s.o.UnknownBurst
+	if known {
+		el, ok := s.pubs[publisher]
+		if !ok {
+			for s.pubList.Len() >= s.o.MaxPublishers {
+				back := s.pubList.Back()
+				delete(s.pubs, back.Value.(*bucket).pub)
+				s.pubList.Remove(back)
+			}
+			el = s.pubList.PushFront(&bucket{pub: publisher, tokens: float64(s.o.Burst), last: now})
+			s.pubs[publisher] = el
 		}
-		el = s.pubList.PushFront(&bucket{pub: publisher, tokens: float64(s.o.Burst), last: now})
-		s.pubs[publisher] = el
+		s.pubList.MoveToFront(el)
+		claim, rate, burst = el.Value.(*bucket), s.o.Rate, s.o.Burst
 	}
-	s.pubList.MoveToFront(el)
-	b := el.Value.(*bucket)
+	claim.refill(now, rate, burst)
+	s.global.refill(now, s.o.GlobalRate, s.o.GlobalBurst)
+	if claim.tokens < 1 {
+		return ErrRateLimited
+	}
+	if s.global.tokens < 1 {
+		return ErrGlobalLimit
+	}
+	claim.tokens--
+	s.global.tokens--
+	return nil
+}
+
+func (b *bucket) refill(now time.Time, rate float64, burst int) {
 	if d := now.Sub(b.last); d > 0 {
-		b.tokens = min(float64(s.o.Burst), b.tokens+d.Seconds()*s.o.Rate)
+		b.tokens = min(float64(burst), b.tokens+d.Seconds()*rate)
 		b.last = now
 	}
-	if b.tokens < 1 {
-		return false
-	}
-	b.tokens--
-	return true
 }

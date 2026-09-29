@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
@@ -174,14 +175,23 @@ func TestParkReorderedStreamTCP(t *testing.T) {
 	}
 }
 
-// TestParkLostAtomicRun drives the command over a file of records in which
-// tree b's Atomic batch is lost: with -tree-fetch-url on a publisher's tree
-// server (bgw-pub -tree-listen) the tree is fetched, checked and its seven
-// batches released; without it they expire as tree_unknown after
-// -park-max-age, exactly the refusal R1.1 counted.
+// TestParkLostAtomicRun: tree b's Atomic batch is lost. With
+// -tree-fetch-url on a publisher's tree server (bgw-pub -tree-listen) the
+// tree is fetched, checked and its seven batches released; without it they
+// expire as tree_unknown after -park-max-age, exactly the refusal R1.1
+// counted. The fetch case gates the tree server until all seven have
+// parked, so the counts do not race the fetch.
 func TestParkLostAtomicRun(t *testing.T) {
 	l := newParkLab(t)
-	srv := httptest.NewServer(l.trees)
+	gate := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		select {
+		case <-gate:
+		case <-req.Context().Done():
+			return
+		}
+		l.trees.ServeHTTP(w, req)
+	}))
 	defer srv.Close()
 	var stream []byte
 	for _, name := range []string{"a", "b", "c"} {
@@ -193,47 +203,119 @@ func TestParkLostAtomicRun(t *testing.T) {
 		}
 	}
 	in := writeFile(t, filepath.Join(l.dir, "records.bin"), stream)
-	for _, c := range []struct {
-		name  string
-		extra []string
-		lines []string
-	}{
-		{"fetch", []string{"-tree-fetch-url", srv.URL}, []string{
+	t.Run("fetch", func(t *testing.T) {
+		r, err := build(with(func(cf *config) {
+			cf.policy, cf.headers, cf.treeFetchURL = l.policy, l.headers, srv.URL
+		}), io.Discard)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.out.Close()
+		ctx := context.Background()
+		if err := r.ReadStream(ctx, bytes.NewReader(stream)); err != nil {
+			t.Fatal(err)
+		}
+		if st := r.v.ParkStats(); st.Len != 7 || st.Unknown != 0 {
+			t.Fatalf("parked %+v", st)
+		}
+		close(gate)
+		dctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		if err := r.v.Drain(dctx); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.v.Close(dctx); err != nil {
+			t.Fatal(err)
+		}
+		var b bytes.Buffer
+		r.WriteMetrics(&b)
+		writeTreeFetchMetrics(&b, r.httpSrc)
+		for _, line := range []string{
+			"bgw_router_records_total 23",
 			"bgw_router_accepted_total 23",
 			`bgw_router_refused_total{reason="tree_unknown"} 0`,
 			"bgw_router_parked_total 7",
 			`bgw_router_park_released_total{outcome="verified"} 7`,
+			"bgw_router_parked 0",
+			"bgw_router_parked_unknown 0",
 			"bgw_router_tree_fetches_total 1",
 			"bgw_router_trees_fetched_total 1",
+			"bgw_router_tree_fetch_skipped_total 0",
 			`bgw_router_tree_fetch_http_total{result="found"} 1`,
+			`bgw_router_tree_fetch_http_total{result="rate_limited"} 0`,
 			"bgw_router_trees_verified_total 3",
-		}},
-		{"expiry", []string{"-park-max-age", "100ms"}, []string{
+		} {
+			if !metric(t, b.String(), line) {
+				t.Fatalf("metrics lack %q:\n%s", line, b.String())
+			}
+		}
+	})
+	t.Run("expiry", func(t *testing.T) {
+		var stderr bytes.Buffer
+		args := []string{"-policy", l.policy, "-headers", l.headers, "-in", in, "-park-max-age", "100ms"}
+		if code := run(context.Background(), args, nil, &stderr); code != 0 {
+			t.Fatalf("exit %d: %s", code, stderr.String())
+		}
+		for _, line := range []string{
 			"bgw_router_accepted_total 16",
 			`bgw_router_refused_total{reason="tree_unknown"} 7`,
 			"bgw_router_parked_total 7",
 			"bgw_router_park_expired_total 7",
 			"bgw_router_tree_fetches_total 0",
-		}},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			var stderr bytes.Buffer
-			args := append([]string{"-policy", l.policy, "-headers", l.headers, "-in", in}, c.extra...)
-			if code := run(context.Background(), args, nil, &stderr); code != 0 {
-				t.Fatalf("exit %d: %s", code, stderr.String())
+			"bgw_router_parked 0",
+			"bgw_router_records_total 23",
+		} {
+			if !metric(t, stderr.String(), line) {
+				t.Fatalf("metrics lack %q:\n%s", line, stderr.String())
 			}
-			for _, line := range append(c.lines, "bgw_router_parked 0", "bgw_router_records_total 23") {
-				if !metric(t, stderr.String(), line) {
-					t.Fatalf("metrics lack %q:\n%s", line, stderr.String())
-				}
+		}
+	})
+	t.Run("fetch run", func(t *testing.T) {
+		// The command end to end with the fetch: the counts that do not
+		// depend on when the fetch answers.
+		var stderr bytes.Buffer
+		args := []string{"-policy", l.policy, "-headers", l.headers, "-in", in, "-tree-fetch-url", srv.URL}
+		if code := run(context.Background(), args, nil, &stderr); code != 0 {
+			t.Fatalf("exit %d: %s", code, stderr.String())
+		}
+		for _, line := range []string{
+			"bgw_router_accepted_total 23",
+			`bgw_router_refused_total{reason="tree_unknown"} 0`,
+			"bgw_router_parked 0",
+			"bgw_router_records_total 23",
+		} {
+			if !metric(t, stderr.String(), line) {
+				t.Fatalf("metrics lack %q:\n%s", line, stderr.String())
 			}
-		})
+		}
+	})
+}
+
+// TestParkKnownClaims: the router's allow list makes a claim known to the
+// park and the tree source; any other claim is unknown.
+func TestParkKnownClaims(t *testing.T) {
+	l := newParkLab(t)
+	r, err := build(with(func(cf *config) { cf.policy, cf.headers = l.policy, l.headers }), io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.out.Close()
+	for _, p := range l.pubs {
+		if !r.v.KnownClaim([33]byte(p.id.PubKey().Compressed())) {
+			t.Fatal("an allow-listed publisher is unknown")
+		}
+	}
+	if r.v.KnownClaim([33]byte{2, 1, 2, 3}) {
+		t.Fatal("a stranger is known")
 	}
 }
 
 // TestParkFlags: the park and fetch flags reach the verifier, a zero takes
 // the default, and a negative or uncapped value is refused.
 func TestParkFlags(t *testing.T) {
+	defaultPark := verify.ParkOptions{MaxAge: verify.DefaultParkMaxAge, MaxEntries: verify.DefaultMaxParked, MaxBytes: verify.DefaultMaxParkedBytes,
+		MaxPerPublisher: verify.DefaultMaxParkedPerPublisher, MaxPerTree: verify.DefaultMaxParkedPerTree,
+		MaxUnknownEntries: verify.DefaultMaxParked / verify.DefaultUnknownShareDiv, MaxUnknownBytes: verify.DefaultMaxParkedBytes / verify.DefaultUnknownShareDiv}
 	p := newPub(t)
 	pol, hdr := p.policyFile(t), p.headersFile(t)
 	base := []string{"-in", "-", "-policy", pol, "-headers", hdr}
@@ -241,12 +323,11 @@ func TestParkFlags(t *testing.T) {
 		args []string
 		want verify.ParkOptions
 	}{
-		{nil, verify.ParkOptions{MaxAge: verify.DefaultParkMaxAge, MaxEntries: verify.DefaultMaxParked, MaxBytes: verify.DefaultMaxParkedBytes,
-			MaxPerPublisher: verify.DefaultMaxParkedPerPublisher, MaxPerTree: verify.DefaultMaxParkedPerTree}},
+		{nil, defaultPark},
 		{[]string{"-park-max-age", "500ms", "-park-max", "10", "-park-max-bytes", "4096", "-park-max-per-publisher", "20", "-park-max-per-tree", "3"},
-			verify.ParkOptions{MaxAge: 500 * time.Millisecond, MaxEntries: 10, MaxBytes: 4096, MaxPerPublisher: 10, MaxPerTree: 3}},
-		{[]string{"-park-max-age", "0", "-park-max", "0"}, verify.ParkOptions{MaxAge: verify.DefaultParkMaxAge, MaxEntries: verify.DefaultMaxParked,
-			MaxBytes: verify.DefaultMaxParkedBytes, MaxPerPublisher: verify.DefaultMaxParkedPerPublisher, MaxPerTree: verify.DefaultMaxParkedPerTree}},
+			verify.ParkOptions{MaxAge: 500 * time.Millisecond, MaxEntries: 10, MaxBytes: 4096, MaxPerPublisher: 10, MaxPerTree: 3,
+				MaxUnknownEntries: 10 / verify.DefaultUnknownShareDiv, MaxUnknownBytes: 4096 / verify.DefaultUnknownShareDiv}},
+		{[]string{"-park-max-age", "0", "-park-max", "0"}, defaultPark},
 	} {
 		cfg, err := parseArgs(append(append([]string{}, base...), c.args...), io.Discard)
 		if err != nil {

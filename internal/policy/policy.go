@@ -502,6 +502,17 @@ func (p *Policy) AdmitPublisher(pub [33]byte) bool {
 	return ok
 }
 
+// Listed reports whether pub is on the allow list and not blocked: a claim
+// the operator vouches for (verify.Options.Known). Under any_funded the
+// allow list may be empty; Listed then says false.
+func (p *Policy) Listed(pub [33]byte) bool {
+	if _, ok := p.block[pub]; ok {
+		return false
+	}
+	_, ok := p.allow[pub]
+	return ok
+}
+
 // Dropped returns the drop count for a reason (per packet).
 func (p *Policy) Dropped(r Reason) uint64 {
 	if r >= numReasons {

@@ -42,12 +42,8 @@ func TestParkReleaseOrder(t *testing.T) {
 	var d dropRec
 	p := NewPark(ParkOptions{MaxAge: time.Hour}, d.drop)
 	for i, tr := range []byte{1, 2, 1, 1, 2} {
-		ok, first := p.Put(hashN(tr), pubN(1), 10, i)
-		if !ok {
+		if !p.Put(hashN(tr), pubN(1), true, 10, i) {
 			t.Fatal("not parked")
-		}
-		if want := i < 2; first != want {
-			t.Fatalf("entry %d: first %v", i, first)
 		}
 	}
 	var got []int
@@ -72,9 +68,9 @@ func TestParkBounds(t *testing.T) {
 	t.Run("entries", func(t *testing.T) {
 		var d dropRec
 		p := NewPark(ParkOptions{MaxAge: time.Hour, MaxEntries: 2}, d.drop)
-		p.Put(hashN(1), pubN(1), 1, 0)
-		p.Put(hashN(2), pubN(2), 1, 1)
-		p.Put(hashN(3), pubN(3), 1, 2)
+		p.Put(hashN(1), pubN(1), true, 1, 0)
+		p.Put(hashN(2), pubN(2), true, 1, 1)
+		p.Put(hashN(3), pubN(3), true, 1, 2)
 		if r, ok := d.reason(0); !ok || r != ReasonParkFull {
 			t.Fatalf("oldest not evicted: %v %v", r, ok)
 		}
@@ -85,29 +81,29 @@ func TestParkBounds(t *testing.T) {
 	t.Run("bytes", func(t *testing.T) {
 		var d dropRec
 		p := NewPark(ParkOptions{MaxAge: time.Hour, MaxBytes: 100}, d.drop)
-		p.Put(hashN(1), pubN(1), 40, 0)
-		p.Put(hashN(1), pubN(1), 40, 1)
-		p.Put(hashN(2), pubN(2), 40, 2)
+		p.Put(hashN(1), pubN(1), true, 40, 0)
+		p.Put(hashN(1), pubN(1), true, 40, 1)
+		p.Put(hashN(2), pubN(2), true, 40, 2)
 		if r, _ := d.reason(0); r != ReasonParkFull {
 			t.Fatal("byte bound did not evict the oldest")
 		}
-		if ok, _ := p.Put(hashN(3), pubN(3), 101, 3); ok {
+		if p.Put(hashN(3), pubN(3), true, 101, 3) {
 			t.Fatal("entry above the byte bound parked")
 		}
 		if _, dropped := d.reason(3); dropped {
 			t.Fatal("a refused entry is the caller's to refuse, not dropped")
 		}
-		if st := p.Stats(); st.Bytes != 80 || st.Full != 2 || st.Parked != 3 {
+		if st := p.Stats(); st.Bytes != 80 || st.Full != 1 || st.Refused != 1 || st.Parked != 3 {
 			t.Fatalf("stats %+v", st)
 		}
 	})
 	t.Run("per publisher", func(t *testing.T) {
 		var d dropRec
 		p := NewPark(ParkOptions{MaxAge: time.Hour, MaxPerPublisher: 2}, d.drop)
-		p.Put(hashN(1), pubN(9), 1, 0) // another publisher, older
-		p.Put(hashN(1), pubN(1), 1, 1)
-		p.Put(hashN(2), pubN(1), 1, 2)
-		p.Put(hashN(3), pubN(1), 1, 3)
+		p.Put(hashN(1), pubN(9), true, 1, 0) // another publisher, older
+		p.Put(hashN(1), pubN(1), true, 1, 1)
+		p.Put(hashN(2), pubN(1), true, 1, 2)
+		p.Put(hashN(3), pubN(1), true, 1, 3)
 		if r, _ := d.reason(1); r != ReasonParkFull {
 			t.Fatal("publisher's oldest not evicted")
 		}
@@ -118,23 +114,24 @@ func TestParkBounds(t *testing.T) {
 	t.Run("per tree", func(t *testing.T) {
 		var d dropRec
 		p := NewPark(ParkOptions{MaxAge: time.Hour, MaxPerTree: 2}, d.drop)
-		p.Put(hashN(2), pubN(1), 1, 0) // another tree, older
-		p.Put(hashN(1), pubN(1), 1, 1)
-		p.Put(hashN(1), pubN(2), 1, 2)
-		p.Put(hashN(1), pubN(3), 1, 3)
+		p.Put(hashN(2), pubN(1), true, 1, 0) // another tree, older
+		p.Put(hashN(1), pubN(1), true, 1, 1)
+		p.Put(hashN(1), pubN(2), true, 1, 2)
+		p.Put(hashN(1), pubN(3), true, 1, 3)
 		if r, _ := d.reason(1); r != ReasonParkFull {
 			t.Fatal("tree's oldest not evicted")
 		}
 		if _, dropped := d.reason(0); dropped {
 			t.Fatal("another tree's entry evicted")
 		}
-		if got := p.Claims(hashN(1)); !slices.Equal(got, [][33]byte{pubN(2), pubN(3)}) {
+		if got, _ := p.Claims(hashN(1)); !slices.Equal(got, [][33]byte{pubN(2), pubN(3)}) {
 			t.Fatalf("claims %x", got)
 		}
 	})
 	t.Run("defaults and caps", func(t *testing.T) {
 		o := NewPark(ParkOptions{MaxEntries: 3}, func(int, Reason) {}).Options()
-		if o.MaxAge != DefaultParkMaxAge || o.MaxBytes != DefaultMaxParkedBytes || o.MaxPerPublisher != 3 || o.MaxPerTree != 3 {
+		if o.MaxAge != DefaultParkMaxAge || o.MaxBytes != DefaultMaxParkedBytes || o.MaxPerPublisher != 3 || o.MaxPerTree != 3 ||
+			o.MaxUnknownEntries != 1 || o.MaxUnknownBytes != DefaultMaxParkedBytes/DefaultUnknownShareDiv {
 			t.Fatalf("options %+v", o)
 		}
 	})
@@ -147,7 +144,7 @@ func TestParkExpiry(t *testing.T) {
 	p := NewPark(ParkOptions{MaxAge: 30 * time.Millisecond}, d.drop)
 	start := time.Now()
 	for i := range 3 {
-		p.Put(hashN(byte(i)), pubN(1), 1, i)
+		p.Put(hashN(byte(i)), pubN(1), true, 1, i)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -169,7 +166,7 @@ func TestParkExpiry(t *testing.T) {
 		t.Fatalf("stats %+v", st)
 	}
 	// The park is reusable after it empties: the timer re-arms.
-	p.Put(hashN(7), pubN(1), 1, 7)
+	p.Put(hashN(7), pubN(1), true, 1, 7)
 	if err := p.Wait(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -182,7 +179,7 @@ func TestParkExpiry(t *testing.T) {
 // handling what it took.
 func TestParkWaitCoversRelease(t *testing.T) {
 	p := NewPark(ParkOptions{MaxAge: time.Hour}, func(int, Reason) {})
-	p.Put(hashN(1), pubN(1), 1, 1)
+	p.Put(hashN(1), pubN(1), true, 1, 1)
 	inside, leave := make(chan struct{}), make(chan struct{})
 	go p.Release(hashN(1), func(int) {
 		close(inside)
@@ -206,10 +203,190 @@ func TestParkWaitCoversRelease(t *testing.T) {
 func TestParkExpireAll(t *testing.T) {
 	var d dropRec
 	p := NewPark(ParkOptions{MaxAge: time.Hour}, d.drop)
-	p.Put(hashN(1), pubN(1), 1, 1)
-	p.Put(hashN(2), pubN(1), 1, 2)
+	p.Put(hashN(1), pubN(1), true, 1, 1)
+	p.Put(hashN(2), pubN(1), true, 1, 2)
 	p.ExpireAll()
 	if st := p.Stats(); st.Len != 0 || st.Expired != 2 {
 		t.Fatalf("stats %+v", st)
+	}
+}
+
+// TestParkUnknownShare: unknown claims' entries evict only each other, a
+// known claim's entry evicts an unknown one first and otherwise the claim
+// holding the most, and an unknown entry that would have to evict a known
+// one is refused.
+func TestParkUnknownShare(t *testing.T) {
+	t.Run("flood of random claims", func(t *testing.T) {
+		var d dropRec
+		p := NewPark(ParkOptions{MaxAge: time.Hour, MaxEntries: 16, MaxUnknownEntries: 4}, d.drop)
+		for i := range 3 {
+			p.Put(hashN(1), pubN(1), true, 1, i)
+		}
+		for i := 100; i < 400; i++ {
+			if !p.Put(hashN(byte(i)), pubN(byte(i)), false, 1, i) {
+				t.Fatalf("unknown %d refused while its share can churn", i)
+			}
+		}
+		for i := range 3 {
+			if _, dropped := d.reason(i); dropped {
+				t.Fatalf("known entry %d evicted by the flood", i)
+			}
+		}
+		if st := p.Stats(); st.Len != 7 || st.Unknown != 4 || st.Full != 296 {
+			t.Fatalf("stats %+v", st)
+		}
+	})
+	t.Run("unknown bytes", func(t *testing.T) {
+		var d dropRec
+		p := NewPark(ParkOptions{MaxAge: time.Hour, MaxBytes: 100, MaxUnknownBytes: 30}, d.drop)
+		p.Put(hashN(1), pubN(1), true, 60, 0)
+		p.Put(hashN(2), pubN(2), false, 20, 1)
+		p.Put(hashN(3), pubN(3), false, 20, 2)
+		if r, _ := d.reason(1); r != ReasonParkFull {
+			t.Fatal("unknown byte share did not evict the oldest unknown")
+		}
+		if p.Put(hashN(4), pubN(4), false, 31, 3) {
+			t.Fatal("an unknown entry above its share parked")
+		}
+		if _, dropped := d.reason(0); dropped {
+			t.Fatal("known entry evicted")
+		}
+	})
+	t.Run("known fills the park", func(t *testing.T) {
+		var d dropRec
+		p := NewPark(ParkOptions{MaxAge: time.Hour, MaxEntries: 4, MaxPerPublisher: 4}, d.drop)
+		for i := range 3 {
+			p.Put(hashN(1), pubN(1), true, 1, i)
+		}
+		p.Put(hashN(2), pubN(2), true, 1, 3)
+		if p.Put(hashN(3), pubN(3), false, 1, 4) {
+			t.Fatal("an unknown entry evicted a known one")
+		}
+		// A known newcomer evicts the oldest of the largest claim (1), not
+		// the oldest entry overall's claim when that is smaller.
+		p.Put(hashN(4), pubN(4), true, 1, 5)
+		if r, _ := d.reason(0); r != ReasonParkFull {
+			t.Fatal("largest claim's oldest not evicted")
+		}
+		if _, dropped := d.reason(3); dropped {
+			t.Fatal("a smaller claim evicted")
+		}
+		if st := p.Stats(); st.Refused != 1 || st.Full != 1 || st.Parked != 5 {
+			t.Fatalf("stats %+v", st)
+		}
+	})
+	t.Run("known evicts unknown first", func(t *testing.T) {
+		var d dropRec
+		p := NewPark(ParkOptions{MaxAge: time.Hour, MaxEntries: 2}, d.drop)
+		p.Put(hashN(1), pubN(1), true, 1, 0)
+		p.Put(hashN(2), pubN(2), false, 1, 1)
+		p.Put(hashN(3), pubN(3), true, 1, 2)
+		if r, _ := d.reason(1); r != ReasonParkFull {
+			t.Fatal("unknown not evicted first")
+		}
+		if _, dropped := d.reason(0); dropped {
+			t.Fatal("older known evicted before an unknown")
+		}
+	})
+	t.Run("per tree", func(t *testing.T) {
+		var d dropRec
+		p := NewPark(ParkOptions{MaxAge: time.Hour, MaxPerTree: 2}, d.drop)
+		p.Put(hashN(1), pubN(1), true, 1, 0)
+		p.Put(hashN(1), pubN(1), true, 1, 1)
+		if p.Put(hashN(1), pubN(9), false, 1, 2) {
+			t.Fatal("an unknown claim evicted a known entry of the tree")
+		}
+		p.Put(hashN(2), pubN(1), true, 1, 3)
+		p.Put(hashN(2), pubN(8), false, 1, 4)
+		p.Put(hashN(2), pubN(9), false, 1, 5)
+		if r, _ := d.reason(4); r != ReasonParkFull {
+			t.Fatal("tree's oldest unknown not evicted")
+		}
+		if _, dropped := d.reason(3); dropped {
+			t.Fatal("tree's known entry evicted by an unknown claim")
+		}
+		if _, known := p.Claims(hashN(2)); !slices.Equal(known, []bool{true, false}) {
+			t.Fatalf("claims known %v", known)
+		}
+	})
+	t.Run("accounting", func(t *testing.T) {
+		p := NewPark(ParkOptions{MaxAge: time.Hour, MaxEntries: 8, MaxUnknownEntries: 2}, func(int, Reason) {})
+		for i := range 20 {
+			p.Put(hashN(byte(i%5)), pubN(byte(i%7)), i%3 == 0, int64(i), i)
+		}
+		p.Release(hashN(1), func(int) { p.Released(true) })
+		st := p.Stats()
+		if st.Parked != st.ReleasedVerified+st.ReleasedRefused+st.Expired+st.Full+uint64(st.Len) {
+			t.Fatalf("stats do not add up: %+v", st)
+		}
+	})
+}
+
+// TestParkReleaseTakesLaterArrivals: entries parked for a tree while its
+// Release runs are handed to that Release, in order, and a second Release
+// of the tree returns at once instead of running alongside.
+func TestParkReleaseTakesLaterArrivals(t *testing.T) {
+	p := NewPark(ParkOptions{MaxAge: time.Hour}, func(int, Reason) {})
+	p.Put(hashN(1), pubN(1), true, 1, 0)
+	if p.Queued(hashN(2)) || !p.Queued(hashN(1)) {
+		t.Fatal("queued state before release")
+	}
+	var got []int
+	n := p.Release(hashN(1), func(v int) {
+		got = append(got, v)
+		if v < 3 {
+			if !p.Queued(hashN(1)) {
+				t.Error("tree not queued during its release")
+			}
+			p.Put(hashN(1), pubN(1), true, 1, v+1)
+			if p.Release(hashN(1), func(int) { t.Error("second release ran") }) != 0 {
+				t.Error("second release took entries")
+			}
+		}
+	})
+	if n != 4 || !slices.Equal(got, []int{0, 1, 2, 3}) {
+		t.Fatalf("released %d: %v", n, got)
+	}
+	if p.Queued(hashN(1)) || p.nrel.Load() != 0 {
+		t.Fatal("still queued after the release")
+	}
+	// A panic in fn clears the mark, so the tree is not stuck.
+	p.Put(hashN(1), pubN(1), true, 1, 9)
+	func() {
+		defer func() { _ = recover() }()
+		p.Release(hashN(1), func(int) { panic("fn") })
+	}()
+	if p.Queued(hashN(1)) {
+		t.Fatal("a panic left the tree queued")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if err := p.Wait(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestParkFetchDue: a fetch is due once per backoff per tree, only while
+// entries wait for it, and the record goes with the tree's last entry.
+func TestParkFetchDue(t *testing.T) {
+	p := NewPark(ParkOptions{MaxAge: time.Hour}, func(int, Reason) {})
+	now := time.Unix(1000, 0)
+	if p.FetchDue(hashN(1), now, time.Second) {
+		t.Fatal("due with nothing waiting")
+	}
+	p.Put(hashN(1), pubN(1), true, 1, 0)
+	if !p.FetchDue(hashN(1), now, time.Second) {
+		t.Fatal("first fetch not due")
+	}
+	if p.FetchDue(hashN(1), now.Add(999*time.Millisecond), time.Second) {
+		t.Fatal("due within the backoff")
+	}
+	if !p.FetchDue(hashN(1), now.Add(time.Second), time.Second) {
+		t.Fatal("not due after the backoff")
+	}
+	p.Release(hashN(1), func(int) {})
+	p.Put(hashN(1), pubN(1), true, 1, 1)
+	if !p.FetchDue(hashN(1), now.Add(time.Second), time.Second) {
+		t.Fatal("a fresh wait inherited the old record")
 	}
 }

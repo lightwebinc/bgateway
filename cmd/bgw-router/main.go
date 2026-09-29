@@ -291,7 +291,18 @@ func assemble(c config, stderr io.Writer) (*Router, *bca.Adapter, error) {
 			return nil, nil, fmt.Errorf("%s %d is above %d", b.flag, b.val, b.cap)
 		}
 	}
-	src, httpSrc, err := treeSources(c, flows, maxObj)
+	// A claim is known when the policy's allow list or a flow descriptor
+	// names it, or (the verifier adds this) it holds a verified tree. The
+	// HTTP source asks the verifier, built below, before any fetch.
+	listed := flowPublishers(flows)
+	known := func(pub [33]byte) bool {
+		if _, ok := listed[pub]; ok {
+			return true
+		}
+		return pol.Listed(pub)
+	}
+	var v *verify.Verifier
+	src, httpSrc, err := treeSources(c, flows, maxObj, func(pub [33]byte) bool { return v.KnownClaim(pub) })
 	if err != nil {
 		return nil, nil, err
 	}
@@ -309,8 +320,9 @@ func assemble(c config, stderr io.Writer) (*Router, *bca.Adapter, error) {
 			MaxPerPublisher: c.parkMaxPerPub, MaxPerTree: c.parkMaxPerTree,
 		},
 		Source: src,
+		Known:  known,
 	}
-	v, err := verify.New(o)
+	v, err = verify.New(o)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -364,11 +376,9 @@ func serve(ctx context.Context, c config, stdin io.Reader, stderr io.Writer) err
 		// Parked batches finish (released or expired) within the park's
 		// age; wait for them so the counters are whole.
 		dctx, cancel := context.WithTimeout(ctx, r.v.ParkOptions().MaxAge+c.treeFetchTimeout+time.Second)
-		derr := r.v.Drain(dctx)
+		_ = r.v.Drain(dctx)
 		cancel()
-		if derr != nil {
-			r.v.ExpireParked()
-		}
+		closeVerifier(r, c)
 		r.WriteMetrics(stderr)
 		for _, f := range extra {
 			f(stderr)
@@ -380,15 +390,24 @@ func serve(ctx context.Context, c config, stdin io.Reader, stderr io.Writer) err
 		return err
 	}
 	err = r.Serve(ctx, ln)
-	// Shutting down: what is still parked is refused now.
-	r.v.ExpireParked()
+	closeVerifier(r, c)
 	return err
+}
+
+// closeVerifier shuts the verifier's asynchronous side down: fetches in
+// flight are cancelled, what is still parked is refused now, and it waits
+// (bounded) for every release and fetch to finish, so nothing is metered or
+// emitted after the counters are written.
+func closeVerifier(r *Router, c config) {
+	ctx, cancel := context.WithTimeout(context.Background(), c.treeFetchTimeout+time.Second)
+	defer cancel()
+	_ = r.v.Close(ctx)
 }
 
 // treeSources builds the tree source a miss asks: the flow descriptors'
 // registering trees (-flows), then GET <-tree-fetch-url>/tree/<txid>. It
 // returns nil when neither is configured.
-func treeSources(c config, flows *flowdesc.Store, maxObj int) (verify.TreeSource, *treesource.HTTPTreeSource, error) {
+func treeSources(c config, flows *flowdesc.Store, maxObj int, known func([33]byte) bool) (verify.TreeSource, *treesource.HTTPTreeSource, error) {
 	var ss treesource.Sources
 	if flows != nil {
 		fs, err := treesource.NewFlowDescTreeSource(flows)
@@ -402,7 +421,7 @@ func treeSources(c config, flows *flowdesc.Store, maxObj int) (verify.TreeSource
 	var hs *treesource.HTTPTreeSource
 	if c.treeFetchURL != "" {
 		var err error
-		if hs, err = treesource.NewHTTPTreeSource(treesource.HTTPOptions{Base: c.treeFetchURL, Timeout: c.treeFetchTimeout, MaxResponse: int64(maxObj)}); err != nil {
+		if hs, err = treesource.NewHTTPTreeSource(treesource.HTTPOptions{Base: c.treeFetchURL, Timeout: c.treeFetchTimeout, MaxResponse: int64(maxObj), Known: known}); err != nil {
 			return nil, nil, fmt.Errorf("-tree-fetch-url: %w", err)
 		}
 		ss = append(ss, hs)
@@ -416,6 +435,19 @@ func treeSources(c config, flows *flowdesc.Store, maxObj int) (verify.TreeSource
 	return ss, hs, nil
 }
 
+// flowPublishers is the set of publishers the flow descriptors name (nil
+// without -flows); it is read only once built.
+func flowPublishers(flows *flowdesc.Store) map[[33]byte]struct{} {
+	if flows == nil {
+		return nil
+	}
+	out := make(map[[33]byte]struct{})
+	for _, d := range flows.Descriptors() {
+		out[d.Publisher] = struct{}{}
+	}
+	return out
+}
+
 // writeTreeFetchMetrics writes the HTTP tree source's counters.
 func writeTreeFetchMetrics(w io.Writer, s *treesource.HTTPTreeSource) {
 	bw := bufio.NewWriter(w)
@@ -427,7 +459,7 @@ func writeTreeFetchMetrics(w io.Writer, s *treesource.HTTPTreeSource) {
 		v      uint64
 	}{
 		{"found", st.Found}, {"miss", st.Misses}, {"error", st.Errors}, {"shared", st.Shared},
-		{"negative_cached", st.NegativeHits}, {"rate_limited", st.RateLimited},
+		{"negative_cached", st.NegativeHits}, {"rate_limited", st.RateLimited}, {"global_limited", st.GlobalLimit},
 	} {
 		fmt.Fprintf(bw, "bgw_router_tree_fetch_http_total{result=%q} %d\n", kv.result, kv.v)
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/bsv-blockchain/go-sdk/chainhash"
 	"github.com/bsv-blockchain/go-sdk/transaction"
@@ -33,6 +34,14 @@ var ErrTreeNotFound = errors.New("verify: tree not found")
 
 // DefaultMaxFetches bounds the tree fetches in flight at once.
 const DefaultMaxFetches = 16
+
+// FetchBackoffDiv sets the least time between two fetches of one tree: the
+// park's age over this (250 ms at the default 2 s), so a failed or skipped
+// fetch is tried again a few times while its batches still wait. It is
+// never below minFetchBackoff.
+const FetchBackoffDiv = 8
+
+const minFetchBackoff = 10 * time.Millisecond
 
 // DecodeTreeBEEF decodes a tree served as Atomic BEEF (BRC-95) whose subject
 // must be want and must carry its BUMP. The object is bounded by limit and

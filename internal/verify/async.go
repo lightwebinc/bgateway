@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/bsv-blockchain/go-sdk/chainhash"
 )
@@ -17,9 +18,19 @@ import (
 // until the tree arrives, in a tree-carrying batch, by AddTree, or by a
 // TreeSource fetch started on the miss, and then verifies each through the
 // whole pipeline (tree membership, spent set, the one ECDSA verification,
-// the record) in arrival order. A batch whose tree does not arrive within
-// the park's age is refused ReasonTreeUnknown, exactly as without the park;
-// one evicted by a park bound is refused ReasonParkFull.
+// the record). A batch whose tree does not arrive within the park's age is
+// refused ReasonTreeUnknown, exactly as without the park; one evicted by a
+// park bound, or with no room to park, is refused ReasonParkFull.
+//
+// Order. The batch that makes a tree known (it carries the tree) verifies
+// at once and then releases the batches parked for it; that is the
+// publisher's own order when its first batch was the one delayed. Every
+// other batch of one tree is verified in the order it arrived: while
+// batches wait for a tree or a release of it runs, a new arrival for that
+// tree parks behind them even though the tree is known, and one goroutine
+// at a time drains the tree's queue until it is empty (Park.Release). So
+// the spent set is won by the earlier arrival, and a router tracking
+// sequence numbers sees no regression the park made.
 //
 // Parking adds no verification work: a parked batch costs, when its tree
 // arrives, what it would have cost had it arrived after the tree (a forged
@@ -30,6 +41,14 @@ import (
 // batches, never trees: a fetched tree waits in the pending cache like any
 // tree verified on a miss, so nothing a parked batch or a fetch does can
 // evict a held tree.
+//
+// Unverified claims. A claim is known when the verifier holds a verified
+// tree for it or Options.Known vouches for it (the router's allow list and
+// flow descriptors); every other claim is unknown. Unknown claims share a
+// bounded part of the park and evict only each other (see Park), and a
+// tree source may rate them together (the HTTP source does), so a flood of
+// forged records under random claims and random trees neither evicts a
+// real publisher's parked batches nor spends its fetches.
 
 // VerifyDeliveryAsync is VerifyDelivery for a caller that can wait. done is
 // called exactly once with the result: before VerifyDeliveryAsync returns,
@@ -64,11 +83,19 @@ func (v *Verifier) VerifyTopicAsync(ctx context.Context, object []byte, topic st
 }
 
 func (v *Verifier) runAsync(ctx context.Context, object []byte, topic string, topicID *[32]byte, held []byte, done func(*Batch, error)) {
-	var c checked
+	c := checked{async: !v.closed.Load()}
 	b, r := v.attempt(ctx, object, topic, topicID, nil, &c)
 	if r != nil && c.wait != nil {
+		queued := c.queued
 		if r = v.parkBatch(ctx, object, topic, topicID, held, done, &c); r == nil {
 			return
+		}
+		if queued {
+			// The tree is known and the batch could not join the queue
+			// behind its tree's parked batches: verify it now, out of
+			// order, rather than refuse a batch that can verify.
+			c = checked{}
+			b, r = v.attempt(ctx, object, topic, topicID, nil, &c)
 		}
 	}
 	res, err := v.settle(b, r)
@@ -80,8 +107,9 @@ func (v *Verifier) runAsync(ctx context.Context, object []byte, topic string, to
 // beside the bytes it retains.
 const parkOverhead = 512
 
-// parkBatch parks a txid-only batch whose tree is unknown, or returns the
-// refusal it gets instead.
+// parkBatch parks a txid-only batch whose tree is unknown, or a batch whose
+// tree is known but has batches queued (c.queued), or returns the refusal
+// it gets instead.
 func (v *Verifier) parkBatch(ctx context.Context, object []byte, topic string, topicID *[32]byte, held []byte, done func(*Batch, error), c *checked) *Refusal {
 	rec, r := decodeRecord(c.wait)
 	c.wait = nil
@@ -96,17 +124,25 @@ func (v *Verifier) parkBatch(ctx context.Context, object []byte, topic string, t
 		v.counters.RefutedHits.Add(1)
 		return r
 	}
+	if v.closed.Load() {
+		return refuse(ReasonTreeUnknown, errors.New("verifier closed"))
+	}
 	pb := &parkedBatch{ctx: ctx, object: object, topic: topic, done: done}
 	if topicID != nil {
 		id := *topicID
 		pb.topicID = &id
 	}
-	ok, first := v.park.Put(c.treeID, claim, int64(len(held))+parkOverhead, pb)
-	if !ok {
-		return refuse(ReasonParkFull, fmt.Errorf("a batch of %d bytes exceeds the park's byte bound", len(held)))
+	if !v.park.Put(c.treeID, claim, v.KnownClaim(claim), int64(len(held))+parkOverhead, pb) {
+		return refuse(ReasonParkFull, fmt.Errorf("no room to park a batch of %d bytes", len(held)))
 	}
-	// The tree may have become known between the lookup and the Put: a
-	// release then took nothing, so release now.
+	if v.closed.Load() {
+		// Closed while parking: Close's expiry may have run before the Put.
+		v.park.ExpireAll()
+		return nil
+	}
+	// The tree may have become known between the lookup and the Put (or
+	// was known: a queued batch): a release then took nothing, so release
+	// now. A release already running takes the batch instead.
 	switch t, st := v.cache.Get(c.treeID); st {
 	case Present:
 		v.release(c.treeID, t)
@@ -115,7 +151,7 @@ func (v *Verifier) parkBatch(ctx context.Context, object []byte, topic string, t
 	default:
 		if pt := v.pending.Get(c.treeID); pt != nil {
 			v.release(c.treeID, pt)
-		} else if first {
+		} else if v.park.FetchDue(c.treeID, time.Now(), v.fetchBackoff) {
 			v.startFetch(c.treeID, claim)
 		}
 	}
@@ -138,8 +174,9 @@ func (v *Verifier) wake(c *checked) {
 }
 
 // release verifies every batch parked for txid, oldest first, through the
-// whole pipeline. hint, a tree that passed the tree check, stands in when
-// neither cache holds it any more.
+// whole pipeline, including batches that park for it while it runs. hint, a
+// tree that passed the tree check, stands in when neither cache holds it
+// any more.
 func (v *Verifier) release(txid chainhash.Hash, hint *Tree) {
 	v.park.Release(txid, func(pb *parkedBatch) {
 		var c checked
@@ -147,6 +184,14 @@ func (v *Verifier) release(txid chainhash.Hash, hint *Tree) {
 		res, err := v.settle(b, r)
 		v.park.Released(err == nil)
 		v.deliver(pb.done, res, err)
+	})
+}
+
+// refuseParked refuses every batch parked for txid with why, now.
+func (v *Verifier) refuseParked(txid chainhash.Hash, why Reason, msg string) {
+	v.park.Release(txid, func(pb *parkedBatch) {
+		v.park.Released(false)
+		v.deliver(pb.done, nil, v.refused(refuse(why, errors.New(msg))))
 	})
 }
 
@@ -175,15 +220,31 @@ func (v *Verifier) deliver(done func(*Batch, error), b *Batch, err error) {
 	done(b, nil)
 }
 
+// KnownClaim reports whether a claimed publisher is known: the verifier
+// holds a verified tree of it, or Options.Known vouches for it. Parking and
+// the HTTP tree source treat unknown claims as one crowd (see Park).
+func (v *Verifier) KnownClaim(pub [33]byte) bool {
+	if v.known != nil && v.known(pub) {
+		return true
+	}
+	return v.cache.HoldsPublisher(pub)
+}
+
 // startFetch asks the source for txid off the packet path, at most one
-// fetch per tree and MaxFetches in all.
+// fetch per tree and MaxFetches in all. The caller has checked the claim
+// against the admission hook and the refuted cache, and FetchDue.
 func (v *Verifier) startFetch(txid chainhash.Hash, claim [33]byte) {
-	if v.source == nil {
+	if v.source == nil || v.closed.Load() {
 		return
 	}
 	v.fetchMu.Lock()
-	if _, busy := v.fetching[txid]; busy || len(v.fetching) >= v.maxFetches {
+	if _, busy := v.fetching[txid]; busy {
 		v.fetchMu.Unlock()
+		return
+	}
+	if len(v.fetching) >= v.maxFetches {
+		v.fetchMu.Unlock()
+		v.counters.TreeFetchSkipped.Add(1)
 		return
 	}
 	if len(v.fetching) == 0 {
@@ -195,16 +256,42 @@ func (v *Verifier) startFetch(txid chainhash.Hash, claim [33]byte) {
 	go v.fetch(txid, claim)
 }
 
+// retryFetch starts another fetch of txid if batches still wait for it and
+// none was due within the backoff, for the oldest known claim waiting (or
+// the oldest claim).
+func (v *Verifier) retryFetch(txid chainhash.Hash) {
+	if v.closed.Load() {
+		return
+	}
+	pubs, known := v.park.Claims(txid)
+	if len(pubs) == 0 {
+		return
+	}
+	claim := pubs[0]
+	for i, k := range known {
+		if k {
+			claim = pubs[i]
+			break
+		}
+	}
+	if v.park.FetchDue(txid, time.Now(), v.fetchBackoff) {
+		v.counters.TreeFetchRetries.Add(1)
+		v.startFetch(txid, claim)
+	}
+}
+
 // fetch runs one fetch: the source's tree gets the full tree check for the
 // parked batches' claims (a wrong claim costs a hash compare once the first
-// check has refuted it), is held pending, and releases its batches.
+// check has refuted it), is held pending, and releases its batches. A fetch
+// that fails for a reason other than a definite miss (an error, a spent
+// rate, a timeout) is retried after the backoff while batches still wait.
 func (v *Verifier) fetch(txid chainhash.Hash, claim [33]byte) {
-	ok := false
+	ok, counted, retry := false, false, false
 	defer func() {
 		if p := recover(); p != nil {
-			ok = false
+			ok, counted, retry = false, false, false
 		}
-		if !ok {
+		if !ok && !counted {
 			v.counters.TreeFetchFailures.Add(1)
 		}
 		v.fetchMu.Lock()
@@ -213,11 +300,15 @@ func (v *Verifier) fetch(txid chainhash.Hash, claim [33]byte) {
 			close(v.fetchIdle)
 		}
 		v.fetchMu.Unlock()
+		if retry && !v.closed.Load() {
+			time.AfterFunc(v.fetchBackoff, func() { v.retryFetch(txid) })
+		}
 	}()
-	ctx, cancel := context.WithTimeout(context.Background(), v.park.Options().MaxAge)
+	ctx, cancel := context.WithTimeout(v.base, v.park.Options().MaxAge)
 	defer cancel()
 	tree, err := v.source.FetchTree(ctx, txid, claim)
 	if err != nil || tree == nil || tree.MerklePath == nil {
+		retry = err != nil && !errors.Is(err, ErrTreeNotFound)
 		return
 	}
 	id := tree.TxID()
@@ -235,10 +326,20 @@ func (v *Verifier) fetch(txid chainhash.Hash, claim [33]byte) {
 		v.release(txid, t)
 		return
 	}
+	// A tree below the retired watermark is refused for its batches now,
+	// as tree_retired, not left to expire as tree_unknown.
 	if v.cache.Stale(tree.MerklePath.BlockHeight) {
+		v.refuseParked(txid, ReasonTreeRetired, "fetched tree is below the retired watermark")
 		return
 	}
-	for _, pub := range v.park.Claims(txid) {
+	pubs, _ := v.park.Claims(txid)
+	if len(pubs) == 0 {
+		// Nothing waits any more (released another way, expired or
+		// evicted): not a failure of the fetch.
+		counted = true
+		return
+	}
+	for _, pub := range pubs {
 		if v.admit != nil && !v.admit(pub) {
 			continue
 		}
@@ -256,6 +357,18 @@ func (v *Verifier) fetch(txid chainhash.Hash, claim [33]byte) {
 		v.release(txid, t)
 		return
 	}
+}
+
+// Close stops the asynchronous API for a shutdown: fetches in flight are
+// cancelled, what is parked is refused now as ReasonTreeUnknown, a later
+// arrival is not parked, and Close waits until every release, expiry and
+// fetch has finished (Drain), or ctx ends. It is safe to call more than
+// once.
+func (v *Verifier) Close(ctx context.Context) error {
+	v.closed.Store(true)
+	v.cancel()
+	v.park.ExpireAll()
+	return v.Drain(ctx)
 }
 
 // Drain waits until nothing is parked, every release and expiry has been
