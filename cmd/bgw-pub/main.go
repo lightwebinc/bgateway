@@ -46,6 +46,15 @@
 //	-deliver        LAB ONLY: write each submission as the BRC-149 delivery record
 //	                the plane would hand a consumer (pubsink.Relay's framing), straight
 //	                to a router's -listen, with no plane in between
+//	-chain-home     LAB ONLY: spend funding trees minted on a real node's chain and
+//	                kept in this home directory (bgw-pub chain init, fund, mint)
+//	                instead of minting lab trees; never mines and never mints
+//	-src            the synthetic packets' IPv6 source: an address, or "certified"
+//	                (with -chain-home, the default): the certified address of the
+//	                tree each batch spends
+//
+// "bgw-pub chain COMMAND" makes and keeps the real-chain trees: init, fund,
+// mint, prove, status and headers (chain.go).
 package main
 
 import (
@@ -59,6 +68,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/signal"
 	"strconv"
@@ -71,12 +81,13 @@ import (
 	"github.com/lightwebinc/bgateway/internal/carrier"
 	"github.com/lightwebinc/bgateway/internal/lab"
 	"github.com/lightwebinc/bgateway/internal/pubsink"
+	"github.com/lightwebinc/bgateway/internal/realtree"
 	"github.com/lightwebinc/bgateway/internal/record"
 )
 
 type config struct {
 	addr, topic, pcap, logPath, mode, limit, identity string
-	treeListen                                        string
+	treeListen, chainHome, src                        string
 	phases                                            []int
 	batchBytes, packetSize, count, labDepth, treeOuts int
 	treeEvery                                         int
@@ -94,6 +105,12 @@ const treeLinger = 3 * time.Second
 func main() {
 	log.SetFlags(0)
 	log.SetPrefix("bgw-pub: ")
+	if len(os.Args) > 1 && os.Args[1] == "chain" {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		code := chainMain(ctx, os.Args[2:], os.Stdout, os.Stderr)
+		stop()
+		os.Exit(code)
+	}
 	var c config
 	var phases string
 	flag.StringVar(&c.addr, "addr", "[::1]:8725", "ingress TCP address: the open port (8725) or the BEEF lane (8728)")
@@ -117,7 +134,25 @@ func main() {
 	flag.IntVar(&c.treeEvery, "tree-every", 0, "also carry the tree (Atomic BEEF) in every Nth batch of a tree (0 = the first batch only)")
 	flag.StringVar(&c.treeListen, "tree-listen", "", "serve this publisher's own trees at GET /tree/<txid> (Atomic BEEF) on this address (empty = off)")
 	flag.BoolVar(&c.deliver, "deliver", false, "LAB ONLY: write delivery records straight to a router's -listen (no plane)")
+	flag.StringVar(&c.chainHome, "chain-home", "", "LAB ONLY: spend the funding trees minted on a real node's chain and kept in this home (bgw-pub chain mint) instead of lab trees; never mines or mints")
+	flag.StringVar(&c.src, "src", "", `the synthetic packets' IPv6 source: an address, or "certified" (the certified address of the tree each batch spends; needs -chain-home, where it is the default)`)
+	flag.Usage = func() {
+		fmt.Fprintf(flag.CommandLine.Output(), "usage: bgw-pub [flags]\n       bgw-pub chain COMMAND [flags]   (real-chain trees: init, fund, mint, prove, status, headers)\n\nFlags:\n")
+		flag.PrintDefaults()
+	}
 	flag.Parse()
+	if c.chainHome != "" {
+		var labOnly []string
+		flag.Visit(func(f *flag.Flag) {
+			switch f.Name {
+			case "lab-depth", "tree-outputs", "seed", "identity":
+				labOnly = append(labOnly, "-"+f.Name)
+			}
+		})
+		if len(labOnly) > 0 {
+			log.Fatalf("%s shape lab trees and do not apply with -chain-home (its trees are minted by bgw-pub chain mint)", strings.Join(labOnly, ", "))
+		}
+	}
 
 	for _, f := range strings.Split(phases, ",") {
 		n, err := strconv.Atoi(strings.TrimSpace(f))
@@ -162,6 +197,21 @@ func run(c config) error {
 	if c.pcap == "" {
 		if _, err := pubsink.NewSyntheticSource(c.packetSize); err != nil {
 			return err
+		}
+	}
+	certified := c.src == "certified" || (c.src == "" && c.chainHome != "" && c.pcap == "")
+	switch {
+	case certified && c.chainHome == "":
+		return errors.New(`-src certified needs -chain-home: only a real-chain tree carries a certified address`)
+	case certified && c.pcap != "":
+		return errors.New(`-pcap cannot take the certified source address; give -src an address or leave it empty`)
+	case !certified && c.src != "":
+		if c.pcap != "" {
+			return errors.New("-src sets the synthetic packets' source; it does not apply to -pcap")
+		}
+		a, err := netip.ParseAddr(c.src)
+		if err != nil || !a.Is6() || a.Is4In6() {
+			return fmt.Errorf("-src %q: want an IPv6 address or certified", c.src)
 		}
 	}
 	if c.seqStart == 0 {
@@ -209,12 +259,9 @@ func run(c config) error {
 			stopTrees()
 		}()
 	}
-	chain := lab.NewChain(c.seed, c.labDepth)
-	pub, err := pubsink.NewPublisher(ctx, pubsink.PublisherConfig{
-		Identity:    lab.Key(c.identity),
+	pc := pubsink.PublisherConfig{
 		Topic:       c.topic,
 		Mode:        mode,
-		Chain:       chain,
 		TreeOutputs: c.treeOuts,
 		Limit:       limit,
 		SeqStart:    c.seqStart,
@@ -222,7 +269,21 @@ func run(c config) error {
 		Seed:        c.seed,
 		TreeEvery:   c.treeEvery,
 		Trees:       trees,
-	})
+	}
+	if c.chainHome != "" {
+		h, err := realtree.Open(c.chainHome)
+		if err != nil {
+			return err
+		}
+		defer h.Close()
+		// The home's wallet signs: the lab key never leaves it.
+		pc.Signer, pc.Source, pc.CertifiedSource = h.Wallet(), h.Source(), certified
+		pc.TreeOutputs = 0
+		log.Printf("real-chain trees from %s, publisher %x", h.Dir(), h.Wallet().IdentityKey().Compressed())
+	} else {
+		pc.Identity, pc.Chain = lab.Key(c.identity), lab.NewChain(c.seed, c.labDepth)
+	}
+	pub, err := pubsink.NewPublisher(ctx, pc)
 	if err != nil {
 		return err
 	}
@@ -420,6 +481,9 @@ func source(c config) (func() ([]byte, error), func(), error) {
 		src, err := pubsink.NewSyntheticSource(c.packetSize)
 		if err != nil {
 			return nil, nil, err
+		}
+		if a, err := netip.ParseAddr(c.src); err == nil {
+			src.Src = a
 		}
 		return func() ([]byte, error) { return src.Next(), nil }, func() {}, nil
 	}

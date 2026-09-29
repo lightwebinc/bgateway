@@ -1,0 +1,442 @@
+package main
+
+import (
+	"context"
+	"encoding/hex"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"math"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/lightwebinc/bcommon/nodeapi"
+	"github.com/lightwebinc/bcommon/publish"
+
+	"github.com/lightwebinc/bgateway/internal/realtree"
+)
+
+const chainUsage = `usage: bgw-pub chain COMMAND [flags]
+
+LAB ONLY: bgateway funding trees minted on a real node's chain (a Teranode
+devnet or regtest), kept in a home directory outside any repository.
+
+  init     create the home: a lab identity key and an empty coin pool (0700)
+  fund     mine blocks paying the home's funding key (generatetoaddress);
+           a coinbase is spendable once 100 blocks bury it
+  mint     mint one funding tree with its certified-address registration,
+           pay its fee from the pool, settle it, wait for its proof, derive
+           and verify the certified address against the real header, and
+           write the flow descriptor
+  prove    wait again for the proof of a tree whose mint stopped after it
+           was settled, and finish it
+  status   the home's identity, coin and trees
+  headers  export whole headers for a height range as a router's -headers file
+
+Publishing from the home's trees: bgw-pub -chain-home DIR [flags].
+"bgw-pub chain COMMAND -h" lists a command's flags.
+`
+
+// chainMain runs "bgw-pub chain ...".
+func chainMain(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 || args[0] == "-h" || args[0] == "-help" || args[0] == "--help" || args[0] == "help" {
+		fmt.Fprint(stderr, chainUsage)
+		if len(args) == 0 {
+			return 2
+		}
+		return 0
+	}
+	cmds := map[string]func(context.Context, []string, io.Writer, io.Writer) error{
+		"init":    chainInit,
+		"fund":    chainFund,
+		"mint":    chainMint,
+		"prove":   chainProve,
+		"status":  chainStatus,
+		"headers": chainHeaders,
+	}
+	f, ok := cmds[args[0]]
+	if !ok {
+		fmt.Fprintf(stderr, "bgw-pub chain: unknown command %q\n\n%s", args[0], chainUsage)
+		return 2
+	}
+	if err := f(ctx, args[1:], stdout, stderr); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		fmt.Fprintf(stderr, "bgw-pub chain %s: %v\n", args[0], err)
+		return 1
+	}
+	return 0
+}
+
+// nodeFlags are the endpoints a chain command talks to. None has a default.
+type nodeFlags struct {
+	home, rpc, rpcAuth, asset, settle string
+}
+
+func (nf *nodeFlags) register(fs *flag.FlagSet, rpc, asset, settle bool) {
+	fs.StringVar(&nf.home, "home", "", "the lab home directory (required; created 0700 by init, outside any repository)")
+	if rpc {
+		fs.StringVar(&nf.rpc, "rpc", "", "the node's JSON-RPC URL")
+		fs.StringVar(&nf.rpcAuth, "rpc-auth", "", `file holding the node's RPC credentials as one line "user:password", mode 0600 (default: the home's rpc-auth file when there is one); never printed`)
+	}
+	if asset {
+		fs.StringVar(&nf.asset, "asset", "", "the node's asset API base URL")
+	}
+	if settle {
+		fs.StringVar(&nf.settle, "settle", "", "where a tree is settled: arcade:URL (an ARC-compatible arcade: POST /tx, GET /tx/{id}) or rpc (the node's sendrawtransaction at -rpc)")
+	}
+}
+
+// node builds the endpoints the flags name, checking the ones a command
+// needs are there.
+func (nf *nodeFlags) node(needRPC, needAsset, needSettle bool) (realtree.Node, error) {
+	var n realtree.Node
+	if needRPC || nf.rpc != "" {
+		if nf.rpc == "" {
+			return n, errors.New("-rpc is required")
+		}
+		user, pass, err := nf.credentials()
+		if err != nil {
+			return n, err
+		}
+		n.RPC = &nodeapi.RPC{URL: nf.rpc, User: user, Pass: pass, ID: "bgateway"}
+	}
+	if needAsset || nf.asset != "" {
+		if nf.asset == "" {
+			return n, errors.New("-asset is required")
+		}
+		n.Asset = &nodeapi.Asset{Base: nf.asset}
+	}
+	if needSettle {
+		kind, addr, _ := strings.Cut(nf.settle, ":")
+		switch {
+		case kind == "arcade" && addr != "":
+			n.Settler = &publish.Arcade{Base: addr}
+		case kind == "rpc" && addr == "":
+			if n.RPC == nil {
+				return n, errors.New("-settle rpc needs -rpc")
+			}
+			n.Settler = &publish.RPCSettler{RPC: n.RPC}
+		default:
+			return n, errors.New("-settle must be arcade:URL or rpc")
+		}
+	}
+	return n, nil
+}
+
+// credentials reads -rpc-auth, or the home's rpc-auth file when there is
+// one. No credentials at all is allowed (a node without auth).
+func (nf *nodeFlags) credentials() (string, string, error) {
+	path := nf.rpcAuth
+	if path == "" && nf.home != "" {
+		p := filepath.Join(nf.home, realtree.RPCAuthFile)
+		if _, err := os.Stat(p); err == nil {
+			path = p
+		}
+	}
+	if path == "" {
+		return "", "", nil
+	}
+	return realtree.ReadRPCAuth(path)
+}
+
+func newFlagSet(name, usage string, stderr io.Writer) *flag.FlagSet {
+	fs := flag.NewFlagSet("bgw-pub chain "+name, flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	fs.Usage = func() {
+		fmt.Fprintf(stderr, "usage: bgw-pub chain %s\n\n", usage)
+		fs.PrintDefaults()
+	}
+	return fs
+}
+
+func parseChainFlags(fs *flag.FlagSet, args []string) error {
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
+	}
+	return nil
+}
+
+func chainInit(_ context.Context, args []string, stdout, stderr io.Writer) error {
+	var nf nodeFlags
+	fs := newFlagSet("init", "init -home DIR", stderr)
+	nf.register(fs, false, false, false)
+	if err := parseChainFlags(fs, args); err != nil {
+		return err
+	}
+	h, err := realtree.Init(nf.home)
+	if err != nil {
+		return err
+	}
+	defer h.Close()
+	fmt.Fprintf(stdout, "created %s\n", h.Dir())
+	return printIdentity(h, stdout)
+}
+
+func printIdentity(h *realtree.Home, w io.Writer) error {
+	addr, err := h.FundAddress()
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(w, "identity key %s\nfund address %s\n", hex.EncodeToString(h.Wallet().IdentityKey().Compressed()), addr)
+	return nil
+}
+
+func chainFund(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	var nf nodeFlags
+	fs := newFlagSet("fund", "fund -home DIR -rpc URL -asset URL -blocks N", stderr)
+	nf.register(fs, true, true, false)
+	blocks := fs.Int("blocks", 0, fmt.Sprintf("blocks to mine to the home's funding key (required, 1 to %d); a coinbase matures after 100 more blocks, whoever mines them", realtree.MaxFundBlocks))
+	batch := fs.Int("batch", 30, "blocks per generatetoaddress call")
+	if err := parseChainFlags(fs, args); err != nil {
+		return err
+	}
+	if *blocks < 1 {
+		return errors.New("-blocks is required: mining is a deliberate step")
+	}
+	n, err := nf.node(true, true, false)
+	if err != nil {
+		return err
+	}
+	h, err := realtree.Open(nf.home)
+	if err != nil {
+		return err
+	}
+	defer h.Close()
+	res, err := h.Fund(ctx, n, *blocks, *batch)
+	if res != nil {
+		fmt.Fprintf(stdout, "mined %d block(s), tip %d -> %d, coinbase outputs added %d\n", len(res.Blocks), res.TipBefore, res.TipAfter, res.Added)
+		for _, b := range res.Blocks {
+			fmt.Fprintf(stdout, "  block %s\n", b)
+		}
+		ps := h.Pool(res.TipAfter)
+		fmt.Fprintf(stdout, "pool: %d output(s), %d sat, spendable %d sat, immature %d", ps.Outputs, ps.Balance, ps.Spendable, ps.Immature)
+		if ps.MaturesAt > 0 {
+			fmt.Fprintf(stdout, " (next matures at height %d)", ps.MaturesAt)
+		}
+		fmt.Fprintln(stdout)
+	}
+	return err
+}
+
+func chainStatus(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	var nf nodeFlags
+	fs := newFlagSet("status", "status -home DIR [-asset URL]", stderr)
+	nf.register(fs, false, true, false)
+	if err := parseChainFlags(fs, args); err != nil {
+		return err
+	}
+	h, err := realtree.Open(nf.home)
+	if err != nil {
+		return err
+	}
+	defer h.Close()
+	fmt.Fprintf(stdout, "home %s\n", h.Dir())
+	if err := printIdentity(h, stdout); err != nil {
+		return err
+	}
+	var tip uint32
+	if nf.asset != "" {
+		n, err := nf.node(false, true, false)
+		if err != nil {
+			return err
+		}
+		best, err := n.Asset.BestHeader(ctx)
+		if err != nil {
+			return fmt.Errorf("node tip: %w", err)
+		}
+		tip = best.Height
+		fmt.Fprintf(stdout, "node tip %d\n", tip)
+	}
+	ps := h.Pool(tip)
+	fmt.Fprintf(stdout, "pool: %d output(s), %d sat", ps.Outputs, ps.Balance)
+	if tip > 0 {
+		fmt.Fprintf(stdout, ", spendable %d sat, immature %d", ps.Spendable, ps.Immature)
+		if ps.MaturesAt > 0 {
+			fmt.Fprintf(stdout, " (next matures at height %d)", ps.MaturesAt)
+		}
+	}
+	fmt.Fprintln(stdout)
+	for _, t := range h.Trees() {
+		state := "proven"
+		if !t.Proven() {
+			state = "PENDING (bgw-pub chain prove)"
+		}
+		fmt.Fprintf(stdout, "tree %s %s height %d block %s outputs %d x %d sat, fee %d, reserved %d, topic %s, zero bits %d, address %s\n",
+			t.Txid, state, t.Height, t.Block, t.Outputs, t.Satoshis, t.Fee, t.Reserved, t.Topic, t.ZeroBits, t.Address)
+	}
+	return nil
+}
+
+// defaultChainTimeout bounds a mint's wait for its proof.
+const defaultChainTimeout = 10 * time.Minute
+
+// DefaultPrefix is the /64 a minted tree registers when -prefix is not
+// given: documentation space (RFC 3849), inside the 2001:db8::/48 the
+// synthetic packets' destination sits in.
+var DefaultPrefix = netip.MustParsePrefix("2001:db8:0:1::/64")
+
+// mintFlags are mint's and prove's shared flags.
+type mintFlags struct {
+	outputs, modifiers, labBits int
+	sats                        uint64
+	topic, prefix               string
+	timeout, poll               time.Duration
+}
+
+func (mf *mintFlags) register(fs *flag.FlagSet, all bool) {
+	if all {
+		fs.IntVar(&mf.outputs, "outputs", 64, fmt.Sprintf("funding outputs in the tree (M, 1 to %d)", realtree.MaxOutputs))
+		fs.Uint64Var(&mf.sats, "sats", 1, "satoshis in each funding output")
+		fs.StringVar(&mf.topic, "topic", "tm_bgw_lab", "the topic whose flow descriptor names the tree")
+		fs.StringVar(&mf.prefix, "prefix", DefaultPrefix.String(), "the /64 the tree's registration names: the certified address's subnet")
+		fs.IntVar(&mf.modifiers, "modifiers", 8, "modifiers the registration commits to (1 to 32)")
+	}
+	fs.IntVar(&mf.labBits, "lab-bits", 1, "LAB ONLY: verify the certified address under the lab work rule with this many leading zero header bits (a router's -bca-lab-bits must not ask for more)")
+	fs.DurationVar(&mf.timeout, "timeout", defaultChainTimeout, "how long to wait for the tree's proof")
+	fs.DurationVar(&mf.poll, "poll", 5*time.Second, "how often to ask the node whether the tree mined")
+}
+
+func (mf *mintFlags) params(stderr io.Writer) (realtree.MintParams, error) {
+	p := realtree.MintParams{
+		Outputs: mf.outputs, Satoshis: mf.sats, Topic: mf.topic, Modifiers: mf.modifiers,
+		LabBits: mf.labBits, Timeout: mf.timeout, Poll: mf.poll,
+		Note: func(format string, args ...any) { fmt.Fprintf(stderr, "bgw-pub: "+format+"\n", args...) },
+	}
+	if mf.prefix != "" {
+		pfx, err := netip.ParsePrefix(mf.prefix)
+		if err != nil {
+			return p, fmt.Errorf("-prefix: %w", err)
+		}
+		p.Prefix = pfx
+	}
+	return p, nil
+}
+
+func printTree(w io.Writer, h *realtree.Home, t *realtree.TreeRecord) {
+	fmt.Fprintf(w, "tree %s\n  height %d, block %s\n  header hash leading zero bits %d\n  outputs %d x %d sat, fee %d sat\n  certified address %s (prefix %s, topic %s)\n  flow descriptor %s\n",
+		t.Txid, t.Height, t.Block, t.ZeroBits, t.Outputs, t.Satoshis, t.Fee, t.Address, t.Prefix, t.Topic, h.DescriptorPath(t.Topic))
+}
+
+func chainMint(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	var nf nodeFlags
+	var mf mintFlags
+	fs := newFlagSet("mint", "mint -home DIR -asset URL -settle arcade:URL|rpc [-rpc URL] [flags]", stderr)
+	nf.register(fs, true, true, true)
+	mf.register(fs, true)
+	if err := parseChainFlags(fs, args); err != nil {
+		return err
+	}
+	p, err := mf.params(stderr)
+	if err != nil {
+		return err
+	}
+	n, err := nf.node(false, true, true)
+	if err != nil {
+		return err
+	}
+	h, err := realtree.Open(nf.home)
+	if err != nil {
+		return err
+	}
+	defer h.Close()
+	t, err := h.Mint(ctx, n, p)
+	if t != nil {
+		printTree(stdout, h, t)
+	}
+	return err
+}
+
+func chainProve(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	var nf nodeFlags
+	var mf mintFlags
+	fs := newFlagSet("prove", "prove -home DIR -asset URL [flags]", stderr)
+	nf.register(fs, false, true, false)
+	mf.register(fs, false)
+	if err := parseChainFlags(fs, args); err != nil {
+		return err
+	}
+	p, err := mf.params(stderr)
+	if err != nil {
+		return err
+	}
+	n, err := nf.node(false, true, false)
+	if err != nil {
+		return err
+	}
+	h, err := realtree.Open(nf.home)
+	if err != nil {
+		return err
+	}
+	defer h.Close()
+	done, err := h.Prove(ctx, n, p)
+	for i := range done {
+		printTree(stdout, h, &done[i])
+	}
+	if err == nil && len(done) == 0 {
+		fmt.Fprintln(stdout, "no pending tree")
+	}
+	return err
+}
+
+func chainHeaders(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	var nf nodeFlags
+	fs := newFlagSet("headers", "headers -asset URL -from HEIGHT [-to HEIGHT] [-out FILE]", stderr)
+	fs.StringVar(&nf.asset, "asset", "", "the node's asset API base URL (required)")
+	from := fs.Uint64("from", 0, "the lowest height to export (required)")
+	to := fs.Uint64("to", 0, "the highest height to export (0 = the node's tip)")
+	out := fs.String("out", "-", `the headers file to write ("-" = stdout); written only when every header checks`)
+	if err := parseChainFlags(fs, args); err != nil {
+		return err
+	}
+	if *from == 0 {
+		return errors.New("-from is required")
+	}
+	n, err := nf.node(false, true, false)
+	if err != nil {
+		return err
+	}
+	if *to == 0 {
+		best, err := n.Asset.BestHeader(ctx)
+		if err != nil {
+			return fmt.Errorf("node tip: %w", err)
+		}
+		*to = uint64(best.Height)
+	}
+	if *from > math.MaxUint32 || *to > math.MaxUint32 {
+		return errors.New("-from and -to are 32-bit heights")
+	}
+	var buf strings.Builder
+	sum, err := realtree.ExportHeaders(ctx, n, uint32(*from), uint32(*to), &buf)
+	if err != nil {
+		return err
+	}
+	if *out == "-" {
+		if _, err := io.WriteString(stdout, buf.String()); err != nil {
+			return err
+		}
+	} else if err := os.WriteFile(*out, []byte(buf.String()), 0o644); err != nil {
+		return err
+	}
+	hist := make([]string, 0, len(sum.ZeroBits))
+	for zb := sum.MinZeroBits; zb <= sum.MaxZeroBits; zb++ {
+		if c := sum.ZeroBits[zb]; c > 0 {
+			hist = append(hist, fmt.Sprintf("%d:%d", zb, c))
+		}
+	}
+	nbits := make([]string, len(sum.DistinctBits))
+	for i, b := range sum.DistinctBits {
+		nbits[i] = fmt.Sprintf("%08x", b)
+	}
+	fmt.Fprintf(stderr, "bgw-pub: exported %d whole headers, heights %d to %d; nBits %s; header hash leading zero bits min %d, max %d (bits:headers %s); a router's -bca-lab-bits at most %d certifies under every one\n",
+		sum.Count, sum.From, sum.To, strings.Join(nbits, ","), sum.MinZeroBits, sum.MaxZeroBits, strings.Join(hist, " "), sum.MinZeroBits)
+	return nil
+}

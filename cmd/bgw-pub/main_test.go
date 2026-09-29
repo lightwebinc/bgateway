@@ -1,13 +1,19 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"io"
+	"net"
 	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/lightwebinc/bgateway/internal/carrier"
+	"github.com/lightwebinc/bgateway/internal/fakenode"
 	"github.com/lightwebinc/bgateway/internal/lab"
 	"github.com/lightwebinc/bgateway/internal/pubsink"
 )
@@ -93,5 +99,117 @@ func TestServeTrees(t *testing.T) {
 	}
 	if store.Len() != 1 {
 		t.Fatalf("store holds %d trees", store.Len())
+	}
+}
+
+// chainRun runs "bgw-pub chain args..." and returns its exit code and
+// output.
+func chainRun(t *testing.T, args ...string) (int, string) {
+	t.Helper()
+	var out, errs bytes.Buffer
+	code := chainMain(context.Background(), args, &out, &errs)
+	return code, out.String() + errs.String()
+}
+
+// TestChainCommands drives the real-chain commands against a fake node:
+// init, fund, status, mint, headers, then a publishing run from the home
+// written straight to a listener. The RPC credentials are read from the
+// home and never printed.
+func TestChainCommands(t *testing.T) {
+	f := fakenode.New(t, 3000, 3)
+	f.Auth = "lab:not-to-be-printed"
+	home := filepath.Join(t.TempDir(), "home")
+	var all strings.Builder
+	must := func(want int, args ...string) string {
+		t.Helper()
+		code, out := chainRun(t, args...)
+		all.WriteString(out)
+		if code != want {
+			t.Fatalf("chain %v: exit %d, want %d:\n%s", args, code, want, out)
+		}
+		return out
+	}
+	out := must(0, "init", "-home", home)
+	if !strings.Contains(out, "identity key 0") || !strings.Contains(out, "fund address ") {
+		t.Fatalf("init:\n%s", out)
+	}
+	must(2, "nonsense")
+	must(1, "fund", "-home", home, "-rpc", f.RPCURL(), "-asset", f.AssetURL())                 // no -blocks
+	must(1, "fund", "-home", home, "-rpc", f.RPCURL(), "-asset", f.AssetURL(), "-blocks", "1") // no credentials
+	if err := os.WriteFile(filepath.Join(home, "rpc-auth"), []byte(f.Auth+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out = must(0, "fund", "-home", home, "-rpc", f.RPCURL(), "-asset", f.AssetURL(), "-blocks", "1")
+	if !strings.Contains(out, "mined 1 block(s)") || !strings.Contains(out, "coinbase outputs added 1") {
+		t.Fatalf("fund:\n%s", out)
+	}
+	f.Mine(100)
+	f.AutoMine = true
+	must(1, "mint", "-home", home, "-asset", f.AssetURL(), "-settle", "somewhere")
+	out = must(0, "mint", "-home", home, "-asset", f.AssetURL(), "-settle", "arcade:"+f.ArcadeURL(), "-outputs", "8", "-poll", "10ms")
+	if !strings.Contains(out, "certified address 2001:db8:0:1:") || !strings.Contains(out, "flow descriptor ") {
+		t.Fatalf("mint:\n%s", out)
+	}
+	out = must(0, "status", "-home", home, "-asset", f.AssetURL())
+	if !strings.Contains(out, " proven height ") || !strings.Contains(out, "reserved 0") {
+		t.Fatalf("status:\n%s", out)
+	}
+	hdrs := filepath.Join(t.TempDir(), "headers.txt")
+	out = must(0, "headers", "-asset", f.AssetURL(), "-from", "3095", "-out", hdrs)
+	if !strings.Contains(out, "exported ") || !strings.Contains(out, "nBits 207fffff") {
+		t.Fatalf("headers:\n%s", out)
+	}
+	if b, err := os.ReadFile(hdrs); err != nil || strings.Count(string(b), "\n") != int(f.Tip())-3095+2 {
+		t.Fatalf("headers file: %v", err)
+	}
+
+	// Publish from the home: two 8-packet batches, straight to a listener.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := make(chan int, 1)
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			got <- -1
+			return
+		}
+		b, _ := io.ReadAll(conn)
+		got <- len(b)
+	}()
+	logPath := filepath.Join(t.TempDir(), "send.log")
+	c := config{addr: ln.Addr().String(), topic: "tm_bgw_lab", logPath: logPath, mode: "strip", limit: "open", phases: []int{8},
+		batchBytes: pubsink.MaxBatchBytes, batchWait: time.Second, packetSize: 256, count: 16, labDepth: 20, treeOuts: 256,
+		chainHome: home, deliver: true}
+	if err := run(c); err != nil {
+		t.Fatal(err)
+	}
+	if n := <-got; n < 2*8*256 {
+		t.Fatalf("listener got %d bytes", n)
+	}
+	sent, _ := os.ReadFile(logPath)
+	if !strings.Contains(string(sent), "chain=real") || strings.Count(string(sent), "\nsend ") != 2 {
+		t.Fatalf("send log:\n%s", sent)
+	}
+	out = must(0, "status", "-home", home)
+	if !strings.Contains(out, "reserved 8") { // M = 8: the first reservation takes them all
+		t.Fatalf("status after publishing:\n%s", out)
+	}
+	if strings.Contains(all.String(), "not-to-be-printed") {
+		t.Fatal("a credential was printed")
+	}
+
+	// Flags that do not fit the mode.
+	for name, c := range map[string]config{
+		"certified, lab trees": {src: "certified"},
+		"certified pcap":       {src: "certified", chainHome: home, pcap: "x.pcap"},
+		"src with pcap":        {src: "2001:db8::9", pcap: "x.pcap"},
+		"src not ipv6":         {src: "192.0.2.1"},
+	} {
+		c.phases, c.labDepth, c.batchBytes, c.batchWait, c.packetSize, c.mode, c.limit = []int{8}, 20, pubsink.MaxBatchBytes, time.Millisecond, 256, "strip", "open"
+		if err := run(c); err == nil {
+			t.Fatalf("%s accepted", name)
+		}
 	}
 }
