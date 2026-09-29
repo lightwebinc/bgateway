@@ -89,7 +89,7 @@ flag (`bgw-router -h` lists them all). The metering and pending-tree bounds:
 | `-max-pending-bytes` | 16 MiB (16777216) | Estimated bytes the pending trees hold; a larger tree is never held pending (at most 1 GiB) |
 | `-max-pending-per-publisher` | 8 | Pending trees of one publisher (at most `-max-pending`); past it, its own least recently used goes |
 | `-park-max-age` | 2s | How long a txid-only batch waits for its tree before it is refused as `tree_unknown` (at most 1m) |
-| `-park-max` | 4096 | Batches parked at once (at most 1048576); past a park bound the oldest in its scope is refused as `park_full` |
+| `-park-max` | 4096 | Batches parked at once (at most 1048576); past a park bound a batch is refused as `park_full` (unknown claims hold at most a quarter and evict only each other) |
 | `-park-max-bytes` | 32 MiB (33554432) | Bytes the parked batches hold (at most 1 GiB) |
 | `-park-max-per-publisher` | 1024 | Parked batches of one claimed publisher (at most `-park-max`) |
 | `-park-max-per-tree` | 256 | Parked batches waiting for one tree (at most `-park-max`) |
@@ -99,8 +99,11 @@ A pending or park bound of 0 takes the default; a negative bound, or one
 above its cap, is refused. On a tree miss the router asks the `-flows`
 descriptors' trees, then `GET <-tree-fetch-url>/tree/<txid>` (off by
 default; response bounded by `-limit`, one request per txid, misses
-remembered, a rate per publisher), while the batches wait. A slot that passes to a heavier publisher folds the
-lighter one's counts into `other`, so a sum over any metered family never
+remembered, a rate per known publisher, one shared rate for unknown
+claims, a global rate, retried after a backoff while the batches wait).
+A claim is known when the allow list or a flow descriptor names it or
+the router holds a verified tree of it. A slot that passes to a heavier
+publisher folds the lighter one's counts into `other`, so a sum over any metered family never
 goes down. The held-tree cache (`-max-trees`, at most 1048576, and
 `-max-trees-per-publisher`) and the stream limits
 (`-max-conns`, `-idle-timeout`, `-record-timeout`, `-max-inflight`) are

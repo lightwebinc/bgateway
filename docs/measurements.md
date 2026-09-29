@@ -975,17 +975,30 @@ behaviour the plane showed, and a re-run is needed to measure the fix.
 - **Parking** (`internal/verify`, the router's asynchronous path): a
   txid-only batch whose tree is unknown waits in a bounded park (entries,
   bytes, per claimed publisher, per tree) for at most `-park-max-age`,
-  default 2 s, sized from the tails above (the whole 0.1 % tail, and the
-  1 % tail at the tree-carrying batch's size of about 15 KB). The tree's
-  arrival releases its batches in arrival order through the whole
-  pipeline; expiry refuses them as before (`tree_unknown` on the router,
-  `tree_miss` in the harness); a bound evicts with `park_full`. The
-  synchronous API still refuses at once.
+  default 2 s. The default covers the whole 0.1 % tail above and the
+  8-packet 1 % rows (max 0.50 s same region, 0.57 s cross region); it does
+  not cover the 16-packet 1 % rows (p99 3.58 s and max 4.0 s same region,
+  max 2.07 s cross region), and a tree-carrying batch of a 256-output tree
+  (about 15 KB) sits between those two rows. The rest is left to a fetch
+  or to `-tree-every`, not to a longer wait. The devnet re-run should
+  report the parked wait distribution (`parked_us`, p99 and max) to
+  confirm or resize the default. The batch that makes the tree known
+  verifies first and releases the rest; every other batch of the tree is
+  verified in arrival order (a batch arriving while its tree's queue
+  drains joins the queue). Expiry refuses as before (`tree_unknown` on the
+  router, `tree_miss` in the harness); a bound evicts with `park_full`.
+  Claims the router cannot tie to a verified tree, the allow list or a
+  flow descriptor share a quarter of the park and evict only each other,
+  so a flood of forged records under random claims cannot evict a real
+  publisher's parked batches. The synchronous API still refuses at once.
 - **Fetch on a miss** (`internal/treesource`): the router asks the flow
   descriptors' registering trees (`-flows`), then `GET <-tree-fetch-url>/tree/<txid>`
   (bounded response and timeout, one request per txid, a negative cache,
-  a rate per publisher), while the batches wait; a fetched tree gets the
-  full tree check and is held pending until a signed carrier spends it.
+  a rate per known publisher, one shared rate for all unknown claims and
+  a global rate), while the batches wait; a failed fetch is retried after
+  a backoff (an eighth of the park age) while batches still wait. A
+  fetched tree gets the full tree check and is held pending until a
+  signed carrier spends it.
 - **Publisher side** (`bgw-pub`): `-tree-listen` serves its own trees by
   txid, and `-tree-every N` also carries the tree in every Nth batch
   (default 0, the first batch only, as measured above).
