@@ -922,3 +922,45 @@ window, BEEF band; counts to about one scrape interval):
 
 Raw logs, reports and counter JSON are kept outside this repository (they
 name hosts); the tables above are complete.
+
+### 11.1 Cross region (2026-09-29, 02:17 to 02:25 UTC)
+
+The same plan with the sink behind an edge in the other fabric: the US door
+sequenced the objects, the plane carried them across the inter-fabric
+interconnect, and an EU edge delivered them to a second app-tier consumer's
+lane on the same landing VM. Clocks within +/-0.5 ms at the last sync on
+both hosts. **Caveat that governs every number here:** in this lab the US
+and EU edges and spines are virtual machines on one physical host, so "cross
+region" adds the interconnect's hops and tunnels but no geographic distance.
+A real cross-region latency needs the edges in two locations.
+
+| Window | Packets per batch | Delivered / sent | Lost | Refused (all `tree_miss`) | p50 | p99 | Max |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| cross region, clean, 64 B | 1 | 8000 / 8000 | 0 | 0 | 3937us | 9188us | 22.05ms |
+| cross region, clean, 64 B | 8 | 2500 / 2500 | 0 | 0 | 4547us | 9999us | 15.10ms |
+| cross region, clean, 64 B | 16 | 1250 / 1250 | 0 | 0 | 5896us | 12.00ms | 27.07ms |
+| cross region, clean, 64 B | 64 | 313 / 313 | 0 | 0 | 8702us | 16.98ms | 30.51ms |
+| cross region, clean, 512 B | 1 | 8000 / 8000 | 0 | 0 | 4103us | 10.57ms | 28.34ms |
+| cross region, clean, 512 B | 8 | 2500 / 2500 | 0 | 0 | 6156us | 13.25ms | 22.07ms |
+| cross region, clean, 512 B | 16 | 1250 / 1250 | 0 | 0 | 9765us | 19.14ms | 45.46ms |
+| cross region, clean, 512 B | 64 | 313 / 313 | 0 | 0 | 24.43ms | 40.98ms | 47.88ms |
+| cross region, clean, 1280 B | 1 | 8000 / 8000 | 0 | 0 | 5518us | 17.28ms | 37.32ms |
+| cross region, clean, 1280 B | 8 | 2500 / 2500 | 0 | 0 | 10.01ms | 1619.12ms | 1814.49ms |
+| cross region, clean, 1280 B | 16 | 1250 / 1250 | 0 | 0 | 16.00ms | 38.97ms | 62.69ms |
+| cross region, clean, 1280 B | 64 | 313 / 313 | 0 | 0 | 44.98ms | 81.75ms | 95.90ms |
+| cross region, 1 % loss, 1280 B | 1 | 8000 / 8000 | 0 | 418 | 7565us | 970.46ms | 1290.70ms |
+| cross region, 1 % loss, 1280 B | 8 | 2500 / 2500 | 0 | 63 | 11.87ms | 367.63ms | 567.18ms |
+| cross region, 1 % loss, 1280 B | 16 | 1250 / 1250 | 0 | 17 | 17.09ms | 1911.70ms | 2072.68ms |
+| cross region, 1 % loss, 1280 B | 64 | 313 / 313 | 0 | 0 | 185.58ms | 1984.78ms | 2037.38ms |
+
+Repair counters at the EU delivery edge: clean window 436 gaps detected, 16
+NACKs, 436 closed on their own, 0 unrecovered, 0 sheds; 1 % window 982 gaps,
+1,838 NACKs, 980 closed, 0 unrecovered, 0 reassemblies abandoned, 0 sheds.
+The 1,280-byte 8-packet row's p99 of 1.6 s in the clean window is the same
+kind of transient the same-region clean run showed at 512 bytes (gaps that
+closed on their own, few NACKs); two of six clean rows across the two runs
+show it, so it is a property of the path, not of one run.
+
+Findings added by the cross-region run: lossless at 1 % again; the repair
+tail at 1 % is about 2 s for the largest batches, similar to the same-region
+run; `tree_miss` again (498 of 12,063) and for the same reason.
