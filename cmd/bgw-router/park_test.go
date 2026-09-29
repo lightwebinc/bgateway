@@ -243,7 +243,9 @@ func TestParkLostAtomicRun(t *testing.T) {
 			"bgw_router_parked_unknown 0",
 			"bgw_router_tree_fetches_total 1",
 			"bgw_router_trees_fetched_total 1",
-			"bgw_router_tree_fetch_skipped_total 0",
+			"bgw_router_tree_fetch_dropped_full_total 0",
+			"bgw_router_tree_fetch_enqueued_total 0",
+			"bgw_router_tree_fetch_queue 0",
 			`bgw_router_tree_fetch_http_total{result="found"} 1`,
 			`bgw_router_tree_fetch_http_total{result="rate_limited"} 0`,
 			"bgw_router_trees_verified_total 3",
@@ -356,6 +358,10 @@ func TestParkFlags(t *testing.T) {
 		"fetch timeout":  {"-tree-fetch-timeout", "-1s"},
 		"fetch url":      {"-tree-fetch-url", "ftp://example.invalid/"},
 		"fetch url path": {"-tree-fetch-url", "http://"},
+		"queue < 0":      {"-tree-fetch-queue", "-1"},
+		"queue > cap":    {"-tree-fetch-queue", "4097"},
+		"attempts < 0":   {"-tree-fetch-attempts", "-1"},
+		"attempts > cap": {"-tree-fetch-attempts", "17"},
 	} {
 		if code := run(context.Background(), append(append([]string{}, base...), args...), strings.NewReader(""), io.Discard); code == 0 {
 			t.Fatalf("%s: exit 0", name)
@@ -365,7 +371,8 @@ func TestParkFlags(t *testing.T) {
 	if code := run(context.Background(), []string{"-h"}, nil, &help); code != 0 {
 		t.Fatal("-h")
 	}
-	for _, f := range []string{"-park-max-age", "-park-max ", "-park-max-bytes", "-park-max-per-publisher", "-park-max-per-tree", "-tree-fetch-url", "-tree-fetch-timeout"} {
+	for _, f := range []string{"-park-max-age", "-park-max ", "-park-max-bytes", "-park-max-per-publisher", "-park-max-per-tree", "-tree-fetch-url", "-tree-fetch-timeout",
+		"-tree-fetch-queue", "-tree-fetch-attempts"} {
 		if !strings.Contains(help.String(), f) {
 			t.Fatalf("-h lacks %s", f)
 		}
@@ -436,6 +443,35 @@ func TestParkForgedClaimTakesNoShare(t *testing.T) {
 	} {
 		if !metric(t, stderr.String(), line) {
 			t.Fatalf("metrics lack %q:\n%s", line, stderr.String())
+		}
+	}
+}
+
+// TestTreeFetchFlags: -tree-fetch-queue and -tree-fetch-attempts reach the
+// verifier (ruling G3), and a zero takes the default (64 and 3).
+func TestTreeFetchFlags(t *testing.T) {
+	p := newPub(t)
+	base := []string{"-in", "-", "-policy", p.policyFile(t), "-headers", p.headersFile(t)}
+	for _, c := range []struct {
+		args            []string
+		queue, attempts int
+	}{
+		{nil, 64, 3},
+		{[]string{"-tree-fetch-queue", "8", "-tree-fetch-attempts", "5"}, 8, 5},
+		{[]string{"-tree-fetch-queue", "0", "-tree-fetch-attempts", "0"}, 64, 3},
+	} {
+		cfg, err := parseArgs(append(append([]string{}, base...), c.args...), io.Discard)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, err := build(cfg, io.Discard)
+		if err != nil {
+			t.Fatal(err)
+		}
+		slots, queue, attempts := r.v.FetchLimits()
+		r.out.Close()
+		if slots != verify.DefaultMaxFetches || queue != c.queue || attempts != c.attempts {
+			t.Fatalf("%v: slots %d, queue %d, attempts %d", c.args, slots, queue, attempts)
 		}
 	}
 }

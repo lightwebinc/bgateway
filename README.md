@@ -83,7 +83,9 @@ epics) has run locally, on one shared host over loopback, and on devnet:
   and the R1.1 procedure rehearsed over loopback ([docs/r1.1-runbook.md](docs/r1.1-runbook.md)).
 - Built after R1.1: the fix for its `tree_miss` finding
   ([docs/measurements.md](docs/measurements.md) section 11.2): the router
-  parks txid-only batches for their tree and fetches missed trees; `bgw-pub`
+  checks txid-only batches (their signature included) and parks them for
+  their tree, and fetches missed trees through a bounded queue with bounded
+  retries; `bgw-pub`
   serves its trees and can repeat them; `bgw-sink` parks the same way. The
   sink's parking is measured on devnet (section 11.3: `tree_miss` refusals
   fell from 1,093 to 0); the router's is not yet.

@@ -230,8 +230,21 @@ while the batches wait:
   Atomic BEEF (the form `bgw-pub -tree-listen` serves). Every fetch is
   bounded: the response by `-limit`, the time by `-tree-fetch-timeout`, one
   request in flight per txid, a negative cache for misses, a rate per known
-  publisher, one shared rate for every unknown claim, and a global rate. A
-  failed fetch is retried after a backoff while batches still wait.
+  publisher, one shared rate for every unknown claim, and a global rate.
+
+Fetches are scheduled by the verifier (`internal/verify/fetchq.go`). At most
+16 run at once; a tree whose fetch finds every slot busy waits in a bounded
+first-in first-out queue (`-tree-fetch-queue`, default 64, one entry per
+txid) and starts when a slot frees, and one that finds the queue full is
+dropped (counted), to be asked again by a later batch that parks for it. A
+fetch that fails for a reason other than a definite miss (an error, a spent
+rate, a timeout) is retried after a backoff that doubles each time, up to
+`-tree-fetch-attempts` (default 3) attempts per tree. The attempts are kept
+by the park with the tree's parked batches, so they end when the batches
+do: a queued or retrying fetch whose batches were all released or expired
+is dropped rather than started, and no fetch outlives the park's deadline
+for its tree. A txid is running, queued or waiting to retry at most once,
+so the queue never multiplies the requests a source sees.
 
 Neither source is trusted. A returned tree gets the full tree check, and is
 held pending until a signed carrier spends it.

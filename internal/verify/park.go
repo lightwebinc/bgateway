@@ -141,8 +141,11 @@ type parkTree struct {
 	l *list.List
 	// unknown counts the entries of unknown claims in l.
 	unknown int
-	// fetchAt is when a fetch for the tree was last due (FetchDue).
-	fetchAt time.Time
+	// attempts counts the fetches of the tree started while entries have
+	// waited for it, and lastAttempt is when the latest started
+	// (FetchAttempt). They go with the entries.
+	attempts    int
+	lastAttempt time.Time
 }
 
 // Park holds values that wait for a funding tree: a txid-only carrier whose
@@ -552,22 +555,52 @@ func (p *Park[T]) Queued(tree chainhash.Hash) bool {
 	return p.byTree[tree] != nil
 }
 
-// FetchDue reports whether a fetch of tree should start now: entries wait
-// for it and none was due within backoff. A true answer records now, so
-// concurrent callers start at most one fetch per backoff per tree. The
-// record lives only while entries wait for the tree.
-func (p *Park[T]) FetchDue(tree chainhash.Hash, now time.Time, backoff time.Duration) bool {
+// FetchVerdict is FetchAttempt's answer.
+type FetchVerdict uint8
+
+// Fetch verdicts.
+const (
+	// FetchStart: the attempt is recorded; start the fetch now.
+	FetchStart FetchVerdict = iota
+	// FetchIdle: no entry waits for the tree.
+	FetchIdle
+	// FetchSpent: the tree's attempts are spent.
+	FetchSpent
+	// FetchNotDue: the latest attempt started within the backoff.
+	FetchNotDue
+)
+
+// FetchAttempt records an attempt to fetch tree at now, when entries wait
+// for it, fewer than maxAttempts attempts started while they have waited,
+// and none within backoff. The record lives only while entries wait for the
+// tree, so a tree's attempts never outlive its parked entries, and a tree
+// parked for again later starts afresh.
+func (p *Park[T]) FetchAttempt(tree chainhash.Hash, now time.Time, backoff time.Duration, maxAttempts int) FetchVerdict {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	pt := p.byTree[tree]
-	if pt == nil {
-		return false
+	switch {
+	case pt == nil:
+		return FetchIdle
+	case pt.attempts >= maxAttempts:
+		return FetchSpent
+	case pt.attempts > 0 && now.Sub(pt.lastAttempt) < backoff:
+		return FetchNotDue
 	}
-	if !pt.fetchAt.IsZero() && now.Sub(pt.fetchAt) < backoff {
-		return false
+	pt.attempts++
+	pt.lastAttempt = now
+	return FetchStart
+}
+
+// FetchAttempts reports whether entries wait for tree and how many fetch
+// attempts started while they have waited.
+func (p *Park[T]) FetchAttempts(tree chainhash.Hash) (waiting bool, attempts int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if pt := p.byTree[tree]; pt != nil {
+		return true, pt.attempts
 	}
-	pt.fetchAt = now
-	return true
+	return false, 0
 }
 
 // Claims returns the distinct publishers claimed by the entries waiting for

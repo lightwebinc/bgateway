@@ -66,6 +66,12 @@
 //	                are asked first
 //	-tree-fetch-timeout
 //	                bound on one tree fetch (0 = the default, 1s)
+//	-tree-fetch-queue
+//	                trees waiting for a fetch slot when every one is busy (one
+//	                entry per txid; 0 = the default, 64)
+//	-tree-fetch-attempts
+//	                fetches of one tree while its batches wait, the first and
+//	                its retries after a backoff that doubles (0 = the default, 3)
 //	-usage-listen   loopback address to serve the bflow usage tap on (GET
 //	                /v1/usage and /v1/bflow/usage; empty = off; docs/bflow-seam.md)
 //	-usage-period   usage tap period, whole seconds, aligned to the unix epoch
@@ -130,6 +136,7 @@ type config struct {
 	maxInFlight, maxPendingBytes                                        int64
 	parkMaxAge, treeFetchTimeout                                        time.Duration
 	parkMax, parkMaxPerPub, parkMaxPerTree                              int
+	treeFetchQueue, treeFetchAttempts                                   int
 	parkMaxBytes                                                        int64
 	treeFetchURL                                                        string
 	usageListen, fundedFeed                                             string
@@ -150,6 +157,7 @@ func defaults() config {
 		parkMaxAge:  verify.DefaultParkMaxAge, parkMax: verify.DefaultMaxParked, parkMaxBytes: verify.DefaultMaxParkedBytes,
 		parkMaxPerPub: verify.DefaultMaxParkedPerPublisher, parkMaxPerTree: verify.DefaultMaxParkedPerTree,
 		treeFetchTimeout: treesource.DefaultFetchTimeout, usagePeriod: DefaultUsagePeriod,
+		treeFetchQueue: verify.DefaultFetchQueue, treeFetchAttempts: verify.DefaultFetchAttempts,
 		usageRing: DefaultUsageRing, usageRingBytes: DefaultUsageRingByte,
 		usageMaxKeys: DefaultUsageMaxKeys, fundedPoll: DefaultFundedPoll,
 	}
@@ -219,6 +227,8 @@ func parseArgs(args []string, stderr io.Writer) (config, error) {
 	fs.IntVar(&c.parkMaxPerTree, "park-max-per-tree", verify.DefaultMaxParkedPerTree, "parked batches waiting for one tree (at most -park-max; 0 = the default)")
 	fs.StringVar(&c.treeFetchURL, "tree-fetch-url", "", "on a tree miss, fetch GET <url>/tree/<txid> (Atomic BEEF) while the batches wait; the tree gets the full tree check before use (empty = no HTTP fetch)")
 	fs.DurationVar(&c.treeFetchTimeout, "tree-fetch-timeout", treesource.DefaultFetchTimeout, fmt.Sprintf("bound on one tree fetch, response included (0 = the default, at most %v)", capParkMaxAge))
+	fs.IntVar(&c.treeFetchQueue, "tree-fetch-queue", verify.DefaultFetchQueue, fmt.Sprintf("trees waiting for a fetch slot when every one is busy, one entry per txid; past it a fetch is dropped (0 = the default, at most %d)", capFetchQueue))
+	fs.IntVar(&c.treeFetchAttempts, "tree-fetch-attempts", verify.DefaultFetchAttempts, fmt.Sprintf("fetches of one tree while its batches wait: the first and its retries, after a backoff that doubles (0 = the default, at most %d)", capFetchAttempts))
 	fs.StringVar(&c.usageListen, "usage-listen", "", "loopback address to serve the bflow usage tap on: GET /v1/usage (JSON lines of bgw-v1 leaves) and /v1/bflow/usage (bflow's tap document); empty = off")
 	fs.DurationVar(&c.usagePeriod, "usage-period", DefaultUsagePeriod, "usage tap period: whole seconds, aligned to the unix epoch (match the bflow contract's interval_sec)")
 	fs.IntVar(&c.usageRing, "usage-ring", DefaultUsageRing, fmt.Sprintf("usage tap records held (at most %d)", capUsageRing))
@@ -293,7 +303,8 @@ func assemble(c config, stderr io.Writer) (*Router, *bca.Adapter, error) {
 	}
 	if c.maxConns < 0 || c.maxTrees < 0 || c.maxTreesPerPub < 0 || c.maxInFlight < 0 || c.idleTimeout < 0 || c.recordTimeout < 0 ||
 		c.maxPending < 0 || c.maxPendingBytes < 0 || c.maxPendingPerPub < 0 || c.meterPublishers < 0 ||
-		c.parkMaxAge < 0 || c.parkMax < 0 || c.parkMaxBytes < 0 || c.parkMaxPerPub < 0 || c.parkMaxPerTree < 0 || c.treeFetchTimeout < 0 {
+		c.parkMaxAge < 0 || c.parkMax < 0 || c.parkMaxBytes < 0 || c.parkMaxPerPub < 0 || c.parkMaxPerTree < 0 || c.treeFetchTimeout < 0 ||
+		c.treeFetchQueue < 0 || c.treeFetchAttempts < 0 {
 		return nil, nil, errors.New("limits must not be negative")
 	}
 	if c.meterPublishers > maxMeterPublishers {
@@ -310,6 +321,8 @@ func assemble(c config, stderr io.Writer) (*Router, *bca.Adapter, error) {
 		{"-park-max-bytes", c.parkMaxBytes, capMaxParkedBytes},
 		{"-park-max-age", int64(c.parkMaxAge), int64(capParkMaxAge)},
 		{"-tree-fetch-timeout", int64(c.treeFetchTimeout), int64(capParkMaxAge)},
+		{"-tree-fetch-queue", int64(c.treeFetchQueue), capFetchQueue},
+		{"-tree-fetch-attempts", int64(c.treeFetchAttempts), capFetchAttempts},
 	} {
 		if b.val > b.cap {
 			return nil, nil, fmt.Errorf("%s %d is above %d", b.flag, b.val, b.cap)
@@ -343,8 +356,10 @@ func assemble(c config, stderr io.Writer) (*Router, *bca.Adapter, error) {
 			MaxAge: c.parkMaxAge, MaxEntries: c.parkMax, MaxBytes: c.parkMaxBytes,
 			MaxPerPublisher: c.parkMaxPerPub, MaxPerTree: c.parkMaxPerTree,
 		},
-		Source: src,
-		Known:  known,
+		Source:        src,
+		FetchQueue:    c.treeFetchQueue,
+		FetchAttempts: c.treeFetchAttempts,
+		Known:         known,
 	}
 	v, err = verify.New(o)
 	if err != nil {
@@ -710,6 +725,8 @@ const (
 	capMaxPendingBytes = 1 << 30
 	capMaxParked       = 1 << 20
 	capMaxParkedBytes  = 1 << 30
+	capFetchQueue      = 4096
+	capFetchAttempts   = 16
 	// capParkMaxAge bounds how long a batch may be held for its tree (and
 	// one fetch): far past any measured repair tail.
 	capParkMaxAge = time.Minute

@@ -36,9 +36,10 @@ var ErrTreeNotFound = errors.New("verify: tree not found")
 const DefaultMaxFetches = 16
 
 // FetchBackoffDiv sets the least time between two fetches of one tree: the
-// park's age over this (250 ms at the default 2 s), so a failed or skipped
-// fetch is tried again a few times while its batches still wait. It is
-// never below minFetchBackoff.
+// park's age over this (250 ms at the default 2 s). It is also the first
+// retry's delay, and each later retry doubles it (250 ms, then 500 ms), so
+// the default attempts all fit in the park's age. It is never below
+// minFetchBackoff.
 const FetchBackoffDiv = 8
 
 const minFetchBackoff = 10 * time.Millisecond

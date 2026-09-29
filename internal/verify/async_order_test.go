@@ -247,10 +247,9 @@ func TestParkFetchRetried(t *testing.T) {
 	}
 }
 
-// TestParkFetchSlotsSkipped: with every fetch slot busy a new tree's fetch
-// is skipped and counted, and a batch that parks for it after the backoff
-// starts it.
-func TestParkFetchSlotsSkipped(t *testing.T) {
+// TestParkFetchQueued: with every fetch slot busy a new tree's fetch queues
+// (counted), and starts when the slot frees.
+func TestParkFetchQueued(t *testing.T) {
 	f := newFx(t, 85, "slot publisher", 8)
 	g := newFxOn(t, f.chain, "slot other", 8)
 	gate := make(chan struct{})
@@ -258,25 +257,23 @@ func TestParkFetchSlotsSkipped(t *testing.T) {
 	v := newV(t, f, PathDirect, func(o *Options) { o.Source = src; o.MaxFetches = 1 })
 	ctx := context.Background()
 	_, fv := f.batches(t, 1)
-	_, gv := g.batches(t, 2)
+	_, gv := g.batches(t, 1)
 	c := newCollector(4)
 	v.VerifyTopicAsync(ctx, fv[0], testTopic, c.done(1))
 	v.VerifyTopicAsync(ctx, gv[0], testTopic, c.done(2))
-	if v.Counters().TreeFetchSkipped.Load() != 1 {
-		t.Fatalf("skipped %d", v.Counters().TreeFetchSkipped.Load())
+	if v.Counters().TreeFetchEnqueued.Load() != 1 || v.FetchQueueLen() != 1 {
+		t.Fatalf("enqueued %d, queue %d", v.Counters().TreeFetchEnqueued.Load(), v.FetchQueueLen())
 	}
 	close(gate)
-	if r := c.next(t); r.tag != 1 || r.err != nil {
-		t.Fatalf("f released: %v", r.err)
-	}
-	time.Sleep(v.fetchBackoff + 10*time.Millisecond)
-	v.VerifyTopicAsync(ctx, gv[1], testTopic, c.done(3))
-	for want := 2; want <= 3; want++ {
+	for want := 1; want <= 2; want++ {
 		if r := c.next(t); r.tag != want || r.err != nil {
-			t.Fatalf("g released %d: %v", r.tag, r.err)
+			t.Fatalf("released %d: %d %v", want, r.tag, r.err)
 		}
 	}
 	drain(t, v)
+	if vc := v.Counters(); vc.TreeFetches.Load() != 2 || vc.TreesFetched.Load() != 2 || v.FetchQueueLen() != 0 {
+		t.Fatalf("fetches %d, fetched %d, queue %d", vc.TreeFetches.Load(), vc.TreesFetched.Load(), v.FetchQueueLen())
+	}
 }
 
 // multiSrc serves several trees, each optionally gated.

@@ -76,6 +76,8 @@ cap, is refused.
 | `-park-max-per-tree` | `256` | at most `-park-max` | parked batches waiting for one tree |
 | `-tree-fetch-url` | none | | on a tree miss, `GET <url>/tree/<txid>` (Atomic BEEF) while the batches wait; the tree gets the full tree check before use. With `-flows`, the descriptors' trees are asked first |
 | `-tree-fetch-timeout` | `1s` | at most `1m0s` | one tree fetch, response included |
+| `-tree-fetch-queue` | `64` | at most 4096 | trees waiting for a fetch slot when all 16 are busy, one entry per txid, first in first out; past it a fetch is dropped (`tree_fetch_dropped_full_total`) and a later batch parking for that tree may ask again |
+| `-tree-fetch-attempts` | `3` | at most 16 | fetches of one tree while its batches wait: the first, then retries of a failed one (an error, a spent rate or a timeout; not a definite miss) after a backoff of an eighth of `-park-max-age` that doubles each time (250 ms, then 500 ms at the default age) |
 
 A park bound of `0` takes the default. Claims the router cannot tie to a
 verified tree, the allow list or a flow descriptor hold at most a quarter of
@@ -85,7 +87,17 @@ its one signature included, under the claimed publisher's flow key
 from a held tree, a memo of 1,024 derived keys, or a derivation, and
 unknown claims together get 64 derivations a second (burst 64), past which
 their batch is refused as `park_full`. Those bounds are built in, not
-flags. The HTTP fetch sends one request per
+flags.
+
+At most 16 tree fetches run at once (built in). A tree's attempts are kept
+with its parked batches: a queued or retrying fetch whose batches have all
+been released or expired is dropped rather than started
+(`tree_fetch_abandoned_total{reason="nothing_waits"}`), one whose attempts
+are spent is given up (`{reason="attempts_spent"}`), and a tree parked for
+afresh later starts with fresh attempts. So the fetches for one wait are
+bounded by 16 in flight, `-tree-fetch-queue` waiting and
+`-tree-fetch-attempts` per tree, and the HTTP source's own bounds below
+apply to every attempt. The HTTP fetch sends one request per
 txid, remembers misses for 5 s, and is rate limited per known publisher
 (4 per second, burst 8), across every unknown claim together (2 per second,
 burst 4) and globally (32 per second, burst 32); those rates are built in,
@@ -328,7 +340,7 @@ writes the same text to stderr at the end. Every series is `bgw_router_*`:
 | --- | --- |
 | Input | `records_total`, `framing_errors_total`, `connections`, `connections_refused_total`, `accept_errors_total`, `stream_timeouts_total`, `budget_refused_total`, `inflight_bytes` |
 | Verify | `accepted_total`, `refused_total{reason}`, `signatures_total`, `signatures_carried_total`, `claim_key_derivations_total`, `claim_keys_limited_total`, `tree_checks_total`, `trees_verified_total`, `tree_cache_hits_total`, `tree_pending_hits_total`, `tree_refuted_hits_total`, `trees`, `trees_evicted_total`, `trees_pending`, `trees_pending_bytes`, `trees_pending_evicted_total`, `callback_panics_total` |
-| Park and fetch | `parked_total`, `park_released_total{outcome}`, `park_expired_total`, `park_full_total`, `park_refused_total`, `parked`, `parked_bytes`, `parked_unknown`, `tree_fetches_total`, `tree_fetch_failures_total`, `tree_fetch_skipped_total`, `tree_fetch_retries_total`, `trees_fetched_total`, `tree_fetch_http_total{result}`, `tree_fetch_http_requests_total` |
+| Park and fetch | `parked_total`, `park_released_total{outcome}`, `park_expired_total`, `park_full_total`, `park_refused_total`, `parked`, `parked_bytes`, `parked_unknown`, `tree_fetches_total`, `tree_fetch_failures_total`, `tree_fetch_queue`, `tree_fetch_enqueued_total`, `tree_fetch_dropped_full_total`, `tree_fetch_retries_total`, `tree_fetch_abandoned_total{reason}`, `trees_fetched_total`, `tree_fetch_http_total{result}`, `tree_fetch_http_requests_total` |
 | Policy and emit | `policy_allowed_packets_total`, `policy_dropped_packets_total{reason}`, `rewrite_dropped_packets_total{reason}`, `emitted_packets_total`, `emit_errors_total`, `beef_through_errors_total`, `seq_gaps_total`, `seq_regressions_total` |
 | Per publisher | `publisher_batches_forwarded_total`, `publisher_packets_forwarded_total`, `publisher_bytes_forwarded_total`, `publisher_batches_refused_total`, `publisher_batch_bytes_refused_total`, `publisher_packets_refused_total`, `publisher_bytes_refused_total`, `meter_publisher_slots`, `meter_slot_promotions_total` |
 | Certified addresses | `bca_certified_total`, `bca_certified_cached_total`, `bca_full_verifies_total`, `bca_cert_cache_hits_total`, `bca_refused_total{reason}`, `bca_addresses` |

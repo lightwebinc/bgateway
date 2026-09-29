@@ -366,27 +366,37 @@ func TestParkReleaseTakesLaterArrivals(t *testing.T) {
 	}
 }
 
-// TestParkFetchDue: a fetch is due once per backoff per tree, only while
-// entries wait for it, and the record goes with the tree's last entry.
-func TestParkFetchDue(t *testing.T) {
+// TestParkFetchAttempt: a fetch attempt is granted only while entries wait
+// for the tree, at most once per backoff and maxAttempts times in all, and
+// the record goes with the tree's last entry.
+func TestParkFetchAttempt(t *testing.T) {
 	p := NewPark(ParkOptions{MaxAge: time.Hour}, func(int, Reason) {})
 	now := time.Unix(1000, 0)
-	if p.FetchDue(hashN(1), now, time.Second) {
-		t.Fatal("due with nothing waiting")
+	if v := p.FetchAttempt(hashN(1), now, time.Second, 2); v != FetchIdle {
+		t.Fatalf("nothing waiting: %v", v)
 	}
 	p.Put(hashN(1), pubN(1), true, 1, 0)
-	if !p.FetchDue(hashN(1), now, time.Second) {
-		t.Fatal("first fetch not due")
+	if v := p.FetchAttempt(hashN(1), now, time.Second, 2); v != FetchStart {
+		t.Fatalf("first attempt: %v", v)
 	}
-	if p.FetchDue(hashN(1), now.Add(999*time.Millisecond), time.Second) {
-		t.Fatal("due within the backoff")
+	if v := p.FetchAttempt(hashN(1), now.Add(999*time.Millisecond), time.Second, 2); v != FetchNotDue {
+		t.Fatalf("within the backoff: %v", v)
 	}
-	if !p.FetchDue(hashN(1), now.Add(time.Second), time.Second) {
-		t.Fatal("not due after the backoff")
+	if v := p.FetchAttempt(hashN(1), now.Add(time.Second), time.Second, 2); v != FetchStart {
+		t.Fatalf("after the backoff: %v", v)
+	}
+	if v := p.FetchAttempt(hashN(1), now.Add(time.Hour), time.Second, 2); v != FetchSpent {
+		t.Fatalf("past the attempts: %v", v)
+	}
+	if waiting, n := p.FetchAttempts(hashN(1)); !waiting || n != 2 {
+		t.Fatalf("attempts %v %d", waiting, n)
 	}
 	p.Release(hashN(1), func(int) {})
+	if waiting, n := p.FetchAttempts(hashN(1)); waiting || n != 0 {
+		t.Fatalf("after release: %v %d", waiting, n)
+	}
 	p.Put(hashN(1), pubN(1), true, 1, 1)
-	if !p.FetchDue(hashN(1), now.Add(time.Second), time.Second) {
-		t.Fatal("a fresh wait inherited the old record")
+	if v := p.FetchAttempt(hashN(1), now.Add(time.Second), time.Second, 2); v != FetchStart {
+		t.Fatalf("a fresh wait inherited the old record: %v", v)
 	}
 }

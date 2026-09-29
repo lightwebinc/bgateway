@@ -184,10 +184,18 @@ type Counters struct {
 	TreeFetches       atomic.Uint64
 	TreeFetchFailures atomic.Uint64
 	TreesFetched      atomic.Uint64
-	// TreeFetchSkipped counts fetches not started because MaxFetches were
-	// in flight; TreeFetchRetries fetches started again after a failure.
-	TreeFetchSkipped atomic.Uint64
-	TreeFetchRetries atomic.Uint64
+	// TreeFetchEnqueued counts fetches queued because every slot was busy;
+	// TreeFetchDroppedFull those neither started nor queued because the
+	// queue was full too; TreeFetchRetries fetches started again after a
+	// failed one. TreeFetchAbandonedIdle and TreeFetchAbandonedAttempts
+	// count queued or retrying fetches given up: every batch parked on the
+	// tree was released or expired first, or the tree's attempts were
+	// spent.
+	TreeFetchEnqueued          atomic.Uint64
+	TreeFetchDroppedFull       atomic.Uint64
+	TreeFetchRetries           atomic.Uint64
+	TreeFetchAbandonedIdle     atomic.Uint64
+	TreeFetchAbandonedAttempts atomic.Uint64
 	// CallbackPanics counts panics recovered in a caller's done callback
 	// (the asynchronous API).
 	CallbackPanics atomic.Uint64

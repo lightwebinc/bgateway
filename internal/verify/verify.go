@@ -50,11 +50,15 @@ type Options struct {
 	// Source, when set, is asked for a parked batch's tree on a miss.
 	Source TreeSource
 	// MaxFetches bounds the tree fetches in flight; zero means
-	// DefaultMaxFetches. A miss past it starts no fetch (counted as
-	// TreeFetchSkipped); the next batch to park for the tree after the
-	// backoff tries again, and otherwise its batches wait for the
-	// tree-carrying batch or expire.
+	// DefaultMaxFetches. A miss past it queues for a slot (fetchq.go).
 	MaxFetches int
+	// FetchQueue bounds the trees waiting for a fetch slot (one entry per
+	// txid); zero means DefaultFetchQueue. A miss that finds it full starts
+	// no fetch (counted as TreeFetchDroppedFull).
+	FetchQueue int
+	// FetchAttempts bounds the fetches of one tree while its batches wait
+	// (the first and its retries); zero means DefaultFetchAttempts.
+	FetchAttempts int
 	// Known, when set, vouches for claimed publishers the verifier holds no
 	// tree of yet (a router's allow list and flow descriptors). A known
 	// claim's parked batches are never evicted by an unknown claim's (see
@@ -83,14 +87,23 @@ type Verifier struct {
 	counters  Counters
 	flights   flights
 
-	park       *Park[*parkedBatch]
-	source     TreeSource
-	maxFetches int
-	fetchMu    sync.Mutex
-	fetching   map[chainhash.Hash]struct{}
+	park          *Park[*parkedBatch]
+	source        TreeSource
+	maxFetches    int
+	maxFetchQueue int
+	maxAttempts   int
+	fetchMu       sync.Mutex
+	// fetching holds the fetches running; fetchQueue and fetchQueued the
+	// trees waiting for a slot; fetchRetry the trees waiting out a retry's
+	// backoff (fetchq.go).
+	fetching    map[chainhash.Hash]struct{}
+	fetchQueue  []fetchWait
+	fetchQueued map[chainhash.Hash]struct{}
+	fetchRetry  map[chainhash.Hash]*time.Timer
 	// fetchIdle is closed while no fetch is in flight.
 	fetchIdle chan struct{}
-	// fetchBackoff is the least time between two fetches of one tree.
+	// fetchBackoff is the least time between two fetches of one tree, and
+	// the first retry's delay (each later one doubles it).
 	fetchBackoff time.Duration
 	known        func([33]byte) bool
 	// claims is the check before parking's memo of derived flow keys.
@@ -122,10 +135,18 @@ func New(o Options) (*Verifier, error) {
 		return nil, fmt.Errorf("verify: unknown path %d", o.Path)
 	}
 	v := &Verifier{tracker: o.Tracker, path: o.Path, maxObject: o.MaxObject, cache: o.Cache, pending: o.Pending, refuted: newRefutedCache(o.MaxRefuted), admit: o.Admit,
-		source: o.Source, maxFetches: o.MaxFetches, fetching: make(map[chainhash.Hash]struct{}), known: o.Known,
+		source: o.Source, maxFetches: o.MaxFetches, maxFetchQueue: o.FetchQueue, maxAttempts: o.FetchAttempts,
+		fetching: make(map[chainhash.Hash]struct{}), fetchQueued: make(map[chainhash.Hash]struct{}),
+		fetchRetry: make(map[chainhash.Hash]*time.Timer), known: o.Known,
 		claims: newClaimKeys(o.ClaimKeys, o.UnknownDerivationRate, o.UnknownDerivationBurst)}
 	if v.maxFetches <= 0 {
 		v.maxFetches = DefaultMaxFetches
+	}
+	if v.maxFetchQueue <= 0 {
+		v.maxFetchQueue = DefaultFetchQueue
+	}
+	if v.maxAttempts <= 0 {
+		v.maxAttempts = DefaultFetchAttempts
 	}
 	v.park = NewPark(o.Park, v.dropParked)
 	v.fetchBackoff = max(v.park.Options().MaxAge/FetchBackoffDiv, minFetchBackoff)

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"time"
 
 	"github.com/bsv-blockchain/go-sdk/chainhash"
 )
@@ -163,8 +162,8 @@ func (v *Verifier) parkBatch(ctx context.Context, object []byte, topic string, t
 	default:
 		if pt := v.pending.Get(c.treeID); pt != nil {
 			v.release(c.treeID, pt)
-		} else if v.park.FetchDue(c.treeID, time.Now(), v.fetchBackoff) {
-			v.startFetch(c.treeID, claim)
+		} else {
+			v.requestFetch(c.treeID)
 		}
 	}
 	return nil
@@ -242,61 +241,12 @@ func (v *Verifier) KnownClaim(pub [33]byte) bool {
 	return v.cache.HoldsPublisher(pub)
 }
 
-// startFetch asks the source for txid off the packet path, at most one
-// fetch per tree and MaxFetches in all. The caller has checked the claim
-// against the admission hook and the refuted cache, and FetchDue.
-func (v *Verifier) startFetch(txid chainhash.Hash, claim [33]byte) {
-	if v.source == nil || v.closed.Load() {
-		return
-	}
-	v.fetchMu.Lock()
-	if _, busy := v.fetching[txid]; busy {
-		v.fetchMu.Unlock()
-		return
-	}
-	if len(v.fetching) >= v.maxFetches {
-		v.fetchMu.Unlock()
-		v.counters.TreeFetchSkipped.Add(1)
-		return
-	}
-	if len(v.fetching) == 0 {
-		v.fetchIdle = make(chan struct{})
-	}
-	v.fetching[txid] = struct{}{}
-	v.fetchMu.Unlock()
-	v.counters.TreeFetches.Add(1)
-	go v.fetch(txid, claim)
-}
-
-// retryFetch starts another fetch of txid if batches still wait for it and
-// none was due within the backoff, for the oldest known claim waiting (or
-// the oldest claim).
-func (v *Verifier) retryFetch(txid chainhash.Hash) {
-	if v.closed.Load() {
-		return
-	}
-	pubs, known := v.park.Claims(txid)
-	if len(pubs) == 0 {
-		return
-	}
-	claim := pubs[0]
-	for i, k := range known {
-		if k {
-			claim = pubs[i]
-			break
-		}
-	}
-	if v.park.FetchDue(txid, time.Now(), v.fetchBackoff) {
-		v.counters.TreeFetchRetries.Add(1)
-		v.startFetch(txid, claim)
-	}
-}
-
 // fetch runs one fetch: the source's tree gets the full tree check for the
 // parked batches' claims (a wrong claim costs a hash compare once the first
 // check has refuted it), is held pending, and releases its batches. A fetch
 // that fails for a reason other than a definite miss (an error, a spent
-// rate, a timeout) is retried after the backoff while batches still wait.
+// rate, a timeout) is retried after a backoff while batches still wait and
+// attempts remain (fetchq.go).
 func (v *Verifier) fetch(txid chainhash.Hash, claim [33]byte) {
 	ok, counted, retry := false, false, false
 	defer func() {
@@ -306,15 +256,7 @@ func (v *Verifier) fetch(txid chainhash.Hash, claim [33]byte) {
 		if !ok && !counted {
 			v.counters.TreeFetchFailures.Add(1)
 		}
-		v.fetchMu.Lock()
-		delete(v.fetching, txid)
-		if len(v.fetching) == 0 {
-			close(v.fetchIdle)
-		}
-		v.fetchMu.Unlock()
-		if retry && !v.closed.Load() {
-			time.AfterFunc(v.fetchBackoff, func() { v.retryFetch(txid) })
-		}
+		v.fetchDone(txid, retry)
 	}()
 	ctx, cancel := context.WithTimeout(v.base, v.park.Options().MaxAge)
 	defer cancel()
@@ -380,6 +322,7 @@ func (v *Verifier) Close(ctx context.Context) error {
 	v.closed.Store(true)
 	v.cancel()
 	v.park.ExpireAll()
+	v.dropFetchWaits()
 	return v.Drain(ctx)
 }
 
