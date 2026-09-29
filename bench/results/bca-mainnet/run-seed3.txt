@@ -1,0 +1,22 @@
+bgw-bca-mainnet: BCA under the paper's mainnet rule on a synthetic difficulty-1 chain
+started        2026-09-29T15:34:35Z
+host           go1.27.1 linux/amd64, GOMAXPROCS 72, load average 108.22 87.31 55.53
+seed           3
+tree           txid e2f74c91b7879a5d02af9ed20bdb5f3fcdcacca32332f1bc35101b07c5b76616, 16 outputs, 1066 bytes, BCA registration output
+block          height 1002, 2^20 leaves, Merkle root 3903fc8ed930582751ac8a07df3047b473147d8d25706458ef3bb30ef079cf77
+nBits          0x1d00ffff (header ground)
+target         00000000ffff0000000000000000000000000000000000000000000000000000
+difficulty     1
+sec            0 (floor(log2(difficulty)/16)); Mainnet requires 16*(sec+2) = 32 leading zero bits
+header         0000002019f963eb1f963e4f05ad27995571fdeb26f9be2005845a246b96cbb5542cec0077cf79f00eb33bef586470258d7d1473b44730df078aac51275830d98efc03393040b16affff001d7cde7d27
+header hash    000000000b56bd69a0c42da308139bfdf40d4044da2fde8eb6b65e1e5a3dc2c7
+zero bits      36 (meets the nBits target: true)
+grind          893836925 hashes by 72 workers in 42.5 s, 21.03 Mhash/s; first match at search index 662560381 (timestamp 1790001200, nonce 662560380)
+address        2001:db8:0:1:14d9:513c:9d96:9b3f (sec 0 from the address)
+Mainnet        VERIFIED
+Mainnet+chain  VERIFIED
+lab header     nBits 0x207fffff (sec 0), hash 00511d5c166a5e14ac50db7a80283770e24cabc08eccca18bb9d3248580c2853, 9 leading zero bits, same block root
+same address, lab header, Mainnet  REFUSED (bca: header hash has too few leading zero bits: header hash has 9 leading zero bits, sec 0 needs 32)
+lab address    2001:db8:0:1:d8:b35f:361f:5d62: Lab(8) VERIFIED; Mainnet REFUSED (bca: header hash has too few leading zero bits: header hash has 9 leading zero bits, sec 0 needs 32)
+finished       2026-09-29T15:35:17Z, load average 142.41 98.57 60.80
+RESULT seed=3 nbits=0x1d00ffff difficulty=1 sec=0 required_zero_bits=32 header_hash=000000000b56bd69a0c42da308139bfdf40d4044da2fde8eb6b65e1e5a3dc2c7 leading_zero_bits=36 grind_index=662560381 grind_hashes=893836925 grind_workers=72 grind_seconds=42.500 hash_rate=21031678 address=2001:db8:0:1:14d9:513c:9d96:9b3f mainnet=verified lab_header_mainnet=refused_work ok=true
