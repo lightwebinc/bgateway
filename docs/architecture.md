@@ -373,7 +373,7 @@ NACK repair.
 
 ## What comes from bcommon
 
-bgateway builds on bcommon v0.1.0 (`github.com/lightwebinc/bcommon`, the
+bgateway builds on bcommon v0.2.0 (`github.com/lightwebinc/bcommon`, the
 overlay applications' common library) for what the two share, with every
 wire format byte-identical to before (the record's golden vector and the
 recorded BCA fixture are unchanged, and a test holds the funding lock byte
