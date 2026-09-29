@@ -192,6 +192,29 @@ func TestChainCommands(t *testing.T) {
 	if !strings.Contains(string(sent), "chain=real") || strings.Count(string(sent), "\nsend ") != 2 {
 		t.Fatalf("send log:\n%s", sent)
 	}
+	// With every output taken the next run cannot start; a run that
+	// exhausts the home's last tree stops there (it never mints).
+	c.count = 16
+	if err := run(c); err == nil || !strings.Contains(err.Error(), "no minted tree") {
+		t.Fatalf("run with no tree left: %v", err)
+	}
+	must(0, "mint", "-home", home, "-asset", f.AssetURL(), "-settle", "arcade:"+f.ArcadeURL(), "-outputs", "3", "-poll", "10ms")
+	ln2, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		if conn, err := ln2.Accept(); err == nil {
+			_, _ = io.Copy(io.Discard, conn)
+		}
+	}()
+	c.addr, c.count = ln2.Addr().String(), 48
+	if err := run(c); err == nil || !strings.Contains(err.Error(), "no minted tree") {
+		t.Fatalf("run past the last tree: %v", err)
+	}
+	if sent, _ := os.ReadFile(logPath); strings.Count(string(sent), "\nsend ") != 2+3 {
+		t.Fatalf("send log after the short run:\n%s", sent)
+	}
 	out = must(0, "status", "-home", home)
 	if !strings.Contains(out, "reserved 8") { // M = 8: the first reservation takes them all
 		t.Fatalf("status after publishing:\n%s", out)

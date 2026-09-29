@@ -313,12 +313,17 @@ func run(c config) error {
 		}
 		log.Printf("phase %d: %d-packet batches, %d packets at %.0f pps to %s topic %s", i+1, pol.MaxPackets, c.count, c.rate, c.addr, c.topic)
 		if err := phase(ctx, c, pol, pub, w, &tot); err != nil && !errors.Is(err, context.Canceled) {
+			logDone(&tot, pub, w)
 			return err
 		}
 	}
+	logDone(&tot, pub, w)
+	return nil
+}
+
+func logDone(tot *totals, pub *pubsink.Publisher, w *writer) {
 	log.Printf("done: batches %d, packets %d, packet bytes %d, submission bytes %d, trees %d, build failures %d, dropped packets %d, rewrites %d",
 		tot.batches, tot.packets, tot.packetBytes, tot.wireBytes, pub.Trees(), tot.buildFail, tot.dropped, w.retries)
-	return nil
 }
 
 // serveTrees serves store at addr until the returned stop is called, and
@@ -374,6 +379,10 @@ func phase(parent context.Context, c config, pol pubsink.Policy, pub *pubsink.Pu
 			log.Printf("build batch of %d packets: %v", len(bt.Packets), err)
 			if errors.Is(err, pubsink.ErrObject) {
 				return fmt.Errorf("%w (lower -batch-bytes or -tree-outputs)", err)
+			}
+			if errors.Is(err, realtree.ErrNoTree) {
+				// A real-chain run never mints: it stops here.
+				return err
 			}
 			continue
 		}
