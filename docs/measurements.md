@@ -903,7 +903,8 @@ window, BEEF band; counts to about one scrape interval):
    miss" is therefore required, not optional, and a router should also park
    txid-only batches for a bounded time before refusing them; a publisher
    can reduce the exposure by carrying the tree in more than one batch per
-   tree. None of this is built yet.
+   tree. None of this was built at the time of the run; section 11.2 notes
+   the fix since.
 4. **At 5 % the plane cannot keep large objects**: 97 % of 64-packet
    batches and 63 % of 16-packet batches were lost; 983 reassemblies were
    abandoned before repair filled them and 384 gaps exhausted their retries.
@@ -964,3 +965,36 @@ show it, so it is a property of the path, not of one run.
 Findings added by the cross-region run: lossless at 1 % again; the repair
 tail at 1 % is about 2 s for the largest batches, similar to the same-region
 run; `tree_miss` again (498 of 12,063) and for the same reason.
+
+### 11.2 The tree_miss fix (built, not yet measured on devnet)
+
+All three remedies item 3 names are now built, with conservative defaults;
+none has run on devnet yet, so the counts above still describe the
+behaviour the plane showed, and a re-run is needed to measure the fix.
+
+- **Parking** (`internal/verify`, the router's asynchronous path): a
+  txid-only batch whose tree is unknown waits in a bounded park (entries,
+  bytes, per claimed publisher, per tree) for at most `-park-max-age`,
+  default 2 s, sized from the tails above (the whole 0.1 % tail, and the
+  1 % tail at the tree-carrying batch's size of about 15 KB). The tree's
+  arrival releases its batches in arrival order through the whole
+  pipeline; expiry refuses them as before (`tree_unknown` on the router,
+  `tree_miss` in the harness); a bound evicts with `park_full`. The
+  synchronous API still refuses at once.
+- **Fetch on a miss** (`internal/treesource`): the router asks the flow
+  descriptors' registering trees (`-flows`), then `GET <-tree-fetch-url>/tree/<txid>`
+  (bounded response and timeout, one request per txid, a negative cache,
+  a rate per publisher), while the batches wait; a fetched tree gets the
+  full tree check and is held pending until a signed carrier spends it.
+- **Publisher side** (`bgw-pub`): `-tree-listen` serves its own trees by
+  txid, and `-tree-every N` also carries the tree in every Nth batch
+  (default 0, the first batch only, as measured above).
+- **Harness** (`bgw-sink -verify spv-anyroot`): parks the same way
+  (`-park-max-age`), logs `parked_us`, and the report counts parked
+  batches that verified after the wait apart from those that expired as
+  `tree_miss`.
+
+A loopback test replays the reordering this section measured (txid-only
+batches ahead of their tree's batch, and a lost tree-carrying batch): with
+parking no batch is refused as a tree miss, and without it the old count
+returns. Loopback shows the mechanism, not the plane's tail.

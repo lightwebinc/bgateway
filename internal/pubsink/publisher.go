@@ -36,7 +36,7 @@ const (
 
 // Encodings a send log names.
 const (
-	EncodingAtomic = "atomic" // BRC-95, the first batch of a tree
+	EncodingAtomic = "atomic" // BRC-95, the first batch of a tree (and every TreeEvery-th)
 	EncodingV2     = "v2"     // BRC-96 V2, tree as a txid-only parent
 	EncodingV1     = "beef"   // BRC-62 (the publisher never sends it; a sink may see it)
 )

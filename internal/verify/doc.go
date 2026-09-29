@@ -20,6 +20,13 @@
 // a delivery record (BRC-149) carries the TopicID and the payload but no
 // ContentID, so a router reading delivery records trusts the edge's check.
 //
+// A txid-only carrier whose tree is unknown is refused at once by the
+// synchronous API (Verify, VerifyTopic, VerifyDelivery). The asynchronous
+// API (VerifyDeliveryAsync, VerifyTopicAsync) parks it in a bounded Park
+// until the tree arrives (a tree-carrying batch, AddTree, or a TreeSource
+// fetch started on the miss) and then runs it through the whole pipeline;
+// see async.go.
+//
 // Every refusal is a *Refusal carrying a Reason, and every Reason has a
 // counter. A panic anywhere in the pipeline is recovered into ReasonPanic as a
 // second layer; the parse guards come first.
