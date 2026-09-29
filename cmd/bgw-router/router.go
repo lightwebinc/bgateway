@@ -16,6 +16,7 @@ import (
 
 	"github.com/lightwebinc/bgateway/internal/emit"
 	"github.com/lightwebinc/bgateway/internal/policy"
+	"github.com/lightwebinc/bgateway/internal/treesource"
 	"github.com/lightwebinc/bgateway/internal/verify"
 )
 
@@ -49,6 +50,13 @@ type Router struct {
 	seq   map[seqKey]uint64
 
 	meter *meter
+
+	// noPark makes Handle use the synchronous verifier: a txid-only batch
+	// whose tree is unknown is refused at once (the R1.1 behaviour).
+	noPark bool
+	// httpSrc is the HTTP tree source, for its metrics (nil without
+	// -tree-fetch-url).
+	httpSrc *treesource.HTTPTreeSource
 }
 
 type seqKey struct {
@@ -131,11 +139,29 @@ func (r *Router) SetLimits(l Limits) {
 // Limits returns the effective limits.
 func (r *Router) Limits() Limits { return r.lim }
 
+// SetParking turns parking on (the default) or off. With it off, a txid-only
+// batch whose tree is unknown is refused at once as tree_unknown. Call it
+// before Serve or ReadStream.
+func (r *Router) SetParking(on bool) { r.noPark = !on }
+
 // Handle processes one whole delivery record, metering its outcome per
-// publisher and destination prefix class.
+// publisher and destination prefix class. A txid-only batch whose tree is
+// not known yet parks in the verifier (verify.Park) and is finished later,
+// from the goroutine that makes its tree known or expires it; rec is
+// retained until then (ReadStream allocates each record afresh).
 func (r *Router) Handle(ctx context.Context, rec []byte) {
 	r.records.Add(1)
-	b, err := r.v.VerifyDelivery(ctx, rec)
+	if r.noPark {
+		b, err := r.v.VerifyDelivery(ctx, rec)
+		r.finish(rec, b, err)
+		return
+	}
+	r.v.VerifyDeliveryAsync(ctx, rec, func(b *verify.Batch, err error) { r.finish(rec, b, err) })
+}
+
+// finish applies policy B to a verified batch and emits it, or meters its
+// refusal.
+func (r *Router) finish(rec []byte, b *verify.Batch, err error) {
 	if err != nil {
 		// Counted by the verifier per reason, and here per publisher.
 		var rf *verify.Refusal
@@ -443,6 +469,19 @@ func (r *Router) WriteMetrics(w io.Writer) {
 	counter("bgw_router_trees_pending_evicted_total", "Pending trees evicted to make room (safe: none of their outputs was spent).", pc.Evicted())
 	fmt.Fprintf(bw, "# HELP bgw_router_trees_pending Trees verified but not yet spent by a signed carrier.\n# TYPE bgw_router_trees_pending gauge\nbgw_router_trees_pending %d\n", pc.Len())
 	fmt.Fprintf(bw, "# HELP bgw_router_trees_pending_bytes Estimated bytes held by pending trees.\n# TYPE bgw_router_trees_pending_bytes gauge\nbgw_router_trees_pending_bytes %d\n", pc.Bytes())
+	ps := r.v.ParkStats()
+	counter("bgw_router_parked_total", "Txid-only batches parked because their tree was not known yet.", ps.Parked)
+	fmt.Fprintf(bw, "# HELP bgw_router_park_released_total Parked batches released when their tree arrived, by the outcome of their verification.\n# TYPE bgw_router_park_released_total counter\n")
+	fmt.Fprintf(bw, "bgw_router_park_released_total{outcome=\"verified\"} %d\n", ps.ReleasedVerified)
+	fmt.Fprintf(bw, "bgw_router_park_released_total{outcome=\"refused\"} %d\n", ps.ReleasedRefused)
+	counter("bgw_router_park_expired_total", "Parked batches whose tree did not arrive within the park's age (refused as tree_unknown).", ps.Expired)
+	counter("bgw_router_park_full_total", "Parked batches evicted by a park bound, or too large to park (refused as park_full).", ps.Full)
+	fmt.Fprintf(bw, "# HELP bgw_router_parked Batches parked now.\n# TYPE bgw_router_parked gauge\nbgw_router_parked %d\n", ps.Len)
+	fmt.Fprintf(bw, "# HELP bgw_router_parked_bytes Bytes the parked batches hold.\n# TYPE bgw_router_parked_bytes gauge\nbgw_router_parked_bytes %d\n", ps.Bytes)
+	counter("bgw_router_tree_fetches_total", "Tree fetches started on a miss (a tree source).", vc.TreeFetches.Load())
+	counter("bgw_router_tree_fetch_failures_total", "Tree fetches that found no tree, or one that failed its tree check.", vc.TreeFetchFailures.Load())
+	counter("bgw_router_trees_fetched_total", "Fetched trees that passed the tree check and released their parked batches.", vc.TreesFetched.Load())
+	counter("bgw_router_callback_panics_total", "Panics recovered while finishing a batch released from the park.", vc.CallbackPanics.Load())
 	counter("bgw_router_policy_allowed_packets_total", "Inner packets policy B allowed.", r.p.AllowedPackets())
 	fmt.Fprintf(bw, "# HELP bgw_router_policy_dropped_packets_total Inner packets policy B dropped, per reason.\n# TYPE bgw_router_policy_dropped_packets_total counter\n")
 	for _, rs := range policy.Reasons() {

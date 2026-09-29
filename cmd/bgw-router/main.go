@@ -55,6 +55,17 @@
 //	-idle-timeout   wait for a record header before closing a connection (0 = none)
 //	-record-timeout read the rest of a record within this (0 = none)
 //	-max-inflight   bytes held by records in flight across connections
+//	-park-max-age   how long a txid-only batch whose tree is unknown waits for
+//	                its tree before it is refused as tree_unknown (0 = the
+//	                default, 2s, sized from the R1.1 repair tail)
+//	-park-max, -park-max-bytes, -park-max-per-publisher, -park-max-per-tree
+//	                the park's bounds (0 = the default); a batch evicted by
+//	                one is refused as park_full
+//	-tree-fetch-url on a tree miss, GET <url>/tree/<txid> (Atomic BEEF) while
+//	                the batches wait; with -flows, the descriptors' trees
+//	                are asked first
+//	-tree-fetch-timeout
+//	                bound on one tree fetch (0 = the default, 1s)
 package main
 
 import (
@@ -87,6 +98,7 @@ import (
 	"github.com/lightwebinc/bgateway/internal/flowdesc"
 	"github.com/lightwebinc/bgateway/internal/lab"
 	"github.com/lightwebinc/bgateway/internal/policy"
+	"github.com/lightwebinc/bgateway/internal/treesource"
 	"github.com/lightwebinc/bgateway/internal/verify"
 )
 
@@ -104,6 +116,10 @@ type config struct {
 	maxPending, maxPendingPerPub, meterPublishers                       int
 	idleTimeout, recordTimeout                                          time.Duration
 	maxInFlight, maxPendingBytes                                        int64
+	parkMaxAge, treeFetchTimeout                                        time.Duration
+	parkMax, parkMaxPerPub, parkMaxPerTree                              int
+	parkMaxBytes                                                        int64
+	treeFetchURL                                                        string
 }
 
 // defaults is the configuration the flags start from: every bound at its
@@ -116,6 +132,9 @@ func defaults() config {
 		maxPendingBytes: verify.DefaultMaxPendingBytes, meterPublishers: DefaultMeterPublishers,
 		maxConns: DefaultMaxConns, idleTimeout: DefaultIdleTimeout, recordTimeout: DefaultRecordTimeout,
 		maxInFlight: DefaultMaxInFlight,
+		parkMaxAge:  verify.DefaultParkMaxAge, parkMax: verify.DefaultMaxParked, parkMaxBytes: verify.DefaultMaxParkedBytes,
+		parkMaxPerPub: verify.DefaultMaxParkedPerPublisher, parkMaxPerTree: verify.DefaultMaxParkedPerTree,
+		treeFetchTimeout: treesource.DefaultFetchTimeout,
 	}
 }
 
@@ -176,6 +195,13 @@ func parseArgs(args []string, stderr io.Writer) (config, error) {
 	fs.Int64Var(&c.maxPendingBytes, "max-pending-bytes", verify.DefaultMaxPendingBytes, fmt.Sprintf("estimated bytes the pending trees may hold; a tree larger than this is never held pending (0 = the default, at most %d)", capMaxPendingBytes))
 	fs.IntVar(&c.maxPendingPerPub, "max-pending-per-publisher", verify.DefaultMaxPendingPerPublisher, "pending trees one publisher may hold (at most -max-pending); past it, that publisher's least recently used pending tree is evicted (0 = the default)")
 	fs.IntVar(&c.meterPublishers, "meter-publishers", DefaultMeterPublishers, fmt.Sprintf("publishers metered under their own label, by verified bytes; the rest are \"other\" (0 = every publisher is \"other\", at most %d)", maxMeterPublishers))
+	fs.DurationVar(&c.parkMaxAge, "park-max-age", verify.DefaultParkMaxAge, fmt.Sprintf("how long a txid-only batch whose tree is not known yet waits for it (the tree-carrying batch, or a fetch) before it is refused as tree_unknown; sized from the measured repair tail (0 = the default, at most %v)", capParkMaxAge))
+	fs.IntVar(&c.parkMax, "park-max", verify.DefaultMaxParked, fmt.Sprintf("batches parked at once; past it the oldest is refused as park_full (0 = the default, at most %d)", capMaxParked))
+	fs.Int64Var(&c.parkMaxBytes, "park-max-bytes", verify.DefaultMaxParkedBytes, fmt.Sprintf("bytes the parked batches may hold (0 = the default, at most %d)", capMaxParkedBytes))
+	fs.IntVar(&c.parkMaxPerPub, "park-max-per-publisher", verify.DefaultMaxParkedPerPublisher, "parked batches one claimed publisher may hold (at most -park-max; 0 = the default)")
+	fs.IntVar(&c.parkMaxPerTree, "park-max-per-tree", verify.DefaultMaxParkedPerTree, "parked batches waiting for one tree (at most -park-max; 0 = the default)")
+	fs.StringVar(&c.treeFetchURL, "tree-fetch-url", "", "on a tree miss, fetch GET <url>/tree/<txid> (Atomic BEEF) while the batches wait; the tree gets the full tree check before use (empty = no HTTP fetch)")
+	fs.DurationVar(&c.treeFetchTimeout, "tree-fetch-timeout", treesource.DefaultFetchTimeout, fmt.Sprintf("bound on one tree fetch, response included (0 = the default, at most %v)", capParkMaxAge))
 	fs.Usage = func() {
 		fmt.Fprint(stderr, usageHead)
 		fs.PrintDefaults()
@@ -229,7 +255,7 @@ func assemble(c config, stderr io.Writer) (*Router, *bca.Adapter, error) {
 	if s, ok := tracker.(*lab.HeaderStore); ok {
 		store = s
 	}
-	adapter, err := loadFlows(c, store, stderr)
+	adapter, flows, err := loadFlows(c, store, stderr)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -242,7 +268,8 @@ func assemble(c config, stderr io.Writer) (*Router, *bca.Adapter, error) {
 		return nil, nil, err
 	}
 	if c.maxConns < 0 || c.maxTrees < 0 || c.maxTreesPerPub < 0 || c.maxInFlight < 0 || c.idleTimeout < 0 || c.recordTimeout < 0 ||
-		c.maxPending < 0 || c.maxPendingBytes < 0 || c.maxPendingPerPub < 0 || c.meterPublishers < 0 {
+		c.maxPending < 0 || c.maxPendingBytes < 0 || c.maxPendingPerPub < 0 || c.meterPublishers < 0 ||
+		c.parkMaxAge < 0 || c.parkMax < 0 || c.parkMaxBytes < 0 || c.parkMaxPerPub < 0 || c.parkMaxPerTree < 0 || c.treeFetchTimeout < 0 {
 		return nil, nil, errors.New("limits must not be negative")
 	}
 	if c.meterPublishers > maxMeterPublishers {
@@ -255,21 +282,35 @@ func assemble(c config, stderr io.Writer) (*Router, *bca.Adapter, error) {
 		{"-max-trees", int64(c.maxTrees), capMaxTrees},
 		{"-max-pending", int64(c.maxPending), capMaxPending},
 		{"-max-pending-bytes", c.maxPendingBytes, capMaxPendingBytes},
+		{"-park-max", int64(c.parkMax), capMaxParked},
+		{"-park-max-bytes", c.parkMaxBytes, capMaxParkedBytes},
+		{"-park-max-age", int64(c.parkMaxAge), int64(capParkMaxAge)},
+		{"-tree-fetch-timeout", int64(c.treeFetchTimeout), int64(capParkMaxAge)},
 	} {
 		if b.val > b.cap {
 			return nil, nil, fmt.Errorf("%s %d is above %d", b.flag, b.val, b.cap)
 		}
 	}
+	src, httpSrc, err := treeSources(c, flows, maxObj)
+	if err != nil {
+		return nil, nil, err
+	}
 	cache := verify.NewTreeCache(c.maxTrees, 0)
 	cache.SetMaxPerPublisher(c.maxTreesPerPub)
-	v, err := verify.New(verify.Options{
+	o := verify.Options{
 		Tracker:   tracker,
 		Path:      path,
 		MaxObject: maxObj,
 		Cache:     cache,
 		Pending:   verify.NewPendingCache(c.maxPending, c.maxPendingPerPub, c.maxPendingBytes),
 		Admit:     pol.AdmitPublisher,
-	})
+		Park: verify.ParkOptions{
+			MaxAge: c.parkMaxAge, MaxEntries: c.parkMax, MaxBytes: c.parkMaxBytes,
+			MaxPerPublisher: c.parkMaxPerPub, MaxPerTree: c.parkMaxPerTree,
+		},
+		Source: src,
+	}
+	v, err := verify.New(o)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -278,6 +319,7 @@ func assemble(c config, stderr io.Writer) (*Router, *bca.Adapter, error) {
 		return nil, nil, err
 	}
 	r := NewRouter(v, pol, rw, out, nil)
+	r.httpSrc = httpSrc
 	r.SetMeterPublishers(c.meterPublishers)
 	r.SetLimits(Limits{MaxConns: c.maxConns, IdleTimeout: c.idleTimeout, RecordTimeout: c.recordTimeout, MaxInFlight: c.maxInFlight})
 	return r, adapter, nil
@@ -295,6 +337,9 @@ func serve(ctx context.Context, c config, stdin io.Reader, stderr io.Writer) err
 	var extra []func(io.Writer)
 	if adapter != nil {
 		extra = append(extra, func(w io.Writer) { writeBCAMetrics(w, adapter) })
+	}
+	if r.httpSrc != nil {
+		extra = append(extra, func(w io.Writer) { writeTreeFetchMetrics(w, r.httpSrc) })
 	}
 	if c.metrics != "" {
 		ln, err := net.Listen("tcp", c.metrics)
@@ -316,6 +361,14 @@ func serve(ctx context.Context, c config, stdin io.Reader, stderr io.Writer) err
 			rd = f
 		}
 		err := r.ReadStream(ctx, rd)
+		// Parked batches finish (released or expired) within the park's
+		// age; wait for them so the counters are whole.
+		dctx, cancel := context.WithTimeout(ctx, r.v.ParkOptions().MaxAge+c.treeFetchTimeout+time.Second)
+		derr := r.v.Drain(dctx)
+		cancel()
+		if derr != nil {
+			r.v.ExpireParked()
+		}
 		r.WriteMetrics(stderr)
 		for _, f := range extra {
 			f(stderr)
@@ -326,7 +379,59 @@ func serve(ctx context.Context, c config, stdin io.Reader, stderr io.Writer) err
 	if err != nil {
 		return err
 	}
-	return r.Serve(ctx, ln)
+	err = r.Serve(ctx, ln)
+	// Shutting down: what is still parked is refused now.
+	r.v.ExpireParked()
+	return err
+}
+
+// treeSources builds the tree source a miss asks: the flow descriptors'
+// registering trees (-flows), then GET <-tree-fetch-url>/tree/<txid>. It
+// returns nil when neither is configured.
+func treeSources(c config, flows *flowdesc.Store, maxObj int) (verify.TreeSource, *treesource.HTTPTreeSource, error) {
+	var ss treesource.Sources
+	if flows != nil {
+		fs, err := treesource.NewFlowDescTreeSource(flows)
+		if err != nil {
+			return nil, nil, fmt.Errorf("-flows: %w", err)
+		}
+		if fs.Len() > 0 {
+			ss = append(ss, fs)
+		}
+	}
+	var hs *treesource.HTTPTreeSource
+	if c.treeFetchURL != "" {
+		var err error
+		if hs, err = treesource.NewHTTPTreeSource(treesource.HTTPOptions{Base: c.treeFetchURL, Timeout: c.treeFetchTimeout, MaxResponse: int64(maxObj)}); err != nil {
+			return nil, nil, fmt.Errorf("-tree-fetch-url: %w", err)
+		}
+		ss = append(ss, hs)
+	}
+	switch len(ss) {
+	case 0:
+		return nil, nil, nil
+	case 1:
+		return ss[0], hs, nil
+	}
+	return ss, hs, nil
+}
+
+// writeTreeFetchMetrics writes the HTTP tree source's counters.
+func writeTreeFetchMetrics(w io.Writer, s *treesource.HTTPTreeSource) {
+	bw := bufio.NewWriter(w)
+	defer bw.Flush()
+	st := s.Stats()
+	fmt.Fprintf(bw, "# HELP bgw_router_tree_fetch_http_total HTTP tree fetch calls, by result.\n# TYPE bgw_router_tree_fetch_http_total counter\n")
+	for _, kv := range []struct {
+		result string
+		v      uint64
+	}{
+		{"found", st.Found}, {"miss", st.Misses}, {"error", st.Errors}, {"shared", st.Shared},
+		{"negative_cached", st.NegativeHits}, {"rate_limited", st.RateLimited},
+	} {
+		fmt.Fprintf(bw, "bgw_router_tree_fetch_http_total{result=%q} %d\n", kv.result, kv.v)
+	}
+	fmt.Fprintf(bw, "# HELP bgw_router_tree_fetch_http_requests_total HTTP tree fetch requests sent.\n# TYPE bgw_router_tree_fetch_http_requests_total counter\nbgw_router_tree_fetch_http_requests_total %d\n", st.Requests)
 }
 
 // metricsServer serves the router's counters, then each extra writer's.
@@ -382,30 +487,31 @@ func (refuseAll) Certified([33]byte, chainhash.Hash, carrier.Registration, netip
 }
 
 // loadFlows reads -flows into a BCA adapter whose checker binds every
-// certified header to the router's own -headers (bca.Params.Chain). It is
+// certified header to the router's own -headers (bca.Params.Chain), and
+// returns the descriptors too (their trees answer tree misses). Both are
 // nil without -flows.
-func loadFlows(c config, store *lab.HeaderStore, stderr io.Writer) (*bca.Adapter, error) {
+func loadFlows(c config, store *lab.HeaderStore, stderr io.Writer) (*bca.Adapter, *flowdesc.Store, error) {
 	if c.flows == "" {
 		if c.bcaLabBits != 0 {
-			return nil, errors.New("-bca-lab-bits needs -flows")
+			return nil, nil, errors.New("-bca-lab-bits needs -flows")
 		}
-		return nil, nil
+		return nil, nil, nil
 	}
 	if store == nil {
-		return nil, errors.New("-flows needs -headers: a certified address's header is checked against the headers this router trusts, which -trust-any-root does not hold")
+		return nil, nil, errors.New("-flows needs -headers: a certified address's header is checked against the headers this router trusts, which -trust-any-root does not hold")
 	}
 	params := bca.Mainnet
 	if c.bcaLabBits != 0 {
 		params = bca.Lab(c.bcaLabBits)
 		if _, err := params.RequiredZeroBits(0); err != nil {
-			return nil, fmt.Errorf("-bca-lab-bits: %w", err)
+			return nil, nil, fmt.Errorf("-bca-lab-bits: %w", err)
 		}
 		fmt.Fprintln(stderr, "bgw-router: WARNING: -bca-lab-bits certifies under the lab proof-of-work rule; an address then costs a registering tree mined on this router's header chain, not the paper's work")
 	}
 	params.Chain = store
 	fs, err := flowdesc.Load(c.flows)
 	if err != nil {
-		return nil, fmt.Errorf("-flows: %w", err)
+		return nil, nil, fmt.Errorf("-flows: %w", err)
 	}
 	for _, d := range fs.Descriptors() {
 		for _, reg := range d.Registrations {
@@ -420,9 +526,9 @@ func loadFlows(c config, store *lab.HeaderStore, stderr io.Writer) (*bca.Adapter
 	}
 	a, err := bca.NewAdapter(fs, bca.NewCertChecker(params, 0))
 	if err != nil {
-		return nil, fmt.Errorf("-flows: %w", err)
+		return nil, nil, fmt.Errorf("-flows: %w", err)
 	}
-	return a, nil
+	return a, fs, nil
 }
 
 // writeBCAMetrics writes the adapter's counters in Prometheus text format.
@@ -454,6 +560,11 @@ const (
 	capMaxTrees        = 1 << 20
 	capMaxPending      = 1 << 20
 	capMaxPendingBytes = 1 << 30
+	capMaxParked       = 1 << 20
+	capMaxParkedBytes  = 1 << 30
+	// capParkMaxAge bounds how long a batch may be held for its tree (and
+	// one fetch): far past any measured repair tail.
+	capParkMaxAge = time.Minute
 )
 
 // loadHeaders reads "HEIGHT ROOT" lines (the root in the usual reversed hex
