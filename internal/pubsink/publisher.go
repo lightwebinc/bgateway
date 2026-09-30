@@ -165,6 +165,7 @@ type Sent struct {
 	Entry      SendEntry
 	Object     []byte // the BEEF object
 	Submission []byte // the BRC-149 submission record
+	Carrier    chainhash.Hash
 }
 
 // NewPublisher checks cfg, mints the first tree, and writes the log header.
@@ -492,7 +493,7 @@ func (p *Publisher) Build(ctx context.Context, b *Batch) (*Sent, error) {
 	t.next++
 	t.first = false
 	p.seq++
-	s := &Sent{Object: obj, Submission: sub, Entry: SendEntry{
+	s := &Sent{Object: obj, Submission: sub, Carrier: *k.TxID(), Entry: SendEntry{
 		Pub:         p.pubTag,
 		Seq:         rec.Seq,
 		CreatedUs:   created,

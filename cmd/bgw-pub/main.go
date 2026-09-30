@@ -24,6 +24,10 @@
 //	-batch-wait     batch time bound from its first packet (maxWait)
 //	-packet-size    synthetic IPv6/UDP packet size in bytes (64, 512, 1280, or 56 to 9000)
 //	-pcap           read packets from this classic pcap instead (reopened per phase)
+//	-tun            read the packets the kernel routes into this TUN device instead
+//	                (Linux, CAP_NET_ADMIN; one phase, unpaced, until interrupted
+//	                unless -count is set): with bgw-router -emit tun: on the far
+//	                side, a live IP path such as a ping
 //	-rate           packets per second offered to the batcher (0 = as fast as possible)
 //	-count          packets per phase (0 = until interrupted; one phase only)
 //	-log            send log path ("-" = stdout)
@@ -49,6 +53,8 @@
 //	-chain-home     LAB ONLY: spend funding trees minted on a real node's chain and
 //	                kept in this home directory (bgw-pub chain init, fund, mint)
 //	                instead of minting lab trees; never mines and never mints
+//	-trace          write one line per published carrier to stderr: its txid,
+//	                the tree output it spends, and each inner packet
 //	-src            the synthetic packets' IPv6 source: an address, or "certified"
 //	                (with -chain-home, the default): the certified address of the
 //	                tree each batch spends
@@ -79,22 +85,24 @@ import (
 	"github.com/lightwebinc/shard-common/objfmt"
 
 	"github.com/lightwebinc/bgateway/internal/carrier"
+	"github.com/lightwebinc/bgateway/internal/emit"
 	"github.com/lightwebinc/bgateway/internal/lab"
+	"github.com/lightwebinc/bgateway/internal/pktinfo"
 	"github.com/lightwebinc/bgateway/internal/pubsink"
 	"github.com/lightwebinc/bgateway/internal/realtree"
 	"github.com/lightwebinc/bgateway/internal/record"
 )
 
 type config struct {
-	addr, topic, pcap, logPath, mode, limit, identity string
-	treeListen, chainHome, src                        string
-	phases                                            []int
-	batchBytes, packetSize, count, labDepth, treeOuts int
-	treeEvery                                         int
-	batchWait, phaseGap                               time.Duration
-	rate                                              float64
-	seqStart, seed                                    uint64
-	deliver                                           bool
+	addr, topic, pcap, tun, logPath, mode, limit, identity string
+	treeListen, chainHome, src                             string
+	phases                                                 []int
+	batchBytes, packetSize, count, labDepth, treeOuts      int
+	treeEvery                                              int
+	batchWait, phaseGap                                    time.Duration
+	rate                                                   float64
+	seqStart, seed                                         uint64
+	deliver, trace                                         bool
 }
 
 // treeLinger is how long -tree-listen keeps serving after the last batch:
@@ -120,6 +128,7 @@ func main() {
 	flag.DurationVar(&c.batchWait, "batch-wait", 5*time.Millisecond, "batch time bound from its first packet (maxWait)")
 	flag.IntVar(&c.packetSize, "packet-size", 1280, "synthetic IPv6/UDP packet size in bytes")
 	flag.StringVar(&c.pcap, "pcap", "", "read packets from this classic pcap file instead of making them")
+	flag.StringVar(&c.tun, "tun", "", "read the packets the kernel routes into this TUN device instead (Linux; unpaced, -count 0 by default)")
 	flag.Float64Var(&c.rate, "rate", 1000, "packets per second offered to the batcher (0 = as fast as possible)")
 	flag.IntVar(&c.count, "count", 1000, "packets per phase (0 = until interrupted, one phase only)")
 	flag.StringVar(&c.logPath, "log", "bgw-send.log", `send log path ("-" = stdout)`)
@@ -135,6 +144,7 @@ func main() {
 	flag.StringVar(&c.treeListen, "tree-listen", "", "serve this publisher's own trees at GET /tree/<txid> (Atomic BEEF) on this address (empty = off)")
 	flag.BoolVar(&c.deliver, "deliver", false, "LAB ONLY: write delivery records straight to a router's -listen (no plane)")
 	flag.StringVar(&c.chainHome, "chain-home", "", "LAB ONLY: spend the funding trees minted on a real node's chain and kept in this home (bgw-pub chain mint) instead of lab trees; never mines or mints")
+	flag.BoolVar(&c.trace, "trace", false, "write one line per published carrier to stderr: its txid, the tree output it spends, and each inner packet")
 	flag.StringVar(&c.src, "src", "", `the synthetic packets' IPv6 source: an address, or "certified" (the certified address of the tree each batch spends; needs -chain-home, where it is the default)`)
 	flag.Usage = func() {
 		fmt.Fprintf(flag.CommandLine.Output(), "usage: bgw-pub [flags]\n       bgw-pub chain COMMAND [flags]   (real-chain trees: init, fund, mint, prove, status, headers)\n\nFlags:\n")
@@ -154,6 +164,15 @@ func main() {
 		}
 	}
 
+	if c.tun != "" {
+		// A live source: take packets as they come, until interrupted.
+		c.rate = 0
+		set := false
+		flag.Visit(func(f *flag.Flag) { set = set || f.Name == "count" })
+		if !set {
+			c.count = 0
+		}
+	}
 	for _, f := range strings.Split(phases, ",") {
 		n, err := strconv.Atoi(strings.TrimSpace(f))
 		if err != nil {
@@ -194,20 +213,30 @@ func run(c config) error {
 			return err
 		}
 	}
-	if c.pcap == "" {
+	if c.tun != "" && c.pcap != "" {
+		return errors.New("-tun and -pcap are two packet sources: give one")
+	}
+	if c.tun != "" && len(c.phases) > 1 {
+		return errors.New("-tun is a live source: give a single -batch-packets value")
+	}
+	if c.pcap == "" && c.tun == "" {
 		if _, err := pubsink.NewSyntheticSource(c.packetSize); err != nil {
 			return err
 		}
 	}
-	certified := c.src == "certified" || (c.src == "" && c.chainHome != "" && c.pcap == "")
+	file := c.pcap
+	if file == "" {
+		file = c.tun
+	}
+	certified := c.src == "certified" || (c.src == "" && c.chainHome != "" && file == "")
 	switch {
 	case certified && c.chainHome == "":
 		return errors.New(`-src certified needs -chain-home: only a real-chain tree carries a certified address`)
-	case certified && c.pcap != "":
-		return errors.New(`-pcap cannot take the certified source address; give -src an address or leave it empty`)
+	case certified && file != "":
+		return errors.New(`-pcap and -tun cannot take the certified source address; give -src an address or leave it empty`)
 	case !certified && c.src != "":
-		if c.pcap != "" {
-			return errors.New("-src sets the synthetic packets' source; it does not apply to -pcap")
+		if file != "" {
+			return errors.New("-src sets the synthetic packets' source; it does not apply to -pcap or -tun")
 		}
 		a, err := netip.ParseAddr(c.src)
 		if err != nil || !a.Is6() || a.Is4In6() {
@@ -357,7 +386,7 @@ type totals struct {
 func phase(parent context.Context, c config, pol pubsink.Policy, pub *pubsink.Publisher, w *writer, tot *totals) error {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
-	next, closeSrc, err := source(c)
+	next, closeSrc, err := source(ctx, c)
 	if err != nil {
 		return err
 	}
@@ -389,6 +418,9 @@ func phase(parent context.Context, c config, pol pubsink.Policy, pub *pubsink.Pu
 		if err := w.commit(ctx, pub, s); err != nil {
 			return err
 		}
+		if c.trace {
+			traceSent(s, bt)
+		}
 		tot.batches++
 		tot.packets += s.Entry.Packets
 		tot.packetBytes += int64(s.Entry.PacketBytes)
@@ -408,6 +440,19 @@ func phase(parent context.Context, c config, pol pubsink.Policy, pub *pubsink.Pu
 		return ferr
 	}
 	return parent.Err()
+}
+
+// traceSent writes the -trace line for one published carrier.
+func traceSent(s *pubsink.Sent, bt *pubsink.Batch) {
+	e := s.Entry
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s publish carrier %s spends tree %s:%d, %s %d bytes, seq %d",
+		time.Now().UTC().Format("15:04:05.000"), s.Carrier, e.Tree, e.Vout, e.Encoding, e.RecordBytes, e.Seq)
+	for _, p := range bt.Packets {
+		b.WriteString("\n    ")
+		b.WriteString(pktinfo.Summary(p))
+	}
+	log.Print(b.String())
 }
 
 // fillTime is how long maxPackets packets take to arrive at rate (0 when
@@ -485,7 +530,25 @@ func feed(ctx context.Context, in chan<- pubsink.Packet, next func() ([]byte, er
 	return nil
 }
 
-func source(c config) (func() ([]byte, error), func(), error) {
+// source is the phase's packet source. A TUN read blocks, so the TUN is
+// closed when ctx ends, which ends the read.
+func source(ctx context.Context, c config) (func() ([]byte, error), func(), error) {
+	if c.tun != "" {
+		t, err := emit.OpenTUN(c.tun)
+		if err != nil {
+			return nil, nil, err
+		}
+		stop := context.AfterFunc(ctx, func() { _ = t.Close() })
+		log.Printf("reading packets from TUN %s", c.tun)
+		return func() ([]byte, error) {
+			buf := make([]byte, 9000)
+			n, err := t.Read(buf)
+			if errors.Is(err, os.ErrClosed) {
+				return nil, io.EOF
+			}
+			return buf[:n], err
+		}, func() { stop(); _ = t.Close() }, nil
+	}
 	if c.pcap == "" {
 		src, err := pubsink.NewSyntheticSource(c.packetSize)
 		if err != nil {

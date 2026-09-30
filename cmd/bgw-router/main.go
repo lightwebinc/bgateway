@@ -22,6 +22,8 @@
 //	-in             file of delivery records to read instead ("-" = stdin)
 //	-emit           udp:HOST:PORT, tun:NAME (Linux) or discard
 //	-metrics        address to serve /metrics on (empty = off)
+//	-trace          one line per record to stderr: each refusal, and each
+//	                verified carrier with its inner packets and their fate
 //	-headers        file of lines the router trusts: "HEIGHT MERKLE_ROOT_HEX", or
 //	                "HEIGHT HEADER_HEX" (the whole 80-byte header, which binds a
 //	                certified address's header as well as its root)
@@ -129,7 +131,7 @@ func main() {
 type config struct {
 	policy, listen, in, emit, metrics, headers, sigPath, backend, limit string
 	flows                                                               string
-	trustAny                                                            bool
+	trustAny, trace                                                     bool
 	maxTrees, maxTreesPerPub, maxConns, bcaLabBits                      int
 	maxPending, maxPendingPerPub, meterPublishers                       int
 	idleTimeout, recordTimeout                                          time.Duration
@@ -206,6 +208,7 @@ func parseArgs(args []string, stderr io.Writer) (config, error) {
 	fs.StringVar(&c.headers, "headers", "", "file of \"HEIGHT MERKLE_ROOT_HEX\" or \"HEIGHT HEADER_HEX\" lines: the blocks this router trusts (whole headers bind certified addresses)")
 	fs.StringVar(&c.flows, "flows", "", "flow descriptor file, or directory of *.json descriptors: the publishers' BCA parameters, for certified inner_src rules (needs -headers)")
 	fs.IntVar(&c.bcaLabBits, "bca-lab-bits", 0, "LAB ONLY: certify addresses under the lab proof-of-work rule with this minimum of leading zero header bits (0 = the paper's rule)")
+	fs.BoolVar(&c.trace, "trace", false, "write one line per record to stderr: each refusal, and each verified carrier with its inner packets and what became of them")
 	fs.BoolVar(&c.trustAny, "trust-any-root", false, "LAB MEASUREMENT ONLY: accept every Merkle root; SPV cost is paid but trust is not anchored")
 	fs.StringVar(&c.sigPath, "sig-path", "direct", "signature path: direct (FORKID sighash plus one ECDSA verify) or interpreter (go-sdk script engine)")
 	fs.StringVar(&c.backend, "backend", "default", "ECDSA backend: default, decred, or bdk (built with -tags bdk)")
@@ -370,6 +373,9 @@ func assemble(c config, stderr io.Writer) (*Router, *bca.Adapter, error) {
 		return nil, nil, err
 	}
 	r := NewRouter(v, pol, rw, out, nil)
+	if c.trace {
+		r.SetTrace(os.Stderr)
+	}
 	r.httpSrc = httpSrc
 	r.SetMeterPublishers(c.meterPublishers)
 	r.SetLimits(Limits{MaxConns: c.maxConns, IdleTimeout: c.idleTimeout, RecordTimeout: c.recordTimeout, MaxInFlight: c.maxInFlight})

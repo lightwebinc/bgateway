@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -16,6 +18,7 @@ import (
 	"github.com/lightwebinc/shard-common/objfmt"
 
 	"github.com/lightwebinc/bgateway/internal/emit"
+	"github.com/lightwebinc/bgateway/internal/pktinfo"
 	"github.com/lightwebinc/bgateway/internal/policy"
 	"github.com/lightwebinc/bgateway/internal/treesource"
 	"github.com/lightwebinc/bgateway/internal/verify"
@@ -51,6 +54,9 @@ type Router struct {
 	seq   map[seqKey]uint64
 
 	meter *meter
+
+	// trace, when set, gets one line per record (SetTrace).
+	trace *log.Logger
 
 	// noPark makes Handle use the synchronous verifier: a txid-only batch
 	// whose tree is unknown is refused at once (the R1.1 behaviour).
@@ -141,6 +147,11 @@ func (r *Router) SetLimits(l Limits) {
 	r.lim = l
 }
 
+// SetTrace writes one line per record to w: each refusal's reason, and each
+// verified batch's carrier, age and inner packets with what became of them.
+// Call it before Serve or ReadStream.
+func (r *Router) SetTrace(w io.Writer) { r.trace = log.New(w, "", 0) }
+
 // Limits returns the effective limits.
 func (r *Router) Limits() Limits { return r.lim }
 
@@ -172,10 +183,23 @@ func (r *Router) finish(rec []byte, b *verify.Batch, err error) {
 		var rf *verify.Refusal
 		errors.As(err, &rf)
 		r.meter.refused(rf, len(rec))
+		if r.trace != nil {
+			r.trace.Printf("%s refuse %s, %d bytes", traceNow(), err, len(rec))
+		}
 		return
 	}
 	r.trackSeq(b)
 	d := r.p.Decide(b)
+	var sums []string
+	var outcome []string
+	if r.trace != nil {
+		// Read before any rewrite changes the packets.
+		for _, pkt := range b.Packets {
+			sums = append(sums, pktinfo.Summary(pkt))
+		}
+		outcome = make([]string, len(b.Packets))
+		defer func() { r.traceBatch(b, d, sums, outcome) }()
+	}
 	t := r.meter.newTally()
 	var weight uint64
 	for _, pkt := range b.Packets {
@@ -217,6 +241,9 @@ func (r *Router) finish(rec []byte, b *verify.Batch, err error) {
 			class, n := classes.classify(pkt), len(pkt)
 			if !v.Allow {
 				t.refuse(class, pktReason(v.Reason), n)
+				if outcome != nil {
+					outcome[i] = "refused " + v.Reason.String()
+				}
 				continue
 			}
 			if err := r.rw.Apply(pkt); err != nil {
@@ -240,6 +267,9 @@ func (r *Router) finish(rec []byte, b *verify.Batch, err error) {
 			}
 			r.emitted.Add(1)
 			t.forward(class, n)
+			if outcome != nil {
+				outcome[i] = "emitted"
+			}
 		}
 	default:
 		if t.refused != nil {
@@ -254,6 +284,26 @@ func (r *Router) finish(rec []byte, b *verify.Batch, err error) {
 	if r.usage != nil {
 		r.usage.add(b.Publisher, b.Topic, t)
 	}
+}
+
+func traceNow() string { return time.Now().UTC().Format("15:04:05.000") }
+
+// traceBatch writes the -trace line of one verified batch. age is the
+// router's clock minus the publisher's created stamp, so it is a latency
+// only when the two clocks agree.
+func (r *Router) traceBatch(b *verify.Batch, d policy.Decision, sums, outcome []string) {
+	var sb strings.Builder
+	age := time.Duration(time.Now().UnixMicro()-int64(b.Created)) * time.Microsecond
+	fmt.Fprintf(&sb, "%s verified carrier %s from publisher %x, tree %s:%d, seq %d, age %v, %s",
+		traceNow(), b.Carrier, b.Publisher[:8], b.Tree.String()[:16], b.Output, b.Seq, age.Round(100*time.Microsecond), d.Action)
+	for i, s := range sums {
+		o := outcome[i]
+		if o == "" {
+			o = "not emitted"
+		}
+		fmt.Fprintf(&sb, "\n    %s: %s", s, o)
+	}
+	r.trace.Print(sb.String())
 }
 
 // reserveUsage reserves the usage keys of every destination class the

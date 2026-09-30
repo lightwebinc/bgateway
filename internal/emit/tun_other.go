@@ -16,5 +16,8 @@ func (*TUN) Name() string { return "" }
 // Emit fails off Linux.
 func (*TUN) Emit([]byte) error { return errors.New("emit: TUN is Linux only") }
 
+// Read fails off Linux.
+func (*TUN) Read([]byte) (int, error) { return 0, errors.New("emit: TUN is Linux only") }
+
 // Close does nothing.
 func (*TUN) Close() error { return nil }
