@@ -274,7 +274,7 @@ cmd_status() {
     p=$([[ $s == A ]] && echo 9741 || echo 9742)
     echo "== router $s"
     vm curl -s "http://[::1]:$p/metrics" 2>/dev/null |
-      grep -E '^bgw_router_(records|accepted|signatures|trees_verified|emitted_packets|refused)_total' || echo "(not running)"
+      grep -E '^bgw_router_(records|accepted|signatures|trees_verified|emitted_packets|refused)_total' | grep -v ' 0$' || echo "(not running)"
   done
   echo "== elections"
   echo "A $CONSUMER_A $(topics_of "$CONSUMER_A")"
