@@ -57,6 +57,7 @@ walks through every command on loopback, with the output each one gives.
 | `bgw-router` | The router: BRC-149 delivery records in, verified inner packets out (TUN, UDP or discard), with policy B, parking, tree fetch, certified sources and the bflow seams |
 | `bgw-pub` | The measurement publisher: synthetic or pcap packets, batched and minted from a lab funding tree (or, `-chain-home`, a tree mined on a real lab node's chain), written to a plane ingress; can serve its own trees. `bgw-pub chain` funds, mints and keeps those real-chain trees and exports the router's headers |
 | `bgw-sink` | The measurement sink on a consumer's BEEF lane (optionally verifying and parking); `report` joins the send and receive logs, `relay` stands in for the plane on one host |
+| `bgw-dissect` | A lane capture taken apart layer by layer: outer TCP/IP, BRC-149 records, BEEF, the carrier transaction, the batch record, the inner packets |
 | `bgw-bench` | The router end to end on one host, publisher process to router over loopback, swept over backends, batch shapes and core counts |
 | `bgw-bca-mainnet` | A Bitcoin-Certified Address under the paper's mainnet work rule, on a lab chain ground to real difficulty 1 |
 
@@ -64,7 +65,7 @@ walks through every command on loopback, with the output each one gives.
 
 - [Architecture](docs/architecture.md): the components, the data flow from publisher to router, the verify pipeline, parking and tree sources, policy, emit, certified addresses, the bflow seam, and the package map
 - [Configuration](docs/configuration.md): every flag of every command with defaults and bounds, the policy document, the headers file, the flow descriptor, and the metrics
-- [Examples](docs/examples.md): runnable loopback walkthroughs, and the container
+- [Examples](docs/examples.md): runnable loopback walkthroughs (including a live ping and web page both ways, and the same over a real plane with `scripts/lab-ping.sh`), and the container
 - [Measurements](docs/measurements.md): the R1.0 router measurements on one host, against the design's sections 6.1 and 6.2, and the R1.1 plane runs
 - [R1.1 runbook](docs/r1.1-runbook.md): the R1.1 devnet run (plane latency and the repair tail); devnet runs are an owner stop point
 - [The bflow seam](docs/bflow-seam.md): the usage tap and the funded rule, the two HTTP/JSON seams to bflow (R1.4)

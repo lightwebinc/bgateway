@@ -69,6 +69,10 @@ type PcapReader struct {
 	buf      []byte
 	Stats    PcapStats
 	LastTime int64 // capture timestamp of the last packet returned, unix microseconds
+	// AnySize returns packets of any size, for a reader that dissects a
+	// capture rather than batching it (GRO hands a capture outer segments
+	// far above record.MaxPacketSize).
+	AnySize bool
 }
 
 // NewPcapReader reads and checks the global header.
@@ -150,7 +154,7 @@ func (p *PcapReader) Next() ([]byte, error) {
 		default:
 			return nil, err
 		}
-		if len(pkt) > record.MaxPacketSize {
+		if !p.AnySize && len(pkt) > record.MaxPacketSize {
 			p.Stats.Oversize++
 			continue
 		}

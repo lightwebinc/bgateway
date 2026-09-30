@@ -580,6 +580,134 @@ then throttled. The full contract, and the test that runs this repository's
 binaries against a real bflow payee and agent, are in
 [bflow-seam.md](bflow-seam.md).
 
+## A live path: ping and a web page, both ways
+
+Two gateways, one per side, each with a TUN pair: `bgw-pub -tun` reads what
+the kernel routes towards the other side, and `bgw-router -emit tun:` writes
+what arrives. A ping, or any TCP connection, then crosses as one signed
+carrier transaction per packet, each way. Here the two sides are network
+namespaces and a veth stands in for the plane (`-deliver`); it needs root
+for the namespaces and TUN devices.
+
+```sh
+BGW=$PWD/bin; cd "$(mktemp -d)"; chmod 755 .
+cat > policy.json <<'EOF'
+{
+  "publisher": {"any_funded": true},
+  "topic": ["tm_bgw_lab"],
+  "inner_src": [{"prefix": "2001:db8::/32"}],
+  "inner_dst": {"prefixes": ["2001:db8::/32"]},
+  "proto_port": {"default": "allow"},
+  "mtu": 1500
+}
+EOF
+mkdir www; echo 'Hello from side B, carried in BEEF transactions' > www/index.html
+# Two sides joined by a veth that stands in for the plane.
+sudo ip netns add bgwA; sudo ip netns add bgwB
+sudo ip link add vA netns bgwA type veth peer name vB netns bgwB
+sudo ip -n bgwA addr add 2001:db8:ffff::a/64 dev vA nodad; sudo ip -n bgwA link set vA up
+sudo ip -n bgwB addr add 2001:db8:ffff::b/64 dev vB nodad; sudo ip -n bgwB link set vB up
+# side NAME ADDRESS PEER_PREFIX PEER_ROUTER: one gateway in its namespace.
+side() {
+  sudo ip -n "$1" link set lo up
+  sudo ip -n "$1" addr add "$2/128" dev lo
+  sudo ip -n "$1" tuntap add bgwin mode tun; sudo ip -n "$1" tuntap add bgwout mode tun
+  sudo ip -n "$1" link set bgwin up; sudo ip -n "$1" link set bgwout up
+  sudo ip -n "$1" route add "$3" dev bgwin
+  sudo ip netns exec "$1" $BGW/bgw-router -policy policy.json -trust-any-root \
+    -listen '[::]:8740' -emit tun:bgwout -trace 2>"$1-router.log" &
+  sleep 0.5
+  sudo ip netns exec "$1" $BGW/bgw-pub -tun bgwin -deliver -addr "$4" \
+    -batch-packets 1 -batch-wait 1ms -identity "lab side $1" -trace -log "$1-send.log" 2>"$1-pub.log" &
+}
+side bgwA 2001:db8:a::1 2001:db8:b::/48 '[2001:db8:ffff::b]:8740'
+side bgwB 2001:db8:b::1 2001:db8:a::/48 '[2001:db8:ffff::a]:8740'
+sudo ip netns exec bgwB python3 -m http.server -d www --bind 2001:db8:b::1 8080 >/dev/null 2>&1 &
+sudo ip netns exec bgwB timeout 6 tcpdump -i vB -w plane.pcap 'tcp port 8740' 2>/dev/null &
+sleep 1
+sudo ip netns exec bgwA ping -c 3 -I 2001:db8:a::1 2001:db8:b::1
+sudo ip netns exec bgwA curl -s 'http://[2001:db8:b::1]:8080/'
+```
+
+```text
+PING 2001:db8:b::1 (2001:db8:b::1) from 2001:db8:a::1 : 56 data bytes
+64 bytes from 2001:db8:b::1: icmp_seq=1 ttl=63 time=4.20 ms
+64 bytes from 2001:db8:b::1: icmp_seq=2 ttl=63 time=3.82 ms
+64 bytes from 2001:db8:b::1: icmp_seq=3 ttl=63 time=7.22 ms
+Hello from side B, carried in BEEF transactions
+```
+
+`-trace` shows each crossing. Side A's publisher signs a carrier for the
+echo request; side B's router verifies that txid and emits the packet; the
+reply comes back in a carrier of side B's own:
+
+```text
+bgw-pub: 04:16:16.101 publish carrier a8142b25e6991b830a134eaa6e0bf49db42fd89e908b69d0cd2f5e5af511d25e spends tree 2be04630dd5a451e:1, v2 424 bytes, seq 1790741774492045
+    ICMPv6 echo-request 2001:db8:a::1 > 2001:db8:b::1 id=39766 seq=1
+04:16:16.102 verified carrier a8142b25e6991b830a134eaa6e0bf49db42fd89e908b69d0cd2f5e5af511d25e from publisher 02fabbe6e4bde429, tree 2be04630dd5a451e:1, seq 1790741774492045, age 2.1ms, strip_emit
+    ICMPv6 echo-request 2001:db8:a::1 > 2001:db8:b::1 id=39766 seq=1: emitted
+04:16:16.104 verified carrier 708ff8c884127822d9e964b260c55c82862bcf1ba4910597d2a3340f96089a60 from publisher 03505382bb01c734, tree 4eeb34b9374cc853:1, seq 1790741775133702, age 1.6ms, strip_emit
+    ICMPv6 echo-reply 2001:db8:b::1 > 2001:db8:a::1 id=39766 seq=1: emitted
+```
+
+The kernel's own router solicitation from the new TUN crosses too, and side
+B's policy refuses it (`refused src`: its link-local source is outside
+`inner_src`). `bgw-dissect` takes the capture of the stand-in plane apart,
+layer by layer; `-match` picks the record whose inner packet holds the HTTP
+request:
+
+```sh
+$BGW/bgw-dissect -pcap plane.pcap -topic tm_bgw_lab -match 'GET /'
+```
+
+```text
+━━ record 1, captured 2026-09-30 04:16:18.162537 UTC ━━
+└─ IPv6  2001:db8:ffff::a → 2001:db8:ffff::b  hop limit 64
+  └─ TCP  54860 → 8740  seq 454053678  flags [PSH ACK]  1 segment(s), 513 record bytes
+    └─ BRC-149 delivery record  TopicID b593720db2557019…  payload 477 bytes
+      └─ BRC-149 submission record  tag 0xBEEF  version 1  topic "tm_bgw_lab"
+        └─ BEEF  BEEF V2 (BRC-96)  magic 0200beef  458 bytes  2 transaction(s)  0 BUMP(s)
+            · tree 2be04630dd5a451ee7130f5b811299c20fbbf2801c257b95be626122014d4ab9  (txid only: the router holds it)
+          └─ BSV transaction (carrier)  txid 55cdafea4f2922c97c822a5c5bb7e1c6a3547a94fd40ca03c0d2a031c0b923a7
+              version 1  locktime 4102444800  1 input  1 output  418 bytes
+              input 0   spends 2be04630dd5a451ee7130f5b811299c20fbbf2801c257b95be626122014d4ab9:6  nSequence 0
+                        unlocking: ECDSA signature 30440220755a5fab…65e341
+              output 0  1 sat  PushDrop: <pubkey 030618174ca3…> OP_CHECKSIG <246-byte batch record> OP_DROP
+            └─ bgateway batch record  publisher 02fabbe6e4bde429…  seq 1790741774492050  created 04:16:18.161326  1 packet(s)
+              └─ inner IPv6  2001:db8:a::1 → 2001:db8:b::1  hop limit 64  155 bytes
+                └─ inner TCP  59932 → 8080  seq 232260412  ack 1863532988  flags [PSH ACK]  data "GET / HTTP/1.1\r\nHost: [2001:db8:b::1]:8080\r\nUser…"
+```
+
+TCP/IP inside a BSV transaction inside BEEF inside TCP/IP. Clean up with:
+
+```sh
+sudo ip netns pids bgwA | xargs -r sudo kill; sudo ip netns pids bgwB | xargs -r sudo kill
+sudo ip netns del bgwA; sudo ip netns del bgwB
+```
+
+### Across a real plane
+
+`scripts/lab-ping.sh` sets up the same two sides over a real plane: both
+gateways on one host that holds two consumers' BEEF lanes, each publisher
+writing to the plane's ingress on the topic the other side's consumer
+elects. It borrows the two lanes (stopping what normally holds them and
+adding one topic to each election) and `down` restores both. Its header
+lists the environment it reads; the operator keeps the lab's values in a
+file named by `LAB_PING_ENV`.
+
+```sh
+scripts/lab-ping.sh up          # build, stage, elect, start; waits for the first reply
+scripts/lab-ping.sh demo        # tmux: a shell in each side above, each side's -trace below
+scripts/lab-ping.sh capture B   # 20 s pcap of side B's lane, for bgw-dissect
+scripts/lab-ping.sh down        # restore the lanes and the elections
+```
+
+Each side's shell is a namespace on the lane host, entered with `lxc exec`;
+side B also serves a page on port 8080. The publishers carry the tree in
+every batch (`-tree-every 1`): a batch published before an edge takes the
+fresh election is lost, and with it the only copy of the tree the later
+txid-only batches would need.
+
 ## The router bench
 
 `bgw-bench` measures the router's per-batch CPU end to end on one host: a

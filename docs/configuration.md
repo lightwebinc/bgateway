@@ -110,6 +110,7 @@ not flags.
 | `-policy` | none, required | the policy B document ([below](#the-policy-document)) |
 | `-emit` | `discard` | `udp:HOST:PORT` (each inner packet as one datagram's payload), `tun:NAME` (Linux; needs `CAP_NET_ADMIN` or a persistent device), or `discard` |
 | `-metrics` | none (off) | address to serve Prometheus text on at `/metrics` |
+| `-trace` | `false` | one line per record to stderr: each refusal with its reason, and each verified batch's carrier txid, publisher, tree output, age (router clock minus the publisher's created stamp) and inner packets with what became of each |
 | `-meter-publishers` | `64` | publishers metered under their own label, by verified bytes; the rest are `other` (`0` = every publisher is `other`, at most 1024) |
 
 ### The bflow seam
@@ -223,6 +224,7 @@ bgw-pub [flags]
 | `-batch-wait` | `5ms` | batch time bound from its first packet (maxWait), above 0. The publisher warns when a batch size cannot fill in time at `-rate` |
 | `-packet-size` | `1280` | synthetic IPv6/UDP packet size, 56 to 9000 bytes |
 | `-pcap` | none | read packets from this classic pcap file instead (pcapng is refused; reopened per phase) |
+| `-tun` | none | read the packets the kernel routes into this TUN device instead (Linux, `CAP_NET_ADMIN`): a live source, unpaced, one phase, until interrupted unless `-count` is set. With `bgw-router -emit tun:` on the far side it carries a live IP path, such as a ping. Not with `-pcap` |
 | `-rate` | `1000` | packets per second offered to the batcher (`0` = as fast as possible) |
 | `-count` | `1000` | packets per phase (`0` = until interrupted; one phase only) |
 | `-phase-gap` | `2s` | pause between phases |
@@ -238,7 +240,8 @@ bgw-pub [flags]
 | `-seq-start` | `0` | first batch seq (`0` = the current unix microseconds, unique across runs) |
 | `-deliver` | `false` | LAB ONLY: write each submission as the BRC-149 delivery record the plane would hand a consumer, straight to a router's `-listen` or a sink's `-addr`, with no plane in between |
 | `-chain-home` | none | LAB ONLY: spend the funding trees minted on a real node's chain and kept in this home (`bgw-pub chain mint`) instead of minting lab trees. It never mines and never mints; with no tree left it stops. `-lab-depth`, `-tree-outputs`, `-seed` and `-identity` shape lab trees and are refused with it |
-| `-src` | none | the synthetic packets' IPv6 source: an address, or `certified`, the certified address of the tree each batch spends (needs `-chain-home`, where it is the default; each packet's UDP checksum is recomputed). Empty in lab mode is `2001:db8::1`. Not with `-pcap` |
+| `-trace` | `false` | one line per published carrier to stderr: its txid, the tree output it spends, its encoding and size, and a summary of each inner packet |
+| `-src` | none | the synthetic packets' IPv6 source: an address, or `certified`, the certified address of the tree each batch spends (needs `-chain-home`, where it is the default; each packet's UDP checksum is recomputed). Empty in lab mode is `2001:db8::1`. Not with `-pcap` or `-tun` |
 
 The identity key for the default `-identity` is
 `037c915e4692113478b55052e5c0fefdc705af5c89396b7e2ee53ce4159f5c3b35`, a lab
@@ -355,6 +358,29 @@ to rehearse a run on one host; its numbers say nothing about the plane.
 | `-publish-to`, `-publish-file`, `-streams` | | internal: the re-executed publisher process's arguments (loopback only) |
 
 Every result line starting with `RESULT` is key=value for scripts.
+
+## bgw-dissect
+
+```text
+bgw-dissect -pcap FILE -topic TOPIC [flags]
+```
+
+Reads a classic pcap of a consumer's BEEF lane (or of `-deliver` traffic),
+reassembles each TCP flow by sequence number, finds the delivery records by
+the topic's TopicID (so the capture may start mid-connection) and prints each
+one's layers: outer IPv6 and TCP, the BRC-149 delivery and submission
+records, the BEEF, the carrier transaction and the tree output it spends, the
+batch record, and the inner packets. It decodes only; it verifies nothing.
+
+| Flag | Default | Notes |
+| --- | --- | --- |
+| `-pcap` | none, required | the capture (pcapng is refused; `editcap -F pcap` converts). Raw IP, Ethernet and Linux cooked link types |
+| `-topic` | none, required | the topic whose records to show |
+| `-n` | `1` | records to show (`0` = all) |
+| `-inner` | none | only records carrying this inner protocol: `tcp`, `udp` or `icmp6` |
+| `-match` | none | only records whose inner packets contain this text, e.g. `GET /` |
+| `-redact` | `false` | print the outer addresses as `[edge]` and `[consumer lane]` |
+| `-color` | `auto` | `auto` (on a terminal), `always` or `never` |
 
 ## bgw-bca-mainnet
 
