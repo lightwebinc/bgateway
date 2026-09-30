@@ -189,6 +189,9 @@ cmd_down() {
   if systemctl is-active --quiet bgw-ping-relay 2>/dev/null; then
     sudo systemctl stop bgw-ping-relay
   fi
+  # socat exits 143 on stop, leaving the transient unit failed; clear it so
+  # the next `up` can create the unit again.
+  sudo systemctl reset-failed bgw-ping-relay 2>/dev/null || true
   if [[ -e $STATE/saved ]]; then
     local CONSUMER_A CONSUMER_B SAVED_A SAVED_B
     # shellcheck disable=SC1091
