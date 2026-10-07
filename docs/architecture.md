@@ -7,17 +7,18 @@ router verifies the batch and emits its inner packets. Nothing here holds
 state of record: every structure a router keeps is a bounded cache that a
 restart empties.
 
-The design, and the rulings that shaped it, are in the operations repository
-at `docs/apps/bgateway/` (`design.md`, `decisions.md`); section numbers below
-refer to `design.md`.
+bgateway is a research prototype. It runs on a synthetic lab chain built in
+process and on a regtest chain you run; it has no mainnet or testnet path
+([Supported networks](#supported-networks)).
 
 ## Components
 
 | Command | Role | Package |
 | --- | --- | --- |
 | `bgw-router` | The router: reads BRC-149 delivery records from a TCP listener or a file, verifies, applies policy B, rewrites and emits; serves Prometheus text, the bflow usage tap, and reads bflow's funded-state feed | `cmd/bgw-router` over `internal/verify`, `internal/policy`, `internal/emit`, `internal/treesource`, `internal/bca`, `internal/flowdesc` |
-| `bgw-pub` | The measurement publisher: synthetic IPv6/UDP or pcap packets, batched under the section 3.1 window, one carrier per batch from a lab funding tree or (`-chain-home`) a tree minted on a real node's chain, written as BRC-149 submission records to a plane ingress; optionally serves its own trees over HTTP. `bgw-pub chain` funds, mints and keeps the real-chain trees and exports the headers a router trusts | `internal/pubsink` (publisher, batcher, packet sources, tree store), `internal/realtree` (the real-chain home) |
+| `bgw-pub` | The measurement publisher: synthetic IPv6/UDP or pcap packets, batched under the batch window, one carrier per batch from a lab funding tree or (`-chain-home`) a tree minted on a regtest chain you run, written as BRC-149 submission records to a plane ingress; optionally serves its own trees over HTTP. `bgw-pub chain` funds (coinbase: only on a regtest chain you run (development and tests)), mints and keeps the regtest trees and exports the headers a router trusts | `internal/pubsink` (publisher, batcher, packet sources, tree store), `internal/realtree` (the regtest home) |
 | `bgw-sink` | The measurement sink on a consumer's BEEF lane: stamps arrivals, optionally verifies (`spv-anyroot`) and parks, writes one receive log line per batch. `bgw-sink report` joins a send log and a receive log; `bgw-sink relay` is a loopback stand-in for the plane | `internal/pubsink` (sink, relay, report) |
+| `bgw-dissect` | A capture of a consumer's BEEF lane taken apart layer by layer: outer TCP/IP, the BRC-149 records, the BEEF, the carrier transaction, the batch record and the inner packets; it decodes and verifies nothing | `cmd/bgw-dissect` over `internal/carrier`, `internal/record` |
 | `bgw-bench` | The router end to end on one host: a publisher process writing delivery records over loopback into a router stage, swept over ECDSA backends, batch shapes and core counts | `cmd/bgw-bench` |
 | `bgw-bca-mainnet` | A Bitcoin-Certified Address verified under the paper's exact mainnet work rule, on a lab chain whose block is ground to real difficulty 1 | `internal/bca`, `internal/lab` |
 
@@ -25,9 +26,24 @@ refer to `design.md`.
 lab chain (`internal/lab`): their funding trees carry real Merkle paths to
 ground headers that no node knows, so a receiver can measure SPV cost but
 cannot anchor trust in them. `bgw-pub -chain-home` is the exception: its
-trees are mined on a real lab node's chain (a devnet), so a router can trust
-exactly that chain's headers ([Real-chain trees](#real-chain-trees-lab)).
+trees are mined on a regtest chain you run, so a router can trust exactly
+that chain's headers ([Real-chain trees](#real-chain-trees-regtest)).
 `bgw-router` is the product the research is about.
+
+## Supported networks
+
+| Chain | Used by | Trust |
+| --- | --- | --- |
+| The synthetic lab chain, in process (`internal/lab`) | `bgw-pub`, `bgw-sink`, `bgw-bench`, `bgw-bca-mainnet`, the tests | none anchored: a router reading these trees runs with `-trust-any-root` |
+| A regtest chain you run (a Teranode regtest node, its JSON-RPC and asset API, an arcade or `sendrawtransaction`) | `bgw-pub chain`, `bgw-pub -chain-home` | the router trusts exactly the headers `bgw-pub chain headers` exports |
+| Mainnet, testnet | nothing | not supported |
+
+The regtest home is funded only by mining coinbase (`bgw-pub chain fund`;
+coinbase: only on a regtest chain you run (development and tests)), to a
+testnet and regtest address; a mainnet-encoded address is refused, and no
+command imports a payment from a wallet. The router reads whatever headers
+its `-headers` file names and implements the paper's mainnet work rule
+(`bca.Mainnet`), but no tool here mints a funding tree on a public network.
 
 ## The two transactions
 
@@ -58,8 +74,8 @@ the record's own bounds walk.
 The PushDrop tags (`gw` 0x01 and 0x04), the record magic (`gwr` 0x01) and
 the BRC-43 protocol `[1, "bgateway"]` with key id `flow` in `internal/tags`
 are the ones bcommon's tag and protocol registry assigns to bgateway
-(boundary decision D10; the design's `bg` prefix collides with another
-application's, so the earlier magic `bgw` 0x01 is retired and refused). The
+(the prefix `bg` collides with another application's, and the magic
+`bgw` 0x01 is retired and refused). The
 registry marks them **provisional** until bgateway first commits them on
 chain. Nothing in this repository is frozen: every record, carrier and
 descriptor it writes may change before that first commitment.
@@ -91,7 +107,7 @@ carries the tree in every Nth batch, and `-tree-listen` serves the
 publisher's trees by txid for a router that missed one.
 
 The delivery record carries the TopicID and the payload, but no ContentID:
-the frame ContentID check (section 3.2 step 3) is the plane edge's, and a
+the frame ContentID check is the plane edge's, and a
 router reading delivery records relies on it.
 
 The router's input is bounded before verification starts: concurrent
@@ -259,7 +275,7 @@ batches before they park.
 
 ## Policy B
 
-The policy document (`internal/policy`, section 3.3; the schema is in
+The policy document (`internal/policy`; the schema is in
 [configuration.md](configuration.md#the-policy-document)) decides what a
 verified batch may do. Unknown fields are refused, so a typo cannot widen
 what a router forwards, and empty allow lists fail closed. It checks:
@@ -304,8 +320,8 @@ only; a policy that selects it counts the batch under
 
 A router that emits inner packets needs to know an inner source belongs to
 the publisher that signed the batch. A policy `inner_src` rule marked
-`certified` requires each such source to be a **Bitcoin-Certified Address**
-(section 4): an IPv6 address whose interface identifier is derived from one
+`certified` requires each such source to be a **Bitcoin-Certified Address**:
+an IPv6 address whose interface identifier is derived from one
 of the publisher's committed modifiers, the header of the block that mined
 its registering funding tree, the subnet prefix and a collision count, so
 forging one costs mining a registering transaction rather than grinding a
@@ -315,8 +331,8 @@ The router learns each publisher's parameters from its **flow descriptor**
 (`internal/flowdesc`, `-flows`): the publisher key, the topic, the funding
 tree txids, and per registering tree its raw transaction, block header and
 BUMP; per address its prefix, modifier, collision count and modifier proof.
-For now a descriptor is a local JSON file; in the design it is a committed
-record of the publisher, fetched through lookup, and that is not built.
+For now a descriptor is a local JSON file; a committed record of the
+publisher, fetched through lookup, is not built.
 
 The checker (`internal/bca`) binds each certified header to the router's
 own `-headers` (whole 80-byte header lines, not roots only), checks the
@@ -324,21 +340,22 @@ proofs and the work rule, and caches: certified addresses by one map
 lookup, verified certs by one SHA-256 pass, and cold checks rate limited
 per publisher so a spoofing publisher throttles only itself. The paper's
 rule is `bca.Mainnet`; `-bca-lab-bits` selects the lab relaxation for lab
-chains. Construction, work rules, measurements and the patent note:
+chains. Construction, work rules, measurements and the patent caveat:
 [internal/bca/README.md](../internal/bca/README.md). The mainnet rule on a
 difficulty-1 lab chain: [measurements.md](measurements.md) section 12.
 
-## Real-chain trees (lab)
+## Real-chain trees (regtest)
 
 Every other tree in this repository is mined on the synthetic lab chain.
 `internal/realtree` (driven by `bgw-pub chain`) mints bgateway's own funding
-trees on a real node's chain instead: a Teranode devnet or regtest, never
-mainnet. It exists so a router can verify batches, and certify inner
-sources, against headers a real chain produced.
+trees on a regtest chain you run instead (a Teranode regtest node), never
+mainnet or testnet. It exists so a router can verify batches, and certify
+inner sources, against headers a node produced.
 
 ```text
    bgw-pub chain init    home: lab identity key, coin pool (0700, outside any repository)
-   bgw-pub chain fund    generatetoaddress to the home's funding key ─▶ coinbase in the pool
+   bgw-pub chain fund    coinbase: only on a regtest chain you run (development and tests)
+                         generatetoaddress to the home's funding key ─▶ coinbase in the pool
                          (spendable once 100 blocks bury it)
    bgw-pub chain mint    fee coin from the pool (producer.Payer.Take)
                          ─▶ carrier.BuildTree: M funding outputs, the registration output, change
@@ -366,13 +383,16 @@ and every carrier are signed through it (its BRC-100 `CreateSignature`),
 which costs a key derivation per carrier that the lab publisher's cached
 flow key does not.
 
-**Funding** is bcommon's `bwallet.FundFromCoinbase`: blocks mined through
+**Funding** (coinbase: only on a regtest chain you run (development and
+tests)) is bcommon's `bwallet.FundFromCoinbase`: blocks mined through
 the node's JSON-RPC `generatetoaddress`, paying the funding key's testnet
 and regtest address (version 0x6f; a mainnet-encoded address is refused
 before anything is mined), each block's coinbase added to the pool. A
 coinbase is spendable once 100 blocks bury it, whoever mines them, so on a
-chain that mines on its own one funding block is enough. Mining and minting
-are deliberate steps; publishing never spends coin.
+chain that mines on its own one funding block is enough. It is the only way
+coin enters the pool: there is no path that imports a payment from a
+wallet, which is why the home has no mainnet or testnet use. Mining and
+minting are deliberate steps; publishing never spends coin.
 
 **Minting** takes the fee coin from the pool through bcommon's
 `producer.Payer` and builds the tree with this repository's
@@ -419,8 +439,8 @@ router's `-headers` stays a file it reads, with no node access of its own.
 `internal/fakenode` stands in for the node and an arcade in the tests: a
 chain that mines real headers over real Merkle trees, serving the RPC, the
 asset API and arcade's two routes, and checking every submission's scripts,
-spent outputs and coinbase maturity as a node would. The measured run on
-devnet is [measurements.md](measurements.md) section 13.
+spent outputs and coinbase maturity as a node would. The measured run on a
+regtest-difficulty chain is [measurements.md](measurements.md) section 13.
 
 ## The bflow seam
 
@@ -437,15 +457,15 @@ at two points, both HTTP/JSON on loopback, and imports nothing from it:
   stale or unreachable past its credit window throttles every publisher
   rather than cutting any off.
 
-The whole contract, its bounds and its failure behaviour are in
+The whole contract, its bounds and its failure behavior are in
 [bflow-seam.md](bflow-seam.md).
 
 ## Trust
 
 `-headers` is the router's trust anchor: a file of `HEIGHT MERKLE_ROOT` or
 `HEIGHT HEADER` lines naming the blocks it trusts
-([configuration.md](configuration.md#the-headers-file)); for a lab node's
-chain, `bgw-pub chain headers` writes it. `-trust-any-root`
+([configuration.md](configuration.md#the-headers-file)); for a regtest
+chain you run, `bgw-pub chain headers` writes it. `-trust-any-root`
 replaces it with a tracker that accepts every root: the SPV cost is paid
 but trust is not anchored, which is what a measurement against a lab chain
 needs and nothing else does. The two are exclusive, and `-flows` requires
@@ -462,17 +482,14 @@ stands in for the plane on one host for rehearsals; its numbers say nothing
 about the plane. Nothing in the harness disables or bypasses the plane's
 NACK repair.
 
-- [measurements.md](measurements.md): the R1.0 router measurements on one
-  host, and the R1.1 plane runs on devnet and in the lab.
-- [r1.1-runbook.md](r1.1-runbook.md): the R1.1 devnet procedure;
-  `scripts/devnet-r1.1.sh` prints it, rehearses it over loopback, and runs
-  one step only with the owner's approval.
+[measurements.md](measurements.md) has the router measurements on one
+host and the plane runs on a private test fabric.
 
 ## What comes from bcommon
 
-bgateway builds on bcommon v0.2.0 (`github.com/lightwebinc/bcommon`, the
+bgateway builds on bcommon v0.12.1 (`github.com/lightwebinc/bcommon`, the
 overlay applications' common library) for what the two share, with every
-wire format byte-identical to before (the record's golden vector and the
+wire format byte-identical to bgateway's own earlier code (the record's golden vector and the
 recorded BCA fixture are unchanged, and a test holds the funding lock byte
 for byte to the one bcommon builds):
 
@@ -494,17 +511,19 @@ What stays here, and why:
 | Kept | Why |
 | --- | --- |
 | The lock builders (`FundingLock`, `RegistrationLock`, `RecordLock`) | bcommon builds a lock only through a wallet; the router and the lab publisher build them from the public flow key (M outputs, one key) |
-| The strict PushDrop readers | bcommon reads through go-sdk's decoder, which admits non-minimal pushes and parses a compressed key without the x < p check; here each key passes decred's strict parse, and one encoding per key is what lets a tree's outputs be compared as bytes |
+| The strict PushDrop readers | Each key here passes decred's strict parse, and one encoding per key is what lets a tree's outputs be compared as bytes. bcommon has its own strict forms (`pushdrop.CheckCanonical`, `guard.ParsePubKey`, which refuse non-minimal pushes and a compressed key with x >= p); bgateway keeps its readers, which hold the same rule, so its behavior is unchanged |
 | The carrier (`BuildCarrier`, `ParseCarrierUnder`) | bcommon's carrier signs its record in a PushDrop field; bgateway's record has no field signature (the input's SIGHASH_ALL covers it), a different wire format |
 | The funding tree (`BuildTree`, `ReadTree`) | The registration output after the M funding outputs; bcommon's `mint.FundingTree` has none |
-| The BEEF guard (`internal/verify/guard.go`) | bcommon has no BEEF-level guard; it relies on go-sdk v1.5.2's parser |
+| The BEEF guard (`internal/verify/guard.go`) | bcommon has had a BEEF guard since v0.5.0 (`guard.CheckBEEF`, `guard.ParseBEEF`); bgateway keeps its own walk, which holds the same rule (every count bounded by the bytes present, nothing allocated, the walk ends at the last byte), so the router's refusals and their reasons are unchanged |
 | The record's bounds walk (`internal/record/guard.go`) | The record's own bounds (256 packets, 64 map pairs, 8 levels) are not bcommon's |
 | The modifier tree's leaves and proof | A modifier is 16 bytes (bcommon hashes 32-byte leaves), and the proof is RFC 9162's index form, where bcommon's path carries a side per step |
 | `FlowSigner` | bcommon derives private keys only inside a wallet |
 | The real-chain tree's minting (`internal/realtree`) | bcommon's `producer.Trees` mints `mint.FundingTree`, which has no registration output, and does not derive a certified address |
-| The whole-header reads and the headers export | bcommon v0.2.0's asset client reads headers as JSON (hash, root, height) only; a certified address binds the whole 80 bytes |
+| The whole-header reads and the headers export | bcommon's asset client reads a header as JSON fields (`nodeapi.Header`, which `Check` rebuilds into the 80 bytes and hashes); bgateway reads the raw 80 bytes (`GET /api/v1/header/<hash>`) and checks them itself, because a certified address binds the whole header byte for byte |
 
-The go-sdk requirement stays exactly v1.5.2, as bcommon's does. On the
+go-sdk is pinned at exactly v1.7.1, the version bcommon v0.12.1 requires.
+v1.7.1 still parses a compressed key with x >= p, which is why every key
+here passes decred's strict parse first. On the
 record decode, bcommon's codec used less CPU than the one it replaced
 (about 47 to 53 us against 59 to 72 us per trusted 8x1280 decode, on an
 oversubscribed host) with 91 allocations against 43
@@ -527,12 +546,13 @@ record bgateway writes has one.
 | `internal/policy` | The policy record schema, read as policy B on the router (publishers, topics, inner sources and destinations, rates, rewrites, age policy, the `funded` rule) |
 | `internal/policy/packet` | Bounded header parse of one raw inner IPv4 or IPv6 packet, and test packet builders |
 | `internal/emit` | Strip-and-emit (TUN or UDP) with NPTv6, DSCP and hop-limit rewrite; BEEF-through is an interface only |
+| `internal/pktinfo` | One-phrase summaries of an inner IP packet, for the `-trace` lines of `bgw-pub` and `bgw-router` |
 | `internal/bca` | Bitcoin-Certified Addresses and the router's cached, rate-limited checker |
 | `internal/flowdesc` | The flow descriptor: publisher key, topic, funding trees and BCA parameters |
 | `internal/pubsink` | The measurement harness: batcher, lab publisher (or one over a tree source and a wallet signer), packet sources, sink, loopback relay, tree store, and the send and receive log join |
-| `internal/realtree` | Real-chain trees for the lab: the home (wallet, pool, trees, lock), funding by mined coinbase, minting through `producer.Payer`, the certified address against the real header, the flow descriptor, the publisher's tree source, and the headers export |
+| `internal/realtree` | Real-chain trees on a regtest chain you run: the home (wallet, pool, trees, lock), funding by mined coinbase (coinbase: only on a regtest chain you run (development and tests)), minting through `producer.Payer`, the certified address against the real header, the flow descriptor, the publisher's tree source, and the headers export |
 | `internal/fakenode` | Tests only: a node and an arcade in process, mining real headers over real Merkle trees |
 | `internal/docscheck` | Tests only: every `bench/` file the documents cite exists and is not gitignored |
-| `cmd/*` | The five commands above |
+| `cmd/*` | The six commands above |
 | `bench/` | `bench/run.sh` (every benchmark and the end-to-end loop), `bench/summarize.py`, the drivers of the runs made outside it (`bench/router-driver.sh`, `bench/trusted-driver.sh`), the GoBDK comparison module `bench/gobdkraw/`, and the recorded runs the documents cite in `bench/results/` |
-| `scripts/` | `devnet-r1.1.sh` (the R1.1 procedure), `collect-repair.sh` (the plane's NACK and repair counters for a run window; print-only unless approved), `docker-smoke.sh` (the image end to end), `gen-third-party-licenses.py` (`LICENSE-THIRD-PARTY`) |
+| `scripts/` | `docker-smoke.sh` (the image end to end), `gen-third-party-licenses.py` (`LICENSE-THIRD-PARTY`) |

@@ -167,7 +167,7 @@ func grindTarget(ctx context.Context, h *block.Header, target *big.Int, workers 
 				binary.LittleEndian.PutUint32(tail[4:], ts)
 				for i := uint64(0); i < chunkLen; i++ {
 					// Every 2^16 candidates, give up a chunk that a match in an
-					// earlier chunk has made pointless, or a cancelled search.
+					// earlier chunk has made pointless, or a canceled search.
 					if i&0xffff == 0 && i != 0 {
 						if k > best.Load() {
 							break

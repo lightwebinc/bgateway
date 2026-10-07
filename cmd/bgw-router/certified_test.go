@@ -267,7 +267,7 @@ func spoofIn(a netip.Addr) netip.Addr {
 	return netip.AddrFrom16(b)
 }
 
-// TestCertifiedSourcesTCP is R1.3 through the router over loopback TCP: under
+// TestCertifiedSourcesTCP is the certified-source check through the router over loopback TCP: under
 // a policy requiring certified inner sources, a batch whose inner source is
 // the publisher's BCA address is emitted (bytes compared on a UDP socket),
 // one whose source is another address in the same /64 is refused, and a

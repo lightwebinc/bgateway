@@ -18,7 +18,7 @@ const (
 	MinSyntheticSize = IPv6HeaderSize + UDPHeaderSize + 8
 )
 
-// StandardSizes are the R1 synthetic packet sizes: a telemetry-sized packet,
+// StandardSizes are the harness's synthetic packet sizes: a telemetry-sized packet,
 // a mid-size one, and the IPv6 minimum MTU.
 var StandardSizes = []int{64, 512, 1280}
 

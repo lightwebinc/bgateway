@@ -1,5 +1,5 @@
 // Package emit writes inner packets downstream after a batch passes
-// verification and policy B (design section 5). Strip-and-emit writes each
+// verification and policy B. Strip-and-emit writes each
 // inner packet out: onto a Linux TUN device, or, for tests and the lab, as
 // the payload of one UDP datagram to a fixed address. BEEF-through (handing
 // the verified object to a next hop) is an interface only; its one

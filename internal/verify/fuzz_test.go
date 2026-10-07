@@ -21,7 +21,7 @@ import (
 // publisher signed, byte for byte, carrying that carrier's record.
 //
 // The expected txids are computed here, independently of the code under
-// test: a double SHA-256 (crypto/sha256) of the serialised carrier bytes
+// test: a double SHA-256 (crypto/sha256) of the serialized carrier bytes
 // this test built and signed. An accepted input must contain one of those
 // carriers' bytes verbatim, and the verifier's b.Carrier, the hash of the
 // subject transaction as go-sdk parses it back out of the object, and that
@@ -33,7 +33,7 @@ func FuzzVerifyDelivery(f *testing.F) {
 	ctx := context.Background()
 	fix := newFx(f, 97, "fuzz publisher", 8)
 	type signed struct {
-		raw     []byte // the carrier's serialised bytes, as this test built them
+		raw     []byte // the carrier's serialized bytes, as this test built them
 		seq     uint64
 		topic   string
 		packets [][]byte

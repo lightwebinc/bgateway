@@ -41,7 +41,7 @@ func reasonOf(err error) Reason {
 	return numReasons
 }
 
-// derEncode writes r and s as DER without canonicalising S.
+// derEncode writes r and s as DER without canonicalizing S.
 func derEncode(r, s *big.Int) []byte {
 	enc := func(x *big.Int) []byte {
 		b := x.Bytes()

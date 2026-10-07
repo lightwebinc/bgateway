@@ -19,7 +19,7 @@ type Forwarder interface {
 }
 
 // ErrBEEFThroughNotBuilt is the BEEF-through stub's answer.
-var ErrBEEFThroughNotBuilt = errors.New("emit: BEEF-through is not built (research track R1 builds strip-and-emit only)")
+var ErrBEEFThroughNotBuilt = errors.New("emit: BEEF-through is not built (this prototype builds strip-and-emit only)")
 
 // NotBuilt is the BEEF-through stub.
 type NotBuilt struct{}

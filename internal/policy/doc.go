@@ -1,4 +1,4 @@
-// Package policy is the shared policy record schema (design section 3.3),
+// Package policy is the shared policy record schema,
 // read here as policy B on the router side: which publishers and topics are
 // served, which inner sources (optionally BCA-certified) and destinations
 // (unicast prefixes, multicast groups) pass, 5-tuple filters, the inner MTU,

@@ -14,7 +14,7 @@ import (
 	"github.com/lightwebinc/bgateway/internal/verify"
 )
 
-// Labelled metering (design section 3.2 step 6): per publisher key and
+// Labeled metering: per publisher key and
 // destination prefix class, what the router forwarded and what it refused,
 // and why. Every label set is bounded so that no sender can drive the
 // metric cardinality:
@@ -221,7 +221,7 @@ func (t *batchTally) refuse(class int, r pktReason, n int) {
 	t.ref = append(t.ref, pktEvent{pktKey{class, r}, n})
 }
 
-// meter holds the labelled counters.
+// meter holds the labeled counters.
 type meter struct {
 	mu      sync.Mutex
 	n       int
@@ -478,7 +478,7 @@ func sortedKeys[K comparable](in map[K]uint64, less func(a, b K) bool) []K {
 	return ks
 }
 
-// writeMeter writes the labelled families. Only non-zero series are
+// writeMeter writes the labeled families. Only non-zero series are
 // written; every one of them is inside the bounded label sets above.
 func (r *Router) writeMeter(bw *bufio.Writer) {
 	all, promoted := r.meter.snapshot()
@@ -540,7 +540,7 @@ func (r *Router) writeMeter(bw *bufio.Writer) {
 	fmt.Fprintf(bw, "# HELP bgw_router_meter_publisher_slots Publishers metered under their own label (N; the rest are other).\n# TYPE bgw_router_meter_publisher_slots gauge\nbgw_router_meter_publisher_slots %d\n", r.meter.n)
 	fmt.Fprintf(bw, "# HELP bgw_router_meter_slot_promotions_total Publisher label slots handed to a heavier publisher (the lighter one's counts fold into other and its series stop).\n# TYPE bgw_router_meter_slot_promotions_total counter\nbgw_router_meter_slot_promotions_total %d\n", promoted)
 
-	// Sequence gaps: labelled samples only (top N publishers plus other, at
+	// Sequence gaps: labeled samples only (top N publishers plus other, at
 	// most maxTopicLabels topics plus other). There is no unlabelled total
 	// sample in the family, so a sum over it counts every gap once, and a
 	// demoted slot's gaps fold into other, so that sum never goes down.

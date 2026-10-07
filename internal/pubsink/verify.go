@@ -66,7 +66,7 @@ var (
 	ErrVerify   = errors.New("pubsink: carrier failed SPV")
 	ErrTracker  = errors.New("pubsink: a chain tracker is required")
 	// ErrEncoding refuses an object that is neither Atomic BEEF (BRC-95) nor
-	// BEEF V2 (BRC-96), the only two forms the design names.
+	// BEEF V2 (BRC-96), the only two forms a publisher writes.
 	ErrEncoding = errors.New("pubsink: object is not Atomic BEEF or BEEF V2")
 	// ErrCarrierProven refuses a carrier that carries a Merkle proof of its
 	// own. A carrier is non-final and can never be mined, so a proof on it is

@@ -269,7 +269,7 @@ func TestReportSeparatesRefused(t *testing.T) {
 		subs = append(subs, s.Submission)
 	}
 	v, _ := NewSPVVerifier(chain.Store, 0)
-	// The synchronous path (no parking): what R1.1 measured.
+	// The synchronous path (no parking): a tree miss is refused at once.
 	sink, _ := NewSink(SinkConfig{Topics: []string{testTopic}, Verifier: VerifierFunc(v.Verify), Log: &recvLog, Host: "h"})
 	sendText := sendLog.String()
 	var stream []byte

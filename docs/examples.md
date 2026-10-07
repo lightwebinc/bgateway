@@ -2,6 +2,9 @@
 
 Runnable walkthroughs, all on one host over loopback (`::1` and
 `127.0.0.1`), with the output each gave when these docs were written.
+bgateway is a research prototype: everything here runs on the synthetic lab
+chain, except [one section](#funding-trees-on-a-regtest-chain-you-run) that
+needs a regtest chain you run. Nothing runs on mainnet or testnet.
 Numbers such as seeds, latencies and timestamps differ run to run. The
 publisher's funding trees are on a synthetic lab chain, so every router
 below runs with `-trust-any-root`: SPV cost is paid, trust is not anchored
@@ -13,12 +16,15 @@ setup below.
 ## Build and check
 
 ```sh
-export GOWORK=off GOPROXY=off GOFLAGS=-mod=mod   # the Makefile exports the same
 make vet
 make test
 CGO_ENABLED=0 go build -o bin/ ./cmd/...         # every command into bin/ (gitignored)
 export BGW=$PWD/bin
 ```
+
+Or install the released commands (`go install
+github.com/lightwebinc/bgateway/cmd/bgw-router@latest`, and likewise the
+others) and set `BGW=$(go env GOPATH)/bin`.
 
 The other checks:
 
@@ -30,7 +36,7 @@ STAGES=planeb OUT=bench/out/planeb bench/run.sh -quick
 ```
 
 `bench/run.sh` runs every benchmark and the end-to-end loop (full mode, about
-2 hours on the reference host, or `-quick`) into `bench/out/` (gitignored
+2 hours on the measurement host, or `-quick`) into `bench/out/` (gitignored
 scratch), and `bench/summarize.py DIR` turns a run into `DIR/summary.md`.
 `STAGES` picks stages, `OUT` the directory. The recorded runs the documents
 cite are tracked in `bench/results/`, and the drivers of the runs made
@@ -62,7 +68,7 @@ bgw-pub: phase 1: 8-packet batches, 1000 packets at 1000 pps to [::1]:8725 topic
 bgw-pub: done: batches 125, packets 1000, packet bytes 1280000, submission bytes 1336797, trees 1, build failures 0, dropped packets 0, rewrites 0
 bgw-sink: relayed 125 records
 bgw-sink: stopped: {Conns:1 Records:125 Batches:125 ParseErrors:0 FramingDrops:0 Panics:0 VerifyOK:125 VerifyFail:0}
-bgateway R1 plane measurement
+bgateway plane measurement
 ...
 batches sent 125, receive lines 125, matched 125
 lost 0 (0.000%), duplicates 0, reordered 0, unknown 0
@@ -77,9 +83,9 @@ latency by encoding
 
 One batch was Atomic BEEF (the tree's first, carrying the tree and its BUMP)
 and 124 were BEEF V2 with the tree txid-only. `-batch-packets 1,8,16,64`
-runs one phase per size, and the report breaks latency down by size. For a
-run across hosts, the plane in place of the relay, and the repair counters,
-see [r1.1-runbook.md](r1.1-runbook.md).
+runs one phase per size, and the report breaks latency down by size. Run
+across hosts, with a plane in place of the relay, the same two logs measure
+the plane; [measurements.md](measurements.md) section 11 has such runs.
 
 ## The router, with a policy and a UDP emitter
 
@@ -251,8 +257,8 @@ bgw_router_park_expired_total 49
 ```
 
 `bgw-pub -tree-every N` is the publisher-side remedy: it carries the tree
-again in every Nth batch. The measured parked waits on devnet are in
-[measurements.md](measurements.md) sections 11.3 and 11.4.
+again in every Nth batch. The parked waits measured over a private test
+fabric are in [measurements.md](measurements.md) sections 11.3 and 11.4.
 
 ## Certified sources and flow descriptors
 
@@ -286,7 +292,7 @@ A working run needs a descriptor whose registering tree is mined on a chain
 the router's `-headers` holds as whole headers, and inner packets sourced
 from the certified address. In lab mode `bgw-pub` mints no certified
 sources (its synthetic packets come from `2001:db8::1`); with `-chain-home`
-it does, on a real lab node's chain ([the next section](#real-chain-trees-on-a-lab-node)).
+it does, on a regtest chain you run ([the next section](#funding-trees-on-a-regtest-chain-you-run)).
 On one host the end-to-end path is driven by the router's tests: the first
 five build two publishers on a lab chain, write their descriptors and a
 whole-header `-headers` file, and run the router with `-flows` and
@@ -321,16 +327,21 @@ publisher's batch claiming the first one's address (refused).
 with `-flows` naming one descriptor file. The descriptor's schema is in
 [configuration.md](configuration.md#the-flow-descriptor).
 
-## Real-chain trees on a lab node
+## Funding trees on a regtest chain you run
 
-`bgw-pub chain` mints bgateway's funding trees on a real lab node's chain (a
-Teranode devnet or regtest; never mainnet) and keeps them in a home
+A local development setup: no coin needed, a private regtest chain.
+`bgw-pub chain` mints bgateway's funding trees on a regtest chain you run (a
+Teranode regtest node; never mainnet or testnet) and keeps them in a home
 directory outside any repository; `bgw-pub -chain-home` then spends them. It
 needs the node's JSON-RPC and asset API, and an arcade (or the node's
 `sendrawtransaction`) to settle through. The endpoints below are
-placeholders, and the output is from the devnet run of
-[measurements.md](measurements.md) section 13 with txids, block hashes,
-heights and the addresses' interface identifiers elided.
+placeholders, and the output is from the run of
+[measurements.md](measurements.md) section 13, on a regtest-difficulty
+chain, with txids, block hashes, heights and the addresses' interface
+identifiers elided.
+
+`bgw-pub chain fund` is coinbase: only on a regtest chain you run
+(development and tests). It is the only way coin enters the home's pool.
 
 ```sh
 RPC=http://node.example:21292/ ASSET=http://node.example:20090 ARCADE=http://arcade.example:8080
@@ -351,7 +362,7 @@ pool: 1 output(s), 456845 sat, spendable 0 sat, immature 1 (next matures at heig
 
 The funding address is the testnet and regtest form (starting with `m` or
 `n`); a mainnet form is refused before anything is mined. The coinbase is
-what the block collected (on devnet, its fees alone) and is spendable once
+what the block collected (on that chain, its fees alone) and is spendable once
 100 blocks bury it: on a chain that mines on its own, wait; otherwise mine
 them too (`-blocks 101` in the first place). Once it matures, mint a tree:
 
@@ -685,29 +696,6 @@ sudo ip netns pids bgwA | xargs -r sudo kill; sudo ip netns pids bgwB | xargs -r
 sudo ip netns del bgwA; sudo ip netns del bgwB
 ```
 
-### Across a real plane
-
-`scripts/lab-ping.sh` sets up the same two sides over a real plane: both
-gateways on one host that holds two consumers' BEEF lanes, each publisher
-writing to the plane's ingress on the topic the other side's consumer
-elects. It borrows the two lanes (stopping what normally holds them and
-adding one topic to each election) and `down` restores both. Its header
-lists the environment it reads; the operator keeps the lab's values in a
-file named by `LAB_PING_ENV`.
-
-```sh
-scripts/lab-ping.sh up          # build, stage, elect, start; waits for the first reply
-scripts/lab-ping.sh demo        # tmux: a shell in each side above, each side's -trace below
-scripts/lab-ping.sh capture B   # 20 s pcap of side B's lane, for bgw-dissect
-scripts/lab-ping.sh down        # restore the lanes and the elections
-```
-
-Each side's shell is a namespace on the lane host, entered with `lxc exec`;
-side B also serves a page on port 8080. The publishers carry the tree in
-every batch (`-tree-every 1`): a batch published before an edge takes the
-fresh election is lost, and with it the only copy of the tree the later
-txid-only batches would need.
-
 ## The router bench
 
 `bgw-bench` measures the router's per-batch CPU end to end on one host: a
@@ -733,13 +721,12 @@ and the recorded sweeps are in [measurements.md](measurements.md) section 6.
 
 ## The container
 
-The image carries all five commands, built pure Go (`CGO_ENABLED=0`) on a
-distroless nonroot base, with `LICENSE`, `NOTICE` and `LICENSE-THIRD-PARTY`
-under `/usr/share/doc/bgateway/`. `make docker-build` builds it with no
-network: it copies the modules this repository needs out of the host's
-module cache into a local file proxy (under `~/.cache/bgateway/`, outside
-the repository) and passes that to the build. Plain `docker build .` fetches modules from the
-public proxy instead. The image is tagged locally and never pushed.
+The image carries all six commands under `/usr/local/bin`, built pure Go
+(`CGO_ENABLED=0`) on a distroless nonroot base, with `LICENSE`, `NOTICE` and
+`LICENSE-THIRD-PARTY` under `/usr/share/doc/bgateway/`. Releases publish it
+as `ghcr.io/lightwebinc/bgateway:<version>`; `make docker-build` builds the
+same image locally as `bgateway:latest`
+([configuration.md](configuration.md#the-container-image)).
 
 ```sh
 make docker-build
@@ -762,7 +749,7 @@ bgw-sink: stopped: {Conns:1 Records:125 Batches:125 ParseErrors:0 FramingDrops:0
 bgw-sink: relay [::]:8725 -> bgw-smoke-sink:9171 (loopback stand-in, not the plane)
 bgw-sink: relayed 125 records
 == bgw-sink report
-bgateway R1 plane measurement
+bgateway plane measurement
 
 send hosts: pub   receive hosts: sink
 ...
@@ -773,7 +760,7 @@ delivered and verified 125; lost or refused 0 (0.000%): lost 0, refused 0
 docker-smoke: ok
 ```
 
-The image has no entrypoint, because it carries five commands: name the
+The image has no entrypoint, because it carries six commands: name the
 command first. Its default command prints the router's usage. The working
 directory is the nonroot user's home, so a mounted file there is read by
 its bare name (it must be readable by uid 65532). The router, in a container
@@ -803,3 +790,6 @@ bgw_router_records_total 50
 bgw_router_accepted_total 50
 bgw_router_emitted_packets_total 400
 ```
+
+Use `ghcr.io/lightwebinc/bgateway:<version>` in place of `bgateway:latest`
+to run the published image.

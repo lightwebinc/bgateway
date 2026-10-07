@@ -13,8 +13,8 @@ import (
 	"github.com/lightwebinc/bgateway/internal/carrier"
 )
 
-// TreeSource finds a funding tree by txid on a miss (design section 3.2:
-// "fetch the tree by txid on a miss"). The verifier calls it from its own
+// TreeSource finds a funding tree by txid on a miss.
+// The verifier calls it from its own
 // goroutine, never on the packet path, while the tree's txid-only batches
 // are parked, with a context that ends when they would expire. publisher is
 // the unverified claim of the first batch parked for the tree; a source may

@@ -22,7 +22,7 @@ const RepairNote = "Repair is not visible on the delivery lane: a repaired batch
 	"Read the edge listener's NACK and repair counters for the run window to attribute the tail. " +
 	"NACK repair is never disabled for these runs."
 
-// Percentiles summarises a sample in microseconds (nearest rank).
+// Percentiles summarizes a sample in microseconds (nearest rank).
 type Percentiles struct {
 	N                             int
 	Min, P50, P90, P99, P999, Max int64
@@ -380,7 +380,7 @@ func us(v int64) string {
 // Write prints the report as text.
 func (r *Report) Write(w io.Writer) error {
 	var b strings.Builder
-	fmt.Fprintf(&b, "bgateway R1 plane measurement\n\n")
+	fmt.Fprintf(&b, "bgateway plane measurement\n\n")
 	fmt.Fprintf(&b, "send hosts: %s   receive hosts: %s\n", strings.Join(r.SendHosts, ","), strings.Join(r.RecvHosts, ","))
 	if r.SameHost() {
 		fmt.Fprintf(&b, "SAME-HOST RUN: this measures only the local path.\n")

@@ -86,13 +86,13 @@ type pool struct {
 	flow                *ec.PublicKey
 	// planeBytes is what one steady batch puts on the plane: the frame
 	// header (planeFrameHeader) plus the delivery record (36-byte header,
-	// submission envelope, BEEF object), for comparison with design 1.7.
+	// submission envelope, BEEF object), for comparison with the modeled plane bytes.
 	planeBytes int
 	// checked is the pool tree as AddTree verified it, once per pool.
 	checked *Tree
 }
 
-// planeFrameHeader is the plane's frame header per batch (design 1.7).
+// planeFrameHeader is the plane's frame header per batch.
 const planeFrameHeader = 92
 
 var (
@@ -369,7 +369,7 @@ func BenchmarkBatchParallel(b *testing.B) {
 // shared by every worker (Get, Spent, MarkSpent: three acquisitions of the
 // cache's one mutex), run with -cpu to see the lock's cost under contention.
 // Each worker spends outputs of trees of its own, inserted as needed
-// (carrier.MaxTreeOutputs outputs each, so an insert is amortised).
+// (carrier.MaxTreeOutputs outputs each, so an insert is amortized).
 func BenchmarkCacheShared(b *testing.B) {
 	c := NewTreeCache(1<<16, 0)
 	c.SetMaxPerPublisher(1 << 16)

@@ -5,10 +5,10 @@ import (
 	"testing"
 )
 
-// TestRulingG6AtLeastOnePacket: a batch record carries at least one packet.
+// TestAtLeastOnePacket: a batch record carries at least one packet.
 // A record with none is refused when it is encoded and when it is decoded,
 // by the strict and the trusted decode alike.
-func TestRulingG6AtLeastOnePacket(t *testing.T) {
+func TestAtLeastOnePacket(t *testing.T) {
 	for name, pkts := range map[string][][]byte{"nil": nil, "empty": {}} {
 		r := validRecord(t)
 		r.Packets = pkts

@@ -1,5 +1,5 @@
-// Package verify is the router's batch verification pipeline (design
-// sections 3.2 and 6.3), cheapest check first: the object bound, the BEEF
+// Package verify is the router's batch verification pipeline,
+// cheapest check first: the object bound, the BEEF
 // decode, tree membership (the tree's BUMP and its derivation from the
 // claimed publisher verified once and cached), the per-tree spent set, the
 // carrier's non-finality, the ONE input signature under the tree output's
@@ -16,7 +16,7 @@
 // bytes with the cached flow key, not parsed, and the carrier's txid is the
 // one the BEEF parse computed.
 //
-// The frame ContentID check of design section 3.2 step 3 is the plane edge's:
+// The frame ContentID check is the plane edge's:
 // a delivery record (BRC-149) carries the TopicID and the payload but no
 // ContentID, so a router reading delivery records trusts the edge's check.
 //

@@ -47,7 +47,7 @@ func (t Trip) String() string {
 	return fmt.Sprintf("trip(%d)", uint8(t))
 }
 
-// Policy is the batch window (design section 3.1): a batch closes when it
+// Policy is the batch window: a batch closes when it
 // holds MaxPackets packets, when the next packet would take it past MaxBytes,
 // or MaxWait after its first packet arrived, whichever comes first.
 type Policy struct {

@@ -32,7 +32,7 @@ const MaxPolicySize = 1 << 20
 // DefaultMTU is the inner MTU when the policy names none.
 const DefaultMTU = 1280
 
-// Config is the policy record (design section 3.3). The JSON names are the
+// Config is the policy record. The JSON names are the
 // schema.
 type Config struct {
 	// Publisher is the allow or block list of identity keys (hex, compressed),
@@ -71,7 +71,7 @@ type Config struct {
 	// not name.
 	AllowSourceRouted bool `json:"allow_source_routed"`
 	// Funded, when present, gates every publisher on the pay-per-flow
-	// funded-state feed (bflow, design section 3.2 step 6): a funded
+	// funded-state feed (bflow): a funded
 	// publisher passes, a throttled one gets the feed's token bucket, a
 	// dropped one is refused. The router reads the feed with -funded-feed
 	// (funded.go and docs/bflow-seam.md).
@@ -155,7 +155,7 @@ type ModeRule struct {
 }
 
 // CertChecker answers whether src is an address the publisher certifies
-// under the BCA registration its tree carries (design section 4).
+// under the BCA registration its tree carries.
 type CertChecker interface {
 	Certified(publisher [33]byte, tree chainhash.Hash, reg carrier.Registration, src netip.Addr) bool
 }

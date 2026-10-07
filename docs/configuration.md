@@ -6,7 +6,16 @@ lists below are taken from each command's `-h`; a bound given as "at most"
 is enforced at startup, and a value past it is refused rather than clipped.
 
 The files a router reads (the policy document, the headers file, flow
-descriptors, the funded-state feed) are described after the flags.
+descriptors, the funded-state feed) are described after the flags, and the
+container image at the end.
+
+**Supported networks.** bgateway is a research prototype. Its commands run
+on the synthetic lab chain built in process (`bgw-pub`, `bgw-sink`,
+`bgw-bench`, `bgw-bca-mainnet`) and on a regtest chain you run (`bgw-pub
+chain`, `bgw-pub -chain-home`). Neither mainnet nor testnet is supported:
+the regtest home is funded only by mining coinbase, to a testnet and
+regtest address, and no command imports a payment from a wallet. A router
+trusts whatever its `-headers` file names.
 
 ## bgw-router
 
@@ -126,7 +135,7 @@ not flags.
 | `-funded-poll` | `1s` | feed poll interval |
 
 The contract behind these flags, the leaf and feed formats, and the
-failure behaviour are in [bflow-seam.md](bflow-seam.md).
+failure behavior are in [bflow-seam.md](bflow-seam.md).
 
 ## The policy document
 
@@ -184,8 +193,8 @@ most 64 MiB:
 A whole-header line registers the header and its root. Certified addresses
 need whole headers: the checker binds a certified header byte for byte to
 the one this file holds at the proof's height. A second line for a height
-is refused, so the file can never trust two blocks at one height. For a lab
-node's chain, `bgw-pub chain headers` writes this file
+is refused, so the file can never trust two blocks at one height. For a
+regtest chain you run, `bgw-pub chain headers` writes this file
 ([below](#bgw-pub-chain)).
 
 ## The flow descriptor
@@ -206,8 +215,8 @@ Parsing is strict and bounded: unknown and duplicate keys, and keys not
 spelled in lowercase ASCII letters and underscores, are refused; every list
 and hex string is bounded before it is decoded. The package checks structure
 and internal consistency; whether an address is certified is the router's
-checker's question, asked per inner packet. In the design a descriptor is a
-committed record of the publisher, fetched through lookup; that is not built.
+checker's question, asked per inner packet. A descriptor fetched as a
+committed record of the publisher, through lookup, is not built.
 
 ## bgw-pub
 
@@ -239,7 +248,7 @@ bgw-pub [flags]
 | `-seed` | `0` | run seed for the lab chain and funder key (`0` = random per run; the send log header records it). Two runs with the same seed and `-identity` spend the same outpoints, which a router refuses as double spends |
 | `-seq-start` | `0` | first batch seq (`0` = the current unix microseconds, unique across runs) |
 | `-deliver` | `false` | LAB ONLY: write each submission as the BRC-149 delivery record the plane would hand a consumer, straight to a router's `-listen` or a sink's `-addr`, with no plane in between |
-| `-chain-home` | none | LAB ONLY: spend the funding trees minted on a real node's chain and kept in this home (`bgw-pub chain mint`) instead of minting lab trees. It never mines and never mints; with no tree left it stops. `-lab-depth`, `-tree-outputs`, `-seed` and `-identity` shape lab trees and are refused with it |
+| `-chain-home` | none | LAB ONLY: spend the funding trees minted on a regtest chain you run and kept in this home (`bgw-pub chain mint`) instead of minting lab trees. It never mines and never mints; with no tree left it stops. `-lab-depth`, `-tree-outputs`, `-seed` and `-identity` shape lab trees and are refused with it |
 | `-trace` | `false` | one line per published carrier to stderr: its txid, the tree output it spends, its encoding and size, and a summary of each inner packet |
 | `-src` | none | the synthetic packets' IPv6 source: an address, or `certified`, the certified address of the tree each batch spends (needs `-chain-home`, where it is the default; each packet's UDP checksum is recomputed). Empty in lab mode is `2001:db8::1`. Not with `-pcap` or `-tun` |
 
@@ -259,15 +268,16 @@ bgw-pub chain status  -home DIR [-asset URL]
 bgw-pub chain headers -asset URL -from HEIGHT [-to HEIGHT] [-out FILE]
 ```
 
-LAB ONLY: bgateway funding trees minted on a real node's chain (a Teranode
-devnet or regtest), kept in a home directory
-([architecture.md](architecture.md#real-chain-trees-lab)). No endpoint has a
-default.
+LAB ONLY: bgateway funding trees minted on a regtest chain you run (a
+Teranode regtest node), kept in a home directory
+([architecture.md](architecture.md#real-chain-trees-regtest)). No endpoint
+has a default. There is no mainnet or testnet path: coin enters the pool
+only through `fund`, which mines it.
 
 | Command | What it does |
 | --- | --- |
 | `init` | creates the home: a new lab identity key and an empty coin pool. The directory must not exist, or be empty and 0700; it must not be inside a repository. Prints the identity key and the funding address |
-| `fund` | mines `-blocks` blocks through the node's `generatetoaddress`, paying the home's funding key (a testnet and regtest address, version 0x6f; a mainnet form is refused), and adds their coinbase to the pool. A coinbase is spendable once 100 blocks bury it |
+| `fund` | coinbase: only on a regtest chain you run (development and tests). Mines `-blocks` blocks through the node's `generatetoaddress`, paying the home's funding key (a testnet and regtest address, version 0x6f; a mainnet form is refused), and adds their coinbase to the pool. A coinbase is spendable once 100 blocks bury it |
 | `mint` | mints one funding tree: fee from the pool, settled, its proof awaited, the certified address derived from the real header and verified under the lab rule, the flow descriptor written. Prints the tree's txid, height, block, the header's leading zero bits, the certified address and the descriptor's path |
 | `prove` | waits again for a tree whose mint ended after it was settled but before its proof arrived, and finishes it |
 | `status` | the identity, the funding address, the pool (spendable and immature at the node's tip with `-asset`) and every tree with its reserved outputs |
@@ -280,8 +290,8 @@ default.
 | `-rpc-auth` | `fund`, `mint` | the home's `rpc-auth` when it exists | a file holding the node's RPC credentials as one line `user:password`, mode 0600 (a file with any group or other permission is refused). Read, never printed or logged; no credentials at all is allowed |
 | `-asset` | `fund`, `mint`, `prove`, `headers`; optional for `status` | none | the node's asset API base URL |
 | `-settle` | `mint` | none, required | `arcade:URL` (an ARC-compatible arcade: `POST /tx`, `GET /tx/{id}`) or `rpc` (the node's `sendrawtransaction` at `-rpc`) |
-| `-blocks` | `fund` | none, required | blocks to mine, 1 to 1000 |
-| `-batch` | `fund` | `30` | blocks per `generatetoaddress` call |
+| `-blocks` | `fund` | none, required | coinbase: only on a regtest chain you run (development and tests). Blocks to mine, 1 to 1000 |
+| `-batch` | `fund` | `30` | coinbase: only on a regtest chain you run (development and tests). Blocks per `generatetoaddress` call |
 | `-outputs` | `mint` | `64` | funding outputs in the tree (M), 1 to 4096 |
 | `-sats` | `mint` | `1` | satoshis in each funding output |
 | `-topic` | `mint` | `tm_bgw_lab` | the topic whose flow descriptor names the tree (`flows/<topic>.json`, one per topic, naming every tree minted under it and the addresses of the 8 most recent) |
@@ -337,7 +347,7 @@ bgw-sink relay -listen ADDR -to ADDR         loopback stand-in for the plane
 | Flag | Default | Notes |
 | --- | --- | --- |
 | `-listen` | `[::1]:8725` | where bgw-pub connects |
-| `-to` | `[::1]:9171` | where bgw-sink listens; one connection is dialled per publisher connection |
+| `-to` | `[::1]:9171` | where bgw-sink listens; one connection is dialed per publisher connection |
 
 The relay forwards each submission record as a delivery record. It exists
 to rehearse a run on one host; its numbers say nothing about the plane.
@@ -404,16 +414,42 @@ starts with `RESULT` and is key=value.
 The commands read no environment variables (a node's RPC credentials come
 from a file, `bgw-pub chain -rpc-auth`). Around them:
 
-- The Makefile exports `GOWORK=off`, `GOPROXY=off` and `GOFLAGS=-mod=mod`:
-  the workspace is off and nothing is fetched. `FUZZTIME` sets `make fuzz`'s
-  time per target; `IMAGE`, `VERSION` and `MODPROXY` set the image name, tag
-  and local module proxy of `make docker-build`.
+- The Makefile sets `GOWORK=off`, so a Go workspace above the checkout is
+  ignored; modules come from the public Go module proxy. `FUZZTIME` sets
+  `make fuzz`'s time per target; `IMAGE` and `VERSION` set the local image
+  name and tag of `make docker-build`.
 - `BGW_GRIND=1` makes `go test ./cmd/bgw-bca-mainnet` re-run the grind and
   require it to reproduce the recorded header.
-- `scripts/devnet-r1.1.sh`, `scripts/collect-repair.sh`,
-  `scripts/docker-smoke.sh` and `bench/run.sh` read their own settings from
-  the environment; each script's header lists them. The devnet steps refuse
-  to run unless `R1_OWNER_APPROVED=yes`.
+- `scripts/docker-smoke.sh` and `bench/run.sh` read their own settings from
+  the environment; each script's header lists them.
+
+## The container image
+
+`ghcr.io/lightwebinc/bgateway:<version>` is published for each release;
+pin the exact version. `make docker-build` builds the same image
+locally as `bgateway:<version>` and `bgateway:latest`.
+
+- Every command (`bgw-router`, `bgw-pub`, `bgw-sink`, `bgw-dissect`,
+  `bgw-bench`, `bgw-bca-mainnet`) is under `/usr/local/bin`, built pure Go
+  (`CGO_ENABLED=0`), so `-backend bdk` is not available in the image.
+- The base is distroless `static:nonroot`: the user is `nonroot` (uid
+  65532) and the working directory `/home/nonroot`, so a mounted file there
+  is read by its bare name and must be readable by that uid.
+- There is no entrypoint and no environment default: name the command
+  first, then its flags. The default command prints `bgw-router`'s usage.
+- `LICENSE`, `NOTICE` and `LICENSE-THIRD-PARTY` are under
+  `/usr/share/doc/bgateway/`.
+- Ports 8725 (the plane ingress `bgw-pub` dials and `bgw-sink relay`
+  listens on) and 9171 (`bgw-sink`'s default BEEF lane) are exposed;
+  `bgw-router` has no default listener.
+
+```sh
+docker run --rm ghcr.io/lightwebinc/bgateway:<version>             # bgw-router usage
+docker run --rm ghcr.io/lightwebinc/bgateway:<version> bgw-pub -h
+docker run --rm -v "$PWD/policy.json:/home/nonroot/policy.json:ro" --network host \
+  ghcr.io/lightwebinc/bgateway:<version> \
+  bgw-router -policy policy.json -trust-any-root -listen '[::1]:8740' -metrics '[::1]:9740'
+```
 
 ## Metrics
 

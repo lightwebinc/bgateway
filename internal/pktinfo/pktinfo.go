@@ -1,4 +1,4 @@
-// Package pktinfo summarises an inner IP packet in one short phrase for the
+// Package pktinfo summarizes an inner IP packet in one short phrase for the
 // -trace lines of bgw-pub and bgw-router, so a person watching can tell a
 // ping from a UDP datagram without a packet capture.
 package pktinfo

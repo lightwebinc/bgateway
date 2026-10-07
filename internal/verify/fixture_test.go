@@ -24,7 +24,7 @@ type fx struct {
 	m      int
 }
 
-// newFx mines a tree of m one-satoshi outputs for the identity labelled who.
+// newFx mines a tree of m one-satoshi outputs for the identity labeled who.
 func newFx(t testing.TB, seed uint64, who string, m int) *fx {
 	t.Helper()
 	c := lab.NewChain(seed, 12)

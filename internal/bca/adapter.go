@@ -106,8 +106,8 @@ type adapterKey struct {
 	masked    [16]byte
 }
 
-// Adapter is the router policy's certification check (policy.CertChecker,
-// design section 4) on top of a CertChecker, with the publishers' BCA
+// Adapter is the router policy's certification check (policy.CertChecker)
+// on top of a CertChecker, with the publishers' BCA
 // parameters taken from their flow descriptors.
 //
 // Certified(publisher, tree, reg, src) looks up the descriptor address that
@@ -115,7 +115,7 @@ type adapterKey struct {
 // matches src (ignoring the sec, u and g bits), then asks the CertChecker.
 // The registering tree must be the batch's funding tree: that is the tree
 // whose registration output the router verified with the batch (reg), and
-// the one design section 4 means by "a router holds the tree, its BUMP and
+// the one the construction means by "a router holds the tree, its BUMP and
 // the header already". An address a publisher certifies under another of its
 // trees, or that another publisher's descriptor names, is refused with no
 // hashing: a spoofed source costs one map lookup, and only the first packet

@@ -71,7 +71,7 @@ func newParkLab(t *testing.T) *parkLab {
 	return l
 }
 
-// reordered is the stream the R1.1 finding describes: tree a's Atomic batch
+// reordered is the stream the measured plane reordering describes: tree a's Atomic batch
 // repaired late (three txid-only batches ahead of it), tree b's after all
 // seven, tree c in order. Without parking 10 batches are tree misses.
 func (l *parkLab) reordered() []byte {
@@ -113,10 +113,10 @@ func waitMetrics(t *testing.T, r *Router, lines ...string) string {
 	}
 }
 
-// TestParkReorderedStreamTCP is the R1.1 tree_miss scenario end to end over
+// TestParkReorderedStreamTCP is the tree_miss scenario end to end over
 // loopback TCP: txid-only batches precede their tree's Atomic batch. With
 // parking every batch verifies and no tree miss is refused; without it the
-// router refuses the ten batches R1.1-style.
+// router refuses the ten batches as tree misses.
 func TestParkReorderedStreamTCP(t *testing.T) {
 	l := newParkLab(t)
 	for _, c := range []struct {
@@ -181,8 +181,8 @@ func TestParkReorderedStreamTCP(t *testing.T) {
 // TestParkLostAtomicRun: tree b's Atomic batch is lost. With
 // -tree-fetch-url on a publisher's tree server (bgw-pub -tree-listen) the
 // tree is fetched, checked and its seven batches released; without it they
-// expire as tree_miss after -park-max-age, exactly the refusal R1.1
-// counted. The fetch case gates the tree server until all seven have
+// expire as tree_miss after -park-max-age, exactly the refusal the plane
+// run counted. The fetch case gates the tree server until all seven have
 // parked, so the counts do not race the fetch.
 func TestParkLostAtomicRun(t *testing.T) {
 	l := newParkLab(t)
@@ -406,7 +406,7 @@ func strangerForged(tb testing.TB, p *mpub, vout uint32, seq uint64, pkts ...[]b
 	return wrap(tb, tx, false)
 }
 
-// TestParkForgedClaimTakesNoShare is ruling G2 end to end: records naming an
+// TestParkForgedClaimTakesNoShare is verify-before-park end to end: records naming an
 // allow-listed publisher but signed by a stranger are refused for their
 // signature before they park, and take none of that publisher's park
 // quota; its genuine txid-only batches park up to the quota and are
@@ -448,7 +448,7 @@ func TestParkForgedClaimTakesNoShare(t *testing.T) {
 }
 
 // TestTreeFetchFlags: -tree-fetch-queue and -tree-fetch-attempts reach the
-// verifier (ruling G3), and a zero takes the default (64 and 3).
+// verifier, and a zero takes the default (64 and 3).
 func TestTreeFetchFlags(t *testing.T) {
 	p := newPub(t)
 	base := []string{"-in", "-", "-policy", p.policyFile(t), "-headers", p.headersFile(t)}

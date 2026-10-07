@@ -1,6 +1,6 @@
 // Package treesource finds funding trees by txid for a router that parked
-// txid-only batches on a miss (verify.TreeSource; design section 3.2, and
-// the R1.1 tree_miss finding in docs/measurements.md section 11).
+// txid-only batches on a miss (verify.TreeSource; the tree_miss finding in
+// docs/measurements.md section 11).
 //
 // Two sources:
 //

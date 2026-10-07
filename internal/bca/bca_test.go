@@ -661,7 +661,7 @@ func TestHeaderBoundByChain(t *testing.T) {
 	dctx, cancel := context.WithCancel(ctx)
 	cancel()
 	if err := Verify(dctx, a, c, lp); !errors.Is(err, ErrChain) {
-		t.Fatalf("cancelled context: %v", err)
+		t.Fatalf("canceled context: %v", err)
 	}
 	if err := Verify(ctx, a, c, lp); err != nil {
 		t.Fatal(err)

@@ -2,7 +2,7 @@
 
 // Package gobdkraw measures whether go-sdk's wrapper adds to the native
 // ECDSA figure: GoBDK's secp256k1.VerifySignature called directly on
-// serialised bytes, against go-sdk's ec.Signature.Verify with the bdk
+// serialized bytes, against go-sdk's ec.Signature.Verify with the bdk
 // backend installed (docs/measurements.md section 7). It is a module of its
 // own because importing GoBDK directly from the root module would move GoBDK
 // to a direct requirement in the root go.mod. Run it with bench/run.sh's

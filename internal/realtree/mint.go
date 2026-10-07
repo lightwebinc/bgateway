@@ -353,7 +353,7 @@ func buildTree(ctx context.Context, s carrier.Signer, p MintParams, reg carrier.
 
 // feeFor is the fee policy's fee for size bytes.
 func feeFor(f mint.Fees, size int) uint64 {
-	return max(uint64(size)*f.SatPerByte, f.Floor) //nolint:gosec // a serialised length
+	return max(uint64(size)*f.SatPerByte, f.Floor) //nolint:gosec // a serialized length
 }
 
 // takenOutput finds the pool coin the payer took as in.

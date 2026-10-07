@@ -11,14 +11,14 @@ import (
 	"github.com/lightwebinc/bgateway/internal/lab"
 )
 
-// The owner's rulings that keep the current behaviour are pinned here, so a
+// Design decisions that keep the current behavior are pinned here, so a
 // change to any of them is a deliberate one.
 
-// TestRulingG5RegistrationUnderFlowKey: the certified-address registration
+// TestRegistrationUnderFlowKey: the certified-address registration
 // output is locked under the same flow key as the tree's funding outputs,
 // byte for byte, and a tree whose registration is under any other key is
 // not a funding tree.
-func TestRulingG5RegistrationUnderFlowKey(t *testing.T) {
+func TestRegistrationUnderFlowKey(t *testing.T) {
 	f := newFixture(t, flowSigner, 8)
 	sh, err := ReadTree(f.tree)
 	if err != nil {
@@ -54,10 +54,10 @@ func TestRulingG5RegistrationUnderFlowKey(t *testing.T) {
 	}
 }
 
-// TestRulingG7LockTimeExact: the carrier lock time is exactly 4102444800
+// TestLockTimeExact: the carrier lock time is exactly 4102444800
 // (2100-01-01T00:00:00Z). BuildCarrier writes it; a reader refuses one below
 // as mineable and one above as the wrong shape.
-func TestRulingG7LockTimeExact(t *testing.T) {
+func TestLockTimeExact(t *testing.T) {
 	if LockTime != 4102444800 {
 		t.Fatalf("LockTime %d", LockTime)
 	}

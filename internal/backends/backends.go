@@ -5,7 +5,7 @@
 //
 //   - InstallDefault: go-sdk's built-in path (crypto/ecdsa over a generic
 //     curve implementation).
-//   - InstallDecred: decred's secp256k1, pure Go with a specialised field.
+//   - InstallDecred: decred's secp256k1, pure Go with a specialized field.
 //   - InstallBDK (build tag bdk, cgo): the BSV node's native libsecp256k1
 //     through go-sdk's transaction/bdk adapter.
 package backends

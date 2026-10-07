@@ -1,6 +1,6 @@
-// Command bgw-pub is the R1 measurement publisher. It makes IPv6/UDP packets
-// (synthetic, or read from a classic pcap), batches them under the design's
-// section 3.1 window, mints one carrier per batch from a lab funding tree,
+// Command bgw-pub is the measurement publisher. It makes IPv6/UDP packets
+// (synthetic, or read from a classic pcap), batches them under the batch
+// window, mints one carrier per batch from a lab funding tree,
 // and writes each as a BRC-149 submission record under one topic to the
 // plane's TCP ingress (the open port 8725, or the BEEF lane 8728). It writes
 // one send log line per batch; bgw-sink writes the matching receive log and
@@ -50,9 +50,11 @@
 //	-deliver        LAB ONLY: write each submission as the BRC-149 delivery record
 //	                the plane would hand a consumer (pubsink.Relay's framing), straight
 //	                to a router's -listen, with no plane in between
-//	-chain-home     LAB ONLY: spend funding trees minted on a real node's chain and
-//	                kept in this home directory (bgw-pub chain init, fund, mint)
-//	                instead of minting lab trees; never mines and never mints
+//	-chain-home     LAB ONLY: spend funding trees minted on a regtest chain you run
+//	                and kept in this home directory (bgw-pub chain init, fund,
+//	                mint; fund is coinbase: only on a regtest chain you run
+//	                (development and tests)) instead of minting lab trees;
+//	                never mines and never mints
 //	-trace          write one line per published carrier to stderr: its txid,
 //	                the tree output it spends, and each inner packet
 //	-src            the synthetic packets' IPv6 source: an address, or "certified"
@@ -143,7 +145,7 @@ func main() {
 	flag.IntVar(&c.treeEvery, "tree-every", 0, "also carry the tree (Atomic BEEF) in every Nth batch of a tree (0 = the first batch only)")
 	flag.StringVar(&c.treeListen, "tree-listen", "", "serve this publisher's own trees at GET /tree/<txid> (Atomic BEEF) on this address (empty = off)")
 	flag.BoolVar(&c.deliver, "deliver", false, "LAB ONLY: write delivery records straight to a router's -listen (no plane)")
-	flag.StringVar(&c.chainHome, "chain-home", "", "LAB ONLY: spend the funding trees minted on a real node's chain and kept in this home (bgw-pub chain mint) instead of lab trees; never mines or mints")
+	flag.StringVar(&c.chainHome, "chain-home", "", "LAB ONLY: spend the funding trees minted on a regtest chain you run and kept in this home (bgw-pub chain mint) instead of lab trees; never mines or mints")
 	flag.BoolVar(&c.trace, "trace", false, "write one line per published carrier to stderr: its txid, the tree output it spends, and each inner packet")
 	flag.StringVar(&c.src, "src", "", `the synthetic packets' IPv6 source: an address, or "certified" (the certified address of the tree each batch spends; needs -chain-home, where it is the default)`)
 	flag.Usage = func() {

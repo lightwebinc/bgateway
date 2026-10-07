@@ -1,5 +1,5 @@
-// Command bgw-router is the bgateway router (design sections 3.2, 3.3, 5 and
-// 6): it reads BRC-149 delivery records for tm_bgw_<network>, verifies each
+// Command bgw-router is the bgateway router: it reads BRC-149 delivery
+// records for tm_bgw_<network>, verifies each
 // batch (tree BUMP and derivation once per tree, the spent set, the carrier's
 // non-finality, ONE input signature), applies policy B, and emits the inner
 // packets: strip-and-emit onto a TUN device, or as UDP datagram payloads to a
@@ -17,7 +17,7 @@
 //
 // Flags:
 //
-//	-policy         policy B document (JSON, design section 3.3); required
+//	-policy         policy B document (JSON, docs/configuration.md); required
 //	-listen         TCP address to read delivery streams from
 //	-in             file of delivery records to read instead ("-" = stdin)
 //	-emit           udp:HOST:PORT, tun:NAME (Linux) or discard
@@ -59,7 +59,7 @@
 //	-max-inflight   bytes held by records in flight across connections
 //	-park-max-age   how long a txid-only batch whose tree is unknown waits for
 //	                its tree before it is refused as tree_miss (0 = the
-//	                default, 2s, sized from the R1.1 repair tail)
+//	                default, 2s, sized from the measured repair tail)
 //	-park-max, -park-max-bytes, -park-max-per-publisher, -park-max-per-tree
 //	                the park's bounds (0 = the default); a batch evicted by
 //	                one is refused as park_full
@@ -200,7 +200,7 @@ func parseArgs(args []string, stderr io.Writer) (config, error) {
 	fs := flag.NewFlagSet("bgw-router", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	c := defaults()
-	fs.StringVar(&c.policy, "policy", "", "policy B document (JSON, design section 3.3); required")
+	fs.StringVar(&c.policy, "policy", "", "policy B document (JSON, docs/configuration.md); required")
 	fs.StringVar(&c.listen, "listen", "", "TCP address to read delivery-record streams from")
 	fs.StringVar(&c.in, "in", "", "file of back-to-back delivery records to read instead of -listen (\"-\" = stdin)")
 	fs.StringVar(&c.emit, "emit", "discard", "where inner packets go: udp:HOST:PORT, tun:NAME (Linux), or discard")
@@ -487,7 +487,7 @@ func serve(ctx context.Context, c config, stdin io.Reader, stderr io.Writer) err
 }
 
 // closeVerifier shuts the verifier's asynchronous side down: fetches in
-// flight are cancelled, what is still parked is refused now, and it waits
+// flight are canceled, what is still parked is refused now, and it waits
 // (bounded) for every release and fetch to finish, so nothing is metered or
 // emitted after the counters are written.
 func closeVerifier(r *Router, c config) {

@@ -1,4 +1,4 @@
-# Ruling G2 (verify before park): cost, branch rulings-0929, 2026-09-29
+# Verify before park: cost, 2026-09-29
 # Host: 72 logical CPUs, shared; load average 28 to 37 during these runs. Process CPU (user, sys) of
 # internal/verify test binaries at GOMAXPROCS=1, fixed iteration counts, default ECDSA backend, direct path.
 #

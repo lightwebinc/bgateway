@@ -3,11 +3,10 @@
 A router that strips a carrier and emits its inner IPv6 packets needs to know
 whether an inner source address belongs to the publisher that signed the
 batch. This package answers that with Bitcoin-Certified Addresses (BCA), the
-construction of Ducroux, "IPv6 Bitcoin-Certified Addresses" (IEEE FNWF 2023,
-arXiv 2311.15842), which adapts Cryptographically Generated Addresses (RFC
-3972) so the cost of forging an address is the cost of mining a block rather
-than of grinding a hash. Design reference: `docs/apps/bgateway/design.md`
-section 4 in 1bsv-ops, ruling G3.
+construction described in "IPv6 Bitcoin-Certified Addresses" (IEEE FNWF
+2023, arXiv 2311.15842), which adapts Cryptographically Generated Addresses
+(RFC 3972) so the cost of forging an address is the cost of mining a block
+rather than of grinding a hash.
 
 ## Construction
 
@@ -70,7 +69,7 @@ modifier with the count back at 0; after the last modifier it refuses with
 8. Hash1 recomputed equals the address's IID ignoring the sec, u and g bits
    (`ErrMismatch`).
 
-Two checks go beyond the list in the design: the registered prefix must equal
+Two checks go beyond the paper's list: the registered prefix must equal
 the certified prefix (the registration names it, so an address under a
 different /64 is refused), and the optional chain check.
 
@@ -109,7 +108,7 @@ seconds to minutes on one host, and `cmd/bgw-bca-mainnet` shows an address
 under such a header VERIFIED by `Mainnet` and the same address under a lab
 header refused (`docs/measurements.md` section 12).
 
-## Modifier tree hashing (our choice)
+## Modifier tree hashing (a choice made here)
 
 The paper does not specify how the modifier tree is hashed. This package uses
 RFC 6962 (Certificate Transparency) domain separation: leaf = SHA-256(0x00 ||
@@ -124,7 +123,7 @@ node, and the shape needs no padding when n is not a power of two.
 `CertChecker.Check(ctx, publisher, src, cert)` answers whether an inner source
 address is certified for the publisher named by the batch record, given the
 BCA parameters from its flow descriptor. The cert must name the publisher's
-own key. The router checks every inner packet (design section 4) and a batch
+own key. The router checks every inner packet and a batch
 carries up to 256, so the checker is built so a publisher's own traffic
 cannot be turned into router CPU:
 
@@ -152,11 +151,11 @@ bounded (4096 publishers, oldest out first); an evicted publisher starts with
 a full bucket, so many identities buy many bursts, but each identity needs a
 mined funding tree and a carrier whose signature and SPV the router checked
 before calling `Check`. Both caches are bounded (oldest entry out first) and
-never expire on their own; `Reset` after a reorganisation that may orphan a
+never expire on their own; `Reset` after a reorganization that may orphan a
 registering transaction. `Stats` counts cached answers, cert-cache hits,
 full verifications and limited refusals.
 
-Measured on the development host (Xeon E5-2699 v3, no SHA extensions, turbo
+Measured on one host (Xeon E5-2699 v3, no SHA extensions, turbo
 disabled at 2.3 GHz, shared with other tenants; Go 1.27.1), under the lab
 work rule with the chain check on (every row but `CheckCached` sets
 `Params.Chain`). The figures are the medians of 5 runs from the router-change
@@ -199,11 +198,9 @@ range, no empty element) before go-sdk's `ComputeRoot` runs, and that call
 sits under a recover as a second layer. The modifier proof is bounded to
 size 32 and height 5 before hashing.
 
-## Patent note
+## Patents
 
-The construction is patented by nChain as WO2024115335A1 (and, should a
-signature ever be folded into the address hash, WO2024217790A1 and
-WO2024217791A1). The owner has ruled to adopt it in the prototype (ruling G3)
-under the owner position of 2026-09-24: compatible, because we build on BSV.
-This package cites the paper and implements the mechanism from its
-description; it copies no code.
+The certified-address construction may be subject to third-party patent
+rights; this software grants none. Check before any production use. This
+package implements the mechanism from the paper's description and copies no
+code.

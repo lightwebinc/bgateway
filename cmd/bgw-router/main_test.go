@@ -221,7 +221,7 @@ func checkMetrics(t *testing.T, text string, p *pub) {
 			t.Fatalf("metrics lack %q:\n%s", line, text)
 		}
 	}
-	// The gap family is labelled only: no unlabelled total beside the
+	// The gap family is labeled only: no unlabelled total beside the
 	// split, so summing the family counts each gap once.
 	if strings.Contains(text, "\nbgw_router_seq_gaps_total ") {
 		t.Fatal("unlabelled seq gap total sample present")

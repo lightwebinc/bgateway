@@ -1,4 +1,11 @@
-# bgateway router measurements (research track R1)
+# bgateway measurements
+
+Measurements of the research prototype: the router's costs on one host
+(sections 1 to 10), the BEEF object plane under a bgateway load on a private
+BSV Layered Multicast test fabric (section 11), a certified address under
+the paper's mainnet work rule on a synthetic chain (section 12), and
+bgateway's own funding trees on a regtest-difficulty chain (section 13).
+
 
 Measured: 2026-09-28. The first pass ran from 17:10 to 18:19 UTC. After
 review, the benchmarks behind sections 4.1 (`BatchCPU`), 5 (shared cache) and
@@ -156,9 +163,9 @@ compressions, about 40 ns each, so about 120 ns per node and about 3 us per
 | default (`crypto/ecdsa`, generic curve) | 408 us | 389 us | 2,450 | 73 |
 | decred (injected) | 321 us | 288 us | 3,120 | 24 |
 | **bdk (native libsecp256k1)** | **97.4 us** | 91.9 us | **10,270** | 13 |
-| decred hook alone on serialised bytes (`DecredVerifyRaw`) | 310 us | | | 14 |
+| decred hook alone on serialized bytes (`DecredVerifyRaw`) | 310 us | | | 14 |
 
-With an injected backend go-sdk re-serialises the signature to DER and the
+With an injected backend go-sdk re-serializes the signature to DER and the
 key to 33 bytes on each call, and the backend parses both again (a point
 decompression); that is inside these numbers.
 
@@ -256,7 +263,7 @@ Every backend and path: 1.19 to 2.73 ms per batch (median), against 19.98 to
 0.87 to 0.88 ms of it. Within that check the derivation (`ExpectedFlowKey`,
 0.40 to 0.44 ms) is about half, `ReadTree` (output 0's lock decoded, the
 other outputs compared as bytes) about 0.08 ms and the BUMP about 0.026 ms.
-Amortised over the tree's 256 batches the tree check is about 3.4 us per
+Amortized over the tree's 256 batches the tree check is about 3.4 us per
 batch (it was about 80 us).
 
 The tree check by tree size (`BenchmarkColdTree`, median; the ECDSA backend
@@ -301,7 +308,7 @@ the rows that went.
   55 % of the batch. Key decompressions outside it fell from five (about
   168 us) to one (the record publisher's, in `record.Decode`, about 22 us),
   and then to none on a held tree (section 10).
-- At 64x1280, **two serialise-and-hash passes over the 82 KB carrier** (the
+- At 64x1280, **two serialize-and-hash passes over the 82 KB carrier** (the
   BEEF parse's txid and the sighash's hashOutputs; 474 and 455 us) are about
   70 % of the batch, and the signature about 7 %. The hashing alone is about
   735 us, about 56 % of the batch (two SHA-256d over 82,411 bytes at the
@@ -353,7 +360,7 @@ M = 16 and under 2 % from M = 256 up, so the before column's order of
 magnitude does not depend on it.
 
 This is direct delivery to a router. Through the plane, a byte-identical
-copy would be dropped by ContentID dedup (design section 6.3), so an
+copy would be dropped by the plane's ContentID dedup, so an
 attacker must make every copy differ. That costs nothing: any record byte
 will do, and the signature is invalid anyway. Copies that claim a wrong
 publisher are refused before any tree work by the refuted-claim cache (one
@@ -382,7 +389,7 @@ change): 287 us, 442 us, 56.8 us and 126 ns, within 8 % of the values above
 at a higher host load, so the table keeps the first pass. The tree cache
 rows were not re-run.
 
-The shared tree cache serialises on one mutex, and its aggregate throughput
+The shared tree cache serializes on one mutex, and its aggregate throughput
 falls as workers are added (negative scaling): about 4.8 million batch
 lookups per second at 1 worker, 2.6 million at 2, 1.4 million at 4, and
 about 1.2 to 1.3 million at 8 or more. The first pass measured the same shape
@@ -466,16 +473,17 @@ process) quoted point efficiencies such as 0.59 for bdk 64x1280 at 16
 (`bench/results/v1/summary.md`); this re-run gives 0.48 to 0.63 for that phase,
 so no point value is a result.
 
-## 7. Against the design's sections 6.1 and 6.2
+## 7. Against the design's cost model
 
-The design's figures come from several cores. Its hashing figures are a
+The design's cost model is quoted here in full, so this section stands
+alone. Its figures come from several cores. Its hashing figures are a
 Zen 4 core with SHA-NI: SHA-256d of a Merkle node 37.8 ns (the throughput of
 a multi-lane SHA-NI kernel, `SHA256D64_1024_SHANI`, which hashes many
 independent nodes at once) and 0.63 ns per byte streaming. Its ECDSA figures
 are libsecp256k1 `ecdsa_verify` on three other cores: 27.3 us on a Ryzen
 5950X (Zen 3), 21.5 us on an i9-14900HX and 15.9 us on an Apple M4 Max
-(Arm); its section 6.1 table gives 22 to 38 us per verify and its section 6.2
-26 to 63 k verifies per second per core. It also takes tree lookup under
+(Arm); its tables give 22 to 38 us per verify and 26 to 63 k verifies per
+second per core. It also takes tree lookup under
 0.3 us and policy under 1 us, and from those about 70 us of crypto per
 64-packet batch, about 1.1 us per packet, 0.9 M packets per second per core
 at 64-packet batches, 30 to 45 k at 1-packet batches, and 14 M packets per
@@ -507,18 +515,18 @@ second on 16 cores.
 - The per-packet steps the design called cheap are cheap here too: tree
   lookup (0.21 to 0.22 us per batch), policy (0.35 to 0.60 us per packet), rewrite
   (0.18 us per packet), a cached BCA address (0.12 us).
-- The plane bytes per batch. Design section 1.7 counts, per V2 batch, the
+- The plane bytes per batch. The design's plane-bytes model counts, per V2 batch, the
   92-byte frame header, the 36-byte delivery record, the carrier and the
   batch record. The comparison below is against the object plus the 92-byte
   frame header plus the 36-byte delivery record header, not the object
   alone. The recorded `plane-B` metric (`BenchmarkBatch`, steady rows; the
   delivery record's length plus 92) also carries the 19-byte BRC-149
   submission envelope around the object (its 10-byte topic name included),
-  which section 1.7 does not list, so `plane-B` is the object plus 147 bytes.
+  which that model does not list, so `plane-B` is the object plus 147 bytes.
   The sizes are deterministic and identical in every run of the re-run's
   `verify` and `planeb` stages (5 runs each, every backend):
 
-  | Shape | Design 1.7 (plane bytes) | `plane-B` recorded | Against the design | Object alone (`obj-B`) |
+  | Shape | Design (plane bytes) | `plane-B` recorded | Against the design | Object alone (`obj-B`) |
   | --- | --- | --- | --- | --- |
   | 1x1280 | about 1.6 KB | 1,724 B | about 8 % over | 1,577 B |
   | 8x1280 | about 10.6 KB | 10,705 B | about 1 % over | 10,558 B |
@@ -529,7 +537,7 @@ second on 16 cores.
   The object alone is within 1.5 % of the design's figures on every shape,
   so the design's numbers match the object more closely than the plane
   bytes it defines; the gap is the 147 bytes of headers, which weigh most on
-  the smallest batch. The full-ancestry row of section 1.7 (a 16-output
+  the smallest batch. The model's full-ancestry row (a 16-output
   tree) was not measured; the cold benchmark's Atomic BEEF objects carry a
   256-output tree (15,219 B at 1x1280, `obj-B` only).
 - The signature is now the largest single cost of a small batch on every
@@ -547,7 +555,7 @@ second on 16 cores.
   times. The design's 37.8 ns per node and 1 us per path are a multi-lane
   kernel's throughput, which a single path (each level waits for the one
   below) cannot use, so about 3 times of the 30 to 31 times gap in those two
-  rows is the design's modelling, not this host.
+  rows is the design's modeling, not this host.
 - **The router hashes each carrier twice, not once.** The design's table
   has one SHA-256d over the record (the frame ContentID, which the plane
   computes, not the router). This implementation hashes the whole carrier in
@@ -582,19 +590,16 @@ second on 16 cores.
   module `bench/gobdkraw` (its own go.mod and go.sum, so the root module
   still requires GoBDK only indirectly, through go-sdk's `transaction/bdk`;
   importing GoBDK from the root module would make it a direct requirement)
-  calls GoBDK's `secp256k1.VerifySignature` directly on serialised bytes
+  calls GoBDK's `secp256k1.VerifySignature` directly on serialized bytes
   and, beside it, go-sdk's `ec.Signature.Verify` with the bdk backend
   installed. `bench/run.sh`'s `gobdkraw` stage, `-benchtime 2s -count 5`,
   2026-09-28 21:50 UTC, load average 23.9 to 25.1 and 22.2 to 25.6 busy
   logical CPUs of 72 at its boundaries: raw 94.1 us (89.8 to 97.5 us, 3
   allocations), through go-sdk 97.0 us (93.5 to 97.9 us, 12 allocations),
   about 3 % apart with overlapping ranges. Raw output:
-  `bench/results/gobdkraw/`. An earlier scratch run of the same comparison
-  outside this repository, at a load average of about 49, read about 95 us
-  against about 103 us; its output was not kept, and this recorded run
-  replaces it.
+  `bench/results/gobdkraw/`.
 - **Allocation.** 541 KB allocated per 64x1280 batch (633 KB before the
-  router changes; record copies and the serialisations behind each hash);
+  router changes; record copies and the serializations behind each hash);
   the design's model has none.
 - **Scaling** (measured before the router changes, not re-run). The design
   assumes linear scaling by cores keyed on publisher. Here, as ranges over every run, backend and shape (section 6):
@@ -695,10 +700,7 @@ the same run transfer better than either pass's absolute numbers. Rows of
 code the changes did not touch (the key parses, `DecodeFunding`,
 `ExpectedFlowKey`, the sighash, the signature step, the record decode,
 go-sdk's BEEF parse and BCA) re-ran between 5 % faster and 16 % slower than the first
-pass, which is the size of the load effect to allow for below. The earlier
-before-and-after figures the router lane reported (medians of 3 at 1 s each,
-at load averages of 26 to 48) differ from these in their before column
-because they were a different run; the figures here are the recorded passes.
+pass, which is the size of the load effect to allow for below.
 
 **Steady batch, direct path** (wall per batch, median of 5; the `planeb`
 stage re-measured the same rows minutes later and is given as a second
@@ -732,7 +734,7 @@ wall, 1,762 us then 1,354 us CPU.
 | `TreeOutputs`, M = 16 / 256 / 1,024 | 1.21 / 18.7 / 74.1 ms | 75.5 / 81.4 / 90.8 us |
 | Tree check (`BenchmarkColdTree`, decred), M = 16 / 256 / 1,024 / 16,384 | no benchmark; `ColdForged` per copy (backend unknown, section 4.5), which was a full tree check plus a failing signature: 2.36 / 20.1 / 74.7 / 1,164 ms | 0.79 / 0.87 / 1.25 / 7.16 ms |
 | Tree check, bdk | not measured | 0.78 / 0.88 / 1.21 / 6.76 ms |
-| Tree check amortised over a 256-output tree | about 80 us per batch | about 3.4 us per batch |
+| Tree check amortized over a 256-output tree | about 80 us per batch | about 3.4 us per batch |
 
 **Forged copies** (`BenchmarkColdForged`, time per object, mean over every
 copy to one Verifier):
@@ -757,11 +759,11 @@ three to two, and key decompressions outside the signature from five to one.
 **Not re-run:** the scaling tables (section 6), the end-to-end loop, the
 primitives, ECDSA and policy stages and the tree cache rows. The
 end-to-end and `RunParallel` rates in sections 6 and 7 still carry the old
-steady-path cost and the old amortised tree check.
+steady-path cost and the old amortized tree check.
 
 **Plane bytes:** unchanged by the router changes (the objects are the same
-bytes); section 7 compares the recorded `plane-B` values with design
-section 1.7.
+bytes); section 7 compares the recorded `plane-B` values with the design's
+plane-bytes model.
 
 ## 10. The trusted record decode (steady path)
 
@@ -782,8 +784,8 @@ after), each `BenchmarkBatch/direct/bdk/{1x1280,64x1280}/steady` with
 the record-level pair, `BenchmarkDecode8x1280` and
 `BenchmarkDecodeTrusted8x1280`, same settings. Raw output:
 `bench/results/router/trusted.txt`. The two verify binaries were prebuilt,
-and neither source tree was kept or hashed (the repository has no commits),
-so the before binary cannot be rebuilt: `bench/results/router/trusted-provenance.txt`
+and neither source tree was kept or hashed, so the before binary cannot be
+rebuilt: `bench/results/router/trusted-provenance.txt`
 records what identifies each binary (sha256, build time, `go version -m`,
 and the record symbols it links; the before binary links `record.Decode`
 and no `record.DecodeTrusted`). The driver, `bench/trusted-driver.sh`, now
@@ -816,29 +818,28 @@ figures here (227 us and 1,326 us) are higher than section 4's (206 us and
 1,324 us) because this was a different run on a host under a different load;
 only the before and after of this run compare.
 
-## 11. R1.1: the plane under a bgateway load (devnet, 2026-09-28)
+## 11. The plane under a bgateway load (2026-09-28)
 
-Run on devnet with the owner's approval, per `docs/r1.1-runbook.md`, from
-22:39:54 to 22:53:00 UTC. Hosts by role: the **publisher** is the lab host,
-writing BRC-149 submission records to the US ingress door (an edge in the US
-fabric, open class, port 8725); the plane sequenced them there and delivered
-them across the fabric to a **second US edge**, which wrote delivery records
-to the **sink** on an app-tier consumer's BEEF lane, on a landing VM. Same
-region. Binaries from commit `9160459`, `CGO_ENABLED=0`, sink verifying with
-`spv-anyroot` on the decred backend. Clocks: both hosts on systemd-timesyncd
-(no chrony on either); offsets at the last sync were -0.9 ms and +0.7 ms
-before and +0.6 ms and -1.0 ms after, so every cross-host latency carries
-about +/-2 ms. The consumer's election was the owner's topic plus
-`tm_bgw_lab` for the window and restored after; no consumer on devnet held
-the all-topics opt-in. Repair was on throughout at its standing settings
-(NACK jitter up to 200 ms, backoff 400 ms to 5 s, 8 retries, gap TTL 10 min;
-retry endpoints caching the BEEF band at width 0).
+Measured on a private BSV Layered Multicast test fabric, from 22:39:54 to
+22:53:00 UTC. Roles: a **publisher host** wrote BRC-149 submission records
+to the fabric's **plane ingress** (open class, port 8725); the plane
+sequenced them there and delivered them across the fabric to a second
+**edge**, which wrote delivery records to the **sink** on a consumer's BEEF
+lane, on a **consumer lane host**. Same region. Binaries built with
+`CGO_ENABLED=0`, the sink verifying with `spv-anyroot` on the decred
+backend. Clocks: both hosts on systemd-timesyncd; offsets at the last sync
+were -0.9 ms and +0.7 ms before and +0.6 ms and -1.0 ms after, so every
+cross-host latency carries about +/-2 ms. The consumer elected
+`tm_bgw_lab` for the window; no consumer on the fabric held the all-topics
+opt-in. Repair was on throughout at its standing settings (NACK jitter up
+to 200 ms, backoff 400 ms to 5 s, 8 retries, gap TTL 10 min; retry
+endpoints caching the BEEF band at width 0).
 
-Loss was injected on the delivery edge only: an ingress filter on both
-spine-facing tunnels redirected the BEEF band's multicast group (and nothing
-else: NACK repairs, routing and every other group were untouched) through a
-netem qdisc, for the 1,280-byte plan at each step, 30 s settled before and
-after, removed and read back after each step.
+Loss was injected on the delivery edge only: an ingress filter on both of
+its core-facing tunnels redirected the BEEF band's multicast group (and
+nothing else: NACK repairs, routing and every other group were untouched)
+through a netem qdisc, for the 1,280-byte plan at each step, 30 s settled
+before and after, removed and read back after each step.
 
 | Window | Packets per batch | Delivered / sent | Lost | Refused (all `tree_miss`) | p50 | p99 | Max |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -871,10 +872,10 @@ Latency runs from the batch's creation on the publisher to its arrival at
 the sink. At 5 % the 16 and 64-packet latencies describe the few batches that
 arrived, not the population.
 
-**Repair counters at the delivery edge** (Prometheus `increase()` over each
-window, BEEF band; counts to about one scrape interval):
+**Repair counters at the delivery edge** (`increase()` over each window of
+the edge's metrics, BEEF band; counts to about one scrape interval):
 
-| Window | Gaps detected | NACKs sent | Gaps closed | Unrecovered | Reassemblies abandoned | Tier-3 sheds |
+| Window | Gaps detected | NACKs sent | Gaps closed | Unrecovered | Reassemblies abandoned | Sheds |
 | --- | --- | --- | --- | --- | --- | --- |
 | baseline (5 min before, no bgateway traffic) | 0 | 32 | 0 | 0 | 0 | 0 |
 | clean (all three sizes) | 364 | 26 | 364 | 0 | 0 | 0 |
@@ -888,11 +889,11 @@ window, BEEF band; counts to about one scrape interval):
    injected loss**: 12,063 of 12,063 batches at every step, every one
    verified or refused only for `tree_miss` (item 3). Reconciliation holds:
    the sink's loss equals the edge's unrecovered gaps plus sheds (all zero).
-2. **Repair shapes the tail, as the design expected.** At 0.1 % the p99 is
+2. **Repair shapes the tail, as expected.** At 0.1 % the p99 is
    unchanged and the max rises to about 0.5 s (one NACK round). At 1 % the
    p99 of the 16 and 64-packet rows rises to 2 to 3.6 s and the max to 4 s:
    a 60-fragment object needs every fragment, so large batches hit the
-   backoff ladder more often. A router's age policy (design section 3.2)
+   backoff ladder more often. A router's age policy (`max_age_ms`)
    must be sized against this tail, never against a disabled repair.
 3. **`tree_miss` is the dominant effect on verifiability, and it is a
    design finding.** Only the first batch of each funding tree carries the
@@ -900,12 +901,12 @@ window, BEEF band; counts to about one scrape interval):
    delays that one batch, the V2 batches behind it arrive first and a router
    without the tree cannot verify them: 146, 1,093 and 4,719 batches at the
    three steps. When the tree-carrying batch is lost, up to 255 later
-   batches become unverifiable. Section 3.2's "fetch the tree by txid on a
-   miss" is therefore required, not optional, and a router should also park
+   batches become unverifiable. Fetching the tree by txid on a miss is
+   therefore required, not optional, and a router should also park
    txid-only batches for a bounded time before refusing them; a publisher
    can reduce the exposure by carrying the tree in more than one batch per
-   tree. None of this was built at the time of the run; section 11.2 notes
-   the fix since.
+   tree. The router at the time of this run had none of these; section 11.2
+   describes the fix and section 11.3 measures it.
 4. **At 5 % the plane cannot keep large objects**: 97 % of 64-packet
    batches and 63 % of 16-packet batches were lost; 983 reassemblies were
    abandoned before repair filled them and 384 gaps exhausted their retries.
@@ -917,24 +918,25 @@ window, BEEF band; counts to about one scrape interval):
 5. **A transient in the clean run.** The 512-byte 8 and 16-packet rows show
    a p99 of 0.5 to 0.8 s with no loss injected; the edge saw 364 gaps in the
    clean window, all closed on their own with only 26 NACKs, which fits
-   frames reordered across the two spine paths. Not investigated further.
+   frames reordered across the fabric's two core paths. Not investigated further.
 6. **Latency grows with object size on a clean plane**: p50 about 4 ms at 64
    bytes and 1 packet, 42 ms at 64 x 1,280 bytes (an 82 KB object in about 60
    fragments).
 
-Raw logs, reports and counter JSON are kept outside this repository (they
-name hosts); the tables above are complete.
+Raw logs, reports and counter JSON are not published; the tables above are
+complete.
 
 ### 11.1 Cross region (2026-09-29, 02:17 to 02:25 UTC)
 
-The same plan with the sink behind an edge in the other fabric: the US door
-sequenced the objects, the plane carried them across the inter-fabric
-interconnect, and an EU edge delivered them to a second app-tier consumer's
-lane on the same landing VM. Clocks within +/-0.5 ms at the last sync on
-both hosts. **Caveat that governs every number here:** in this lab the US
-and EU edges and spines are virtual machines on one physical host, so "cross
-region" adds the interconnect's hops and tunnels but no geographic distance.
-A real cross-region latency needs the edges in two locations.
+The same plan with the sink behind an edge in the test fabric's second
+region: the first region's ingress sequenced the objects, the plane carried
+them across the inter-region interconnect, and an edge of the second region
+delivered them to a second consumer's lane on the same consumer lane host.
+Clocks within +/-0.5 ms at the last sync on both hosts. **Caveat that
+governs every number here:** the two regions of the test fabric are virtual
+machines on one physical host, so "cross region" adds the interconnect's
+hops and tunnels but no geographic distance. A real cross-region latency
+needs the edges in two locations.
 
 | Window | Packets per batch | Delivered / sent | Lost | Refused (all `tree_miss`) | p50 | p99 | Max |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -955,7 +957,7 @@ A real cross-region latency needs the edges in two locations.
 | cross region, 1 % loss, 1280 B | 16 | 1250 / 1250 | 0 | 17 | 17.09ms | 1911.70ms | 2072.68ms |
 | cross region, 1 % loss, 1280 B | 64 | 313 / 313 | 0 | 0 | 185.58ms | 1984.78ms | 2037.38ms |
 
-Repair counters at the EU delivery edge: clean window 436 gaps detected, 16
+Repair counters at the second region's delivery edge: clean window 436 gaps detected, 16
 NACKs, 436 closed on their own, 0 unrecovered, 0 sheds; 1 % window 982 gaps,
 1,838 NACKs, 980 closed, 0 unrecovered, 0 reassemblies abandoned, 0 sheds.
 The 1,280-byte 8-packet row's p99 of 1.6 s in the clean window is the same
@@ -967,11 +969,12 @@ Findings added by the cross-region run: lossless at 1 % again; the repair
 tail at 1 % is about 2 s for the largest batches, similar to the same-region
 run; `tree_miss` again (498 of 12,063) and for the same reason.
 
-### 11.2 The tree_miss fix (built, not yet measured on devnet)
+### 11.2 The tree_miss fix
 
-All three remedies item 3 names are now built, with conservative defaults;
-none has run on devnet yet, so the counts above still describe the
-behaviour the plane showed, and a re-run is needed to measure the fix.
+All three remedies item 3 names are built, with conservative defaults. The
+counts above describe a router and sink without them; section 11.3
+measures the sink's parking over the same fabric, and the router's own
+parking and tree fetch are measured over loopback only.
 
 - **Parking** (`internal/verify`, the router's asynchronous path): a
   txid-only batch whose tree is unknown waits in a bounded park (entries,
@@ -981,9 +984,9 @@ behaviour the plane showed, and a re-run is needed to measure the fix.
   not cover the 16-packet 1 % rows (p99 3.58 s and max 4.0 s same region,
   max 2.07 s cross region), and a tree-carrying batch of a 256-output tree
   (about 15 KB) sits between those two rows. The rest is left to a fetch
-  or to `-tree-every`, not to a longer wait. The devnet re-run should
-  report the parked wait distribution (`parked_us`, p99 and max) to
-  confirm or resize the default. The batch that makes the tree known
+  or to `-tree-every`, not to a longer wait. The parked waits measured in
+  section 11.3 (`parked_us`: p99 357 ms, max 363 ms) sit well inside the
+  default. The batch that makes the tree known
   verifies first and releases the rest; every other batch of the tree is
   verified in arrival order (a batch arriving while its tree's queue
   drains joins the queue). Expiry refuses as before (`tree_miss`, on the
@@ -1013,7 +1016,7 @@ batches ahead of their tree's batch, and a lost tree-carrying batch): with
 parking no batch is refused as a tree miss, and without it the old count
 returns. Loopback shows the mechanism, not the plane's tail.
 
-### 11.3 The tree_miss fix on devnet (2026-09-29, 03:28 to 03:31 UTC)
+### 11.3 The tree_miss fix over the test fabric (2026-09-29, 03:28 to 03:31 UTC)
 
 Same region, same lane, same 1 % injected loss on the delivery edge as the
 first 1 % step, with the sink parking txid-only batches for their tree at
@@ -1043,14 +1046,15 @@ network, not something an application changes.
 
 ### 11.4 Cross region with simulated distance (2026-09-29, 15:24 to 15:33 UTC)
 
-The lab's two fabrics share one host, so distance was simulated: `netem`
-added 70 ms each way to all traffic on the inter-fabric tunnel of both EU
-spines (ingress through an ifb, egress directly), with queues large enough
-never to drop. The measured round trip across the interconnect went from
-about 2 ms to 141 ms and back to 2 ms after removal. Same plan as 11.1: the
-US door sequenced, an EU edge delivered, the sink parked batches for their
-tree (default 2 s). The 1 % step injected loss at the EU delivery edge, as
-before, on top of the distance.
+The test fabric's two regions share one host, so distance was simulated:
+`netem` added 70 ms each way to all traffic on the inter-region tunnels of
+the second region's core routers (ingress through an ifb, egress
+directly), with queues large enough never to drop. The measured round trip
+across the interconnect went from about 2 ms to 141 ms and back to 2 ms
+after removal. Same plan as 11.1: the first region's ingress sequenced, an
+edge of the second region delivered, the sink parked batches for their tree
+(default 2 s). The 1 % step injected loss at the second region's delivery
+edge, as before, on top of the distance.
 
 | Window | Packets per batch | Delivered / sent | Lost | Refused | p50 | p99 | Max |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -1071,7 +1075,7 @@ before, on top of the distance.
 | simulated distance, loss-1 1280 B | 16 | 1244 / 1252 | 8 | 0 | 167.32ms | 2148.46ms | 2390.77ms |
 | simulated distance, loss-1 1280 B | 64 | 279 / 316 | 37 | 0 | 263.60ms | 2169.30ms | 2377.68ms |
 
-Repair counters at the EU delivery edge: clean window 1,306 gaps detected,
+Repair counters at the second region's delivery edge: clean window 1,306 gaps detected,
 43 NACKs, all closed, 0 unrecovered, 0 reassemblies abandoned, 0 sheds;
 1 % window 3,227 gaps, 1,725 NACKs, 3,169 closed, 0 unrecovered, **76
 reassemblies abandoned**, 0 sheds. Across both windows 372 batches parked for
@@ -1085,8 +1089,8 @@ their tree and all 372 verified after a wait of p50 167 ms, p99 330 ms.
 2. **Distance turns reassembly into the loss mechanism at 1 %**: 74 batches
    lost (0.6 %), 37 of 316 64-packet batches (12 %), matching the 76
    abandoned reassemblies with no unrecovered gap. Repairs from the far
-   fabric's retry caches cost a 140 ms round trip, and the edge's reassembly
-   gives up first. Same fabric, the same step lost 0 and then 14. This is
+   region's retry caches cost a 140 ms round trip, and the edge's reassembly
+   gives up first. In one region, the same step lost 0 and then 14. This is
    the strongest evidence so far that the reassembly timeout should scale
    with repair round-trip time; it is the network's to decide.
 3. **Parking absorbs reordering from distance**: batches arriving before
@@ -1170,30 +1174,31 @@ header in its place is refused for its work.
 **What it does not.** The chain is synthetic: the lab holds the header store,
 and the block's other leaves and the previous block are the lab's. Only sec 0
 is exercised; sec 1 needs difficulty 65,536 and 48 zero bits, about 2^16
-times this work (months on this host). Devnet's real chain mines at
-regtest-level difficulty (nBits `0x207fffff`, whose target needs only the
-top bit clear, about 1 leading zero bit), so trees mined on devnet pass only
-the Lab rule. Mainnet-level difficulty today is far beyond any lab. The run
+times this work (months on this host). A regtest chain mines at regtest
+difficulty (nBits `0x207fffff`, whose target needs only the top bit clear,
+about 1 leading zero bit), so trees mined on one pass only the Lab rule. Mainnet-level difficulty today is far beyond any lab. The run
 also shows why `Params.Chain` matters (`internal/bca/README.md`): a
 difficulty-1 header over a given root costs seconds to minutes on one host,
 so under `bca.Mainnet` at sec 0 without the chain check, re-grinding the
 header is a cheap way to a new certified address.
 
-## 13. Real funding trees on devnet (2026-09-29, 20:43 to 20:48 UTC)
+## 13. Funding trees on a regtest-difficulty chain (2026-09-29, 20:43 to 20:48 UTC)
 
-Owner-approved (ruling G8): mint bgateway's funding trees on devnet's real
-chain and verify certified addresses against real devnet headers under the
-lab rule. Every tree in the sections above is on the synthetic lab chain.
-The tools are `bgw-pub chain` and `bgw-pub -chain-home`
-([architecture.md](architecture.md#real-chain-trees-lab)); the commands are
-in [examples.md](examples.md#real-chain-trees-on-a-lab-node).
+bgateway's funding trees minted on a node's chain, and certified addresses
+verified against that chain's headers under the lab rule. The chain is a
+private test network's Teranode chain at regtest difficulty, which mines a
+block about every 30 s. Every tree in the sections above is on the
+synthetic lab chain. The tools are `bgw-pub chain` and `bgw-pub
+-chain-home` ([architecture.md](architecture.md#real-chain-trees-regtest));
+the commands are in
+[examples.md](examples.md#funding-trees-on-a-regtest-chain-you-run).
 
-**Funding.** A lab home (0700, outside the repository) funded itself with
-one block mined through the node's `generatetoaddress` to its own funding
-key, a testnet and regtest address. The coinbase paid 456,845 satoshis
-(devnet's coinbase carries its block's fees alone), and it matured under
-devnet's own blocks, one about every 30 s, 100 blocks later. One block was
-mined in all, of the 110 the ruling allowed.
+**Funding** (coinbase: only on a regtest chain you run (development and
+tests)). A lab home (0700, outside the repository) funded itself with one
+block mined through the node's `generatetoaddress` to its own funding key,
+a testnet and regtest address. The coinbase paid 456,845 satoshis (the
+chain's coinbase carries its block's fees alone), and it matured under the
+chain's own blocks 100 blocks later. One block was mined in all.
 
 **Two trees**, bgateway's own (`carrier.BuildTree`: 1-satoshi funding
 outputs under the flow key, the registration output for one /64, change
@@ -1213,7 +1218,7 @@ verified under `bca.Lab(1)` with that header bound. The pool ended at
 437,004 satoshis, the coinbase less both trees' outputs and fees to the
 satoshi.
 
-**Devnet's headers.** Every devnet header at the time (the whole chain,
+**The chain's headers.** Every header at the time (the whole chain,
 close to 19,000 headers) carries nBits `0x207fffff`, regtest's target,
 just under 2^255: about half of all hashes meet it, and every one that does
 has its top bit clear. Their leading zero bits:
@@ -1223,12 +1228,12 @@ has its top bit clear. Their leading zero bits:
 | Share of headers | 50.6 % | 24.9 % | 11.9 % | 6.4 % | 3.1 % | 1.5 % | 0.82 % | 0.45 % | 0.14 % | 0.074 % | 0.058 % | 0.016 % | 0.005 % |
 
 That is the geometric distribution a hash under that target gives. The
-minimum is 1, so `-bca-lab-bits 1` is the rule devnet's headers support; a
+minimum is 1, so `-bca-lab-bits 1` is the rule these headers support; a
 given header may carry more (both trees' carried 2).
 
-**The loopback run.** On the lab host, `bgw-pub -chain-home` wrote delivery
+**The loopback run.** On one host, `bgw-pub -chain-home` wrote delivery
 records straight to `bgw-router` (`-deliver`, no plane). The router was
-given only the exported whole headers of ten consecutive devnet blocks, the
+given only the exported whole headers of ten consecutive blocks, the
 last two the trees' (`bgw-pub chain headers`), the home's flow descriptor
 (`-flows`),
 `-bca-lab-bits 1`, and a policy admitting only the home's identity and
@@ -1261,9 +1266,9 @@ fresh router:
 **What it shows.**
 
 1. bgateway's own funding tree, registration output and all, mints,
-   settles and proves on a real chain through bcommon's `producer.Payer`,
+   settles and proves on a node's chain through bcommon's `producer.Payer`,
    paid from a pool funded by mined coinbase.
-2. A router that trusts only real devnet headers verifies every batch
+2. A router that trusts only that chain's headers verifies every batch
    against the real tree, its real BUMP and the real header, certifies the
    inner sources the trees register (across a tree change, each tree with
    its own address), and refuses a spoofed source in the same /64 while its
@@ -1274,8 +1279,8 @@ fresh router:
 
 **What it does not.**
 
-- Under the lab rule at 1 bit the work prices nothing (devnet's target is
-  regtest's): an address here costs a mined registering tree, a fee of
+- Under the lab rule at 1 bit the work prices nothing (the chain's target
+  is regtest's): an address here costs a mined registering tree, a fee of
   6,591 to 12,864 satoshis at 1 satoshi a byte, not the paper's work.
   Section 12 has the paper's rule, on a synthetic difficulty-1 chain.
 - The headers came from the node the trees were mined through. The export
@@ -1286,4 +1291,4 @@ fresh router:
 - The funding outputs hold 1 satoshi each: a carrier is never mined, so
   their value is bookkeeping.
 
-Raw logs, txids, heights and block hashes are kept outside this repository.
+Raw logs, txids, heights and block hashes are not published.

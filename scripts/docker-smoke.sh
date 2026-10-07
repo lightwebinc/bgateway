@@ -27,7 +27,7 @@ trap cleanup EXIT
 cleanup
 
 # The volume is mounted over the image's home directory, which the nonroot
-# user owns, so Docker initialises it with that ownership and the logs are
+# user owns, so Docker initializes it with that ownership and the logs are
 # writable.
 docker network create "$NAME" >/dev/null
 docker volume create "$NAME" >/dev/null

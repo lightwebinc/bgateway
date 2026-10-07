@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Summarise bench/out: the median of every metric per benchmark (over -count
+"""Summarize bench/out: the median of every metric per benchmark (over -count
 runs), one Markdown table per output file; for the parallel benchmarks and the
 bgw-bench runs, min, median and max per row and efficiency ranges against one
 worker (lowest N-worker rate over N times the highest 1-worker rate, to the

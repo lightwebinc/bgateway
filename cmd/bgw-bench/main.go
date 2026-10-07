@@ -14,7 +14,7 @@
 // charged to it, not to the router's GOMAXPROCS or its CPU time; -publisher
 // inproc runs it as goroutines in the router's process instead. Each phase
 // runs the router with GOMAXPROCS set to the core count and one TCP stream
-// per core (the design's cores keyed by publisher). Each stream replays one cycle of
+// per core (cores keyed by publisher). Each stream replays one cycle of
 // -tree records: the first is Atomic BEEF carrying a -tree-output funding
 // tree and its BUMP (the tree's first batch, verified cold in line), the rest
 // are BEEF V2 with the tree as a txid-only parent. Each stream's router side

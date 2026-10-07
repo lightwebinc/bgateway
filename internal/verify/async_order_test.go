@@ -375,7 +375,7 @@ func TestVerifierClose(t *testing.T) {
 		t.Fatal(err)
 	}
 	if time.Since(start) > 2*time.Second {
-		t.Fatalf("Close took %v: the fetch was not cancelled", time.Since(start))
+		t.Fatalf("Close took %v: the fetch was not canceled", time.Since(start))
 	}
 	if r := c.next(t); reasonOf(r.err) != ReasonTreeMiss {
 		t.Fatalf("parked batch: %v", r.err)
@@ -388,6 +388,6 @@ func TestVerifierClose(t *testing.T) {
 		t.Fatalf("stats %+v", st)
 	}
 	if v.Counters().TreesFetched.Load() != 0 {
-		t.Fatal("a cancelled fetch released")
+		t.Fatal("a canceled fetch released")
 	}
 }

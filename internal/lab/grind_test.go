@@ -108,7 +108,7 @@ func TestGrindTargetCancelled(t *testing.T) {
 	cancel()
 	h := NewHeader(chainhash.Hash{}, chainhash.Hash{}, 0)
 	if _, err := GrindTarget(ctx, h, zeroBitsTarget(64), 2); err == nil {
-		t.Fatal("cancelled grind returned a header")
+		t.Fatal("canceled grind returned a header")
 	}
 	if _, err := GrindTarget(context.Background(), h, big.NewInt(0), 1); err == nil {
 		t.Fatal("zero target accepted")

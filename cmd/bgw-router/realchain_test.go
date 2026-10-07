@@ -23,7 +23,7 @@ import (
 	"github.com/lightwebinc/bgateway/internal/realtree"
 )
 
-// TestRealChainTrees is the G8 path offline, on a fake node that mines real
+// TestRealChainTrees is the real-chain path offline, on a fake node that mines real
 // headers over real Merkle trees: a home funded by a mined coinbase mints
 // two funding trees (fee from its pool, settled through arcade, proven),
 // the router trusts exactly the exported headers and certifies under the

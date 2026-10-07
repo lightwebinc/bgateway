@@ -39,11 +39,12 @@ multicast transaction distribution stack:
 Third-Party Methods
 
 The inner source address check implements Bitcoin-Certified Addresses as
-described in Ducroux, "IPv6 Bitcoin-Certified Addresses" (IEEE FNWF 2023,
-arXiv 2311.15842). The construction is the subject of patent application
-WO2024115335A1. This software implements the mechanism from the paper's
+described in "IPv6 Bitcoin-Certified Addresses" (IEEE FNWF 2023, arXiv
+2311.15842). This software implements the mechanism from the paper's
 description and copies no code; internal/bca/README.md states the
-construction and the choices made where the paper is unspecified.
+construction and the choices made where the paper is unspecified. The
+construction may be subject to third-party patent rights; this software
+grants none.
 
 =========================================================================
 Third-Party Software

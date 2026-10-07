@@ -15,7 +15,7 @@ import (
 	"github.com/decred/dcrd/dcrec/secp256k1/v4"
 )
 
-// The funded rule (design section 3.2 step 6): the router forwards for a
+// The funded rule: the router forwards for a
 // publisher only while that publisher's pay-per-flow channel is funded. The
 // state comes from a funded-state feed that bflow's payee or verify-only
 // agent serves (GET /v1/funded, or the same document written to a file).
@@ -147,7 +147,7 @@ type feedEntry struct {
 // folding, which it would merge), floats and trailing data, and only then the
 // typed decode. Every publisher key must be 66 lowercase hex characters of a
 // compressed key the strict secp256k1 parser accepts (it refuses x >= p,
-// which go-sdk v1.5.2 lets through).
+// which go-sdk v1.7.1 lets through).
 func ParseFeed(data []byte) (*Feed, error) {
 	if len(data) > MaxFeedBytes {
 		return nil, fmt.Errorf("%w: %d bytes, at most %d", ErrFeed, len(data), MaxFeedBytes)

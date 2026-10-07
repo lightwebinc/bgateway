@@ -4,7 +4,9 @@
 // the node's JSON-RPC (getinfo, generatetoaddress, sendrawtransaction), its
 // asset API (tip, block list, blocks, transaction placement, BUMPs, whole
 // headers one at a time or back from a block) and arcade's POST /tx and
-// GET /tx/{id}.
+// GET /tx/{id}. Its generatetoaddress mines coinbase to the caller:
+// coinbase: only on a regtest chain you run (development and tests); this
+// one runs in process.
 //
 // A submission is checked as a node would check it before it enters the
 // mempool: every input's script runs through go-sdk's interpreter against
@@ -71,7 +73,7 @@ type Node struct {
 	// CoinbaseSats is what each coinbase pays.
 	CoinbaseSats uint64
 	// AutoMine mines a block (paying nobody useful) right after each
-	// accepted submission, as a devnet's own miner soon would.
+	// accepted submission, as a private test network's own miner soon would.
 	AutoMine bool
 	// Refuse makes arcade refuse every submission with this reason.
 	Refuse string

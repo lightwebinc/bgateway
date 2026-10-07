@@ -20,7 +20,7 @@ type flight struct {
 }
 
 // flights coalesces concurrent verifications of one tree. Only a success is
-// shared: a caller whose leader failed (a bad proof, a cancelled context)
+// shared: a caller whose leader failed (a bad proof, a canceled context)
 // verifies its own copy, so one bad object cannot refuse another's good one.
 type flights struct {
 	mu sync.Mutex

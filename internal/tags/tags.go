@@ -3,10 +3,10 @@
 // protocol triple that tree outputs and carrier inputs are derived under.
 //
 // The values are the ones bcommon's tag and protocol registry
-// (github.com/lightwebinc/bcommon, docs/registry.md; boundary decision D10)
+// (github.com/lightwebinc/bcommon, docs/registry.md)
 // assigns to bgateway: the protocol [1, "bgateway"], the key id "flow", and
 // the prefix "gw" with the types 0x01 (funding) and 0x04 (registration). The
-// design's "bg" prefix is not used; it collides with another application's.
+// prefix "bg" is not used; it collides with another application's.
 // The registry marks them provisional until bgateway first commits them on
 // chain, so nothing here is frozen yet.
 package tags

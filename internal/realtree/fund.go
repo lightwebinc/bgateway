@@ -25,7 +25,8 @@ type FundResult struct {
 	Blocks []string
 }
 
-// FundAddress is the address the home's coinbase is mined to: the
+// FundAddress is the address the home's coinbase is mined to (coinbase:
+// only on a regtest chain you run (development and tests)): the
 // testnet and regtest form (P2PKH version byte 0x6f, starting with m or n),
 // which a lab node's generatetoaddress takes. A mainnet-encoded address
 // (version 0x00, starting with 1) is refused, never mined to.
@@ -63,7 +64,8 @@ func checkLabAddress(addr string) error {
 	return nil
 }
 
-// Fund mines blocks through the node's generatetoaddress, paying the home's
+// Fund is coinbase: only on a regtest chain you run (development and
+// tests). It mines blocks through the node's generatetoaddress, paying the home's
 // funding key, and adds each block's coinbase outputs that pay it to the
 // pool (bcommon's bwallet.FundFromCoinbase). A coinbase is spendable once
 // bwallet.CoinbaseMaturity (100) blocks bury it, whoever mines them.

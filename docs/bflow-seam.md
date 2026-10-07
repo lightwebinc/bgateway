@@ -1,8 +1,7 @@
-# The bflow seam (R1.4)
+# The bflow seam
 
-bflow is the pay-per-flow proof of concept (portfolio row F1). A publisher
-pays the router for forwarding through a pay-per-flow channel whose leaf
-schema is `bgw-v1` (design sections 1.2, 1.3 and 3.2 step 6). The router
+bflow is a pay-per-flow proof of concept. A publisher pays the router for
+forwarding through a pay-per-flow channel whose leaf schema is `bgw-v1`. The router
 touches that channel at two points, and both are HTTP/JSON documents on
 loopback:
 
@@ -13,7 +12,7 @@ loopback:
 
 bgateway does not import bflow. `go.mod` is unchanged, and the documents
 below are the whole contract. Both sides are proof of concept: every
-throttle rate, window and period here is a labelled example, not a
+throttle rate, window and period here is a labeled example, not a
 commercial term.
 
 ## The usage tap
@@ -176,7 +175,7 @@ folding count as duplicates, because it would merge them: `ſtate` with a
 long s folds to `state`), non-integer numbers and trailing
 data. Only then is the document decoded. Each publisher key must be 66
 lowercase hex characters, and the strict secp256k1 parser must accept it. It
-refuses x >= p, which go-sdk v1.5.2 lets through. At most 65,536 publishers
+refuses x >= p, which go-sdk v1.7.1 lets through. At most 65,536 publishers
 are read.
 
 Metrics: `bgw_router_policy_dropped_packets_total{reason="unfunded"}` and
@@ -214,7 +213,7 @@ host:
 - one feed per router versus an operator-wide funded evaluation;
 - per-topic or per-class pricing of the leaves;
 - evicting idle usage keys within an epoch (it needs a reset signal per key
-  that bflow's meter honours), rather than holding them to the key bound and
+  that bflow's meter honors), rather than holding them to the key bound and
   shedding past it;
 - whether a publisher that was dropped, or had no channel, before a feed
   outage stays dropped past the credit window (bflow's own gate keeps a drop

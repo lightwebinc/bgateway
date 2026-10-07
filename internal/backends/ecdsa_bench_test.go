@@ -21,7 +21,7 @@ func cpuNanos() int64 {
 // BenchmarkECDSAVerify is one input signature's ECDSA verification through
 // go-sdk's entry point (ec.Signature.Verify with a parsed signature and key),
 // the call the router's direct path makes, under each backend. With an
-// injected backend go-sdk re-serialises the signature to DER and the key to
+// injected backend go-sdk re-serializes the signature to DER and the key to
 // 33 bytes on every call before handing them over; that cost is included.
 func BenchmarkECDSAVerify(b *testing.B) {
 	v := newVector(b)
@@ -46,7 +46,7 @@ func BenchmarkECDSAVerify(b *testing.B) {
 }
 
 // BenchmarkDecredVerifyRaw is the decred hook alone on bytes already
-// serialised: key parse (with decompression), DER parse, verify.
+// serialized: key parse (with decompression), DER parse, verify.
 func BenchmarkDecredVerifyRaw(b *testing.B) {
 	v := newVector(b)
 	pub := v.pub.Compressed()

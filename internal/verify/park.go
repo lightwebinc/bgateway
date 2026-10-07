@@ -12,7 +12,7 @@ import (
 
 // Default park bounds.
 //
-// DefaultParkMaxAge is sized from the R1.1 devnet repair tail
+// DefaultParkMaxAge is sized from the repair tail measured on a test fabric
 // (docs/measurements.md section 11). A tree-carrying batch of a 256-output
 // tree is its batch plus about 13.6 KB (the tree and its BUMP), so even a
 // 1-packet one is about 15 KB, between the 8-packet rows (about 10 KB) and
@@ -23,9 +23,10 @@ import (
 // a max of 2.07 s cross region. Two seconds therefore covers the 0.1 % tail
 // and the 8-packet 1 % row, not the 16-packet 1 % row: a tree later than
 // that is left to a tree fetch (TreeSource) or to a publisher carrying the
-// tree more often (bgw-pub -tree-every), not to a longer wait. The devnet
-// re-run should report the parked wait distribution (the harness's
-// parked_us, p99 and max) to confirm or resize this default. Lateness stays
+// tree more often (bgw-pub -tree-every), not to a longer wait. The parked
+// wait distribution measured since (the harness's parked_us: p99 357 ms,
+// max 363 ms at 1 % loss, docs/measurements.md section 11.3) sits well
+// inside it. Lateness stays
 // the router's own decision: repair is never disabled or shortened for it.
 const (
 	DefaultParkMaxAge            = 2 * time.Second

@@ -1,4 +1,4 @@
-// Command bgw-sink is the R1 measurement sink. It listens where a consumer's
+// Command bgw-sink is the measurement sink. It listens where a consumer's
 // BEEF lane lands (the edge listener dials it), reads BRC-149 delivery
 // records (TopicID[32], u32 BE length, the submission record verbatim),
 // decodes each carrier's batch record for its seq and created time, stamps

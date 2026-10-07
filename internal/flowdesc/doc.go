@@ -1,9 +1,9 @@
-// Package flowdesc is the Flow Descriptor (design section 2): what a
+// Package flowdesc is the Flow Descriptor: what a
 // publisher publishes about one flow so a router can find its funding trees
 // and check the inner source addresses its batches carry.
 //
 // A descriptor names the publisher's identity key, the topic, the funding
-// tree txids, and the Bitcoin-Certified Address (BCA, design section 4)
+// tree txids, and the Bitcoin-Certified Address (BCA)
 // parameters of every inner source address the publisher uses:
 //
 //   - per registering tree (one of the listed funding trees, the transaction
@@ -15,10 +15,10 @@
 //     modifier's inclusion proof in the committed modifier tree.
 //
 // FOR NOW a descriptor is a local JSON file (one descriptor per file; a
-// directory of them makes a Store). In the design it is a committed record
+// directory of them makes a Store). In the full design it is a committed record
 // of the publisher (a finger `flows` store record), versioned and
 // attributable, fetched by the router through lookup; that is not built, and
-// the JSON schema here is the prototype's, not a frozen format. The design's
+// the JSON schema here is the prototype's, not a frozen format. That
 // descriptor also carries the flow's rate, batch policy and the publisher's
 // channel endpoint; those are not carried yet, and a document naming them is
 // refused like any unknown field.

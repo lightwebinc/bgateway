@@ -62,7 +62,7 @@ func (f *fx) wrongValueV2(t testing.TB, vout uint32, sats, seq uint64) []byte {
 	return v2BEEF(t, tx)
 }
 
-// selfSigned is a txid-only carrier under the identity labelled who, signed
+// selfSigned is a txid-only carrier under the identity labeled who, signed
 // by that identity's flow key, spending output 1 of a tree built here and
 // never mined: it passes the check before parking under its own claim, and
 // its tree never arrives.
@@ -101,13 +101,13 @@ func selfSigned(t testing.TB, who string, seq uint64) []byte {
 	return v2BEEF(t, k)
 }
 
-// TestRulingG2ForgerTakesNoShare: batches claiming a real publisher but
+// TestForgerTakesNoShare: batches claiming a real publisher but
 // signed by a stranger are refused for their signature before they park,
 // and take none of that publisher's share of the park: with a quota of two,
 // the publisher's two genuine txid-only batches still park and release when
 // their tree arrives, each with the one signature check it passed before
 // parking.
-func TestRulingG2ForgerTakesNoShare(t *testing.T) {
+func TestForgerTakesNoShare(t *testing.T) {
 	f := newFx(t, 91, "G2 publisher", 8)
 	pub := [33]byte(f.id.PubKey().Compressed())
 	v := newV(t, f, PathDirect, func(o *Options) {

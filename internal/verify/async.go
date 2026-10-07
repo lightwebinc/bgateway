@@ -9,8 +9,8 @@ import (
 	"github.com/bsv-blockchain/go-sdk/chainhash"
 )
 
-// The asynchronous API (design section 3.2, and the R1.1 tree_miss finding
-// in docs/measurements.md section 11): only the first batch of a funding
+// The asynchronous API (the tree_miss finding in docs/measurements.md
+// section 11): only the first batch of a funding
 // tree carries the tree (Atomic BEEF); the rest name it by txid (BEEF V2).
 // When repair delays or loses that first batch, the txid-only batches
 // behind it arrive first. The synchronous API refuses them at once
@@ -321,7 +321,7 @@ func (v *Verifier) fetch(txid chainhash.Hash, claim [33]byte) {
 }
 
 // Close stops the asynchronous API for a shutdown: fetches in flight are
-// cancelled, what is parked is refused now as ReasonTreeMiss, a later
+// canceled, what is parked is refused now as ReasonTreeMiss, a later
 // arrival is not parked, and Close waits until every release, expiry and
 // fetch has finished (Drain), or ctx ends. It is safe to call more than
 // once.

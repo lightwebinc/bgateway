@@ -180,7 +180,7 @@ func checkExposition(t *testing.T, text string) {
 	}
 }
 
-// familySum adds up every sample of the named family, labelled or not, as a
+// familySum adds up every sample of the named family, labeled or not, as a
 // query summing the family would.
 func familySum(t *testing.T, text, family string) uint64 {
 	t.Helper()
@@ -215,7 +215,7 @@ func wantLines(t *testing.T, text string, lines ...string) {
 	}
 }
 
-// The labelled meter attributes each outcome to the right publisher label,
+// The labeled meter attributes each outcome to the right publisher label,
 // destination prefix class, stage and reason; with N=1 the second
 // publisher is "other"; a refusal before any tree is "unknown"; sequence
 // gaps carry the labels their HELP text promises.
@@ -270,7 +270,7 @@ func TestMeterPerPublisher(t *testing.T) {
 		"bgw_router_meter_publisher_slots 1",
 	)
 	// Regression: the family once carried an unlabelled total beside the
-	// labelled split, so a sum over it counted every gap twice.
+	// labeled split, so a sum over it counted every gap twice.
 	if strings.Contains(text, "\nbgw_router_seq_gaps_total ") {
 		t.Fatal("the seq gap family carries an unlabelled total sample")
 	}
@@ -342,7 +342,7 @@ func TestMeterTopNBounded(t *testing.T) {
 	}
 }
 
-// meterFamilies are the labelled counter families whose sum over their
+// meterFamilies are the labeled counter families whose sum over their
 // label sets must never go down.
 var meterFamilies = []string{
 	"bgw_router_publisher_batches_forwarded_total",

@@ -54,7 +54,7 @@ func decodePushDrop(s *script.Script, want int) (*ec.PublicKey, [][]byte, bool) 
 	return key, fields, true
 }
 
-// parseKey parses a 33-byte compressed key strictly. go-sdk v1.5.2's
+// parseKey parses a 33-byte compressed key strictly. go-sdk v1.7.1's
 // compressed parse does not check x against the field prime (its uncompressed
 // parse does), so decred's strict parser gates it first.
 func parseKey(raw []byte) (*ec.PublicKey, bool) {
@@ -125,7 +125,7 @@ func DecodeFunding(s *script.Script) (*ec.PublicKey, bool) {
 	return key, true
 }
 
-// Registration is the BCA registration a tree carries (design section 4):
+// Registration is the BCA registration a tree carries :
 // SHA-256 of the publisher's compressed identity key, the Merkle root of the
 // publisher's committed BCA modifiers, and the 8-byte subnet prefix.
 type Registration struct {

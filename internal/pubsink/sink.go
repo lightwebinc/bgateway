@@ -22,7 +22,7 @@ import (
 
 // Sink errors.
 var (
-	ErrFraming = errors.New("pubsink: delivery stream desynchronised")
+	ErrFraming = errors.New("pubsink: delivery stream desynchronized")
 )
 
 // DefaultIdle is how long a lane connection may sit without a whole record
@@ -82,7 +82,7 @@ type SinkStats struct {
 type Sink struct {
 	cfg    SinkConfig
 	topics map[[32]byte]bool
-	mu     sync.Mutex // serialises log writes
+	mu     sync.Mutex // serializes log writes
 	conns  atomic.Uint64
 	st     struct {
 		records, batches, parse, framing, panics, vok, vfail atomic.Uint64
@@ -173,7 +173,7 @@ func (s *Sink) Serve(ctx context.Context, ln net.Listener) error {
 
 // ServeConn reads delivery records from r until EOF, a framing error, or
 // ctx ends. A framing error (a length out of bounds) ends the connection,
-// because delivery records cannot be resynchronised; a payload that frames
+// because delivery records cannot be resynchronized; a payload that frames
 // correctly but does not decode is logged and skipped.
 //
 // Reading and handling are split: this goroutine reads and stamps arrival,

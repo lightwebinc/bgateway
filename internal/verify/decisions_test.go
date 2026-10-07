@@ -5,9 +5,9 @@ import (
 	"time"
 )
 
-// TestRulingG1TreeWaitDefault: a txid-only batch waits 2 s for its tree by
+// TestTreeWaitDefault: a txid-only batch waits 2 s for its tree by
 // default, and a park built with no age takes that default.
-func TestRulingG1TreeWaitDefault(t *testing.T) {
+func TestTreeWaitDefault(t *testing.T) {
 	if DefaultParkMaxAge != 2*time.Second {
 		t.Fatalf("DefaultParkMaxAge %v", DefaultParkMaxAge)
 	}

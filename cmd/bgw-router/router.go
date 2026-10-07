@@ -59,7 +59,7 @@ type Router struct {
 	trace *log.Logger
 
 	// noPark makes Handle use the synchronous verifier: a txid-only batch
-	// whose tree is unknown is refused at once (the R1.1 behaviour).
+	// whose tree is unknown is refused at once (the behavior without parking).
 	noPark bool
 	// httpSrc is the HTTP tree source, for its metrics (nil without
 	// -tree-fetch-url).
@@ -126,7 +126,7 @@ func NewRouter(v *verify.Verifier, p *policy.Policy, rw *emit.Rewriter, out emit
 
 // SetMeterPublishers sets N, the number of publishers metered under their
 // own label (the rest are "other"; zero meters every publisher as "other").
-// It resets the labelled counters; call it before Serve or ReadStream.
+// It resets the labeled counters; call it before Serve or ReadStream.
 func (r *Router) SetMeterPublishers(n int) {
 	r.meter = newMeter(n, r.meter.classes)
 }

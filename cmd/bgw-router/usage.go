@@ -14,7 +14,7 @@ import (
 	"time"
 )
 
-// The usage tap (design section 3.2 step 6; docs/bflow-seam.md): exact
+// The usage tap (docs/bflow-seam.md): exact
 // per-period counters of what the router forwarded, keyed (publisher, topic,
 // destination class), served read-only on a loopback listener as bflow
 // bgw-v1 leaves. A leaf carries the period's delta and the cumulative since

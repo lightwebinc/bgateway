@@ -94,7 +94,7 @@ type bucket struct {
 }
 
 // CertChecker answers the router's policy question "is this inner source
-// address certified by this publisher" (design section 4). It is built so a
+// address certified by this publisher". It is built so a
 // publisher's traffic cannot be turned into router CPU:
 //
 //   - Certified addresses are cached by (publisher, prefix, IID with sec, u
@@ -113,7 +113,7 @@ type bucket struct {
 // Refusals are not cached: the limiter bounds their cost instead, and a
 // publisher that fixes its descriptor is not held to an old refusal. The
 // caches and the limiter are bounded (oldest entry evicted first) and never
-// expire on their own: call Reset after a reorganisation that may orphan a
+// expire on their own: call Reset after a reorganization that may orphan a
 // registering transaction. It is safe for concurrent use.
 type CertChecker struct {
 	params    Params

@@ -8,9 +8,9 @@ import (
 	"time"
 )
 
-// TestRulingG1TreeWaitFlag: -park-max-age defaults to 2 s, and the router
+// TestTreeWaitFlag: -park-max-age defaults to 2 s, and the router
 // built from the default flags waits that long.
-func TestRulingG1TreeWaitFlag(t *testing.T) {
+func TestTreeWaitFlag(t *testing.T) {
 	c, err := parseArgs(nil, io.Discard)
 	if err != nil {
 		t.Fatal(err)

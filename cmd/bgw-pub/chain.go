@@ -22,11 +22,13 @@ import (
 
 const chainUsage = `usage: bgw-pub chain COMMAND [flags]
 
-LAB ONLY: bgateway funding trees minted on a real node's chain (a Teranode
-devnet or regtest), kept in a home directory outside any repository.
+LAB ONLY: bgateway funding trees minted on a regtest chain you run (a
+Teranode regtest node), kept in a home directory outside any repository.
+There is no mainnet or testnet path: the pool is funded only by mining.
 
   init     create the home: a lab identity key and an empty coin pool (0700)
-  fund     mine blocks paying the home's funding key (generatetoaddress);
+  fund     coinbase: only on a regtest chain you run (development and tests).
+           Mines blocks paying the home's funding key (generatetoaddress);
            a coinbase is spendable once 100 blocks bury it
   mint     mint one funding tree with its certified-address registration,
            pay its fee from the pool, settle it, wait for its proof, derive
@@ -192,10 +194,10 @@ func printIdentity(h *realtree.Home, w io.Writer) error {
 
 func chainFund(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	var nf nodeFlags
-	fs := newFlagSet("fund", "fund -home DIR -rpc URL -asset URL -blocks N", stderr)
+	fs := newFlagSet("fund", "fund -home DIR -rpc URL -asset URL -blocks N\n\ncoinbase: only on a regtest chain you run (development and tests)", stderr)
 	nf.register(fs, true, true, false)
-	blocks := fs.Int("blocks", 0, fmt.Sprintf("blocks to mine to the home's funding key (required, 1 to %d); a coinbase matures after 100 more blocks, whoever mines them", realtree.MaxFundBlocks))
-	batch := fs.Int("batch", 30, "blocks per generatetoaddress call")
+	blocks := fs.Int("blocks", 0, fmt.Sprintf("coinbase: only on a regtest chain you run (development and tests). Blocks to mine to the home's funding key (required, 1 to %d); a coinbase matures after 100 more blocks, whoever mines them", realtree.MaxFundBlocks))
+	batch := fs.Int("batch", 30, "coinbase: only on a regtest chain you run (development and tests). Blocks per generatetoaddress call")
 	if err := parseChainFlags(fs, args); err != nil {
 		return err
 	}

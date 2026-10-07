@@ -18,7 +18,7 @@ import (
 	"github.com/lightwebinc/bgateway/internal/pubsink"
 )
 
-// TestFillTime covers the startup warning for the devnet procedure's
+// TestFillTime covers the startup warning for the plane run's
 // parameters: 64 packets at 1000 pps need about 63 ms, so a 50 ms wait
 // closes every batch early.
 func TestFillTime(t *testing.T) {

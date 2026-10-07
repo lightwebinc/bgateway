@@ -101,10 +101,10 @@ func fetchFxs(t *testing.T, seed uint64, n int) []*fx {
 	return out
 }
 
-// TestRulingG3QueueFIFOAndBound: with one slot busy, trees queue in arrival
+// TestQueueFIFOAndBound: with one slot busy, trees queue in arrival
 // order up to the bound; a tree past it is dropped, and a later batch
 // parking for it asks again. Every queued tree is fetched once, in order.
-func TestRulingG3QueueFIFOAndBound(t *testing.T) {
+func TestQueueFIFOAndBound(t *testing.T) {
 	fs := fetchFxs(t, 101, 4)
 	var trees []*transaction.Transaction
 	for _, f := range fs {
@@ -164,10 +164,10 @@ func TestRulingG3QueueFIFOAndBound(t *testing.T) {
 	}
 }
 
-// TestRulingG3RetriesBounded: a source that keeps failing is asked exactly
+// TestRetriesBounded: a source that keeps failing is asked exactly
 // FetchAttempts times for one tree, each retry after a longer backoff, and
 // then given up; the batches expire as tree_miss.
-func TestRulingG3RetriesBounded(t *testing.T) {
+func TestRetriesBounded(t *testing.T) {
 	f := newFx(t, 102, "retry publisher", 8)
 	src := newRecSrc(f.tree)
 	src.down = true
@@ -205,10 +205,10 @@ func TestRulingG3RetriesBounded(t *testing.T) {
 	}
 }
 
-// TestRulingG3AbandonedWhenBatchesGone: a queued fetch, and a fetch waiting
+// TestAbandonedWhenBatchesGone: a queued fetch, and a fetch waiting
 // out its retry backoff, whose batches were all released another way are
 // dropped, not started.
-func TestRulingG3AbandonedWhenBatchesGone(t *testing.T) {
+func TestAbandonedWhenBatchesGone(t *testing.T) {
 	t.Run("queued", func(t *testing.T) {
 		fs := fetchFxs(t, 103, 2)
 		src := newRecSrc(fs[0].tree, fs[1].tree)
@@ -268,12 +268,12 @@ func TestRulingG3AbandonedWhenBatchesGone(t *testing.T) {
 	})
 }
 
-// TestRulingG3Concurrent runs many trees' batches from many goroutines
+// TestFetchQueueConcurrent runs many trees' batches from many goroutines
 // through one slot, a queue of two and a source that fails each tree's
 // first call (run it with -race): every batch gets exactly one result, no
 // tree is asked more than FetchAttempts times, and the queue and the retry
 // timers are empty afterwards.
-func TestRulingG3Concurrent(t *testing.T) {
+func TestFetchQueueConcurrent(t *testing.T) {
 	const trees, per = 10, 3
 	fs := fetchFxs(t, 105, trees)
 	var txs []*transaction.Transaction
@@ -346,10 +346,10 @@ func TestFetchLimitsDefaults(t *testing.T) {
 	}
 }
 
-// TestRulingG3FetchEndsAtDeadline: a fetch, a retry included, ends when the
+// TestFetchEndsAtDeadline: a fetch, a retry included, ends when the
 // last batch waiting for its tree would expire, not a park's age after it
 // started.
-func TestRulingG3FetchEndsAtDeadline(t *testing.T) {
+func TestFetchEndsAtDeadline(t *testing.T) {
 	f := newFx(t, 107, "deadline publisher", 8)
 	src := newRecSrc(f.tree)
 	src.fails = 1

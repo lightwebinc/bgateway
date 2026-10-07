@@ -58,7 +58,7 @@ type PublisherConfig struct {
 	Identity *ec.PrivateKey
 	// Topic is the one topic every submission names. Required, 1 to 64 bytes.
 	Topic string
-	// Mode is the batch record's mode; zero means strip-and-emit (ruling G2).
+	// Mode is the batch record's mode; zero means strip-and-emit.
 	Mode record.Mode
 	// Chain is the lab chain the funding trees are mined on. Required. Its
 	// Depth is the synthetic BUMP depth.

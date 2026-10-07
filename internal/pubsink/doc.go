@@ -1,7 +1,7 @@
-// Package pubsink is the R1.0/R1.1 measurement harness: the publisher's side
+// Package pubsink is the measurement harness: the publisher's side
 // of the plane and a test sink on a consumer's BEEF lane.
 //
-// The publisher side batches raw IP packets under the design's section 3.1
+// The publisher side batches raw IP packets under the batch
 // window (Batcher: maxPackets, maxBytes, maxWait), mints one carrier per
 // batch from a lab funding tree (Publisher: Atomic BEEF for the first batch
 // of a tree, BEEF V2 txid-only after it), wraps each object in a BRC-149
