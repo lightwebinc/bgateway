@@ -1,23 +1,15 @@
 GO ?= go
 export GOWORK := off
-# The module cache is warm; nothing is fetched.
-export GOPROXY ?= off
-export GOFLAGS ?= -mod=mod
 
 # How long each Fuzz target runs under `make fuzz`.
 FUZZTIME ?= 30s
 
 .PHONY: all test test-race vet bench bench-quick test-bdk fuzz \
-	docker-build docker-smoke docker-modproxy licences licences-update
+	docker-build docker-smoke licenses licenses-update licences licences-update
 
 # The container image, tagged locally. Nothing here pushes it.
 IMAGE   ?= bgateway
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
-# A file proxy of the modules this repository needs, copied from the host's
-# module cache so `docker build` fetches nothing. It lives outside the
-# repository, so no tool walking the tree sees the modules' sources.
-MODPROXY ?= $(or $(XDG_CACHE_HOME),$(HOME)/.cache)/bgateway/docker-modproxy
-HOST_GOMODCACHE := $(shell $(GO) env GOMODCACHE)
 
 all: vet test
 
@@ -54,21 +46,11 @@ fuzz:
 	  done; \
 	done
 
-# The local file proxy the image build reads its modules from: only the
-# modules this repository needs, copied out of the host's warm module cache
-# (GOPROXY=file://...), so the build context stays small and nothing is
-# fetched from the network.
-docker-modproxy:
-	@if [ -d $(MODPROXY) ]; then GOMODCACHE=$(MODPROXY) $(GO) clean -modcache; fi
-	GOMODCACHE=$(MODPROXY) GOPROXY=file://$(HOST_GOMODCACHE)/cache/download GOSUMDB=off \
-	  $(GO) mod download
-
-# The container image (every command, pure Go, distroless nonroot), built
-# from the local file proxy above. Tagged $(IMAGE):$(VERSION) and
+# The container image (every command, pure Go, distroless nonroot), with its
+# modules from the public proxy. Tagged $(IMAGE):$(VERSION) and
 # $(IMAGE):latest locally; never pushed.
-docker-build: docker-modproxy
-	docker build --build-context gomodproxy=$(MODPROXY)/cache/download \
-	  --build-arg VERSION=$(VERSION) -t $(IMAGE):$(VERSION) -t $(IMAGE):latest .
+docker-build:
+	docker build --build-arg VERSION=$(VERSION) -t $(IMAGE):$(VERSION) -t $(IMAGE):latest .
 
 # bgw-sink, the relay and bgw-pub in three containers on a private Docker
 # network: a publisher's batches delivered, verified (spv-anyroot) and joined
@@ -77,8 +59,12 @@ docker-smoke:
 	scripts/docker-smoke.sh $(IMAGE):latest
 
 # LICENSE-THIRD-PARTY is generated from what the binaries link.
-licences:
+licenses:
 	python3 scripts/gen-third-party-licenses.py . --check
 
-licences-update:
+licenses-update:
 	python3 scripts/gen-third-party-licenses.py .
+
+# The earlier spellings of the two targets above.
+licences: licenses
+licences-update: licenses-update
