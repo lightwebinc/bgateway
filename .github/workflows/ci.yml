@@ -1,0 +1,23 @@
+name: CI
+
+on:
+  push:
+    # main only: a branch that has a PR is already covered by the
+    # pull_request run.
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  go:
+    uses: lightwebinc/ci/.github/workflows/go-host.yml@3c61864e6d822d16119858e525129ea5c400d4d7 # v0.4.0
+    with:
+      gofmt: true
+      tidy-check: true
+      licences-check: true
