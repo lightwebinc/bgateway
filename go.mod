@@ -1,17 +1,17 @@
 module github.com/lightwebinc/bgateway
 
-go 1.26.2
+go 1.27.1
 
 require (
-	github.com/bsv-blockchain/go-sdk v1.5.2
+	github.com/bsv-blockchain/go-sdk v1.7.1
 	github.com/decred/dcrd/dcrec/secp256k1/v4 v4.4.1
-	github.com/lightwebinc/bcommon v0.2.0
+	github.com/lightwebinc/bcommon v0.12.1
 	github.com/lightwebinc/shard-common v0.22.0
 )
 
 require (
 	github.com/bitcoin-sv/bdk/module/gobdk v1.2.4 // indirect
-	github.com/mrz1836/go-whatsonchain v1.1.0 // indirect
+	github.com/mrz1836/go-whatsonchain v1.3.0 // indirect
 	github.com/pkg/errors v0.9.1 // indirect
 	github.com/stretchr/testify v1.12.1 // indirect
 	go.yaml.in/yaml/v3 v3.0.5 // indirect
