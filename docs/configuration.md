@@ -303,7 +303,7 @@ only through `fund`, which mines it.
 | `-from`, `-to` | `headers` | none, and the tip | the heights to export (at most 100,000) |
 | `-out` | `headers` | `-` (stdout) | the headers file, written only when every header checks |
 
-The fee is bcommon's default policy, 1 satoshi a byte with a 250 satoshi
+The fee is bcommon's `mint.LegacyFees`, 1 satoshi a byte with a 250 satoshi
 floor, and the change goes back to the home's funding key. The home's
 files: `identity.json` (the lab key) and `wallet.json` (the pool), both
 bcommon's embedded wallet; `bgateway.json` (the trees: raw tree, BUMP,

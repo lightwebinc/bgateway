@@ -54,7 +54,8 @@ type MintParams struct {
 	// against the real header before the tree is kept: at most the header's
 	// leading zero bits. A router's -bca-lab-bits must not exceed it.
 	LabBits int
-	// Fees is the fee policy; the zero value is mint.DefaultFees.
+	// Fees is the fee policy; the zero value is mint.LegacyFees (1 sat/byte,
+	// floor 250), the rate every recorded tree was minted at.
 	Fees mint.Fees
 	// Timeout and Poll bound the wait for the proof (zero: producer's
 	// defaults, 10 minutes and 5 s).
@@ -83,7 +84,7 @@ func (p *MintParams) check() error {
 		return fmt.Errorf("realtree: lab bits %d, want 1 to 256", p.LabBits)
 	}
 	if p.Fees == (mint.Fees{}) {
-		p.Fees = mint.DefaultFees
+		p.Fees = mint.LegacyFees
 	}
 	if p.Rand == nil {
 		p.Rand = rand.Reader
@@ -342,18 +343,18 @@ func buildTree(ctx context.Context, s carrier.Signer, p MintParams, reg carrier.
 		if err != nil || sh.M != p.Outputs || sh.Registration != reg {
 			return nil, 0, fmt.Errorf("realtree: built tree does not read back as a %d-output funding tree: %v", p.Outputs, err)
 		}
-		need := feeFor(p.Fees, tree.Size())
+		need, err := p.Fees.For(tree.Size())
+		if err != nil {
+			return nil, 0, err
+		}
 		if need <= fee {
 			return tree, fee, nil
 		}
-		fee = feeFor(p.Fees, tree.Size()+2*len(tree.Inputs))
+		if fee, err = p.Fees.For(tree.Size() + 2*len(tree.Inputs)); err != nil {
+			return nil, 0, err
+		}
 	}
 	return nil, 0, errors.New("realtree: the tree's fee did not converge")
-}
-
-// feeFor is the fee policy's fee for size bytes.
-func feeFor(f mint.Fees, size int) uint64 {
-	return max(uint64(size)*f.SatPerByte, f.Floor) //nolint:gosec // a serialized length
 }
 
 // takenOutput finds the pool coin the payer took as in.

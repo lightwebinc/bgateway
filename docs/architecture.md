@@ -397,8 +397,9 @@ minting are deliberate steps; publishing never spends coin.
 **Minting** takes the fee coin from the pool through bcommon's
 `producer.Payer` and builds the tree with this repository's
 `carrier.BuildTree` (bcommon's `mint.FundingTree` has no registration
-output), paying a fee by bcommon's fee policy (`mint.DefaultFees`, 1
-satoshi a byte with a 250 satoshi floor) withheld from the change
+output), paying a fee by bcommon's fee policy (`mint.LegacyFees`, 1
+satoshi a byte with a 250 satoshi floor, the rate the recorded trees were
+minted at; bcommon's `mint.DefaultFees` moved to 100 satoshis per 1000 bytes) withheld from the change
 (`TreeParams.Fee`), and the change paid back to the funding key. The tree
 is written to the home as pending before it is settled; `Payer.SettleAndWait`
 submits it (to an arcade, `POST /tx`, or the node's `sendrawtransaction`)
@@ -487,7 +488,7 @@ host and the plane runs on a private test fabric.
 
 ## What comes from bcommon
 
-bgateway builds on bcommon v0.12.1 (`github.com/lightwebinc/bcommon`, the
+bgateway builds on bcommon v0.14.1 (`github.com/lightwebinc/bcommon`, the
 overlay applications' common library) for what the two share, with every
 wire format byte-identical to bgateway's own earlier code (the record's golden vector and the
 recorded BCA fixture are unchanged, and a test holds the funding lock byte
@@ -521,7 +522,7 @@ What stays here, and why:
 | The real-chain tree's minting (`internal/realtree`) | bcommon's `producer.Trees` mints `mint.FundingTree`, which has no registration output, and does not derive a certified address |
 | The whole-header reads and the headers export | bcommon's asset client reads a header as JSON fields (`nodeapi.Header`, which `Check` rebuilds into the 80 bytes and hashes); bgateway reads the raw 80 bytes (`GET /api/v1/header/<hash>`) and checks them itself, because a certified address binds the whole header byte for byte |
 
-go-sdk is pinned at exactly v1.7.1, the version bcommon v0.12.1 requires.
+go-sdk is pinned at exactly v1.7.1, the version bcommon v0.14.1 requires.
 v1.7.1 still parses a compressed key with x >= p, which is why every key
 here passes decred's strict parse first. On the
 record decode, bcommon's codec used less CPU than the one it replaced
