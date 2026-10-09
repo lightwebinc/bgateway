@@ -1,6 +1,6 @@
 module github.com/lightwebinc/bgateway/bench/gobdkraw
 
-go 1.27.1
+go 1.27.2
 
 require (
 	github.com/bitcoin-sv/bdk/module/gobdk v1.2.4
