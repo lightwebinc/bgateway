@@ -12,7 +12,7 @@ jobs:
   # Every command under cmd/ for four platforms, each set of static binaries
   # in one tarball beside the licenses.
   build:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, lax]
     strategy:
       matrix:
         include:
@@ -60,7 +60,7 @@ jobs:
 
   release:
     needs: build
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, lax]
     permissions:
       contents: write
     steps:

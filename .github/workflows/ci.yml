@@ -18,6 +18,7 @@ jobs:
   go:
     uses: lightwebinc/ci/.github/workflows/go-host.yml@7f9020d8d83ebd09b9a9581aa0ee6cc2f78708e0 # v0.5.1
     with:
+      runs-on: '["self-hosted", "lax"]'
       # The shared workflow's default is the previous toolchain; this repository builds with 1.27.2.
       go-version: "1.27.2"
       gofmt: true
