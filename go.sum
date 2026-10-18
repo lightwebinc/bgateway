@@ -8,8 +8,8 @@ github.com/decred/dcrd/crypto/blake256 v1.1.0 h1:zPMNGQCm0g4QTY27fOCorQW7EryeQ/U
 github.com/decred/dcrd/crypto/blake256 v1.1.0/go.mod h1:2OfgNZ5wDpcsFmHmCK5gZTPcCXqlm2ArzUIkw9czNJo=
 github.com/decred/dcrd/dcrec/secp256k1/v4 v4.4.1 h1:5RVFMOWjMyRy8cARdy79nAmgYw3hK/4HUq48LQ6Wwqo=
 github.com/decred/dcrd/dcrec/secp256k1/v4 v4.4.1/go.mod h1:ZXNYxsqcloTdSy/rNShjYzMhyjf0LaoftYK0p+A3h40=
-github.com/lightwebinc/bcommon v0.23.0 h1:40s3jTmTaX38xaNqE3109HpAbHuN9Ar/ec7tb/fU7VI=
-github.com/lightwebinc/bcommon v0.23.0/go.mod h1:OGP07CM12N+2LSC0zMEOXF+sf7jetNeKaTvLrJPLvXk=
+github.com/lightwebinc/bcommon v0.24.0 h1:XwwIKqj/bH+wy37xV+6GIxlBlWHzuZDHG+id3EXWnfI=
+github.com/lightwebinc/bcommon v0.24.0/go.mod h1:OGP07CM12N+2LSC0zMEOXF+sf7jetNeKaTvLrJPLvXk=
 github.com/lightwebinc/shard-common v0.22.0 h1:s+Dn1vlROTh1J11bATlaxOWHKr/1tg+BG3na2x4Ll6g=
 github.com/lightwebinc/shard-common v0.22.0/go.mod h1:rZ0oHHPAKUr9aF13QvNiLzUvCG4/Mec+cQGdkuDoNgU=
 github.com/mrz1836/go-whatsonchain v1.3.0 h1:uOq5mHPTMUfiyMAFv+wqRgZXZ5L3CrObaIdShnX/yzU=
