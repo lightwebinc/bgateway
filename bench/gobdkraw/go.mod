@@ -3,7 +3,7 @@ module github.com/lightwebinc/bgateway/bench/gobdkraw
 go 1.27.2
 
 require (
-	github.com/bitcoin-sv/bdk/module/gobdk v1.3.0
+	github.com/bitcoin-sv/bdk/module/gobdk v1.3.1
 	github.com/bsv-blockchain/go-sdk v1.7.1
 )
 
