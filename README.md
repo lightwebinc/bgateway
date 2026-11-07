@@ -140,7 +140,7 @@ local JSON files). Nothing is frozen: the tags and protocol come from
 bcommon's registry and stay provisional until first committed on chain, and
 every record, carrier and descriptor bgateway writes may change before then.
 
-bgateway builds on [bcommon](https://github.com/lightwebinc/bcommon) v0.32.1
+bgateway builds on [bcommon](https://github.com/lightwebinc/bcommon) v0.33.4
 for what the overlay applications share, with go-sdk pinned at exactly
 v1.7.1 ([docs/architecture.md](docs/architecture.md#what-comes-from-bcommon)).
 
