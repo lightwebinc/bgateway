@@ -4,7 +4,7 @@ go 1.27.2
 
 require (
 	github.com/bitcoin-sv/bdk/module/gobdk v1.4.0
-	github.com/bsv-blockchain/go-sdk v1.7.1
+	github.com/bsv-blockchain/go-sdk v1.7.5
 )
 
 require (

@@ -7,9 +7,10 @@ import (
 
 	ec "github.com/bsv-blockchain/go-sdk/primitives/ec"
 	"github.com/bsv-blockchain/go-sdk/script/interpreter"
-	"github.com/bsv-blockchain/go-sdk/spv"
 	"github.com/bsv-blockchain/go-sdk/transaction"
+	"github.com/bsv-blockchain/go-sdk/transaction/chaintracker"
 
+	bcverify "github.com/lightwebinc/bcommon/verify"
 	"github.com/lightwebinc/bgateway/internal/carrier"
 	"github.com/lightwebinc/bgateway/internal/lab"
 	"github.com/lightwebinc/bgateway/internal/record"
@@ -144,10 +145,10 @@ func TestInterpreterHook(t *testing.T) {
 				t.Skipf("backend %s not compiled in", n)
 			}
 			defer InstallDefault()
-			if ok, err := spv.Verify(ctx, k, store, nil); !ok || err != nil {
+			if ok, err := checkCarrier(ctx, k, store); !ok || err != nil {
 				t.Fatalf("good carrier refused: %v", err)
 			}
-			if ok, _ := spv.Verify(ctx, tampered, store, nil); ok {
+			if ok, _ := checkCarrier(ctx, tampered, store); ok {
 				t.Fatal("tampered carrier accepted")
 			}
 		})
@@ -191,7 +192,17 @@ func TestInterpreterHookIsCalled(t *testing.T) {
 	calls := 0
 	interpreter.InjectExternalVerifySignatureFn(func(m, s, p []byte) bool { calls++; return DecredVerify(m, s, p) })
 	defer InstallDefault()
-	if ok, err := spv.Verify(context.Background(), k, store, nil); !ok || err != nil || calls != 1 {
+	if ok, err := checkCarrier(context.Background(), k, store); !ok || err != nil || calls != 1 {
 		t.Fatalf("ok %v err %v calls %d", ok, err, calls)
 	}
+}
+
+// checkCarrier runs SPV over a carrier the way a reader does, through
+// bcommon's verify.Check: every proof against the header store, then the
+// scripts. A carrier is not final by design (nLockTime 4102444800), so
+// go-sdk's spv.Verify, which refuses a non-final transaction from v1.7.2,
+// is not the check for it.
+func checkCarrier(ctx context.Context, tx *transaction.Transaction, tracker chaintracker.ChainTracker) (bool, error) {
+	v, err := bcverify.Check(ctx, tx, tracker)
+	return v == bcverify.Passed, err
 }

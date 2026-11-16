@@ -147,7 +147,7 @@ type feedEntry struct {
 // folding, which it would merge), floats and trailing data, and only then the
 // typed decode. Every publisher key must be 66 lowercase hex characters of a
 // compressed key the strict secp256k1 parser accepts (it refuses x >= p,
-// which go-sdk v1.7.1 lets through).
+// which go-sdk v1.7.5 lets through).
 func ParseFeed(data []byte) (*Feed, error) {
 	if len(data) > MaxFeedBytes {
 		return nil, fmt.Errorf("%w: %d bytes, at most %d", ErrFeed, len(data), MaxFeedBytes)
