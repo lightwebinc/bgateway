@@ -8,10 +8,11 @@ import (
 
 	ec "github.com/bsv-blockchain/go-sdk/primitives/ec"
 	"github.com/bsv-blockchain/go-sdk/script"
-	"github.com/bsv-blockchain/go-sdk/spv"
 	"github.com/bsv-blockchain/go-sdk/transaction"
+	"github.com/bsv-blockchain/go-sdk/transaction/chaintracker"
 	"github.com/bsv-blockchain/go-sdk/transaction/template/pushdrop"
 	"github.com/bsv-blockchain/go-sdk/wallet"
+	bcverify "github.com/lightwebinc/bcommon/verify"
 	"github.com/lightwebinc/shard-common/objfmt"
 
 	"github.com/lightwebinc/bgateway/internal/lab"
@@ -231,7 +232,7 @@ func TestCarrierVerifies(t *testing.T) {
 			if _, err := record.Decode(p.Record); err != nil {
 				t.Fatal(err)
 			}
-			ok, err := spv.Verify(ctx, k, f.chain.Store, nil)
+			ok, err := checkCarrier(ctx, k, f.chain.Store)
 			if err != nil || !ok {
 				t.Fatalf("SPV refused a good carrier: %v", err)
 			}
@@ -279,7 +280,7 @@ func TestMineableCarrierDetected(t *testing.T) {
 	}
 	// SPV alone does not read finality: it accepts the mineable variant's
 	// scripts only if the signature still covers it, which it does not.
-	if ok, _ := spv.Verify(ctx, final, f.chain.Store, nil); ok {
+	if ok, _ := checkCarrier(ctx, final, f.chain.Store); ok {
 		t.Fatal("changing nSequence left the signature valid")
 	}
 }
@@ -291,19 +292,19 @@ func TestTamperedOutputBreaksSignature(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ok, err := spv.Verify(ctx, k, f.chain.Store, nil); !ok || err != nil {
+	if ok, err := checkCarrier(ctx, k, f.chain.Store); !ok || err != nil {
 		t.Fatalf("baseline: %v", err)
 	}
 	tampered := k.ShallowClone()
 	s := append(script.Script{}, *tampered.Outputs[0].LockingScript...)
 	s[len(s)-2] ^= 0x01 // a byte of the record, just before OP_DROP
 	tampered.Outputs[0] = &transaction.TransactionOutput{Satoshis: tampered.Outputs[0].Satoshis, LockingScript: &s}
-	if ok, _ := spv.Verify(ctx, tampered, f.chain.Store, nil); ok {
+	if ok, _ := checkCarrier(ctx, tampered, f.chain.Store); ok {
 		t.Fatal("a changed record kept a valid input signature")
 	}
 	value := k.ShallowClone()
 	value.Outputs[0] = &transaction.TransactionOutput{Satoshis: 0, LockingScript: k.Outputs[0].LockingScript}
-	if ok, _ := spv.Verify(ctx, value, f.chain.Store, nil); ok {
+	if ok, _ := checkCarrier(ctx, value, f.chain.Store); ok {
 		t.Fatal("a changed output value kept a valid input signature")
 	}
 	if _, err := ParseCarrier(value); !errors.Is(err, ErrFee) {
@@ -339,7 +340,7 @@ func TestBEEFForms(t *testing.T) {
 	if *got.TxID() != *k.TxID() || got.Inputs[0].SourceTransaction == nil {
 		t.Fatal("atomic BEEF lost the carrier or its tree")
 	}
-	if ok, err := spv.Verify(ctx, got, f.chain.Store, nil); !ok || err != nil {
+	if ok, err := checkCarrier(ctx, got, f.chain.Store); !ok || err != nil {
 		t.Fatalf("atomic BEEF carrier does not verify: %v", err)
 	}
 
@@ -355,11 +356,11 @@ func TestBEEFForms(t *testing.T) {
 	if bt == nil || bt.DataFormat != transaction.TxIDOnly || len(beef.BUMPs) != 0 {
 		t.Fatal("tree is not a txid-only entry")
 	}
-	if _, err := spv.Verify(ctx, got2, f.chain.Store, nil); err == nil {
+	if _, err := checkCarrier(ctx, got2, f.chain.Store); err == nil {
 		t.Fatal("verified without the tree")
 	}
 	got2.Inputs[0].SourceTransaction = f.tree
-	if ok, err := spv.Verify(ctx, got2, f.chain.Store, nil); !ok || err != nil {
+	if ok, err := checkCarrier(ctx, got2, f.chain.Store); !ok || err != nil {
 		t.Fatalf("V2 carrier with cached tree does not verify: %v", err)
 	}
 
@@ -421,8 +422,18 @@ func BenchmarkSPVVerifyCarrier8x1280(b *testing.B) {
 		b.Fatal(err)
 	}
 	for b.Loop() {
-		if ok, err := spv.Verify(ctx, k, f.chain.Store, nil); !ok || err != nil {
+		if ok, err := checkCarrier(ctx, k, f.chain.Store); !ok || err != nil {
 			b.Fatal(err)
 		}
 	}
+}
+
+// checkCarrier runs SPV over a carrier the way a reader does, through
+// bcommon's verify.Check: every proof against the header store, then the
+// scripts. A carrier is not final by design (nLockTime 4102444800), so
+// go-sdk's spv.Verify, which refuses a non-final transaction from v1.7.2,
+// is not the check for it.
+func checkCarrier(ctx context.Context, tx *transaction.Transaction, tracker chaintracker.ChainTracker) (bool, error) {
+	v, err := bcverify.Check(ctx, tx, tracker)
+	return v == bcverify.Passed, err
 }

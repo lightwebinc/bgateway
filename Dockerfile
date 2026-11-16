@@ -48,7 +48,7 @@ COPY --from=builder /out/ /usr/local/bin/
 # The licenses travel with the image, not only with the source tree. The
 # binaries above are statically linked, so they contain the code of every
 # module in LICENSE-THIRD-PARTY and none of their license files. Apache-2.0
-# section 4, MIT, BSD-3 and Open BSV all require their text to reach the
+# section 4, MIT, BSD-3 and ISC all require their text to reach the
 # recipient of a binary.
 COPY LICENSE NOTICE LICENSE-THIRD-PARTY /usr/share/doc/bgateway/
 
