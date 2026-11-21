@@ -63,7 +63,9 @@ verifies a carrier through its proven tree wherever the check has no
 finality rule: the router's pipeline checks the tree's BUMP and the input
 signature itself (`internal/verify`), and bcommon's `verify.Check` (the
 overlay plane's SPV) leaves finality out; go-sdk's `spv.Verify` refuses a
-non-final transaction from v1.7.2.
+non-final transaction from v1.7.2 whenever its chain tracker has a real chain
+tip (with `spv.GullibleHeadersClient`, as `spv.VerifyScripts` uses, it skips
+finality).
 
 **The batch record** (`internal/record`) is a deterministic CBOR map: magic,
 publisher key, topic, a sequence number per publisher and topic, the mode

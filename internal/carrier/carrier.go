@@ -8,7 +8,7 @@
 // field signature. SPV still verifies a carrier through its proven tree
 // where the check has no finality rule (bcommon's verify.Check, the overlay
 // plane's SPV); go-sdk's spv.Verify refuses a non-final transaction from
-// v1.7.2.
+// v1.7.2 whenever its chain tracker has a real chain tip.
 package carrier
 
 import (
