@@ -5,8 +5,10 @@
 // never mined: input 0 spends one tree output with nSequence 0 under an
 // nLockTime of 2100-01-01, so it is non-final and cannot be mined before then,
 // the fee is zero, and output 0 is a PushDrop holding the batch record with no
-// field signature. SPV still verifies a carrier through its proven tree,
-// because nothing in go-sdk's verification path reads finality.
+// field signature. SPV still verifies a carrier through its proven tree
+// where the check has no finality rule (bcommon's verify.Check, the overlay
+// plane's SPV); go-sdk's spv.Verify refuses a non-final transaction from
+// v1.7.2.
 package carrier
 
 import (

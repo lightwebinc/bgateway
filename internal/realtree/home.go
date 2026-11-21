@@ -17,10 +17,9 @@ import (
 )
 
 // FundKeyID is the key id the home's funding key is derived under, inside
-// bgateway's own protocol ([1, "bgateway"], counterparty self). It is a lab
-// key id: bcommon's registry assigns bgateway the protocol and the flow key
-// id, and this one is to be registered beside them before any use off a lab
-// chain.
+// bgateway's own protocol ([1, "bgateway"], counterparty self). bcommon's
+// registry assigns it to bgateway beside the protocol and the flow key id,
+// provisional like them until first committed on chain.
 const FundKeyID = "fund"
 
 // Profile is the home wallet's profile: its funding key, basket, version and
