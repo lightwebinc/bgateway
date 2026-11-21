@@ -223,6 +223,12 @@ func refusalCases(t *testing.T) ([]refusalCase, *lab.HeaderStore) {
 		{name: "inflated BUMP count v2", obj: inflated, want: ReasonMalformed},
 		{name: "inflated BUMP count atomic", obj: atomInfl, want: ReasonMalformed},
 		{name: "trailing byte", prelude: [][]byte{first}, obj: trailing, want: ReasonMalformed},
+		// The accepted objects again, one count of a transaction written wide:
+		// go-sdk would give each the id of the one written canonically.
+		{name: "carrier input count wide", prelude: [][]byte{first}, obj: widened(t, good, k1, "inputs"), want: ReasonMalformed},
+		{name: "carrier script length wide", prelude: [][]byte{first}, obj: widened(t, good, k1, "script"), want: ReasonMalformed},
+		{name: "carrier output count wide", prelude: [][]byte{first}, obj: widened(t, good, k1, "outputs"), want: ReasonMalformed},
+		{name: "tree output count wide", obj: widened(t, first, f.tree, "outputs"), want: ReasonMalformed},
 		{name: "txid-only unknown tree", obj: good, want: ReasonTreeMiss},
 		{name: "unproven tree", obj: unproven, want: ReasonUnproven},
 		{name: "bad proof", obj: first, mods: []func(*Options){emptyTracker}, want: ReasonBadProof},
@@ -508,4 +514,30 @@ func patchOnce(t testing.TB, b, old, repl []byte) []byte {
 		t.Fatalf("patch: %d occurrences", bytes.Count(b, old))
 	}
 	return bytes.Replace(b, old, repl, 1)
+}
+
+// widened returns obj with tx's bytes, which it holds once, rewritten with
+// one count in three bytes, 0xfd and two, where one byte is its shortest
+// form: the input count ("inputs"), input 0's script length ("script") or
+// the output count ("outputs"). The transaction is the same; only its
+// encoding is not.
+func widened(t testing.TB, obj []byte, tx *transaction.Transaction, which string) []byte {
+	t.Helper()
+	raw := tx.Bytes()
+	at, n := 4, len(tx.Inputs)
+	switch which {
+	case "script":
+		at, n = 4+1+36, len(*tx.Inputs[0].UnlockingScript)
+	case "outputs":
+		at = 4 + 1
+		for _, in := range tx.Inputs {
+			at += 36 + 1 + len(*in.UnlockingScript) + 4
+		}
+		n = len(tx.Outputs)
+	}
+	if len(tx.Inputs) >= 0xfd || n >= 0xfd || raw[at] != byte(n) || bytes.Count(obj, raw) != 1 {
+		t.Fatalf("widen %s: not a one-byte count, or not held once", which)
+	}
+	wide := append(append(append([]byte{}, raw[:at]...), 0xfd, byte(n), 0), raw[at+1:]...)
+	return bytes.Replace(obj, raw, wide, 1)
 }
