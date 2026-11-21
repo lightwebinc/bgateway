@@ -723,7 +723,7 @@ and the recorded sweeps are in [measurements.md](measurements.md) section 6.
 
 The image carries all six commands under `/usr/local/bin`, built pure Go
 (`CGO_ENABLED=0`) on a distroless nonroot base, with `LICENSE`, `NOTICE` and
-`LICENSE-THIRD-PARTY` under `/usr/share/doc/bgateway/`. Releases publish it
+`LICENSE-THIRD-PARTY` under `/usr/share/doc/bgateway/`. It is published
 as `ghcr.io/lightwebinc/bgateway:<version>`; `make docker-build` builds the
 same image locally as `bgateway:latest`
 ([configuration.md](configuration.md#the-container-image)).

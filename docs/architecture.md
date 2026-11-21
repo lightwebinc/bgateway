@@ -16,7 +16,7 @@ process and on a regtest chain you run; it has no mainnet or testnet path
 | Command | Role | Package |
 | --- | --- | --- |
 | `bgw-router` | The router: reads BRC-149 delivery records from a TCP listener or a file, verifies, applies policy B, rewrites and emits; serves Prometheus text, the bflow usage tap, and reads bflow's funded-state feed | `cmd/bgw-router` over `internal/verify`, `internal/policy`, `internal/emit`, `internal/treesource`, `internal/bca`, `internal/flowdesc` |
-| `bgw-pub` | The measurement publisher: synthetic IPv6/UDP or pcap packets, batched under the batch window, one carrier per batch from a lab funding tree or (`-chain-home`) a tree minted on a regtest chain you run, written as BRC-149 submission records to a plane ingress; optionally serves its own trees over HTTP. `bgw-pub chain` funds (coinbase: only on a regtest chain you run (development and tests)), mints and keeps the regtest trees and exports the headers a router trusts | `internal/pubsink` (publisher, batcher, packet sources, tree store), `internal/realtree` (the regtest home) |
+| `bgw-pub` | The measurement publisher: synthetic IPv6/UDP, pcap or TUN packets, batched under the batch window, one carrier per batch from a lab funding tree or (`-chain-home`) a tree minted on a regtest chain you run, written as BRC-149 submission records to a plane ingress; optionally serves its own trees over HTTP. `bgw-pub chain` funds (coinbase: only on a regtest chain you run (development and tests)), mints and keeps the regtest trees and exports the headers a router trusts | `internal/pubsink` (publisher, batcher, packet sources, tree store), `internal/realtree` (the regtest home) |
 | `bgw-sink` | The measurement sink on a consumer's BEEF lane: stamps arrivals, optionally verifies (`spv-anyroot`) and parks, writes one receive log line per batch. `bgw-sink report` joins a send log and a receive log; `bgw-sink relay` is a loopback stand-in for the plane | `internal/pubsink` (sink, relay, report) |
 | `bgw-dissect` | A capture of a consumer's BEEF lane taken apart layer by layer: outer TCP/IP, the BRC-149 records, the BEEF, the carrier transaction, the batch record and the inner packets; it decodes and verifies nothing | `cmd/bgw-dissect` over `internal/carrier`, `internal/record` |
 | `bgw-bench` | The router end to end on one host: a publisher process writing delivery records over loopback into a router stage, swept over ECDSA backends, batch shapes and core counts | `cmd/bgw-bench` |
@@ -59,8 +59,13 @@ nSequence 0 under an nLockTime of 2100-01-01, so it is non-final and cannot
 be mined before then; the fee is zero; output 0 is a PushDrop holding the
 batch record. The input's signature is SIGHASH_ALL|FORKID, which covers output 0
 and so the record: the record carries no signature of its own. SPV still
-verifies a carrier through its proven tree, because nothing in the
-verification path reads finality.
+verifies a carrier through its proven tree wherever the check has no
+finality rule: the router's pipeline checks the tree's BUMP and the input
+signature itself (`internal/verify`), and bcommon's `verify.Check` (the
+overlay plane's SPV) leaves finality out; go-sdk's `spv.Verify` refuses a
+non-final transaction from v1.7.2 whenever its chain tracker has a real chain
+tip (with `spv.GullibleHeadersClient`, as `spv.VerifyScripts` uses, it skips
+finality).
 
 **The batch record** (`internal/record`) is a deterministic CBOR map: magic,
 publisher key, topic, a sequence number per publisher and topic, the mode
@@ -370,9 +375,9 @@ inner sources, against headers a node produced.
 
 **The home** holds bcommon's embedded wallet (`bwallet`: `identity.json`,
 the lab key, and `wallet.json`, the coin pool, both 0600) under bgateway's
-protocol with the key id `fund` (counterparty self; a lab key id, to be
-registered in bcommon's registry beside `flow` before any use off a lab
-chain), the minted trees (`bgateway.json`), one flow descriptor per topic
+protocol with the key id `fund` (counterparty self; bcommon's registry
+assigns it beside `flow`, provisional like the rest), the minted trees
+(`bgateway.json`), one flow descriptor per topic
 (`flows/<topic>.json`), and optionally the node's RPC credentials
 (`rpc-auth`, one line, 0600, read and never printed). `chain init` refuses
 a directory inside a repository, and one that already exists unless it is

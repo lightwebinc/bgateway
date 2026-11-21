@@ -425,7 +425,8 @@ from a file, `bgw-pub chain -rpc-auth`). Around them:
 
 ## The container image
 
-`ghcr.io/lightwebinc/bgateway:<version>` is published for each release;
+`ghcr.io/lightwebinc/bgateway:<version>` is published by a manual workflow
+for a released version (linux/amd64), so not every release has an image;
 pin the exact version. `make docker-build` builds the same image
 locally as `bgateway:<version>` and `bgateway:latest`.
 
