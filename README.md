@@ -60,7 +60,7 @@ $BGW/bgw-sink report -send send.log -recv recv.log
 kill $RELAY
 ```
 
-The report ends with `delivered and verified 125; lost or refused 0`. The
+The report includes `delivered and verified 125; lost or refused 0`. The
 publisher sent 1,000 packets as 125 signed carriers (one Atomic BEEF batch
 carrying the funding tree, 124 BEEF V2 batches naming it by txid), and the
 sink verified every one. [docs/examples.md](docs/examples.md) continues with

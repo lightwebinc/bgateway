@@ -59,10 +59,11 @@ nSequence 0 under an nLockTime of 2100-01-01, so it is non-final and cannot
 be mined before then; the fee is zero; output 0 is a PushDrop holding the
 batch record. The input's signature is SIGHASH_ALL|FORKID, which covers output 0
 and so the record: the record carries no signature of its own. SPV still
-verifies a carrier through its proven tree, as long as the check does not
-demand finality: the router's pipeline does its own, and bcommon's
-`verify.Check` (the overlay plane's SPV) leaves finality out, while go-sdk's
-`spv.Verify` refuses a non-final transaction from v1.7.2.
+verifies a carrier through its proven tree wherever the check has no
+finality rule: the router's pipeline checks the tree's BUMP and the input
+signature itself (`internal/verify`), and bcommon's `verify.Check` (the
+overlay plane's SPV) leaves finality out; go-sdk's `spv.Verify` refuses a
+non-final transaction from v1.7.2.
 
 **The batch record** (`internal/record`) is a deterministic CBOR map: magic,
 publisher key, topic, a sequence number per publisher and topic, the mode
