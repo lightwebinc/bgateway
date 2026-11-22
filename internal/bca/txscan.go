@@ -40,19 +40,27 @@ func (r *txReader) take(n uint64) ([]byte, error) {
 	return s, nil
 }
 
+// varint reads a Bitcoin VarInt and refuses one written wider than its value
+// needs, as bcommon's guard and a node's ReadCompactSize do: a transaction's
+// id is the hash of its bytes, and a count written wide is another byte
+// string for the same transaction, which no node relays or mines.
 func (r *txReader) varint() (uint64, error) {
 	p, err := r.take(1)
 	if err != nil {
 		return 0, err
 	}
 	var w []byte
+	var least uint64 // the smallest value the width is the shortest form of
 	switch p[0] {
 	case 0xfd:
 		w, err = r.take(2)
+		least = 0xfd
 	case 0xfe:
 		w, err = r.take(4)
+		least = 0x10000
 	case 0xff:
 		w, err = r.take(8)
+		least = 0x100000000
 	default:
 		return uint64(p[0]), nil
 	}
@@ -61,7 +69,11 @@ func (r *txReader) varint() (uint64, error) {
 	}
 	var v [8]byte
 	copy(v[:], w)
-	return binary.LittleEndian.Uint64(v[:]), nil
+	n := binary.LittleEndian.Uint64(v[:])
+	if n < least {
+		return 0, fmt.Errorf("%w: the count %d at offset %d is not written in its shortest form", ErrMalformed, n, r.off-len(w)-1)
+	}
+	return n, nil
 }
 
 // outputScripts returns the locking scripts of a raw transaction, aliasing b.

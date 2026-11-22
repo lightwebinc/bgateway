@@ -7,6 +7,7 @@ import (
 	"errors"
 	"math/rand/v2"
 	"net/netip"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -544,6 +545,57 @@ func TestOutputScriptsGuard(t *testing.T) {
 		if _, err := outputScripts(b); !errors.Is(err, ErrMalformed) {
 			t.Errorf("case %d: %v", i, err)
 		}
+	}
+}
+
+// TestOutputScriptsRefuseWideCounts holds every count and length of the
+// transaction to its shortest form, as bcommon's guard and a node do: 0xfd
+// 0x01 0x00 is not another way to write 1. A count that needs the wide form
+// is in its shortest form there.
+func TestOutputScriptsRefuseWideCounts(t *testing.T) {
+	f := newFixture(t, 3, 2)
+	raw := f.tx.Bytes()
+	// widen rewrites the one-byte count at off as three, five or nine bytes.
+	widen := func(off int, form []byte) []byte {
+		n := uint64(raw[off])
+		if n >= 0xfd {
+			t.Fatalf("offset %d holds %#x, not a one-byte count", off, n)
+		}
+		w := append(append([]byte{}, raw[:off]...), form...)
+		switch form[0] {
+		case 0xfd:
+			w = binary.LittleEndian.AppendUint16(w, uint16(n))
+		case 0xfe:
+			w = binary.LittleEndian.AppendUint32(w, uint32(n))
+		case 0xff:
+			w = binary.LittleEndian.AppendUint64(w, n)
+		}
+		return append(w, raw[off+1:]...)
+	}
+	nIn := len(f.tx.Inputs)
+	script := 4 + 1 + 36 // input 0's script length
+	outs := 4 + 1
+	for _, in := range f.tx.Inputs {
+		outs += 36 + 1 + len(*in.UnlockingScript) + 4
+	}
+	if nIn >= 0xfd || int(raw[outs]) != len(f.tx.Outputs) || int(raw[script]) != len(*f.tx.Inputs[0].UnlockingScript) {
+		t.Fatal("the fixture's counts are not where the test reads them")
+	}
+	for _, c := range []struct {
+		name string
+		off  int
+	}{{"input count", 4}, {"input script length", script}, {"output count", outs}} {
+		for _, form := range [][]byte{{0xfd}, {0xfe}, {0xff}} {
+			if _, err := outputScripts(widen(c.off, form)); !errors.Is(err, ErrMalformed) || !strings.Contains(err.Error(), "shortest form") {
+				t.Errorf("%s in the %#x form: %v", c.name, form[0], err)
+			}
+		}
+	}
+
+	// 300 outputs need the three-byte count, which is then the shortest form.
+	big := newFixture(t, 300, 2)
+	if o, err := outputScripts(big.tx.Bytes()); err != nil || len(o) != len(big.tx.Outputs) {
+		t.Fatalf("a transaction of %d outputs: %d, %v", len(big.tx.Outputs), len(o), err)
 	}
 }
 

@@ -8,9 +8,10 @@ import (
 
 // The BEEF guard walks an object's structure before go-sdk's parser sees it:
 // every declared count and length is bounded against the bytes that remain,
-// nothing is allocated, and the walk must end exactly at the last byte. It
-// admits Atomic BEEF (BRC-95) around BEEF V1 (BRC-62) or V2 (BRC-96), and a
-// bare V1 or V2.
+// every count and script length inside a transaction is in its shortest
+// form, nothing is allocated, and the walk must end exactly at the last
+// byte. It admits Atomic BEEF (BRC-95) around BEEF V1 (BRC-62) or V2
+// (BRC-96), and a bare V1 or V2.
 
 // ErrGuard is the guard's refusal.
 var ErrGuard = errors.New("verify: BEEF structure refused by the guard")
@@ -86,10 +87,39 @@ func (w *walker) varint() (uint64, error) {
 	return v, nil
 }
 
+// compact reads a VarInt inside a transaction and refuses one written wider
+// than its value needs, as bcommon's guard and a node's ReadCompactSize do.
+// go-sdk computes a transaction's id from the transaction written again in
+// its one canonical form, so a count written wide would be a second byte
+// string under the same id, one its bytes do not hash to. The BEEF's own
+// counts and a BUMP's numbers are read with varint, as the guard reads them.
+func (w *walker) compact() (uint64, error) {
+	at := w.off
+	v, err := w.varint()
+	if err != nil {
+		return 0, err
+	}
+	switch width := w.off - at; {
+	case width == 3 && v < 0xfd, width == 5 && v <= 0xffff, width == 9 && v <= 0xffffffff:
+		return 0, fmt.Errorf("%w: count %d at offset %d is not written in its shortest form", ErrGuard, v, at)
+	}
+	return v, nil
+}
+
 // count reads a count and bounds it by the remaining bytes at minEach bytes
-// per element.
+// per element; txCount reads one inside a transaction, held to its shortest
+// form.
 func (w *walker) count(minEach int) (uint64, error) {
 	n, err := w.varint()
+	return w.fits(n, err, minEach)
+}
+
+func (w *walker) txCount(minEach int) (uint64, error) {
+	n, err := w.compact()
+	return w.fits(n, err, minEach)
+}
+
+func (w *walker) fits(n uint64, err error, minEach int) (uint64, error) {
 	if err != nil {
 		return 0, err
 	}
@@ -104,7 +134,7 @@ func (w *walker) tx() error {
 		return fmt.Errorf("%w: transaction truncated at offset %d", ErrGuard, w.off)
 	}
 	w.off += 4
-	nIn, err := w.count(minInputSize)
+	nIn, err := w.txCount(minInputSize)
 	if err != nil {
 		return err
 	}
@@ -117,7 +147,7 @@ func (w *walker) tx() error {
 		if err := w.skip(36); err != nil {
 			return err
 		}
-		l, err := w.varint()
+		l, err := w.compact()
 		if err != nil {
 			return err
 		}
@@ -128,7 +158,7 @@ func (w *walker) tx() error {
 			return err
 		}
 	}
-	nOut, err := w.count(minOutputSize)
+	nOut, err := w.txCount(minOutputSize)
 	if err != nil {
 		return err
 	}
@@ -136,7 +166,7 @@ func (w *walker) tx() error {
 		if err := w.skip(8); err != nil {
 			return err
 		}
-		l, err := w.varint()
+		l, err := w.compact()
 		if err != nil {
 			return err
 		}
