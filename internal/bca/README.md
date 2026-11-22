@@ -191,8 +191,10 @@ With the default burst, the most a spoofing publisher can cost the router is
 The registering transaction arrives from a publisher's descriptor. It is
 walked by this package's own reader, which bounds the whole transaction at
 8 MiB and every declared count and length against the bytes present before
-sizing anything, refuses zero inputs (and so the extended format), and
-requires the transaction to end exactly at its locktime. The transaction
+sizing anything, holds each of them to its shortest form as bcommon's guard
+and a node do (`fd 01 00` is not another way to write 1), refuses zero
+inputs (and so the extended format), and requires the transaction to end
+exactly at its locktime. The transaction
 proof is bounded (height 28, 1024 elements, every offset within its level's
 range, no empty element) before go-sdk's `ComputeRoot` runs, and that call
 sits under a recover as a second layer. The modifier proof is bounded to
