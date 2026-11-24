@@ -175,7 +175,7 @@ folding count as duplicates, because it would merge them: `ſtate` with a
 long s folds to `state`), non-integer numbers and trailing
 data. Only then is the document decoded. Each publisher key must be 66
 lowercase hex characters, and the strict secp256k1 parser must accept it. It
-refuses x >= p, which go-sdk v1.7.5 lets through. At most 65,536 publishers
+refuses x >= p, which go-sdk through v1.7.6 let through. At most 65,536 publishers
 are read.
 
 Metrics: `bgw_router_policy_dropped_packets_total{reason="unfunded"}` and

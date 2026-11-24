@@ -54,9 +54,9 @@ func decodePushDrop(s *script.Script, want int) (*ec.PublicKey, [][]byte, bool) 
 	return key, fields, true
 }
 
-// parseKey parses a 33-byte compressed key strictly. go-sdk v1.7.5's
-// compressed parse does not check x against the field prime (its uncompressed
-// parse does), so decred's strict parser gates it first.
+// parseKey parses a 33-byte compressed key strictly. go-sdk's compressed
+// parse did not check x against the field prime through v1.7.6 (its
+// uncompressed parse did), so decred's strict parser gates it first.
 func parseKey(raw []byte) (*ec.PublicKey, bool) {
 	if _, err := secp256k1.ParsePubKey(raw); err != nil {
 		return nil, false
