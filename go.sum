@@ -10,8 +10,8 @@ github.com/decred/dcrd/dcrec/secp256k1/v4 v4.4.1 h1:5RVFMOWjMyRy8cARdy79nAmgYw3h
 github.com/decred/dcrd/dcrec/secp256k1/v4 v4.4.1/go.mod h1:ZXNYxsqcloTdSy/rNShjYzMhyjf0LaoftYK0p+A3h40=
 github.com/lightwebinc/bcommon v0.40.0 h1:rSJfZ/33OoIxYm7fyQ35uXPNwmzurz0x7wdJxIR8RlI=
 github.com/lightwebinc/bcommon v0.40.0/go.mod h1:kMoIVqhef5gwW8HaYP/m8k/0xs2r18ZQKEArMRGRKxU=
-github.com/lightwebinc/shard-common v0.27.3 h1:f7Ya1X3fj+sO2OKOVCwDUjDDy7o9atHelA3l41NDLGE=
-github.com/lightwebinc/shard-common v0.27.3/go.mod h1:OVCKu7VRtlhDOTb5n/FkDf15xkovglBGLF0quWTjt9U=
+github.com/lightwebinc/shard-common v0.29.0 h1:GPQ5NTDBh1tJRk8m1zpykYcCM0fUrnPlirNxwRNLHjQ=
+github.com/lightwebinc/shard-common v0.29.0/go.mod h1:OVCKu7VRtlhDOTb5n/FkDf15xkovglBGLF0quWTjt9U=
 github.com/mrz1836/go-whatsonchain v1.4.0 h1:dUIQB8F8gwim8fUjdjdq6eSJ/ii0XAFVG32KEEyIUMc=
 github.com/mrz1836/go-whatsonchain v1.4.0/go.mod h1:SAMQltVzWjjBSSIM9KBoLRTFuv9fIrejyEUK95qPDZI=
 github.com/pkg/errors v0.9.1 h1:FEBLx1zS214owpjy7qsBeixbURkuhQAwrK5UwLGTwt4=
