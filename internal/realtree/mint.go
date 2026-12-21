@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"time"
 
 	"github.com/bsv-blockchain/go-sdk/block"
@@ -172,7 +173,37 @@ func (h *Home) Mint(ctx context.Context, n Node, p MintParams) (*TreeRecord, err
 	settler := &trackedSettler{Settler: n.Settler}
 	payer := h.payer(n, tip.Height, &p, settler)
 	before := h.wallet.Pool.Outputs()
-	in, err := payer.Take(ctx)
+	// A coin that covers the tree: the pool's first may be change too small
+	// for it while a larger one waits behind. The tree's size is not known
+	// before it is built, so a coin is asked for twice: first one that
+	// covers a generous estimate of the fee (an output is under 64 bytes),
+	// then, when none is that large, the largest that covers the least the
+	// tree can cost, as a sole coin just large enough must still be found. The
+	// fee loop settles the real fee, and refuses a coin that falls short.
+	least := uint64(p.Outputs)*p.Satoshis + 1 + p.Fees.Floor //nolint:gosec // outputs checked above
+	var in mint.Input
+	err = bwallet.ErrNoSpendable
+	if feeCap, ferr := p.Fees.For(1024 + 64*p.Outputs); ferr == nil && feeCap > p.Fees.Floor {
+		in, err = payer.TakeAtLeast(ctx, least-p.Fees.Floor+feeCap)
+	}
+	if errors.Is(err, bwallet.ErrNoSpendable) {
+		// The largest coin that can be spent, so that no smaller one is
+		// tried while a larger would do.
+		var sizes []uint64
+		for _, o := range before {
+			if o.Satoshis >= least {
+				sizes = append(sizes, o.Satoshis)
+			}
+		}
+		slices.Sort(sizes)
+		sizes = slices.Compact(sizes)
+		for i := len(sizes) - 1; i >= 0 && errors.Is(err, bwallet.ErrNoSpendable); i-- {
+			in, err = payer.TakeAtLeast(ctx, sizes[i])
+		}
+		if errors.Is(err, bwallet.ErrNoSpendable) {
+			err = fmt.Errorf("%w of at least %d sat (the tree's value and its least fee)", bwallet.ErrNoSpendable, least)
+		}
+	}
 	if err != nil {
 		if ps := h.Pool(tip.Height); ps.MaturesAt > 0 {
 			return nil, fmt.Errorf("%w (the next coinbase matures at height %d; the tip is %d)", err, ps.MaturesAt, tip.Height)
