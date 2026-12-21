@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"net"
+	"os"
 	"sync"
 	"testing"
 	"time"
@@ -190,4 +191,117 @@ func TestSheetV2(t *testing.T) {
 		t.Fatalf("a spent sheet: %v", err)
 	}
 	_ = recB
+}
+
+// sheetHome is a home holding version 2 sheets of the given sizes, oldest
+// first.
+func sheetHome(t *testing.T, sizes ...int) (*Home, string) {
+	t.Helper()
+	h, f, n := fundedHome(t)
+	f.AutoMine = true
+	for i, size := range sizes {
+		p := mintParams(size)
+		p.SheetKey = &[16]byte{byte(i + 1)}
+		if _, err := h.Mint(context.Background(), n, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return h, h.Dir()
+}
+
+// TestStampsSaveFails: a reservation that cannot be written hands out
+// nothing, then or later, and the next run repeats no stamp.
+func TestStampsSaveFails(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root writes to a read-only directory")
+	}
+	h, dir := sheetHome(t, 40)
+	ctx := context.Background()
+	s := h.Stamps()
+	for i := range 16 {
+		st, err := s.Next(ctx)
+		if err != nil || st.Vout != uint32(i) {
+			t.Fatalf("stamp %d: %+v %v", i, st.Vout, err)
+		}
+	}
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		if _, err := s.Next(ctx); !errors.Is(err, ErrReserve) {
+			t.Fatalf("read-only home: %v", err)
+		}
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Next(ctx); !errors.Is(err, ErrReserve) {
+		t.Fatalf("a source that failed went on: %v", err)
+	}
+	h.Close()
+	h2, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h2.Close()
+	if st, err := h2.Stamps().Next(ctx); err != nil || st.Vout != 16 {
+		t.Fatalf("next run: output %d, %v; want 16, never handed out", st.Vout, err)
+	}
+}
+
+// TestStampsReleaseSinceVersion: a clean end gives back what it reserved
+// and did not use; sheets too old are passed over; a home with a sheet
+// says so in its state version; a sheet is no part of a flow descriptor;
+// a sheet too large for its proof is refused.
+func TestStampsReleaseSinceVersion(t *testing.T) {
+	h, dir := sheetHome(t, 20, 20)
+	ctx := context.Background()
+	if h.st.Version != stateVersionSheets {
+		t.Fatalf("state version %d with a sheet", h.st.Version)
+	}
+	if _, err := os.Stat(h.DescriptorPath("tm_bgw_lab")); err == nil {
+		raw, _ := os.ReadFile(h.DescriptorPath("tm_bgw_lab"))
+		if bytes.Contains(raw, []byte(h.st.Trees[0].Txid)) {
+			t.Fatal("a version 2 sheet is in the flow descriptor")
+		}
+	}
+	p := mintParams(MaxSheetOutputs + 1)
+	p.SheetKey = &[16]byte{9}
+	if err := p.check(); err == nil {
+		t.Fatal("a sheet over the bound was accepted")
+	}
+
+	s := h.Stamps()
+	for range 3 {
+		if _, err := s.Next(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if s.Left() != 37 {
+		t.Fatalf("left %d", s.Left())
+	}
+	if err := s.Release(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Next(ctx); err == nil {
+		t.Fatal("a released source handed out a stamp")
+	}
+	h.Close()
+	h2, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h2.Close()
+	s2 := h2.Stamps()
+	if s2.Left() != 37 {
+		t.Fatalf("after release: %d left, want 37", s2.Left())
+	}
+	// The first sheet is below the horizon: its 17 stay unused.
+	if n := s2.Since(h2.st.Trees[1].Height); n != 17 || s2.Left() != 20 {
+		t.Fatalf("since: %d passed over, %d left", n, s2.Left())
+	}
+	st, err := s2.Next(ctx)
+	if err != nil || st.Sheet.TxID().String() != h2.st.Trees[1].Txid || st.Vout != 0 {
+		t.Fatalf("next after since: %v", err)
+	}
 }

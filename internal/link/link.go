@@ -38,6 +38,9 @@ const (
 	// MaxSheets bounds the sheets held, the peer's and this gateway's own
 	// alike; the oldest goes first, and is asked for again if it is needed.
 	MaxSheets = 64
+	// DefaultFirstFrame is how long an answering end waits for the peer's
+	// first offer on a new stream before it ends the stream.
+	DefaultFirstFrame = 10 * time.Second
 	// ParkAge is how long a carrier waits for its sheet.
 	ParkAge = 30 * time.Second
 	// AskEvery is the least time between two requests for one sheet.
@@ -97,6 +100,14 @@ type Config struct {
 	Deliver func(packets [][]byte)
 	// AllowClear forwards a batch that is not sealed; the default refuses.
 	AllowClear bool
+	// Answer makes this the end that waits: it offers on a stream only
+	// after the peer's first offer there has verified. The end that accepts
+	// connections sets it, so that connecting costs a stranger's target
+	// nothing; the two ends of a link must not both set it.
+	Answer bool
+	// FirstFrame is how long an answering end waits for the peer's first
+	// offer on a new stream; zero is DefaultFirstFrame.
+	FirstFrame time.Duration
 	// Period is how often a new key is offered; zero is DefaultPeriod. Both
 	// ends must use the same: an offer that ends more than two of the
 	// holder's periods ahead is refused.
@@ -130,6 +141,7 @@ type Counters struct {
 	BadOffer   atomic.Uint64 // an offer that ends too late or has ended
 	Parked     atomic.Uint64 // carriers held for a sheet
 	ParkFull   atomic.Uint64 // carriers dropped: too many held
+	ParkAged   atomic.Uint64 // carriers dropped: their sheet did not come in time
 	Skipped    atomic.Uint64 // frames of an unknown kind, payload type or suite
 }
 
@@ -222,6 +234,9 @@ type Gateway struct {
 	gen       uint64 // counts streams: what was sealed for one is not written to the next
 	seq       uint64
 	offered   time.Time // when the last offer was made
+	heard     bool      // the peer's offer was taken on this stream
+	quiet     func()    // lifts the wait for the peer's first offer
+	kick      chan struct{}
 	offers    map[[seal.OfferRefLen]byte]*own
 	peer      *peerOffer
 	held      map[chainhash.Hash]*postage.Sheet
@@ -245,6 +260,9 @@ func New(cfg Config) (*Gateway, error) {
 	if cfg.Period <= 0 {
 		cfg.Period = DefaultPeriod
 	}
+	if cfg.FirstFrame <= 0 {
+		cfg.FirstFrame = DefaultFirstFrame
+	}
 	if cfg.SyncEvery <= 0 {
 		cfg.SyncEvery = DefaultSyncEvery
 	}
@@ -265,6 +283,7 @@ func New(cfg Config) (*Gateway, error) {
 		offers: map[[seal.OfferRefLen]byte]*own{},
 		held:   map[chainhash.Hash]*postage.Sheet{},
 		parked: map[chainhash.Hash]*waiting{},
+		kick:   make(chan struct{}, 1),
 	}, nil
 }
 
@@ -274,7 +293,10 @@ func New(cfg Config) (*Gateway, error) {
 //
 // Every stream starts clean: what was held of the peer's is dropped and a
 // new offer made, so a gateway that restarted, and so lost its keys, is
-// sealed to again at once. An offer costs a stamp, so a caller that
+// sealed to again at once. An answering end (Config.Answer) makes its offer
+// only once the peer's first offer on the stream has verified, and ends a
+// stream (one with a read deadline, as a network connection has) that
+// brings none within Config.FirstFrame: a stranger who connects costs it nothing. An offer costs a stamp, so a caller that
 // reconnects waits between tries.
 //
 // When rw is an io.Closer, Run closes it when ctx ends, which is what lets a
@@ -294,6 +316,13 @@ func (g *Gateway) Run(ctx context.Context, rw io.ReadWriter) error {
 	gen := g.gen
 	g.dropPeer()
 	g.parked, g.nPark = map[chainhash.Hash]*waiting{}, 0
+	g.heard, g.quiet = false, nil
+	// An answering end spends nothing on a stream until the peer has
+	// proven itself, and does not wait long for that.
+	if d, ok := rw.(interface{ SetReadDeadline(time.Time) error }); ok && g.cfg.Answer {
+		_ = d.SetReadDeadline(time.Now().Add(g.cfg.FirstFrame))
+		g.quiet = func() { _ = d.SetReadDeadline(time.Time{}) }
+	}
 	g.mu.Unlock()
 
 	replies := make(chan reply, maxReplies)
@@ -359,11 +388,15 @@ func (g *Gateway) Run(ctx context.Context, rw io.ReadWriter) error {
 				g.sync()
 			case <-keep.C:
 				g.keep(ctx)
+			case <-g.kick:
+				g.keep(ctx)
 			}
 		}
 	}()
-	if err := g.Offer(ctx); err != nil {
-		return err
+	if !g.cfg.Answer {
+		if err := g.Offer(ctx); err != nil {
+			return err
+		}
 	}
 	for {
 		kind, obj, err := ReadFrame(rw)
@@ -395,11 +428,12 @@ func (g *Gateway) keep(ctx context.Context) {
 	g.expire(now)
 	for id, w := range g.parked {
 		if now.Sub(w.since) > ParkAge {
+			g.Counters.ParkAged.Add(uint64(len(w.carriers)))
 			g.nPark -= len(w.carriers)
 			delete(g.parked, id)
 		}
 	}
-	due := !now.Before(g.offered.Add(g.cfg.Period))
+	due := !now.Before(g.offered.Add(g.cfg.Period)) && (g.heard || !g.cfg.Answer)
 	g.mu.Unlock()
 	if due {
 		_ = g.Offer(ctx)
@@ -774,6 +808,21 @@ func (g *Gateway) takeOffer(r *record.Batch) {
 	g.dropPeer()
 	g.peer = &peerOffer{oneTime: o.OneTime, notAfter: end, e: e, key: key, ref: seal.KeyRef(ePub, o.OneTime)}
 	g.Counters.Offers.Add(1)
+	if !g.heard {
+		g.heard = true
+		if g.quiet != nil {
+			g.quiet()
+		}
+		if g.cfg.Answer {
+			// The peer is who it says: answer with an offer of our own,
+			// from the housekeeping, never from the read loop.
+			g.offered = time.Time{}
+			select {
+			case g.kick <- struct{}{}:
+			default:
+			}
+		}
+	}
 }
 
 // packets opens a batch and delivers it.

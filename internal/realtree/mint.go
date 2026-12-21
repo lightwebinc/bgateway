@@ -34,6 +34,9 @@ const (
 	// MaxOutputs bounds M: a tree's first batch carries the whole tree and
 	// must fit the plane's open object bound (pubsink.MaxLabTreeOutputs).
 	MaxOutputs = pubsink.MaxLabTreeOutputs
+	// MaxSheetOutputs bounds a version 2 sheet, whose proof a link carries
+	// whole and a verifier bounds (stamp.MaxProof).
+	MaxSheetOutputs = 1023
 	// maxFeePasses bounds the fee loop (it converges in two).
 	maxFeePasses = 6
 )
@@ -75,6 +78,8 @@ func (p *MintParams) check() error {
 	switch {
 	case p.Outputs < 1 || p.Outputs > MaxOutputs:
 		return fmt.Errorf("realtree: %d outputs, want 1 to %d", p.Outputs, MaxOutputs)
+	case p.SheetKey != nil && p.Outputs > MaxSheetOutputs:
+		return fmt.Errorf("realtree: %d outputs, want 1 to %d in a version 2 sheet", p.Outputs, MaxSheetOutputs)
 	case p.Satoshis < 1:
 		return errors.New("realtree: a funding output holds at least 1 satoshi")
 	case p.Topic == "" || len(p.Topic) > 64:
@@ -465,7 +470,9 @@ func (h *Home) writeDescriptor(topic string) error {
 	var recs []*TreeRecord
 	for i := range h.st.Trees {
 		r := &h.st.Trees[i]
-		if r.Topic == topic && r.Proven() {
+		// A version 2 sheet is no part of a flow descriptor: a version 1
+		// router does not take it.
+		if r.Topic == topic && r.Proven() && r.SheetKey == "" {
 			recs = append(recs, r)
 		}
 	}

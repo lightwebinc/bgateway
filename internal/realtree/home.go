@@ -44,6 +44,9 @@ const (
 	RPCAuthFile = "rpc-auth"
 	// stateVersion is the state file's schema version.
 	stateVersion = 1
+	// stateVersionSheets is the version of a state file that holds a
+	// version 2 sheet (TreeRecord.SheetKey).
+	stateVersionSheets = 2
 )
 
 // Errors.
@@ -283,14 +286,23 @@ func (h *Home) load() error {
 	if err := json.Unmarshal(raw, &st); err != nil {
 		return fmt.Errorf("realtree: %s: %w", stateFile, err)
 	}
-	if st.Version != stateVersion {
-		return fmt.Errorf("realtree: %s: version %d, want %d", stateFile, st.Version, stateVersion)
+	if st.Version != stateVersion && st.Version != stateVersionSheets {
+		return fmt.Errorf("realtree: %s: version %d, want %d or %d", stateFile, st.Version, stateVersion, stateVersionSheets)
 	}
 	h.st = st
 	return nil
 }
 
 func (h *Home) save() error {
+	// A home that holds a version 2 sheet says so in its version: a build
+	// from before sheets refuses the file, where it would otherwise drop
+	// the sheet's key on its next save and spend the sheet as a tree.
+	for i := range h.st.Trees {
+		if h.st.Trees[i].SheetKey != "" {
+			h.st.Version = stateVersionSheets
+			break
+		}
+	}
 	raw, err := json.MarshalIndent(&h.st, "", "  ")
 	if err != nil {
 		return err
@@ -325,5 +337,19 @@ func writeAtomic(path string, data []byte, perm os.FileMode) (err error) {
 	if err = f.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	if err = os.Rename(tmp, path); err != nil {
+		return err
+	}
+	// The rename is durable once its directory is: without this a power
+	// loss could bring the old file back, and with it a reservation of
+	// stamps already handed out.
+	d, derr := os.Open(filepath.Dir(path))
+	if derr != nil {
+		return derr
+	}
+	derr = d.Sync()
+	if cerr := d.Close(); derr == nil {
+		derr = cerr
+	}
+	return derr
 }

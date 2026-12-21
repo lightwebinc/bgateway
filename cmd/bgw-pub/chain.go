@@ -243,7 +243,6 @@ func chainStatus(ctx context.Context, args []string, stdout, stderr io.Writer) e
 	}
 	defer h.Close()
 	fmt.Fprintf(stdout, "home %s\n", h.Dir())
-	fmt.Fprintf(stdout, "identity %x\n", h.Signer().Identity.Compressed())
 	if err := printIdentity(h, stdout); err != nil {
 		return err
 	}

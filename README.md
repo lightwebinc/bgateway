@@ -40,7 +40,7 @@ the inner packets.
 | | |
 | --- | --- |
 | Go | `go install github.com/lightwebinc/bgateway/cmd/bgw-router@latest` (and likewise `bgw-pub`, `bgw-link`, `bgw-sink`, `bgw-dissect`, `bgw-bench`, `bgw-bca-mainnet`; Go 1.27.2 or later) |
-| Binary | [Releases](https://github.com/lightwebinc/bgateway/releases): `bgateway_<version>_<os>_<arch>.tar.gz` for Linux and macOS, amd64 and arm64, each with all six commands, `LICENSE`, `NOTICE`, `LICENSE-THIRD-PARTY` and this README, plus `SHA256SUMS` |
+| Binary | [Releases](https://github.com/lightwebinc/bgateway/releases): `bgateway_<version>_<os>_<arch>.tar.gz` for Linux and macOS, amd64 and arm64, each with all seven commands, `LICENSE`, `NOTICE`, `LICENSE-THIRD-PARTY` and this README, plus `SHA256SUMS` |
 | Container | `docker run --rm ghcr.io/lightwebinc/bgateway:<version> bgw-router -h` (every command under `/usr/local/bin`; [configuration](docs/configuration.md#the-container-image)) |
 | Source | `make test`, then `go build -o bin/ ./cmd/...` |
 

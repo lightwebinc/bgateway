@@ -786,3 +786,64 @@ func TestSheetsBounded(t *testing.T) {
 		t.Fatalf("%d sheets held, order %d, the first still held: %v", len(b.g.held), len(b.g.heldOrder), b.g.held[first] != nil)
 	}
 }
+
+// TestAnswer: the end that accepts connections spends nothing on a stream
+// until the peer's offer has verified, ends a stream that brings none, and
+// answers a real peer's offer with its own at once.
+func TestAnswer(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	c := newChain()
+	a, b := newEnd(t, c, 0x61, 12), newEnd(t, c, 0x62, 12)
+	network := sha256.Sum256([]byte("tm_lab_net"))
+	ck := &clock{t: time.Unix(1_800_000_000, 0)}
+	a.start(t, b.id, network, ck, false)
+	b.start(t, a.id, network, ck, false)
+	b.g.cfg.Answer, b.g.cfg.FirstFrame = true, 200*time.Millisecond
+
+	// A stranger connects and says nothing.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	for range 3 {
+		stranger, err := net.Dial("tcp", ln.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn, err := ln.Accept()
+		if err != nil {
+			t.Fatal(err)
+		}
+		began := time.Now()
+		if err := b.g.Run(ctx, conn); err == nil {
+			t.Fatal("a silent stream did not end")
+		}
+		if d := time.Since(began); d > 3*time.Second {
+			t.Fatalf("a silent stream held the link for %s", d)
+		}
+		stranger.Close()
+		conn.Close()
+	}
+	b.st.mu.Lock()
+	spent := b.st.next
+	b.st.mu.Unlock()
+	if spent != 0 {
+		t.Fatalf("strangers cost %d stamps", spent)
+	}
+
+	// The peer: its offer first, then ours, and packets both ways; the
+	// stream outlives the wait for the first offer.
+	connect(t, ctx, a.g, b.g)
+	wait(t, "both offers", func() bool { return a.g.Counters.Offers.Load() == 1 && b.g.Counters.Offers.Load() == 1 })
+	time.Sleep(300 * time.Millisecond)
+	pk := [][]byte{bytes.Repeat([]byte{0x60}, 60)}
+	if err := a.g.Send(ctx, pk, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.g.Send(ctx, pk, 0); err != nil {
+		t.Fatal(err)
+	}
+	wait(t, "delivery both ways", func() bool { return a.delivered() == 1 && b.delivered() == 1 })
+}

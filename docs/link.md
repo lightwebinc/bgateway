@@ -27,13 +27,13 @@ sheet, and `bgw-link` does not take a version 1 tree.
 ## How a batch is checked
 
 In this order, stopping at the first failure. Each failure has its own
-counter.
+counter. A frame that does not parse as a frame ends the stream.
 
 | Step | Check | Counter when it fails |
 |---|---|---|
-| 1 | the frame and the carrier parse, within bounds | `refused` |
+| 1 | the carrier parses, within bounds | `refused` |
 | 2 | the record names the peer as publisher | `not_allowed` |
-| 3 | the sheet is held; if not, the carrier waits (at most 30 s, 64 at a time) and the sheet is asked for | `park_full` |
+| 3 | the sheet is held; if not, the carrier waits (at most 30 s, 64 at a time) and the sheet is asked for | `park_full` (too many waiting), `park_aged` (the sheet did not come) |
 | 4 | bcommon `postage.Verifier.CheckOn`: cannot be mined, one canonical signature, the record's rules, the record and stamp keys derive from the publisher, face value, not used here before, the signature satisfies the stamp | `duplicates` (the same carrier again), `double_use` (another carrier on the stamp), `stale`, `refused` |
 | 5 | the record is for this network | `wrong_network` |
 | 6 | sealed, unless clear traffic is allowed | `clear_refused` |
@@ -46,7 +46,9 @@ file, its age), then held; at most 64 sheets are held.
 ## Keys
 
 Each gateway offers a one-time key when a stream opens and every period
-after. An offer is itself a stamped batch record, so it is signed like any
+after. The end that opened the stream offers first; the end that accepted
+it offers once that first offer has verified, so a stranger who connects
+costs it no stamp, and it ends a stream that brings no offer within 10 s. An offer is itself a stamped batch record, so it is signed like any
 other and costs a stamp. The sender makes a one-time key of its own for
 each offer; its public half rides in every sealed record. Neither private
 half is ever written to disk.
@@ -84,6 +86,10 @@ bgw-link -home ~/bgw-b -peer $A -headers headers.txt -seen ~/bgw-b.seen -listen 
 bgw-link -home ~/bgw-a -peer $B -headers headers.txt -seen ~/bgw-a.seen -dial 127.0.0.1:8750 -count 1000
 ```
 
+The listen address must be one only the peer can reach: the link serves one
+stream at a time, and whoever holds it keeps the peer out, if only for the
+10 s a silent stream is given.
+
 The sender prints its counters and exits; the receiver prints its own when
 it is stopped. `packets_delivered` at the receiver equals `packets_sent`
 at the sender, and every drop counter is zero.
@@ -96,6 +102,10 @@ kernel routes into the device, both ways.
 | Limit | Why |
 |---|---|
 | One peer for a link | the list of publishers allowed is the one key |
+| Age is measured against the headers file | `-max-age` counts from the highest block in the file, which does not move while the gateway runs |
+| The record of stamps used is never pruned | the `-seen` file grows with every batch taken |
+| An end spends its oldest sheet first | and passes over sheets older than its own `-max-age`, taking the peer to hold the same headers and limit; with different ones the peer counts `stale` and the sender is not told |
+| A killed run loses up to 15 stamps | stamps are reserved in the home 16 at a time; a clean end gives the unused ones back |
 | The headers file is read once at start | a sheet mined later is refused as unknown until the file is extended and the gateway restarted |
 | The record of stamps used reaches the disk every 100 ms | packets are not held for it; after a crash a batch from the last 100 ms may be delivered once more |
 | No certified source addresses on the link | the registration output is on the sheet, but the link does not check inner sources yet |

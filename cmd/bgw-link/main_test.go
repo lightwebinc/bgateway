@@ -106,6 +106,12 @@ func TestTwoEnds(t *testing.T) {
 			}
 			time.Sleep(10 * time.Millisecond)
 		}
+		// A stranger who connects costs the listener nothing.
+		for range 2 {
+			if c, err := net.Dial("tcp", addr); err == nil {
+				c.Close()
+			}
+		}
 		code := run(ctx, []string{"-home", dirA, "-peer", idB, "-headers", headers, "-seen", filepath.Join(work, "seen-a"),
 			"-dial", addr, "-count", "40", "-rate", "0", "-batch-packets", "8", "-pad", "32", "-linger", "1s", "-retry", "1s"}, &outA, &errA)
 		if code != 0 {
@@ -129,25 +135,112 @@ func TestTwoEnds(t *testing.T) {
 		if bad := b.Duplicates + b.DoubleUse + b.Stale + b.Refused + b.Unopened + b.NotAllowed + b.SyncFailed; bad != 0 {
 			t.Fatalf("round %d: the receiver refused something: %+v", round, b)
 		}
-		// 64 stamps. A run spends 6 (an offer and five batches); the next
-		// run starts past the 16 the last one reserved, never inside them.
-		if want := 64 - 16*(round-1) - 6; a.StampsLeft != want {
-			t.Fatalf("round %d: %d stamps left, want %d", round, a.StampsLeft, want)
+		// 64 stamps each. The sender spends 6 a run (an offer and five
+		// batches), the receiver its offer; a clean end gives back what it
+		// reserved and did not use, so the next run goes on from there.
+		if want := 64 - 6*round; a.StampsLeft != want {
+			t.Fatalf("round %d: sender has %d stamps left, want %d", round, a.StampsLeft, want)
+		}
+		if want := 64 - round; b.StampsLeft != want {
+			t.Fatalf("round %d: receiver has %d stamps left, want %d", round, b.StampsLeft, want)
 		}
 	}
 }
 
 func TestFlags(t *testing.T) {
 	for name, args := range map[string][]string{
-		"nothing":       {},
-		"both ways":     {"-home", "x", "-peer", "02" + strings.Repeat("00", 32), "-headers", "h", "-seen", "s", "-listen", "a", "-dial", "b"},
-		"peer not hex":  {"-home", "x", "-peer", "zz", "-headers", "h", "-seen", "s", "-listen", "a"},
-		"peer not key":  {"-home", "x", "-peer", "04" + strings.Repeat("11", 32), "-headers", "h", "-seen", "s", "-listen", "a"},
-		"retry too low": {"-home", "x", "-peer", "02" + strings.Repeat("11", 32), "-headers", "h", "-seen", "s", "-listen", "a", "-retry", "10ms"},
+		"nothing":        {},
+		"both ways":      {"-home", "x", "-peer", "02" + strings.Repeat("00", 32), "-headers", "h", "-seen", "s", "-listen", "a", "-dial", "b"},
+		"peer not hex":   {"-home", "x", "-peer", "zz", "-headers", "h", "-seen", "s", "-listen", "a"},
+		"peer not key":   {"-home", "x", "-peer", "04" + strings.Repeat("11", 32), "-headers", "h", "-seen", "s", "-listen", "a"},
+		"period too low": {"-home", "x", "-peer", "02" + strings.Repeat("11", 32), "-headers", "h", "-seen", "s", "-listen", "a", "-period", "90s"},
+		"two sources":    {"-home", "x", "-peer", "02" + strings.Repeat("11", 32), "-headers", "h", "-seen", "s", "-listen", "a", "-tun", "t0", "-count", "5"},
+		"batch too big":  {"-home", "x", "-peer", "02" + strings.Repeat("11", 32), "-headers", "h", "-seen", "s", "-listen", "a", "-batch-packets", "100000"},
+		"max age":        {"-home", "x", "-peer", "02" + strings.Repeat("11", 32), "-headers", "h", "-seen", "s", "-listen", "a", "-max-age", "4294967295"},
+		"packet size":    {"-home", "x", "-peer", "02" + strings.Repeat("11", 32), "-headers", "h", "-seen", "s", "-listen", "a", "-count", "5", "-packet-size", "3"},
+		"retry too low":  {"-home", "x", "-peer", "02" + strings.Repeat("11", 32), "-headers", "h", "-seen", "s", "-listen", "a", "-retry", "10ms"},
 	} {
 		var out, errb bytes.Buffer
 		if code := run(context.Background(), args, &out, &errb); code != 1 {
 			t.Errorf("%s: exit %d (%s)", name, code, errb.String())
 		}
+	}
+}
+
+// TestStrayArgument: a word that is no flag is refused, where it would
+// otherwise hide every flag after it.
+func TestStrayArgument(t *testing.T) {
+	var out, errb bytes.Buffer
+	if code := run(context.Background(), []string{"-home", "x", "stray", "-listen", "a"}, &out, &errb); code != 2 {
+		t.Fatalf("exit %d (%s)", code, errb.String())
+	}
+}
+
+// TestOutOfStamps: an end whose stamps run out says so and exits non-zero,
+// where it would otherwise redial for ever at its peer's cost; an end with
+// none does not start.
+func TestOutOfStamps(t *testing.T) {
+	f := fakenode.New(t, 1000, 3)
+	f.Auth = "lab:secret"
+	f.AutoMine = true
+	n := realtree.Node{
+		RPC:     &nodeapi.RPC{URL: f.RPCURL(), User: "lab", Pass: "secret", ID: "bgateway"},
+		Asset:   &nodeapi.Asset{Base: f.AssetURL()},
+		Settler: &publish.Arcade{Base: f.ArcadeURL(), Poll: 10 * time.Millisecond, Verdict: 200 * time.Millisecond},
+	}
+	dirA, idA, hdrA := home(t, f, n, 0xa1, 3)
+	dirB, idB, hdrB := home(t, f, n, 0xb2, 64)
+	work := t.TempDir()
+	headers := filepath.Join(work, "headers.txt")
+	if err := os.WriteFile(headers, []byte(hdrA+"\n"+hdrB+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	ln.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var outB, errB, outA, errA syncBuf
+	doneB := make(chan int, 1)
+	go func() {
+		doneB <- run(ctx, []string{"-home", dirB, "-peer", idA, "-headers", headers, "-seen", filepath.Join(work, "seen-b"),
+			"-listen", addr, "-retry", "1s"}, &outB, &errB)
+	}()
+	for i := 0; !strings.Contains(errB.String(), "listening"); i++ {
+		if i > 500 {
+			t.Fatalf("the listener did not start: %s", errB.String())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	// Three stamps: an offer and two batches, then none for the other three.
+	argsA := []string{"-home", dirA, "-peer", idB, "-headers", headers, "-seen", filepath.Join(work, "seen-a"),
+		"-dial", addr, "-count", "40", "-rate", "0", "-batch-packets", "8", "-linger", "100ms", "-retry", "1s"}
+	if code := run(ctx, argsA, &outA, &errA); code != 1 {
+		t.Fatalf("out of stamps: exit %d: %s", code, errA.String())
+	}
+	var a summary
+	if err := json.Unmarshal([]byte(outA.String()), &a); err != nil {
+		t.Fatalf("summary %q: %v", outA.String(), err)
+	}
+	if a.Sent != 2 || a.StampsLeft != 0 {
+		t.Fatalf("sent %d batches, %d stamps left", a.Sent, a.StampsLeft)
+	}
+	// With none left it does not start, and so costs the peer nothing.
+	var out2, err2 syncBuf
+	if code := run(ctx, argsA, &out2, &err2); code != 1 || !strings.Contains(err2.String(), "no version 2 sheet") {
+		t.Fatalf("no stamps: exit %d: %s", code, err2.String())
+	}
+	cancel()
+	<-doneB
+	var b summary
+	if err := json.Unmarshal([]byte(outB.String()), &b); err != nil {
+		t.Fatalf("receiver summary %q: %v", outB.String(), err)
+	}
+	// The sender gave up at once, so its last batch may not have arrived.
+	if b.StampsLeft != 63 || b.Forwarded < 1 || b.Forwarded > 2 {
+		t.Fatalf("the receiver: %d stamps left (want 63), %d batches", b.StampsLeft, b.Forwarded)
 	}
 }

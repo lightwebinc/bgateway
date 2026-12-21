@@ -28,6 +28,7 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -65,6 +66,7 @@ type summary struct {
 	Sent        uint64 `json:"batches_sent"`
 	SentPackets uint64 `json:"packets_sent"`
 	NoOffer     uint64 `json:"sends_without_offer"`
+	TunDropped  uint64 `json:"tun_dropped"`
 	SendErrors  uint64 `json:"send_errors"`
 	StampsLeft  int    `json:"stamps_left"`
 	Forwarded   uint64 `json:"batches_delivered"`
@@ -83,6 +85,7 @@ type summary struct {
 	BadOffer    uint64 `json:"bad_offer"`
 	Parked      uint64 `json:"parked"`
 	ParkFull    uint64 `json:"park_full"`
+	ParkAged    uint64 `json:"park_aged"`
 	Skipped     uint64 `json:"skipped"`
 	SyncFailed  uint64 `json:"sync_failed"`
 	AskDropped  uint64 `json:"replies_dropped"`
@@ -120,6 +123,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		}
 		return 2
 	}
+	if fs.NArg() > 0 {
+		fmt.Fprintf(stderr, "bgw-link: unexpected argument %q\n", fs.Arg(0))
+		return 2
+	}
 	if err := serve(ctx, c, stdout, stderr); err != nil {
 		fmt.Fprintf(stderr, "bgw-link: %v\n", err)
 		return 1
@@ -139,6 +146,19 @@ func serve(ctx context.Context, c config, stdout, stderr io.Writer) error {
 		return errors.New("-retry must be at least 1s: every stream costs a stamp")
 	case c.maxAge > 1<<31:
 		return errors.New("-max-age is out of range")
+	case c.period < 2*link.Skew:
+		return fmt.Errorf("-period must be at least %s: a sender stops %s before an offer ends", 2*link.Skew, link.Skew)
+	case c.tun != "" && c.count > 0:
+		return errors.New("-tun and -count are two sources of packets: give one")
+	case c.count < 0 || c.pad < 0:
+		return errors.New("-count and -pad must not be negative")
+	}
+	var src *pubsink.SyntheticSource
+	if c.count > 0 {
+		var err error
+		if src, err = pubsink.NewSyntheticSource(c.packetSize); err != nil {
+			return err
+		}
 	}
 	var peer [33]byte
 	pb, err := hex.DecodeString(c.peer)
@@ -177,12 +197,26 @@ func serve(ctx context.Context, c config, stdout, stderr io.Writer) error {
 	var id [33]byte
 	copy(id[:], h.Signer().Identity.Compressed())
 	stamps := h.Stamps()
+	// A sheet the peer would refuse as too old is not spent: the peer is
+	// taken to hold the same headers and the same -max-age.
+	if c.maxAge > 0 {
+		var oldest uint32
+		if tip, _ := tracker.CurrentHeight(ctx); tip > uint32(c.maxAge) { //nolint:gosec // bounded above
+			oldest = tip - uint32(c.maxAge) + 1 //nolint:gosec // bounded above
+		}
+		if n := stamps.Since(oldest); n > 0 {
+			fmt.Fprintf(stderr, "bgw-link: %d stamps are in sheets mined below height %d, older than -max-age: not used\n", n, oldest)
+		}
+	}
+	if stamps.Left() == 0 {
+		return fmt.Errorf("%w in %s: no version 2 sheet with stamps left that is young enough (bgw-pub chain mint -v2 mints one)", realtree.ErrNoTree, c.home)
+	}
 	g, err := link.New(link.Config{
 		Wallet: h.Wallet(), Originator: "bgateway", Identity: id, Peer: peer,
 		Network: sha256.Sum256([]byte(c.topic)),
 		Verifier: &postage.Verifier{Headers: tracker, MaxBytes: stamp.MaxProof,
 			Policy: postage.Policy{MinValue: c.minValue, MaxAge: uint32(c.maxAge), MinConf: 1, Seen: seen}}, //nolint:gosec // bounded above
-		Stamps: stamps, AllowClear: c.clear, Period: c.period,
+		Stamps: stamps, AllowClear: c.clear, Period: c.period, Answer: c.listen != "",
 		Deliver: func(pkts [][]byte) {
 			for _, p := range pkts {
 				if err := out.Emit(p); err != nil {
@@ -197,19 +231,29 @@ func serve(ctx context.Context, c config, stdout, stderr io.Writer) error {
 	defer g.Close()
 	fmt.Fprintf(stderr, "bgw-link: identity %x, network %s, %d stamps\n", id, c.topic, stamps.Left())
 
+	ctx0 := ctx
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	var sent, sentPackets, noOffer, sendErrors atomic.Uint64
+	var sent, sentPackets, noOffer, tunDropped, sendErrors atomic.Uint64
+	// fatal is the error that ends the run: no stamps left, or a
+	// reservation that cannot be written.
+	var fatal atomic.Pointer[error]
+	fail := func(err error) {
+		fatal.CompareAndSwap(nil, &err)
+		cancel()
+	}
+	var streams sync.WaitGroup
 	report := func() summary {
 		var s summary
 		k := &g.Counters
 		s.Sent, s.SentPackets = sent.Load(), sentPackets.Load()
-		s.NoOffer, s.SendErrors = noOffer.Load(), sendErrors.Load()
+		s.NoOffer, s.SendErrors, s.TunDropped = noOffer.Load(), sendErrors.Load(), tunDropped.Load()
 		s.StampsLeft = stamps.Left()
 		s.Forwarded, s.Packets, s.Offers, s.OfferKept = k.Forwarded.Load(), k.Packets.Load(), k.Offers.Load(), k.OfferKept.Load()
 		s.Duplicates, s.DoubleUse, s.Stale, s.Refused = k.Duplicates.Load(), k.DoubleUse.Load(), k.Stale.Load(), k.Refused.Load()
 		s.NotAllowed, s.WrongNet, s.Clear, s.Unopened = k.NotAllowed.Load(), k.WrongNet.Load(), k.Clear.Load(), k.Unopened.Load()
 		s.BadBody, s.BadOffer, s.Parked, s.ParkFull = k.BadBody.Load(), k.BadOffer.Load(), k.Parked.Load(), k.ParkFull.Load()
+		s.ParkAged = k.ParkAged.Load()
 		s.Skipped, s.SyncFailed, s.AskDropped = k.Skipped.Load(), k.SyncFailed.Load(), k.AskDropped.Load()
 		s.EmitErrors = emitErrors.Load()
 		return s
@@ -230,7 +274,9 @@ func serve(ctx context.Context, c config, stdout, stderr io.Writer) error {
 	}
 
 	// The stream: one at a time, a wait between tries.
+	streams.Add(1)
 	go func() {
+		defer streams.Done()
 		var ln net.Listener
 		if c.listen != "" {
 			var err error
@@ -256,6 +302,10 @@ func serve(ctx context.Context, c config, stdout, stderr io.Writer) error {
 				_ = conn.Close()
 			}
 			if ctx.Err() != nil {
+				return
+			}
+			if spent(err) {
+				fail(err)
 				return
 			}
 			fmt.Fprintf(stderr, "bgw-link: stream ended: %v; next try in %s\n", err, c.retry)
@@ -287,6 +337,9 @@ func serve(ctx context.Context, c config, stdout, stderr io.Writer) error {
 			default:
 				sendErrors.Add(1)
 				fmt.Fprintf(stderr, "bgw-link: send: %v\n", err)
+				if spent(err) {
+					fail(err)
+				}
 				return
 			}
 		}
@@ -307,7 +360,7 @@ func serve(ctx context.Context, c config, stdout, stderr io.Writer) error {
 					select {
 					case pkts <- buf[:n]:
 					default: // the link is slower than the traffic: drop
-						noOffer.Add(1)
+						tunDropped.Add(1)
 					}
 				}
 			}()
@@ -315,10 +368,6 @@ func serve(ctx context.Context, c config, stdout, stderr io.Writer) error {
 		}()
 		<-ctx.Done()
 	case c.count > 0:
-		src, err := pubsink.NewSyntheticSource(c.packetSize)
-		if err != nil {
-			return err
-		}
 		pkts := make(chan []byte, c.batch)
 		go func() {
 			defer close(pkts)
@@ -354,7 +403,30 @@ func serve(ctx context.Context, c config, stdout, stderr io.Writer) error {
 		<-ctx.Done()
 	}
 	cancel()
-	return json.NewEncoder(stdout).Encode(report())
+	streams.Wait() // the stream is done with the home and the record before they close
+	if fatal.Load() == nil {
+		// A clean end: what was reserved and not used goes back.
+		if err := stamps.Release(); err != nil {
+			fmt.Fprintf(stderr, "bgw-link: %v\n", err)
+		}
+	}
+	if err := json.NewEncoder(stdout).Encode(report()); err != nil {
+		return err
+	}
+	if e := fatal.Load(); e != nil {
+		return *e
+	}
+	if n := uint64(c.count); c.tun == "" && ctx0.Err() == nil && sentPackets.Load() < n { //nolint:gosec // not negative
+		return fmt.Errorf("%d of %d packets sent", sentPackets.Load(), n)
+	}
+	return nil
+}
+
+// spent reports an error after which no stamp can be had: none left, or a
+// reservation that could not be written. Trying again would only cost the
+// peer its stamps.
+func spent(err error) bool {
+	return errors.Is(err, realtree.ErrNoTree) || errors.Is(err, realtree.ErrReserve)
 }
 
 // batchLoop gathers packets into batches of up to n, none waiting longer

@@ -20,6 +20,7 @@ process and on a regtest chain you run; it has no mainnet or testnet path
 | `bgw-sink` | The measurement sink on a consumer's BEEF lane: stamps arrivals, optionally verifies (`spv-anyroot`) and parks, writes one receive log line per batch. `bgw-sink report` joins a send log and a receive log; `bgw-sink relay` is a loopback stand-in for the plane | `internal/pubsink` (sink, relay, report) |
 | `bgw-dissect` | A capture of a consumer's BEEF lane taken apart layer by layer: outer TCP/IP, the BRC-149 records, the BEEF, the carrier transaction, the batch record and the inner packets; it decodes and verifies nothing | `cmd/bgw-dissect` over `internal/carrier`, `internal/record` |
 | `bgw-bench` | The router end to end on one host: a publisher process writing delivery records over loopback into a router stage, swept over ECDSA backends, batch shapes and core counts | `cmd/bgw-bench` |
+| `bgw-link` | One end of a unicast link: sealed batches of IP packets on version 2 stamps, checked from headers ([link.md](link.md)) | `internal/link`, `internal/record`, `internal/seal`, `internal/stamp`, `internal/realtree` |
 | `bgw-bca-mainnet` | A Bitcoin-Certified Address verified under the paper's exact mainnet work rule, on a lab chain whose block is ground to real difficulty 1 | `internal/bca`, `internal/lab` |
 
 `bgw-pub`, `bgw-sink` and `bgw-bench` are measurement tools on a synthetic
@@ -560,6 +561,6 @@ record bgateway writes has one.
 | `internal/realtree` | Real-chain trees on a regtest chain you run: the home (wallet, pool, trees, lock), funding by mined coinbase (coinbase: only on a regtest chain you run (development and tests)), minting through `producer.Payer`, the certified address against the real header, the flow descriptor, the publisher's tree source, and the headers export |
 | `internal/fakenode` | Tests only: a node and an arcade in process, mining real headers over real Merkle trees |
 | `internal/docscheck` | Tests only: every `bench/` file the documents cite exists and is not gitignored |
-| `cmd/*` | The six commands above |
+| `cmd/*` | The seven commands above |
 | `bench/` | `bench/run.sh` (every benchmark and the end-to-end loop), `bench/summarize.py`, the drivers of the runs made outside it (`bench/router-driver.sh`, `bench/trusted-driver.sh`), the GoBDK comparison module `bench/gobdkraw/`, and the recorded runs the documents cite in `bench/results/` |
 | `scripts/` | `docker-smoke.sh` (the image end to end), `gen-third-party-licenses.py` (`LICENSE-THIRD-PARTY`) |

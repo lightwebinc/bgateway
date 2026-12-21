@@ -721,7 +721,7 @@ and the recorded sweeps are in [measurements.md](measurements.md) section 6.
 
 ## The container
 
-The image carries all six commands under `/usr/local/bin`, built pure Go
+The image carries all seven commands under `/usr/local/bin`, built pure Go
 (`CGO_ENABLED=0`) on a distroless nonroot base, with `LICENSE`, `NOTICE` and
 `LICENSE-THIRD-PARTY` under `/usr/share/doc/bgateway/`. It is published
 as `ghcr.io/lightwebinc/bgateway:<version>`; `make docker-build` builds the
@@ -760,7 +760,7 @@ delivered and verified 125; lost or refused 0 (0.000%): lost 0, refused 0
 docker-smoke: ok
 ```
 
-The image has no entrypoint, because it carries six commands: name the
+The image has no entrypoint, because it carries seven commands: name the
 command first. Its default command prints the router's usage. The working
 directory is the nonroot user's home, so a mounted file there is read by
 its bare name (it must be readable by uid 65532). The router, in a container

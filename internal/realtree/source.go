@@ -77,6 +77,11 @@ func (s *Source) Use(txid chainhash.Hash, vout int) error {
 	if vout < r.Reserved {
 		return nil
 	}
+	was := r.Reserved
 	r.Reserved = min(r.Outputs, vout+s.reserve)
-	return s.h.save()
+	if err := s.h.save(); err != nil {
+		r.Reserved = was // the disk does not show it: the next Use tries again
+		return err
+	}
+	return nil
 }
