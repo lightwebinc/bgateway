@@ -245,10 +245,10 @@ func (h *Home) labChain(ctx context.Context, n Node, w wallet.Interface, hc chai
 // (ErrPendingFund).
 //
 // A payment is written to the home as waiting before its block is waited
-// for. One made and not in the pool when the wait ends is a
-// *walletfund.PendingError naming its txid: the coin is at the home's key,
-// and TakeFund takes it later. FundFromWallet does not pay again while it
-// waits.
+// for. One made and not in the pool when FundFromWallet returns comes back
+// as an error with its txid in the result (a *walletfund.PendingError when
+// it is only a matter of time): the coin is at the home's key, and TakeFund
+// takes it later. FundFromWallet does not pay again while it waits.
 func (h *Home) FundFromWallet(ctx context.Context, n Node, w wallet.Interface, headers chaintracker.ChainTracker, sats uint64, p MintParams) (*WalletFund, error) {
 	if n.Asset == nil || w == nil || headers == nil {
 		return nil, errors.New("realtree: wallet funding needs the node's asset API, a wallet and a header source")
@@ -284,7 +284,10 @@ func (h *Home) FundFromWallet(ctx context.Context, n Node, w wallet.Interface, h
 		return nil, err
 	}
 	// The payment's name is its transaction's own hash: a wallet may answer
-	// the transaction with no txid, or with another.
+	// the transaction with no txid, or with another. When it names another,
+	// that name is written down too and stays until the operator settles
+	// it: which of the two was broadcast is not known here.
+	said := strings.ToLower(pay.Txid)
 	if len(pay.BEEF) > 0 {
 		if _, _, id, perr := guard.ParseBEEF(pay.BEEF, guard.DefaultBound); perr == nil && id != nil {
 			pay.Txid = id.String()
@@ -292,6 +295,14 @@ func (h *Home) FundFromWallet(ctx context.Context, n Node, w wallet.Interface, h
 	}
 	pay.Txid = strings.ToLower(pay.Txid)
 	res := &WalletFund{Txid: pay.Txid}
+	if said != pay.Txid && strings.Trim(said, "0") != "" {
+		if err := h.wait(said); err != nil {
+			return res, err
+		}
+		if p.Note != nil {
+			p.Note("the wallet named payment %s and answered transaction %s: both are written down as waiting", said, pay.Txid)
+		}
+	}
 	if err := h.wait(pay.Txid); err != nil {
 		return res, err
 	}
@@ -300,8 +311,24 @@ func (h *Home) FundFromWallet(ctx context.Context, n Node, w wallet.Interface, h
 	}
 	// The node shows a block before a header daemon beside it does: a
 	// payment that is mined and not yet provable is asked for again, by
-	// its txid, which also serves a wallet that answered no transaction.
+	// its txid. A wallet that answered no transaction is waited for here,
+	// as Import waits only for a transaction it was handed.
 	payer := h.payer(n, tip.Height, &p, nil)
+	if len(pay.BEEF) == 0 && strings.Trim(pay.Txid, "0") != "" {
+		poll := p.Poll
+		if poll <= 0 {
+			poll = 5 * time.Second
+		}
+		for until := time.Now().Add(max(p.Timeout, poll)); ctx.Err() == nil && time.Now().Before(until); {
+			if _, _, perr := n.Asset.Proof(ctx, pay.Txid); perr == nil {
+				break
+			}
+			select {
+			case <-ctx.Done():
+			case <-time.After(poll):
+			}
+		}
+	}
 	im, err := walletfund.Import(ctx, pay, lock, headers, payer, n.Asset)
 	for until := time.Now().Add(settle); err != nil && errors.As(err, &pending) && ctx.Err() == nil && time.Now().Before(until); {
 		if _, _, perr := n.Asset.Proof(ctx, pay.Txid); perr != nil {
@@ -313,6 +340,9 @@ func (h *Home) FundFromWallet(ctx context.Context, n Node, w wallet.Interface, h
 		select {
 		case <-ctx.Done():
 		case <-time.After(2 * time.Second):
+		}
+		if ctx.Err() != nil {
+			break
 		}
 		var terr error
 		if im, terr = bwallet.ImportTxid(ctx, pay.Txid, lock, n.Asset, headers); terr == nil {
@@ -367,7 +397,9 @@ func (h *Home) take(res *WalletFund, im *bwallet.Import, also ...string) (*Walle
 	if res.Added, err = h.wallet.Pool.Add(im.Outputs...); err != nil {
 		return res, err
 	}
-	return res, h.unwait(append(also, im.Txid)...)
+	// A name of all zeros is a wallet that named no transaction: whatever
+	// is taken settles it.
+	return res, h.unwait(append(also, im.Txid, strings.Repeat("0", 64))...)
 }
 
 // ErrMined is a waiting payment the node shows mined: it is taken, not
@@ -388,8 +420,13 @@ func (h *Home) ForgetFund(ctx context.Context, n Node, txid string) error {
 		return fmt.Errorf("realtree: no payment %s is waiting", txid)
 	}
 	if strings.Trim(txid, "0") != "" {
-		if _, _, err := n.Asset.Proof(ctx, txid); err == nil {
+		// Only the node's own word that it has no block for it counts: a
+		// node that cannot be asked proves nothing.
+		switch _, _, err := n.Asset.Proof(ctx, txid); {
+		case err == nil:
 			return fmt.Errorf("%w: %s", ErrMined, txid)
+		case !errors.Is(err, nodeapi.ErrNotMined) && !nodeapi.IsNotFound(err):
+			return fmt.Errorf("realtree: the node could not say whether %s is mined, so it is kept waiting: %w", txid, err)
 		}
 	}
 	return h.unwait(txid)

@@ -371,6 +371,9 @@ func chainFundWallet(ctx context.Context, nf *nodeFlags, url, source, txid strin
 	case errors.Is(err, realtree.ErrNotRecorded) && errors.As(err, &pending):
 		return fmt.Errorf("the wallet made payment %s and it could NOT be written to the home as waiting (%w): do not run -from-wallet again before it is taken, or it is paid twice; "+later,
 			pending.Txid, pending.Err, nf.home, nf.asset, source, pending.Txid)
+	case errors.As(err, &pending) && strings.Trim(pending.Txid, "0") == "":
+		return fmt.Errorf("the wallet made a payment and named no transaction (%w): find its txid in the wallet, take it once it has a block with bgw-pub chain fund -home %s -asset %s -header-source %s -take TXID; until then no second payment is made",
+			pending.Err, nf.home, nf.asset, source)
 	case errors.As(err, &pending):
 		return fmt.Errorf("the wallet made payment %s and it is not in the pool (%w): it is written down in the home as waiting, and is not paid again; "+later,
 			pending.Txid, pending.Err, nf.home, nf.asset, source, pending.Txid)

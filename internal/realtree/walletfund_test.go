@@ -14,6 +14,7 @@ import (
 	"github.com/bsv-blockchain/go-sdk/transaction"
 	"github.com/bsv-blockchain/go-sdk/wallet"
 
+	"github.com/lightwebinc/bcommon/nodeapi"
 	"github.com/lightwebinc/bcommon/walletfund"
 	"github.com/lightwebinc/bgateway/internal/fakenode"
 )
@@ -30,6 +31,8 @@ type bank struct {
 	f          *fakenode.Node
 	otherChain bool
 	noTxid     bool
+	wrongTx    bool   // answer the parent's transaction in place of the payment
+	last       string // the last payment's txid
 }
 
 func (b *bank) GetNetwork(context.Context, any, string) (*wallet.GetNetworkResult, error) {
@@ -71,6 +74,12 @@ func (b *bank) CreateAction(ctx context.Context, args wallet.CreateActionArgs, _
 	beef, err := tx.AtomicBEEF(false)
 	if err != nil {
 		return nil, err
+	}
+	b.last = tx.TxID().String()
+	if b.wrongTx {
+		if beef, err = parent.AtomicBEEF(false); err != nil {
+			return nil, err
+		}
 	}
 	var id chainhash.Hash
 	if !b.noTxid {
@@ -127,7 +136,7 @@ func (c *nodeHeaders) CurrentHeight(context.Context) (uint32, error) {
 func TestFundFromWallet(t *testing.T) {
 	bh, f, n := fundedHome(t)
 	// The bank pays each time with a whole coinbase: give it two more.
-	if _, err := bh.Fund(context.Background(), n, 2, 0); err != nil {
+	if _, err := bh.Fund(context.Background(), n, 4, 0); err != nil {
 		t.Fatal(err)
 	}
 	f.Mine(100)
@@ -219,6 +228,35 @@ func TestFundFromWallet(t *testing.T) {
 		t.Fatalf("take after forget: %+v %v", res, err)
 	}
 
+	// A node that cannot be asked proves nothing: the wait is kept.
+	w.noTxid = true
+	if _, err = h.FundFromWallet(ctx, n, w, hc, 20000, p); !errors.As(err, &pending) {
+		t.Fatal(err)
+	}
+	w.noTxid = false
+	dead := n
+	dead.Asset = &nodeapi.Asset{Base: "http://127.0.0.1:1"}
+	if err := h.ForgetFund(ctx, dead, pending.Txid); err == nil || len(h.PendingFunds()) != 1 {
+		t.Fatalf("forget with the node down: %v, waiting %v", err, h.PendingFunds())
+	}
+	f.Mine(1)
+	if res, err = h.TakeFund(ctx, n, hc, pending.Txid); err != nil || res.Added != 1 || len(h.PendingFunds()) != 0 {
+		t.Fatalf("take: %+v %v", res, err)
+	}
+
+	// A wallet that names one transaction and answers another: both names
+	// are kept, so the one that was broadcast cannot be paid for twice.
+	w.wrongTx = true
+	res, err = h.FundFromWallet(ctx, n, w, hc, 20000, p)
+	w.wrongTx = false
+	if err == nil || len(h.PendingFunds()) != 1 || h.PendingFunds()[0] != w.last {
+		t.Fatalf("two names: %v, waiting %v, paid in %s", err, h.PendingFunds(), w.last)
+	}
+	f.Mine(1)
+	if res, err = h.TakeFund(ctx, n, hc, w.last); err != nil || res.Added != 1 || len(h.PendingFunds()) != 0 {
+		t.Fatalf("take the one that was paid: %+v %v", res, err)
+	}
+
 	// The usual run, with a header source one answer behind the node for
 	// each new block: asked again, then taken.
 	f.AutoMine = true
@@ -234,7 +272,7 @@ func TestFundFromWallet(t *testing.T) {
 	if res.Added != 1 || res.Sats != 30000 || res.Height == 0 || len(h.PendingFunds()) != 0 {
 		t.Fatalf("fund: %+v", res)
 	}
-	if ps := h.Pool(res.Height); ps.Outputs != 3 || ps.Spendable != 70000 {
+	if ps := h.Pool(res.Height); ps.Outputs != 5 || ps.Spendable != 110000 {
 		t.Fatalf("pool: %+v", ps)
 	}
 
