@@ -437,7 +437,9 @@ func (n *Node) serveRPC(w http.ResponseWriter, r *http.Request) {
 
 func headerJSON(b *Block) map[string]any {
 	return map[string]any{"hash": b.Hash.String(), "previousblockhash": b.Header.PrevHash.String(),
-		"merkleroot": b.Header.MerkleRoot.String(), "height": b.Height, "bits": fmt.Sprintf("%08x", b.Header.Bits)}
+		"merkleroot": b.Header.MerkleRoot.String(), "height": b.Height, "bits": fmt.Sprintf("%08x", b.Header.Bits),
+		// The rest of the 80 bytes, as the node answers them.
+		"version": b.Header.Version, "time": b.Header.Timestamp, "nonce": b.Header.Nonce}
 }
 
 func (n *Node) byHashLocked(s string) (*Block, bool) {
@@ -487,6 +489,28 @@ func (n *Node) serveAsset(w http.ResponseWriter, r *http.Request, p string) {
 			return
 		}
 		http.NotFound(w, r)
+	case strings.HasPrefix(p, "utxos/") && strings.HasSuffix(p, "/json"):
+		// The node's view of a transaction's outputs: each unspent ("OK")
+		// or spent ("SPENT") by a transaction the node knows.
+		id := strings.TrimSuffix(strings.TrimPrefix(p, "utxos/"), "/json")
+		tx, ok := n.known[id]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		outs := make([]map[string]any, len(tx.Outputs))
+		for i := range tx.Outputs {
+			outs[i] = map[string]any{"txid": id, "vout": i, "status": "OK"}
+		}
+		for by, other := range n.known {
+			for _, in := range other.Inputs {
+				if in.SourceTXID != nil && in.SourceTXID.String() == id && int(in.SourceTxOutIndex) < len(outs) {
+					outs[in.SourceTxOutIndex]["status"] = "SPENT"
+					outs[in.SourceTxOutIndex]["spendingData"] = map[string]any{"txId": by}
+				}
+			}
+		}
+		writeJSON(w, outs)
 	case strings.HasPrefix(p, "merkle_proof/"):
 		mp, _, ok := n.proofLocked(strings.TrimPrefix(p, "merkle_proof/"))
 		if !ok {
@@ -501,6 +525,13 @@ func (n *Node) serveAsset(w http.ResponseWriter, r *http.Request, p string) {
 			return
 		}
 		_, _ = w.Write(tx.Bytes())
+	case strings.HasPrefix(p, "header/") && strings.HasSuffix(p, "/json"):
+		b, ok := n.byHashLocked(strings.TrimSuffix(strings.TrimPrefix(p, "header/"), "/json"))
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		writeJSON(w, headerJSON(b))
 	case strings.HasPrefix(p, "header/"):
 		b, ok := n.byHashLocked(strings.TrimPrefix(p, "header/"))
 		if !ok {

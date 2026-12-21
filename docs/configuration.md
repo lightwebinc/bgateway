@@ -13,8 +13,8 @@ container image at the end.
 on the synthetic lab chain built in process (`bgw-pub`, `bgw-sink`,
 `bgw-bench`, `bgw-bca-mainnet`) and on a regtest chain you run (`bgw-pub
 chain`, `bgw-pub -chain-home`). Neither mainnet nor testnet is supported:
-the regtest home is funded only by mining coinbase, to a testnet and
-regtest address, and no command imports a payment from a wallet. A router
+the regtest home is funded by mining coinbase or by a wallet shown to be on
+that same regtest chain, to a testnet and regtest address. A router
 trusts whatever its `-headers` file names.
 
 ## bgw-router
@@ -261,6 +261,9 @@ key derived from a public label; the router's usage tap and its metrics
 
 ```text
 bgw-pub chain init    -home DIR
+bgw-pub chain fund    -home DIR -asset URL -from-wallet URL -sats N -header-source SPEC
+bgw-pub chain fund    -home DIR -asset URL -take TXID -header-source SPEC
+bgw-pub chain fund    -home DIR -asset URL -forget TXID
 bgw-pub chain fund    -home DIR -rpc URL -asset URL -blocks N
 bgw-pub chain mint    -home DIR -asset URL -settle arcade:URL|rpc [-rpc URL] [-v2] [flags]
 bgw-pub chain prove   -home DIR -asset URL [flags]
@@ -272,12 +275,12 @@ LAB ONLY: bgateway funding trees minted on a regtest chain you run (a
 Teranode regtest node), kept in a home directory
 ([architecture.md](architecture.md#real-chain-trees-regtest)). No endpoint
 has a default. There is no mainnet or testnet path: coin enters the pool
-only through `fund`, which mines it.
+only through `fund`, which mines it or has a wallet on the chain pay it.
 
 | Command | What it does |
 | --- | --- |
 | `init` | creates the home: a new lab identity key and an empty coin pool. The directory must not exist, or be empty and 0700; it must not be inside a repository. Prints the identity key and the funding address |
-| `fund` | coinbase: only on a regtest chain you run (development and tests). Mines `-blocks` blocks through the node's `generatetoaddress`, paying the home's funding key (a testnet and regtest address, version 0x6f; a mainnet form is refused), and adds their coinbase to the pool. A coinbase is spendable once 100 blocks bury it |
+| `fund` | With `-from-wallet`: a BRC-100 wallet on the lab's chain pays `-sats` to the home's funding key and broadcasts; the payment is taken into the pool once it mines, its proof checked against `-header-source`. Nothing is mined and no node credentials are needed. Before the wallet is asked, three things must be on one chain: the node's tip and the block below it must carry the regtest target (`207fffff`), the header source must hold that block, and the wallet must say it is on a test network and answer that block's header byte for byte. A payment is written down in the home before its block is waited for; one not taken when the wait ends is named by its txid, is not paid again (a second `-from-wallet` is refused while one waits; `status` lists it), and is taken once mined with `-take TXID`. `-take` takes any mined payment to the home's funding key on that chain, once. A payment that never reached a block (the wallet's transaction was dropped, or the chain was reset) would block `-from-wallet` for good: `-forget TXID` ends the wait, and is refused while the node shows the payment mined. While a payment waits the home's state file carries version 3, which a build from before this refuses to open. The four ways (`-from-wallet`, `-take`, `-forget`, `-blocks`) do not mix: a flag of another way is an error. Without them: coinbase: only on a regtest chain you run (development and tests). Mines `-blocks` blocks through the node's `generatetoaddress`, paying the home's funding key (a testnet and regtest address, version 0x6f; a mainnet form is refused), and adds their coinbase to the pool. A coinbase is spendable once 100 blocks bury it |
 | `mint` | mints one funding tree: fee from the pool, settled, its proof awaited, the certified address derived from the real header and verified under the lab rule, the flow descriptor written. Prints the tree's txid, height, block, the header's leading zero bits, the certified address and the descriptor's path |
 | `prove` | waits again for a tree whose mint ended after it was settled but before its proof arrived, and finishes it |
 | `status` | the identity, the funding address, the pool (spendable and immature at the node's tip with `-asset`) and every tree with its reserved outputs |
@@ -290,7 +293,12 @@ only through `fund`, which mines it.
 | `-rpc-auth` | `fund`, `mint` | the home's `rpc-auth` when it exists | a file holding the node's RPC credentials as one line `user:password`, mode 0600 (a file with any group or other permission is refused). Read, never printed or logged; no credentials at all is allowed |
 | `-asset` | `fund`, `mint`, `prove`, `headers`; optional for `status` | none | the node's asset API base URL |
 | `-settle` | `mint` | none, required | `arcade:URL` (an ARC-compatible arcade: `POST /tx`, `GET /tx/{id}`) or `rpc` (the node's `sendrawtransaction` at `-rpc`) |
-| `-blocks` | `fund` | none, required | coinbase: only on a regtest chain you run (development and tests). Blocks to mine, 1 to 1000 |
+| `-from-wallet` | `fund` | none | a BRC-100 wallet that pays the home: `json+http://127.0.0.1:PORT` (a desktop wallet's JSON interface) or `http://127.0.0.1:PORT` (the wallet wire), on this host only: the gated form for a wallet on another machine is refused |
+| `-take` | `fund` | none | the txid of a mined payment to the home's funding key to take into the pool; needs `-header-source` |
+| `-sats` | `fund` | none, required with `-from-wallet` | satoshis the wallet pays |
+| `-forget` | `fund` | none | the txid of a waiting payment that never reached a block: stop waiting for it |
+| `-header-source` | `fund` | none, required with `-from-wallet` and `-take` | where the payment's proof is checked, in bcommon's header source form (a header daemon: `chaintracks:http://127.0.0.1:8090/chaintracks/v2`) |
+| `-blocks` | `fund` | none; this or `-from-wallet` | coinbase: only on a regtest chain you run (development and tests). Blocks to mine, 1 to 1000 |
 | `-batch` | `fund` | `30` | coinbase: only on a regtest chain you run (development and tests). Blocks per `generatetoaddress` call |
 | `-outputs` | `mint` | `64` | funding outputs in the tree (M), 1 to 4096 |
 | `-sats` | `mint` | `1` | satoshis in each funding output |
