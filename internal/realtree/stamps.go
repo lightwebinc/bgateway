@@ -142,7 +142,7 @@ func (s *Stamps) Next(context.Context) (link.Stamp, error) {
 			r.Reserved = min(r.Outputs, at+DefaultReserve)
 			if err := s.h.save(); err != nil {
 				r.Reserved = was
-				s.failed = fmt.Errorf("%w in %s: %w", ErrReserve, s.h.dir, err)
+				s.failed = fmt.Errorf("%w: %w in %s: %w", link.ErrStamps, ErrReserve, s.h.dir, err)
 				return st, s.failed
 			}
 		}
@@ -150,5 +150,5 @@ func (s *Stamps) Next(context.Context) (link.Stamp, error) {
 		st.Sheet, st.Vout = tx, uint32(at) //nolint:gosec // below the sheet's output count
 		return st, nil
 	}
-	return link.Stamp{}, fmt.Errorf("%w in %s: no version 2 sheet with stamps left (bgw-pub chain mint -v2 mints one)", ErrNoTree, s.h.dir)
+	return link.Stamp{}, fmt.Errorf("%w: %w in %s: no version 2 sheet with stamps left (bgw-pub chain mint -v2 mints one)", link.ErrStamps, ErrNoTree, s.h.dir)
 }

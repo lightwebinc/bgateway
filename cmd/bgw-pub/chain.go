@@ -337,8 +337,12 @@ func (mf *mintFlags) params(stderr io.Writer) (realtree.MintParams, error) {
 }
 
 func printTree(w io.Writer, h *realtree.Home, t *realtree.TreeRecord) {
-	fmt.Fprintf(w, "tree %s\n  height %d, block %s\n  header hash leading zero bits %d\n  outputs %d x %d sat, fee %d sat\n  certified address %s (prefix %s, topic %s)\n  flow descriptor %s\n%s",
-		t.Txid, t.Height, t.Block, t.ZeroBits, t.Outputs, t.Satoshis, t.Fee, t.Address, t.Prefix, t.Topic, h.DescriptorPath(t.Topic), sheetLine(t))
+	fmt.Fprintf(w, "tree %s\n  height %d, block %s\n  header hash leading zero bits %d\n  outputs %d x %d sat, fee %d sat\n  certified address %s (prefix %s, topic %s)\n",
+		t.Txid, t.Height, t.Block, t.ZeroBits, t.Outputs, t.Satoshis, t.Fee, t.Address, t.Prefix, t.Topic)
+	if t.SheetKey == "" { // a version 2 sheet is in no flow descriptor
+		fmt.Fprintf(w, "  flow descriptor %s\n", h.DescriptorPath(t.Topic))
+	}
+	fmt.Fprint(w, sheetLine(t))
 }
 
 func chainMint(ctx context.Context, args []string, stdout, stderr io.Writer) error {

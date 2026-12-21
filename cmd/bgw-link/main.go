@@ -202,7 +202,7 @@ func serve(ctx context.Context, c config, stdout, stderr io.Writer) error {
 	if c.maxAge > 0 {
 		var oldest uint32
 		if tip, _ := tracker.CurrentHeight(ctx); tip > uint32(c.maxAge) { //nolint:gosec // bounded above
-			oldest = tip - uint32(c.maxAge) + 1 //nolint:gosec // bounded above
+			oldest = tip - uint32(c.maxAge) //nolint:gosec // bounded above
 		}
 		if n := stamps.Since(oldest); n > 0 {
 			fmt.Fprintf(stderr, "bgw-link: %d stamps are in sheets mined below height %d, older than -max-age: not used\n", n, oldest)
@@ -281,16 +281,17 @@ func serve(ctx context.Context, c config, stdout, stderr io.Writer) error {
 		if c.listen != "" {
 			var err error
 			if ln, err = (&net.ListenConfig{}).Listen(ctx, "tcp", c.listen); err != nil {
-				fmt.Fprintf(stderr, "bgw-link: %v\n", err)
-				cancel()
+				fail(err)
 				return
 			}
 			fmt.Fprintf(stderr, "bgw-link: listening on %s\n", ln.Addr())
 			context.AfterFunc(ctx, func() { _ = ln.Close() })
 		}
+		wait := c.retry
 		for ctx.Err() == nil {
 			var conn net.Conn
 			var err error
+			taken := g.Counters.Offers.Load()
 			if ln != nil {
 				conn, err = ln.Accept()
 			} else {
@@ -308,10 +309,25 @@ func serve(ctx context.Context, c config, stdout, stderr io.Writer) error {
 				fail(err)
 				return
 			}
-			fmt.Fprintf(stderr, "bgw-link: stream ended: %v; next try in %s\n", err, c.retry)
+			switch heard := g.Counters.Offers.Load() != taken; {
+			case heard:
+				wait = c.retry
+			case ln != nil:
+				// Whoever it was proved nothing and cost nothing: the peer
+				// is not kept waiting for it.
+				fmt.Fprintf(stderr, "bgw-link: stream ended with no offer of the peer's: %v\n", err)
+				continue
+			case conn != nil:
+				// The peer took no offer of ours (other headers, another
+				// network or limit, a clock apart, the wrong key), and each
+				// try costs a stamp: wait longer each time, up to a period.
+				wait = min(2*wait, max(c.retry, c.period))
+				fmt.Fprintf(stderr, "bgw-link: the peer took no offer of ours; each try costs a stamp\n")
+			}
+			fmt.Fprintf(stderr, "bgw-link: stream ended: %v; next try in %s\n", err, wait)
 			select {
 			case <-ctx.Done():
-			case <-time.After(c.retry):
+			case <-time.After(wait):
 			}
 		}
 	}()
@@ -426,7 +442,7 @@ func serve(ctx context.Context, c config, stdout, stderr io.Writer) error {
 // reservation that could not be written. Trying again would only cost the
 // peer its stamps.
 func spent(err error) bool {
-	return errors.Is(err, realtree.ErrNoTree) || errors.Is(err, realtree.ErrReserve)
+	return errors.Is(err, link.ErrStamps)
 }
 
 // batchLoop gathers packets into batches of up to n, none waiting longer

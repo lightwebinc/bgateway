@@ -327,7 +327,7 @@ ones in the table has a default that reaches outside the host.
 | `-peer` | required | the other gateway's identity key, 66 hex characters. It is the one publisher allowed |
 | `-headers` | required | the blocks this gateway trusts ([the headers file](#the-headers-file)); it must hold the blocks of both ends' sheets |
 | `-seen` | required | the record of stamps used, a file this gateway alone holds. Keep it across runs: without it a batch could be delivered twice |
-| `-listen`, `-dial` | exactly one | accept the peer's stream, one at a time, or open it. The end that listens spends nothing on a stream until the peer's first offer has verified, and ends a stream that brings none within 10 s: connecting costs a stranger's target no stamp. Still, a stranger who holds the one stream keeps the peer out for those 10 s: listen where only the peer can reach |
+| `-listen`, `-dial` | exactly one | accept the peer's stream, one at a time, or open it. The end that listens spends nothing on a stream until the peer's first offer has verified, and ends a stream that brings none within 10 s: connecting costs a stranger's target no stamp. The first offer must also have been made within the last 70 s, so an older one of the peer's shown again by someone else is not answered. Still, a stranger who holds the one stream keeps the peer out for those 10 s: listen where only the peer can reach |
 | `-topic` | `tm_bgw_link` | the network's topic name; the network is its TopicID. The same at both ends |
 | `-period` | `1h` | how often a new one-time key is offered, at least 2 minutes. The same at both ends |
 | `-min-value` | `1` | least face value of a stamp, in satoshis |
@@ -337,7 +337,7 @@ ones in the table has a default that reaches outside the host.
 | `-count`, `-rate`, `-packet-size` | `0`, `1000`, `1280` | with no `-tun`: make this many IPv6/UDP packets, at this many a second (0 is as fast as the link takes them) |
 | `-batch-packets`, `-batch-wait` | `8`, `5ms` | packets in a batch, and the longest one waits for its batch to fill |
 | `-pad` | `0` | zero bytes of padding inside each sealed body |
-| `-retry` | `5s` | wait between tries to connect, at least 1 s: every stream costs the end that dials one stamp for its offer, and the end that listens one once that offer verifies |
+| `-retry` | `5s` | wait between tries to connect, at least 1 s: every stream costs the end that dials one stamp for its offer, and the end that listens one once that offer verifies. When a stream ends and the peer took no offer of ours, the end that dials says so and doubles its wait each time, up to `-period`; the end that listens does not wait at all after a stream that brought no offer |
 | `-linger` | `1s` | with `-count`, how long to stay up after the last packet |
 | `-stats` | `0` | write the counters to stderr this often |
 
@@ -356,11 +356,13 @@ one count for each reason something was dropped or put off:
 | `skipped` | frames of a kind, payload type or suite this build does not know |
 | `sync_failed`, `replies_dropped`, `emit_errors` | the record of stamps used did not reach the disk; replies not written; delivered packets the device refused |
 
-The exit status is 0 on a clean end. It is 1 when a flag is wrong, when the
-home has no stamp to start with, when the stamps run out or a reservation
-cannot be written to the home (the command stops and does not redial, which
-would only cost the peer its stamps), and when `-count` packets were asked
-for and not all were sent.
+The exit status is 0 on a clean end (a signal included). It is 2 for a flag
+that does not parse or a stray argument, and 1 when a flag's value is
+refused, when `-listen` cannot be bound, when the home has no stamp to start
+with, when the stamps run out or a reservation cannot be written to the
+home, at either end and for an offer as for a batch (the command stops and
+does not redial, which would only cost the peer its stamps), and when
+`-count` packets were asked for and, with no signal, not all were sent.
 
 Stamps are reserved in the home 16 at a time before any is handed out, so a
 run that is killed loses up to 15 unused stamps and never repeats one. A

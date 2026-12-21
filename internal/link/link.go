@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -59,6 +60,10 @@ var (
 	// ErrNoOffer is a send with no offer of the peer's to seal to.
 	ErrNoOffer = errors.New("link: the peer has offered no key that is still good")
 	// ErrConfig is a configuration that cannot run.
+	// ErrStamps is a stamp source with no stamp to hand out, now or later:
+	// none left, or a reservation that could not be written. A Stamps
+	// wraps it; Run returns it, and trying again would only cost the peer.
+	ErrStamps = errors.New("link: no stamp to be had")
 	ErrConfig = errors.New("link: bad configuration")
 	// ErrNotRunning is a send or an offer with no stream to write to. No
 	// stamp is spent on it.
@@ -335,6 +340,8 @@ func (g *Gateway) Run(ctx context.Context, rw io.ReadWriter) error {
 
 	ctx, cancel := context.WithCancel(ctx)
 	var wg sync.WaitGroup
+	// stampErr is the housekeeping's failure for want of a stamp.
+	var stampErr atomic.Pointer[error]
 	defer func() {
 		cancel()
 		wg.Wait()
@@ -386,10 +393,14 @@ func (g *Gateway) Run(ctx context.Context, rw io.ReadWriter) error {
 				return
 			case <-flush.C:
 				g.sync()
+				continue
 			case <-keep.C:
-				g.keep(ctx)
 			case <-g.kick:
-				g.keep(ctx)
+			}
+			if err := g.keep(ctx); err != nil {
+				stampErr.Store(&err)
+				cancel() // ends the stream: Run returns the error
+				return
 			}
 		}
 	}()
@@ -401,6 +412,9 @@ func (g *Gateway) Run(ctx context.Context, rw io.ReadWriter) error {
 	for {
 		kind, obj, err := ReadFrame(rw)
 		if err != nil {
+			if e := stampErr.Load(); e != nil {
+				return *e
+			}
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
@@ -421,8 +435,9 @@ func (g *Gateway) Run(ctx context.Context, rw io.ReadWriter) error {
 
 // keep is the housekeeping: what has ended is destroyed, carriers that
 // waited too long for a sheet are dropped, and a new offer is made when one
-// is due. A failed offer is tried again at the next turn.
-func (g *Gateway) keep(ctx context.Context) {
+// is due. A failed offer is tried again at the next turn, unless it failed
+// for want of a stamp (ErrStamps), which keep returns to end the stream.
+func (g *Gateway) keep(ctx context.Context) error {
 	now := g.cfg.Now()
 	g.mu.Lock()
 	g.expire(now)
@@ -436,8 +451,13 @@ func (g *Gateway) keep(ctx context.Context) {
 	due := !now.Before(g.offered.Add(g.cfg.Period)) && (g.heard || !g.cfg.Answer)
 	g.mu.Unlock()
 	if due {
-		_ = g.Offer(ctx)
+		// Any other failure is tried again at the next turn; with no stamp
+		// to be had there is no next turn.
+		if err := g.Offer(ctx); errors.Is(err, ErrStamps) {
+			return err
+		}
 	}
+	return nil
 }
 
 // sync makes the record of stamps used durable.
@@ -789,6 +809,17 @@ func (g *Gateway) takeOffer(r *record.Batch) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.expire(now)
+	// The offer an answering end answers must have been made just now: an
+	// offer names no stream, so without this an old one of the peer's that
+	// this end never recorded, shown on a new stream by anyone, would cost
+	// it a stamp and hold the stream.
+	if g.cfg.Answer && !g.heard {
+		made := time.UnixMicro(int64(min(r.Created, math.MaxInt64))) //nolint:gosec // bounded
+		if d := now.Sub(made); d > g.cfg.FirstFrame+Skew || d < -Skew {
+			g.Counters.BadOffer.Add(1)
+			return
+		}
+	}
 	if g.peer != nil && !end.After(g.peer.notAfter) {
 		g.Counters.OfferKept.Add(1)
 		return // the one held ends no earlier

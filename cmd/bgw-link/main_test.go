@@ -235,6 +235,56 @@ func TestOutOfStamps(t *testing.T) {
 	}
 	cancel()
 	<-doneB
+	// The other way round: a listener with one stamp answers one stream,
+	// and at the next says it has none and exits non-zero.
+	ctx, cancel = context.WithCancel(context.Background())
+	defer cancel()
+	dirC, idC, hdrC := home(t, f, n, 0xc3, 1)
+	if err := os.WriteFile(headers, []byte(hdrA+"\n"+hdrB+"\n"+hdrC+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var outC, errC syncBuf
+	doneC := make(chan int, 1)
+	go func() {
+		doneC <- run(ctx, []string{"-home", dirC, "-peer", idB, "-headers", headers, "-seen", filepath.Join(work, "seen-c"),
+			"-listen", addr, "-retry", "1s"}, &outC, &errC)
+	}()
+	for i := 0; !strings.Contains(errC.String(), "listening"); i++ {
+		if i > 500 {
+			t.Fatalf("the listener did not start: %s", errC.String())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	var outD, errD syncBuf
+	argsD := []string{"-home", dirB, "-peer", idC, "-headers", headers, "-seen", filepath.Join(work, "seen-b"),
+		"-dial", addr, "-count", "8", "-rate", "0", "-linger", "200ms", "-retry", "1s"}
+	if code := run(ctx, argsD, &outD, &errD); code != 0 {
+		t.Fatalf("first stream to the one-stamp listener: exit %d: %s", code, errD.String())
+	}
+	doneD := make(chan int, 1)
+	go func() { doneD <- run(ctx, argsD, &outD, &errD) }()
+	select {
+	case code := <-doneC:
+		if code != 1 || !strings.Contains(errC.String(), "no stamp") {
+			t.Fatalf("listener out of stamps: exit %d: %s", code, errC.String())
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatalf("a listener with no stamps left stayed up: %s", errC.String())
+	}
+	cancel()
+	<-doneD
+
+	// A listen address that cannot be had is an error.
+	busy, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer busy.Close()
+	var outE, errE syncBuf
+	if code := run(context.Background(), []string{"-home", dirB, "-peer", idA, "-headers", headers, "-seen", filepath.Join(work, "seen-b"),
+		"-listen", busy.Addr().String()}, &outE, &errE); code != 1 {
+		t.Fatalf("busy address: exit %d: %s", code, errE.String())
+	}
 	var b summary
 	if err := json.Unmarshal([]byte(outB.String()), &b); err != nil {
 		t.Fatalf("receiver summary %q: %v", outB.String(), err)
