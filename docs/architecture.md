@@ -493,7 +493,7 @@ host and the plane runs on a private test fabric.
 
 ## What comes from bcommon
 
-bgateway builds on bcommon v0.51.0 (`github.com/lightwebinc/bcommon`, the
+bgateway builds on bcommon v0.62.0 (`github.com/lightwebinc/bcommon`, the
 overlay applications' common library) for what the two share, with every
 wire format byte-identical to bgateway's own earlier code (the record's golden vector and the
 recorded BCA fixture are unchanged, and a test holds the funding lock byte
@@ -527,7 +527,7 @@ What stays here, and why:
 | The real-chain tree's minting (`internal/realtree`) | bcommon's `producer.Trees` mints `mint.FundingTree`, which has no registration output, and does not derive a certified address |
 | The whole-header reads and the headers export | bcommon's asset client reads a header as JSON fields (`nodeapi.Header`, which `Check` rebuilds into the 80 bytes and hashes); bgateway reads the raw 80 bytes (`GET /api/v1/header/<hash>`) and checks them itself, because a certified address binds the whole header byte for byte |
 
-go-sdk is pinned at exactly v1.7.11, the version bcommon v0.51.0 requires.
+go-sdk is pinned at exactly v1.7.11, the version bcommon v0.62.0 requires.
 go-sdk through v1.7.6 parsed a compressed key with x >= p (from v1.7.7 it
 refuses one), which is why every key here passes decred's strict parse
 first, so no key's acceptance rests on the go-sdk pin. On the
