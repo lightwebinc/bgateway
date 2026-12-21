@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"fmt"
 	"net"
 	"sync"
 	"testing"
@@ -78,7 +79,7 @@ func (s *stamps) Next(context.Context) (Stamp, error) {
 		return Stamp{Sheet: s.sheet, Key: s.key, Vout: s.next - 1}, nil
 	}
 	if s.next >= s.n {
-		return Stamp{}, errors.New("out of stamps")
+		return Stamp{}, fmt.Errorf("%w: out of stamps", ErrStamps)
 	}
 	s.next++
 	return Stamp{Sheet: s.sheet, Key: s.key, Vout: s.next - 1}, nil
@@ -784,5 +785,172 @@ func TestSheetsBounded(t *testing.T) {
 	}
 	if len(b.g.held) != MaxSheets || len(b.g.heldOrder) != MaxSheets || b.g.held[first] != nil {
 		t.Fatalf("%d sheets held, order %d, the first still held: %v", len(b.g.held), len(b.g.heldOrder), b.g.held[first] != nil)
+	}
+}
+
+// TestAnswer: the end that accepts connections spends nothing on a stream
+// until the peer's offer has verified, ends a stream that brings none, and
+// answers a real peer's offer with its own at once.
+func TestAnswer(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	c := newChain()
+	a, b := newEnd(t, c, 0x61, 12), newEnd(t, c, 0x62, 12)
+	network := sha256.Sum256([]byte("tm_lab_net"))
+	ck := &clock{t: time.Unix(1_800_000_000, 0)}
+	a.start(t, b.id, network, ck, false)
+	b.start(t, a.id, network, ck, false)
+	b.g.cfg.Answer, b.g.cfg.FirstFrame = true, 200*time.Millisecond
+
+	// A stranger connects and says nothing.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	for range 3 {
+		stranger, err := net.Dial("tcp", ln.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn, err := ln.Accept()
+		if err != nil {
+			t.Fatal(err)
+		}
+		began := time.Now()
+		if err := b.g.Run(ctx, conn); err == nil {
+			t.Fatal("a silent stream did not end")
+		}
+		if d := time.Since(began); d > 3*time.Second {
+			t.Fatalf("a silent stream held the link for %s", d)
+		}
+		stranger.Close()
+		conn.Close()
+	}
+	b.st.mu.Lock()
+	spent := b.st.next
+	b.st.mu.Unlock()
+	if spent != 0 {
+		t.Fatalf("strangers cost %d stamps", spent)
+	}
+
+	// The peer: its offer first, then ours, and packets both ways; the
+	// stream outlives the wait for the first offer.
+	connect(t, ctx, a.g, b.g)
+	wait(t, "both offers", func() bool { return a.g.Counters.Offers.Load() == 1 && b.g.Counters.Offers.Load() == 1 })
+	time.Sleep(300 * time.Millisecond)
+	pk := [][]byte{bytes.Repeat([]byte{0x60}, 60)}
+	if err := a.g.Send(ctx, pk, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.g.Send(ctx, pk, 0); err != nil {
+		t.Fatal(err)
+	}
+	wait(t, "delivery both ways", func() bool { return a.delivered() == 1 && b.delivered() == 1 })
+}
+
+// TestAnswerOldOffer: an offer of the peer's made earlier, which this end
+// never saw, shown on a new stream by a stranger: the answering end spends
+// nothing on it and ends the stream.
+func TestAnswerOldOffer(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	c := newChain()
+	a, b := newEnd(t, c, 0x61, 12), newEnd(t, c, 0x62, 12)
+	network := sha256.Sum256([]byte("tm_lab_net"))
+	ck := &clock{t: time.Unix(1_800_000_000, 0)}
+	a.start(t, b.id, network, ck, false)
+	b.start(t, a.id, network, ck, false)
+	b.g.cfg.Answer, b.g.cfg.FirstFrame = true, 200*time.Millisecond
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	// The peer's opening frames (its sheet and its offer), to a stream that
+	// is not this end.
+	actx, acancel := context.WithCancel(ctx)
+	ca, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	tap, err := ln.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() { _ = a.g.Run(actx, ca); close(done) }()
+	var captured bytes.Buffer
+	for range 2 {
+		kind, obj, err := ReadFrame(tap)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := WriteFrame(&captured, kind, obj); err != nil {
+			t.Fatal(err)
+		}
+	}
+	acancel()
+	<-done
+	tap.Close()
+
+	ck.Add(FirstFrameSkew(b.g) + time.Second)
+	stranger, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stranger.Close()
+	conn, err := ln.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := stranger.Write(captured.Bytes()); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.g.Run(ctx, conn); err == nil {
+		t.Fatal("the stream did not end")
+	}
+	b.st.mu.Lock()
+	spent := b.st.next
+	b.st.mu.Unlock()
+	if spent != 0 || b.g.Counters.Offers.Load() != 0 || b.g.Counters.BadOffer.Load() != 1 {
+		t.Fatalf("an old offer: %d stamps spent, %d offers taken, %d refused", spent, b.g.Counters.Offers.Load(), b.g.Counters.BadOffer.Load())
+	}
+}
+
+// FirstFrameSkew is how old an offer an answering end still answers.
+func FirstFrameSkew(g *Gateway) time.Duration { return g.cfg.FirstFrame + Skew }
+
+// TestAnswerOutOfStamps: an answering end with no stamp for its offer ends
+// the stream with ErrStamps, where it would otherwise let the peer pay for
+// stream after stream.
+func TestAnswerOutOfStamps(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	c := newChain()
+	a, b := newEnd(t, c, 0x61, 12), newEnd(t, c, 0x62, 0)
+	network := sha256.Sum256([]byte("tm_lab_net"))
+	ck := &clock{t: time.Unix(1_800_000_000, 0)}
+	a.start(t, b.id, network, ck, false)
+	b.start(t, a.id, network, ck, false)
+	b.g.cfg.Answer = true
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	ca, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cb, err := ln.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = a.g.Run(ctx, ca) }()
+	if err := b.g.Run(ctx, cb); !errors.Is(err, ErrStamps) {
+		t.Fatalf("Run: %v, want ErrStamps", err)
 	}
 }

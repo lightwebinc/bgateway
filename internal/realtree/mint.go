@@ -34,6 +34,9 @@ const (
 	// MaxOutputs bounds M: a tree's first batch carries the whole tree and
 	// must fit the plane's open object bound (pubsink.MaxLabTreeOutputs).
 	MaxOutputs = pubsink.MaxLabTreeOutputs
+	// MaxSheetOutputs bounds a version 2 sheet, whose proof a link carries
+	// whole and a verifier bounds (stamp.MaxProof).
+	MaxSheetOutputs = 1023
 	// maxFeePasses bounds the fee loop (it converges in two).
 	maxFeePasses = 6
 )
@@ -54,6 +57,9 @@ type MintParams struct {
 	// against the real header before the tree is kept: at most the header's
 	// leading zero bits. A router's -bca-lab-bits must not exceed it.
 	LabBits int
+	// SheetKey, when set, mints a version 2 sheet under this key (record
+	// version 2 and the unicast link spend it); nil mints a version 1 tree.
+	SheetKey *[16]byte
 	// Fees is the fee policy; the zero value is mint.LegacyFees (1 sat/byte,
 	// floor 250), the rate every recorded tree was minted at.
 	Fees mint.Fees
@@ -72,6 +78,8 @@ func (p *MintParams) check() error {
 	switch {
 	case p.Outputs < 1 || p.Outputs > MaxOutputs:
 		return fmt.Errorf("realtree: %d outputs, want 1 to %d", p.Outputs, MaxOutputs)
+	case p.SheetKey != nil && p.Outputs > MaxSheetOutputs:
+		return fmt.Errorf("realtree: %d outputs, want 1 to %d in a version 2 sheet", p.Outputs, MaxSheetOutputs)
 	case p.Satoshis < 1:
 		return errors.New("realtree: a funding output holds at least 1 satoshi")
 	case p.Topic == "" || len(p.Topic) > 64:
@@ -202,6 +210,9 @@ func (h *Home) Mint(ctx context.Context, n Node, p MintParams) (*TreeRecord, err
 		Outputs: p.Outputs, Satoshis: p.Satoshis, Fee: fee,
 		Topic: p.Topic, Prefix: p.Prefix.String(), Modifiers: modifierHex(mods),
 		Minted: p.Now().UTC(),
+	}
+	if p.SheetKey != nil {
+		rec.SheetKey = hex.EncodeToString(p.SheetKey[:])
 	}
 	h.st.Trees = append(h.st.Trees, rec)
 	if err := h.save(); err != nil {
@@ -334,7 +345,7 @@ func buildTree(ctx context.Context, s carrier.Signer, p MintParams, reg carrier.
 	fee := p.Fees.Floor
 	for pass := 0; pass < maxFeePasses; pass++ {
 		tree, err := carrier.BuildTree(ctx, s, carrier.TreeParams{
-			Outputs: p.Outputs, Satoshis: p.Satoshis, Registration: reg, Change: change, Fee: fee,
+			Outputs: p.Outputs, Satoshis: p.Satoshis, Registration: reg, Change: change, Fee: fee, SheetKey: p.SheetKey,
 		}, carrier.Funding{Source: in.Tx, Vout: in.Vout, Unlocker: in.Unlocker})
 		if err != nil {
 			return nil, 0, err
@@ -459,7 +470,9 @@ func (h *Home) writeDescriptor(topic string) error {
 	var recs []*TreeRecord
 	for i := range h.st.Trees {
 		r := &h.st.Trees[i]
-		if r.Topic == topic && r.Proven() {
+		// A version 2 sheet is no part of a flow descriptor: a version 1
+		// router does not take it.
+		if r.Topic == topic && r.Proven() && r.SheetKey == "" {
 			recs = append(recs, r)
 		}
 	}

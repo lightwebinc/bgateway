@@ -262,7 +262,7 @@ key derived from a public label; the router's usage tap and its metrics
 ```text
 bgw-pub chain init    -home DIR
 bgw-pub chain fund    -home DIR -rpc URL -asset URL -blocks N
-bgw-pub chain mint    -home DIR -asset URL -settle arcade:URL|rpc [-rpc URL] [flags]
+bgw-pub chain mint    -home DIR -asset URL -settle arcade:URL|rpc [-rpc URL] [-v2] [flags]
 bgw-pub chain prove   -home DIR -asset URL [flags]
 bgw-pub chain status  -home DIR [-asset URL]
 bgw-pub chain headers -asset URL -from HEIGHT [-to HEIGHT] [-out FILE]
@@ -310,6 +310,63 @@ bcommon's embedded wallet; `bgateway.json` (the trees: raw tree, BUMP,
 block, whole header, the header's leading zero bits, modifiers, prefix,
 address, reserved outputs); `flows/`; `lock`; and `rpc-auth` when the
 operator puts it there. None of it belongs in a repository.
+
+## bgw-link
+
+```text
+bgw-link -home DIR -peer HEX -headers FILE -seen FILE -listen ADDR [flags]
+bgw-link -home DIR -peer HEX -headers FILE -seen FILE -dial ADDR   [flags]
+```
+
+LAB ONLY. One end of a unicast link ([link.md](link.md)). No flag but the
+ones in the table has a default that reaches outside the host.
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `-home` | required | the lab home: this gateway's identity and its version 2 sheets (`bgw-pub chain mint -v2`). One process holds a home |
+| `-peer` | required | the other gateway's identity key, 66 hex characters. It is the one publisher allowed |
+| `-headers` | required | the blocks this gateway trusts ([the headers file](#the-headers-file)); it must hold the blocks of both ends' sheets |
+| `-seen` | required | the record of stamps used, a file this gateway alone holds. Keep it across runs: without it a batch could be delivered twice |
+| `-listen`, `-dial` | exactly one | accept the peer's stream, one at a time, or open it. The end that listens spends nothing on a stream until the peer's first offer has verified, and ends a stream that brings none within 10 s: connecting costs a stranger's target no stamp. The first offer must also have been made within the last 70 s, so an older one of the peer's shown again by someone else is not answered. Still, a stranger who holds the one stream keeps the peer out for those 10 s: listen where only the peer can reach |
+| `-topic` | `tm_bgw_link` | the network's topic name; the network is its TopicID. The same at both ends |
+| `-period` | `1h` | how often a new one-time key is offered, at least 2 minutes. The same at both ends |
+| `-min-value` | `1` | least face value of a stamp, in satoshis |
+| `-max-age` | `144` | how many blocks below the tip a sheet may lie; 0 is any. The tip is the highest block in `-headers`. This gateway's own sheets older than that are not spent (the peer is taken to hold the same headers and limit), and the command says how many stamps that leaves unused |
+| `-allow-clear` | off | deliver a batch that is not sealed |
+| `-tun` | none | read packets from this TUN device and write delivered packets to it (Linux). Traffic the link cannot take is dropped, not queued. Not with `-count` |
+| `-count`, `-rate`, `-packet-size` | `0`, `1000`, `1280` | with no `-tun`: make this many IPv6/UDP packets, at this many a second (0 is as fast as the link takes them) |
+| `-batch-packets`, `-batch-wait` | `8`, `5ms` | packets in a batch, and the longest one waits for its batch to fill |
+| `-pad` | `0` | zero bytes of padding inside each sealed body |
+| `-retry` | `5s` | wait between tries to connect, at least 1 s: every stream costs the end that dials one stamp for its offer, and the end that listens one once that offer verifies. When a stream ends and the peer took no offer of ours, the end that dials says so and doubles its wait each time, up to `-period`; the end that listens does not wait at all after a stream that brought no offer |
+| `-linger` | `1s` | with `-count`, how long to stay up after the last packet |
+| `-stats` | `0` | write the counters to stderr this often |
+
+On exit it writes one JSON line of counters to stdout: batches and packets
+sent and delivered (`batches_sent`, `packets_sent`, `batches_delivered`,
+`packets_delivered`), `stamps_left`, the offers taken and passed over, and
+one count for each reason something was dropped or put off:
+
+| Counter | Counts |
+|---|---|
+| `sends_without_offer` | batches from `-tun` dropped because the peer's offer was not held or no stream was up |
+| `tun_dropped` | packets from `-tun` dropped because the link was slower than the traffic |
+| `send_errors` | batches not sent for any other reason |
+| `duplicates`, `double_use`, `stale`, `refused`, `not_allowed`, `wrong_network`, `clear_refused`, `unopened`, `bad_body`, `bad_offer` | arriving records refused, by reason ([link.md](link.md)) |
+| `parked`, `park_full`, `park_aged` | carriers held for their sheet; dropped because too many were held; dropped because the sheet did not come within 30 s |
+| `skipped` | frames of a kind, payload type or suite this build does not know |
+| `sync_failed`, `replies_dropped`, `emit_errors` | the record of stamps used did not reach the disk; replies not written; delivered packets the device refused |
+
+The exit status is 0 on a clean end (a signal included). It is 2 for a flag
+that does not parse or a stray argument, and 1 when a flag's value is
+refused, when `-listen` cannot be bound, when the home has no stamp to start
+with, when the stamps run out or a reservation cannot be written to the
+home, at either end and for an offer as for a batch (the command stops and
+does not redial, which would only cost the peer its stamps), and when
+`-count` packets were asked for and, with no signal, not all were sent.
+
+Stamps are reserved in the home 16 at a time before any is handed out, so a
+run that is killed loses up to 15 unused stamps and never repeats one. A
+clean end (a signal, or `-count` done) gives the unused ones back.
 
 ## bgw-sink
 
@@ -430,8 +487,8 @@ for a released version (linux/amd64), so not every release has an image;
 pin the exact version. `make docker-build` builds the same image
 locally as `bgateway:<version>` and `bgateway:latest`.
 
-- Every command (`bgw-router`, `bgw-pub`, `bgw-sink`, `bgw-dissect`,
-  `bgw-bench`, `bgw-bca-mainnet`) is under `/usr/local/bin`, built pure Go
+- Every command (`bgw-router`, `bgw-pub`, `bgw-link`, `bgw-sink`,
+  `bgw-dissect`, `bgw-bench`, `bgw-bca-mainnet`) is under `/usr/local/bin`, built pure Go
   (`CGO_ENABLED=0`), so `-backend bdk` is not available in the image.
 - The base is distroless `static:nonroot`: the user is `nonroot` (uid
   65532) and the working directory `/home/nonroot`, so a mounted file there

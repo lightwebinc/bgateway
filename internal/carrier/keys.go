@@ -3,6 +3,7 @@ package carrier
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 
@@ -60,6 +61,19 @@ func FlowKey(ctx context.Context, s Signer) (*ec.PublicKey, error) {
 	r, err := s.GetPublicKey(ctx, wallet.GetPublicKeyArgs{EncryptionArgs: flowArgs(), ForSelf: util.BoolPtr(tags.ForSelf)}, Originator)
 	if err != nil {
 		return nil, fmt.Errorf("carrier: flow key: %w", err)
+	}
+	return r.PublicKey, nil
+}
+
+// StampKey returns the key a version 2 sheet's stamps are locked to:
+// [1, "bgateway"], the sheet key in hex as the key id, counterparty anyone,
+// forSelf true. A reader recomputes it from the identity key and the sheet
+// key a record names (internal/stamp).
+func StampKey(ctx context.Context, s Signer, sheetKey [16]byte) (*ec.PublicKey, error) {
+	args := wallet.EncryptionArgs{ProtocolID: tags.Protocol, KeyID: hex.EncodeToString(sheetKey[:]), Counterparty: tags.Counterparty}
+	r, err := s.GetPublicKey(ctx, wallet.GetPublicKeyArgs{EncryptionArgs: args, ForSelf: util.BoolPtr(tags.ForSelf)}, Originator)
+	if err != nil {
+		return nil, fmt.Errorf("carrier: stamp key: %w", err)
 	}
 	return r.PublicKey, nil
 }

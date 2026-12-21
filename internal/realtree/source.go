@@ -41,8 +41,8 @@ func (h *Home) Source() *Source {
 func (s *Source) NextTree(context.Context) (*pubsink.SourceTree, error) {
 	for i := range s.h.st.Trees {
 		r := &s.h.st.Trees[i]
-		if !r.Proven() || r.Reserved >= r.Outputs {
-			continue
+		if !r.Proven() || r.Reserved >= r.Outputs || r.SheetKey != "" {
+			continue // a version 2 sheet is spent by Stamps, not here
 		}
 		if _, had := s.base[r.Txid]; had {
 			continue
@@ -77,6 +77,11 @@ func (s *Source) Use(txid chainhash.Hash, vout int) error {
 	if vout < r.Reserved {
 		return nil
 	}
+	was := r.Reserved
 	r.Reserved = min(r.Outputs, vout+s.reserve)
-	return s.h.save()
+	if err := s.h.save(); err != nil {
+		r.Reserved = was // the disk does not show it: the next Use tries again
+		return err
+	}
+	return nil
 }
