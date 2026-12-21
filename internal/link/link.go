@@ -171,17 +171,24 @@ type Gateway struct {
 	Counters Counters
 
 	// wmu serializes minting and writing, so a sheet always goes before the
-	// first carrier on it, and guards w, sent, mine and mineOrder.
-	wmu       sync.Mutex
-	w         io.Writer
+	// first carrier on it, and guards w, wgen and sent. It is held while a
+	// write blocks, so nothing the read loop does may wait for it.
+	wmu  sync.Mutex
+	w    io.Writer
+	wgen uint64 // the stream's number
+	sent map[chainhash.Hash]bool
+
+	// rmu guards what the read loop needs to answer: never held across a
+	// write. Taken after wmu where both are held.
+	rmu       sync.Mutex
 	replies   chan reply
-	sent      map[chainhash.Hash]bool
 	mine      map[chainhash.Hash][]byte // this gateway's sheets, as proofs
 	mineOrder []chainhash.Hash
 
 	mu        sync.Mutex
 	closed    bool
 	running   bool
+	gen       uint64 // counts streams: what was sealed for one is not written to the next
 	seq       uint64
 	offered   time.Time // when the last offer was made
 	offers    map[[seal.OfferRefLen]byte]*own
@@ -246,13 +253,18 @@ func (g *Gateway) Run(ctx context.Context, rw io.ReadWriter) error {
 		return fmt.Errorf("%w: the link is running already", ErrConfig)
 	}
 	g.running = true
+	g.gen++
+	gen := g.gen
 	g.dropPeer()
 	g.parked, g.nPark = map[chainhash.Hash]*waiting{}, 0
 	g.mu.Unlock()
 
 	replies := make(chan reply, maxReplies)
+	g.rmu.Lock()
+	g.replies = replies
+	g.rmu.Unlock()
 	g.wmu.Lock()
-	g.w, g.replies, g.sent = rw, replies, map[chainhash.Hash]bool{}
+	g.w, g.wgen, g.sent = rw, gen, map[chainhash.Hash]bool{}
 	g.wmu.Unlock()
 
 	ctx, cancel := context.WithCancel(ctx)
@@ -261,8 +273,11 @@ func (g *Gateway) Run(ctx context.Context, rw io.ReadWriter) error {
 		cancel()
 		wg.Wait()
 		g.wmu.Lock()
-		g.w, g.replies = nil, nil
+		g.w = nil
 		g.wmu.Unlock()
+		g.rmu.Lock()
+		g.replies = nil
+		g.rmu.Unlock()
 		g.sync()
 		g.mu.Lock()
 		g.running = false
@@ -363,9 +378,9 @@ func (g *Gateway) sync() {
 
 // enqueue hands a reply to the writer, or drops it when too many wait.
 func (g *Gateway) enqueue(kind byte, object []byte) {
-	g.wmu.Lock()
+	g.rmu.Lock()
 	ch := g.replies
-	g.wmu.Unlock()
+	g.rmu.Unlock()
 	if ch == nil {
 		return
 	}
@@ -419,11 +434,12 @@ func (g *Gateway) expire(now time.Time) {
 
 // mint signs a carrier for r on this gateway's next stamp and writes it, its
 // sheet first when the peer has not been sent it on this stream. With no
-// stream it spends no stamp.
-func (g *Gateway) mint(ctx context.Context, r *record.Batch) error {
+// stream, or on a stream newer than the one r was made for (gen), it spends
+// no stamp.
+func (g *Gateway) mint(ctx context.Context, r *record.Batch, gen uint64) error {
 	g.wmu.Lock()
 	defer g.wmu.Unlock()
-	if g.w == nil {
+	if g.w == nil || g.wgen != gen {
 		return ErrNotRunning
 	}
 	st, err := g.cfg.Stamps.Next(ctx)
@@ -441,20 +457,24 @@ func (g *Gateway) mint(ctx context.Context, r *record.Batch) error {
 		return fmt.Errorf("link: mint: %w", err)
 	}
 	id := *st.Sheet.TxID()
-	if _, ok := g.mine[id]; !ok {
-		proof, err := st.Sheet.AtomicBEEF(false)
-		if err != nil {
+	g.rmu.Lock()
+	proof, ok := g.mine[id]
+	g.rmu.Unlock()
+	if !ok {
+		if proof, err = st.Sheet.AtomicBEEF(false); err != nil {
 			return fmt.Errorf("link: sheet proof: %w", err)
 		}
+		g.rmu.Lock()
 		g.mine[id] = proof
 		g.mineOrder = append(g.mineOrder, id)
 		if len(g.mineOrder) > MaxSheets {
 			delete(g.mine, g.mineOrder[0])
 			g.mineOrder = g.mineOrder[1:]
 		}
+		g.rmu.Unlock()
 	}
 	if !g.sent[id] {
-		if err := WriteFrame(g.w, KindSheet, g.mine[id]); err != nil {
+		if err := WriteFrame(g.w, KindSheet, proof); err != nil {
 			return err
 		}
 		g.sent[id] = true
@@ -487,10 +507,10 @@ func (g *Gateway) Offer(ctx context.Context) error {
 	g.expire(now)
 	o := &own{priv: priv, pub: pub, notAfter: end, keys: map[[seal.KeyRefLen]byte]*seal.Key{}}
 	g.offers[ref] = o
-	seq := g.next()
+	seq, gen := g.next(), g.gen
 	g.mu.Unlock()
 	err = g.mint(ctx, &record.Batch{Seq: seq, Type: record.TypeOffer,
-		Body: record.Offer{OneTime: pub, NotAfter: uint32(end.Unix())}.Bytes()}) //nolint:gosec // before 2106
+		Body: record.Offer{OneTime: pub, NotAfter: uint32(end.Unix())}.Bytes()}, gen) //nolint:gosec // before 2106
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if err != nil {
@@ -529,7 +549,7 @@ func (g *Gateway) Send(ctx context.Context, packets [][]byte, pad int) error {
 		g.mu.Unlock()
 		return ErrNoOffer
 	}
-	seq := g.next()
+	seq, gen := g.next(), g.gen
 	aad := seal.AAD(record.Magic2, g.cfg.Identity, g.cfg.Network, record.TypeIPPackets, seal.Suite, po.ref)
 	body, err := po.key.Seal(nil, seq, aad, plain)
 	ref := po.ref
@@ -537,7 +557,7 @@ func (g *Gateway) Send(ctx context.Context, packets [][]byte, pad int) error {
 	if err != nil {
 		return err
 	}
-	return g.mint(ctx, &record.Batch{Seq: seq, Type: record.TypeIPPackets, Suite: record.SuiteOneTime, KeyRef: ref, Body: body})
+	return g.mint(ctx, &record.Batch{Seq: seq, Type: record.TypeIPPackets, Suite: record.SuiteOneTime, KeyRef: ref, Body: body}, gen)
 }
 
 // resend answers a request for one of this gateway's sheets.
@@ -546,9 +566,9 @@ func (g *Gateway) resend(obj []byte) {
 		g.Counters.Skipped.Add(1)
 		return
 	}
-	g.wmu.Lock()
+	g.rmu.Lock()
 	proof, ok := g.mine[chainhash.Hash(obj)]
-	g.wmu.Unlock()
+	g.rmu.Unlock()
 	if ok {
 		g.enqueue(KindSheet, proof)
 	}

@@ -272,7 +272,7 @@ func TestRefusals(t *testing.T) {
 	a.g.mu.Lock()
 	seq := a.g.next()
 	a.g.mu.Unlock()
-	if err := a.g.mint(ctx, &record.Batch{Seq: seq, Type: record.TypeIPPackets, Body: body}); err != nil {
+	if err := a.g.mint(ctx, &record.Batch{Seq: seq, Type: record.TypeIPPackets, Body: body}, a.g.gen); err != nil {
 		t.Fatal(err)
 	}
 	wait(t, "the clear batch", func() bool { return b.g.Counters.Clear.Load() == 1 })
@@ -293,7 +293,7 @@ func TestRefusals(t *testing.T) {
 	a.g.mu.Lock()
 	seq = a.g.next()
 	a.g.mu.Unlock()
-	if err := a.g.mint(ctx, &record.Batch{Seq: seq, Type: record.TypeIPPackets, Body: body}); err != nil {
+	if err := a.g.mint(ctx, &record.Batch{Seq: seq, Type: record.TypeIPPackets, Body: body}, a.g.gen); err != nil {
 		t.Fatal(err)
 	}
 	wait(t, "the other network", func() bool { return b.g.Counters.WrongNet.Load() == 1 })
@@ -310,7 +310,7 @@ func TestClearAllowed(t *testing.T) {
 	a.g.mu.Lock()
 	seq := a.g.next()
 	a.g.mu.Unlock()
-	if err := a.g.mint(ctx, &record.Batch{Seq: seq, Type: record.TypeIPPackets, Body: body}); err != nil {
+	if err := a.g.mint(ctx, &record.Batch{Seq: seq, Type: record.TypeIPPackets, Body: body}, a.g.gen); err != nil {
 		t.Fatal(err)
 	}
 	wait(t, "the clear batch", func() bool { return b.delivered() == 1 })
@@ -646,19 +646,143 @@ func TestIdleKeys(t *testing.T) {
 	}
 	b.g.mu.Unlock()
 	ck.Add(2*time.Hour + time.Second)
-	// No stream to offer on in this call: only what has ended goes.
+	// Housekeeping destroys what has ended. Whether it then offers again
+	// is the running link's business, checked below.
+	a.g.keep(ctx)
+	b.g.keep(ctx)
 	a.g.mu.Lock()
-	a.g.expire(ck.Now())
-	gone := a.g.peer == nil
+	gone := a.g.peer == nil || a.g.peer.e != e
 	a.g.mu.Unlock()
 	b.g.mu.Lock()
-	b.g.expire(ck.Now())
-	left := len(b.g.offers)
+	left := 0
+	for _, o := range b.g.offers {
+		if o.priv == privs[0] {
+			left++
+		}
+	}
 	b.g.mu.Unlock()
 	if !gone || left != 0 || e.D.Sign() != 0 || privs[0].D.Sign() != 0 {
 		t.Fatalf("keys outlived their end: peer gone %v, own offers %d", gone, left)
 	}
 	// The running link then offers again by itself, within its housekeeping.
 	wait(t, "a new offer after the old ones ended", func() bool { return a.g.Counters.Offers.Load() == 2 })
-	_ = ctx
+}
+
+// stuck is a stream whose writes never return and whose reads come from a
+// queue: a peer that sends and never reads.
+type stuck struct {
+	in     chan []byte
+	rest   []byte
+	closed chan struct{}
+	once   sync.Once
+}
+
+func (s *stuck) Read(p []byte) (int, error) {
+	if len(s.rest) == 0 {
+		select {
+		case b := <-s.in:
+			s.rest = b
+		case <-s.closed:
+			return 0, errors.New("closed")
+		}
+	}
+	n := copy(p, s.rest)
+	s.rest = s.rest[n:]
+	return n, nil
+}
+func (s *stuck) Write([]byte) (int, error) { <-s.closed; return 0, errors.New("closed") }
+func (s *stuck) Close() error              { s.once.Do(func() { close(s.closed) }); return nil }
+
+// TestPeerStopsReading: a write blocked on a peer that never reads does not
+// outlive the context: Run closes the stream and returns.
+func TestPeerStopsReading(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	c := newChain()
+	a, b := newEnd(t, c, 0x6e, 4), newEnd(t, c, 0x6f, 4)
+	network := sha256.Sum256([]byte("tm_lab_net"))
+	ck := &clock{t: time.Unix(1_800_000_000, 0)}
+	a.start(t, b.id, network, ck, false)
+	st := &stuck{in: make(chan []byte, 64), closed: make(chan struct{})}
+	done := make(chan error, 1)
+	go func() { done <- a.g.Run(ctx, st) }() // its opening offer blocks in the write
+	// Run is stuck in its first write. Ending the context closes the stream,
+	// which is what frees it.
+	wait(t, "the stamp of the opening offer", func() bool { a.st.mu.Lock(); defer a.st.mu.Unlock(); return a.st.next == 1 })
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run did not return when its context ended")
+	}
+}
+
+// TestRepliesDoNotBlockReading: with the write lock held (a send blocked on
+// a peer that stopped reading), what arrives is still handled: a request for
+// a sheet is answered into the queue, and a carrier with no sheet is parked
+// and its sheet asked for.
+func TestRepliesDoNotBlockReading(t *testing.T) {
+	ctx := context.Background()
+	c := newChain()
+	a, b := newEnd(t, c, 0x70, 4), newEnd(t, c, 0x71, 4)
+	network := sha256.Sum256([]byte("tm_lab_net"))
+	ck := &clock{t: time.Unix(1_800_000_000, 0)}
+	a.start(t, b.id, network, ck, false)
+	b.start(t, a.id, network, ck, false)
+	var toB bytes.Buffer
+	a.g.w, b.g.w = &toB, &bytes.Buffer{}
+	a.g.replies, b.g.replies = make(chan reply, maxReplies), make(chan reply, maxReplies)
+	if err := a.g.Offer(ctx); err != nil {
+		t.Fatal(err)
+	}
+	_, _, _ = ReadFrame(&toB)
+	_, offer, _ := ReadFrame(&toB)
+
+	a.g.wmu.Lock() // a send of a's, blocked in its write
+	b.g.wmu.Lock() // and one of b's
+	finished := make(chan struct{})
+	go func() {
+		a.g.resend(a.st.sheet.TxID()[:])
+		b.g.carrier(ctx, offer)
+		for range maxReplies + 5 {
+			a.g.resend(a.st.sheet.TxID()[:])
+		}
+		close(finished)
+	}()
+	select {
+	case <-finished:
+	case <-time.After(5 * time.Second):
+		t.Fatal("handling what arrived waited for the write lock")
+	}
+	a.g.wmu.Unlock()
+	b.g.wmu.Unlock()
+	if len(a.g.replies) != maxReplies || a.g.Counters.AskDropped.Load() != 6 {
+		t.Fatalf("%d replies waiting, %d dropped", len(a.g.replies), a.g.Counters.AskDropped.Load())
+	}
+	if r := <-b.g.replies; r.kind != KindNeedSheet {
+		t.Fatal("the parked carrier's sheet was not asked for")
+	}
+}
+
+// TestSheetsBounded: the sheets held stay within MaxSheets, the oldest
+// dropped first.
+func TestSheetsBounded(t *testing.T) {
+	ctx := context.Background()
+	c := newChain()
+	b := newEnd(t, c, 0x72, 1)
+	var peer [33]byte
+	copy(peer[:], b.id[:])
+	peer[32] ^= 1
+	b.start(t, peer, sha256.Sum256([]byte("tm_lab_net")), &clock{t: time.Unix(1_800_000_000, 0)}, false)
+	var first chainhash.Hash
+	for i := range MaxSheets + 5 {
+		s := newEnd(t, c, byte(0x80+i), 1).st.sheet
+		if i == 0 {
+			first = *s.TxID()
+		}
+		proof, _ := s.AtomicBEEF(false)
+		b.g.sheet(ctx, proof)
+	}
+	if len(b.g.held) != MaxSheets || len(b.g.heldOrder) != MaxSheets || b.g.held[first] != nil {
+		t.Fatalf("%d sheets held, order %d, the first still held: %v", len(b.g.held), len(b.g.heldOrder), b.g.held[first] != nil)
+	}
 }
