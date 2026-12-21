@@ -121,6 +121,9 @@ func (r *TreeRecord) Transaction() (*transaction.Transaction, error) {
 type state struct {
 	Version int          `json:"version"`
 	Trees   []TreeRecord `json:"trees"`
+	// PendingFunds are wallet payments made to the home and not yet in its
+	// pool, by txid (FundFromWallet, TakeFund).
+	PendingFunds []string `json:"pending_funds,omitempty"`
 }
 
 // Home is an open lab home: the embedded wallet (identity and coin pool),

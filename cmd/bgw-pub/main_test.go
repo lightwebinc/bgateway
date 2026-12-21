@@ -146,9 +146,19 @@ func TestChainCommands(t *testing.T) {
 	must(1, "fund", "-home", home, "-asset", f.AssetURL(), "-from-wallet", "http://127.0.0.1:1", "-sats", "5", "-header-source", "woc:main") // a public chain
 	realWallet := openWallet
 	openWallet = func(string) (wallet.Interface, error) { return mainnetWallet{}, nil }
-	if out := must(1, "fund", "-home", home, "-asset", f.AssetURL(), "-from-wallet", "http://127.0.0.1:1", "-sats", "5", "-header-source", src); !strings.Contains(out, "mainnet") {
-		t.Fatalf("mainnet wallet: %s", out)
+	// A header source that does not answer: refused before the wallet is
+	// asked anything (the stand-in wallet would panic on a payment).
+	if out := must(1, "fund", "-home", home, "-asset", f.AssetURL(), "-from-wallet", "http://127.0.0.1:1", "-sats", "5", "-header-source", src); !strings.Contains(out, "header source does not hold") {
+		t.Fatalf("header source down: %s", out)
 	}
+	if out := must(1, "fund", "-home", home, "-asset", f.AssetURL(), "-take", strings.Repeat("ab", 32), "-header-source", src); !strings.Contains(out, "header source does not hold") {
+		t.Fatalf("take with the header source down: %s", out)
+	}
+	must(1, "fund", "-home", home, "-asset", f.AssetURL(), "-from-wallet", "auth+https://wallet.example", "-sats", "5", "-header-source", src)            // another machine
+	must(1, "fund", "-home", home, "-asset", f.AssetURL(), "-from-wallet", "http://127.0.0.1:1", "-sats", "5", "-header-source", src, "-rpc", f.RPCURL()) // a flag of another way
+	must(1, "fund", "-home", home, "-asset", f.AssetURL(), "-take", strings.Repeat("ab", 32), "-header-source", src, "-sats", "5")                        // likewise
+	must(1, "fund", "-home", home, "-rpc", f.RPCURL(), "-asset", f.AssetURL(), "-blocks", "1", "-header-source", src)                                     // likewise
+	must(1, "fund", "-home", home, "-asset", f.AssetURL(), "-take", strings.Repeat("ab", 32))                                                             // no -header-source
 	openWallet = realWallet
 	if err := os.WriteFile(filepath.Join(home, "rpc-auth"), []byte(f.Auth+"\n"), 0o600); err != nil {
 		t.Fatal(err)

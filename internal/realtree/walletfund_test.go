@@ -6,12 +6,14 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/bsv-blockchain/go-sdk/chainhash"
 	"github.com/bsv-blockchain/go-sdk/script"
 	"github.com/bsv-blockchain/go-sdk/transaction"
 	"github.com/bsv-blockchain/go-sdk/wallet"
 
+	"github.com/lightwebinc/bcommon/walletfund"
 	"github.com/lightwebinc/bgateway/internal/fakenode"
 )
 
@@ -19,11 +21,13 @@ import (
 // CreateAction pays the asked output from its coinbase and broadcasts it.
 type bank struct {
 	wallet.Interface
-	t       *testing.T
-	h       *Home
-	n       Node
-	network wallet.Network
-	paid    int
+	t          *testing.T
+	h          *Home
+	n          Node
+	network    wallet.Network
+	paid       int
+	f          *fakenode.Node
+	otherChain bool
 }
 
 func (b *bank) GetNetwork(context.Context, any, string) (*wallet.GetNetworkResult, error) {
@@ -71,51 +75,131 @@ func (b *bank) CreateAction(ctx context.Context, args wallet.CreateActionArgs, _
 	return &wallet.CreateActionResult{Txid: id, Tx: beef}, nil
 }
 
-// nodeHeaders is the test node's headers as a chain tracker.
-type nodeHeaders struct{ f *fakenode.Node }
+func (b *bank) GetHeaderForHeight(_ context.Context, a wallet.GetHeaderArgs, _ string) (*wallet.GetHeaderResult, error) {
+	if b.otherChain {
+		return &wallet.GetHeaderResult{Header: make([]byte, 80)}, nil
+	}
+	blk, ok := b.f.At(a.Height)
+	if !ok {
+		return nil, errors.New("no such block")
+	}
+	return &wallet.GetHeaderResult{Header: blk.Header.Bytes()}, nil
+}
 
-func (c nodeHeaders) IsValidRootForHeight(_ context.Context, root *chainhash.Hash, height uint32) (bool, error) {
+// nodeHeaders is the test node's headers as a chain tracker: down, or
+// behind by one answer for each new height, when told to be.
+type nodeHeaders struct {
+	f      *fakenode.Node
+	down   bool
+	behind bool
+	asked  map[uint32]bool
+}
+
+func (c *nodeHeaders) IsValidRootForHeight(_ context.Context, root *chainhash.Hash, height uint32) (bool, error) {
+	if c.down {
+		return false, errors.New("connection refused")
+	}
+	if c.behind && !c.asked[height] {
+		c.asked[height] = true
+		return false, nil
+	}
 	b, ok := c.f.At(height)
 	return ok && b.Header.MerkleRoot == *root, nil
 }
 
-func (c nodeHeaders) CurrentHeight(context.Context) (uint32, error) { return c.f.Tip(), nil }
+func (c *nodeHeaders) CurrentHeight(context.Context) (uint32, error) { return c.f.Tip(), nil }
 
-// TestFundFromWallet funds a home from a wallet: the payment is taken
-// once it mines, a mainnet wallet is refused before it pays, and the
-// coin mints a sheet.
+// TestFundFromWallet funds a home from a wallet. Nothing is paid unless
+// node, wallet and header source are on one chain; a payment is taken once
+// it mines, also when the header source is a block behind the node; one
+// not mined in time is written down, not paid again, and taken later by
+// its txid.
 func TestFundFromWallet(t *testing.T) {
 	bh, f, n := fundedHome(t)
-	f.AutoMine = true
-	h, err := Init(homeDir(t))
+	// The bank pays each time with a whole coinbase: give it a second.
+	if _, err := bh.Fund(context.Background(), n, 1, 0); err != nil {
+		t.Fatal(err)
+	}
+	f.Mine(100)
+	dir := homeDir(t)
+	h, err := Init(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(h.Close)
+	t.Cleanup(func() { h.Close() })
 	ctx := context.Background()
-	w := &bank{t: t, h: bh, n: n, network: wallet.NetworkMainnet}
+	w := &bank{t: t, h: bh, n: n, f: f, network: wallet.NetworkMainnet}
 	p := mintParams(8)
-	hc := nodeHeaders{f}
+	p.Timeout = 300 * time.Millisecond
+	hc := &nodeHeaders{f: f, asked: map[uint32]bool{}}
 
-	if _, err := h.FundFromWallet(ctx, n, w, hc, 20000, p); !errors.Is(err, ErrMainnetWallet) {
+	// Refused before the wallet is asked to pay.
+	if _, err := h.FundFromWallet(ctx, n, w, hc, 20000, p); !errors.Is(err, ErrWallet) {
 		t.Fatalf("mainnet wallet: %v", err)
 	}
-	if w.paid != 0 {
-		t.Fatal("a mainnet wallet was asked to pay")
+	w.network = "regtest"
+	if _, err := h.FundFromWallet(ctx, n, w, hc, 20000, p); !errors.Is(err, ErrWallet) {
+		t.Fatalf("a network that is not testnet: %v", err)
 	}
+	w.network, w.otherChain = wallet.NetworkTestnet, true
+	if _, err := h.FundFromWallet(ctx, n, w, hc, 20000, p); !errors.Is(err, ErrWallet) {
+		t.Fatalf("a wallet on another chain: %v", err)
+	}
+	w.otherChain, hc.down = false, true
+	if _, err := h.FundFromWallet(ctx, n, w, hc, 20000, p); !errors.Is(err, ErrHeaders) {
+		t.Fatalf("header source down: %v", err)
+	}
+	hc.down = false
 	if _, err := h.FundFromWallet(ctx, n, w, hc, 0, p); err == nil {
 		t.Fatal("no amount: accepted")
 	}
+	if w.paid != 0 {
+		t.Fatalf("the wallet was asked to pay %d times before the checks passed", w.paid)
+	}
 
-	w.network = wallet.NetworkTestnet
+	// No block comes: the payment is written down and not paid again.
 	res, err := h.FundFromWallet(ctx, n, w, hc, 20000, p)
+	var pending *walletfund.PendingError
+	if !errors.As(err, &pending) || pending.Txid == "" || res == nil || res.Txid != pending.Txid {
+		t.Fatalf("no block: %+v %v", res, err)
+	}
+	h.Close()
+	if h, err = Open(dir); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.PendingFunds(); len(got) != 1 || got[0] != pending.Txid {
+		t.Fatalf("waiting payments: %v", got)
+	}
+	f.Mine(1)
+	if _, err := h.FundFromWallet(ctx, n, w, hc, 20000, p); !errors.Is(err, ErrPendingFund) || w.paid != 1 {
+		t.Fatalf("a second funding while one waits: %v, paid %d", err, w.paid)
+	}
+	// Taken by its txid, once; a second take adds nothing.
+	f.Mine(1)
+	res, err = h.TakeFund(ctx, n, hc, pending.Txid)
+	if err != nil || res.Added != 1 || res.Sats != 20000 || len(h.PendingFunds()) != 0 {
+		t.Fatalf("take: %+v %v, waiting %v", res, err, h.PendingFunds())
+	}
+	if res, err = h.TakeFund(ctx, n, hc, pending.Txid); err != nil || res.Added != 0 {
+		t.Fatalf("second take: %+v %v", res, err)
+	}
+
+	// The usual run, with a header source one answer behind the node for
+	// each new block: asked again, then taken.
+	f.AutoMine = true
+	p.Timeout = 2 * time.Second
+	for at := uint32(0); at <= f.Tip(); at++ {
+		hc.asked[at] = true // it holds the chain so far
+	}
+	hc.behind = true
+	res, err = h.FundFromWallet(ctx, n, w, hc, 30000, p)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Added != 1 || res.Sats != 20000 || res.Height == 0 || res.Txid == "" {
+	if res.Added != 1 || res.Sats != 30000 || res.Height == 0 || len(h.PendingFunds()) != 0 {
 		t.Fatalf("fund: %+v", res)
 	}
-	if ps := h.Pool(res.Height); ps.Outputs != 1 || ps.Spendable != 20000 {
+	if ps := h.Pool(res.Height); ps.Outputs != 2 || ps.Spendable != 50000 {
 		t.Fatalf("pool: %+v", ps)
 	}
 

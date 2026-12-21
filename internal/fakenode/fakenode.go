@@ -437,7 +437,9 @@ func (n *Node) serveRPC(w http.ResponseWriter, r *http.Request) {
 
 func headerJSON(b *Block) map[string]any {
 	return map[string]any{"hash": b.Hash.String(), "previousblockhash": b.Header.PrevHash.String(),
-		"merkleroot": b.Header.MerkleRoot.String(), "height": b.Height, "bits": fmt.Sprintf("%08x", b.Header.Bits)}
+		"merkleroot": b.Header.MerkleRoot.String(), "height": b.Height, "bits": fmt.Sprintf("%08x", b.Header.Bits),
+		// The rest of the 80 bytes, as the node answers them.
+		"version": b.Header.Version, "time": b.Header.Timestamp, "nonce": b.Header.Nonce}
 }
 
 func (n *Node) byHashLocked(s string) (*Block, bool) {
@@ -523,6 +525,13 @@ func (n *Node) serveAsset(w http.ResponseWriter, r *http.Request, p string) {
 			return
 		}
 		_, _ = w.Write(tx.Bytes())
+	case strings.HasPrefix(p, "header/") && strings.HasSuffix(p, "/json"):
+		b, ok := n.byHashLocked(strings.TrimSuffix(strings.TrimPrefix(p, "header/"), "/json"))
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		writeJSON(w, headerJSON(b))
 	case strings.HasPrefix(p, "header/"):
 		b, ok := n.byHashLocked(strings.TrimPrefix(p, "header/"))
 		if !ok {

@@ -5,13 +5,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/bsv-blockchain/go-sdk/chainhash"
 	base58 "github.com/bsv-blockchain/go-sdk/compat/base58"
 	"github.com/bsv-blockchain/go-sdk/transaction/chaintracker"
 	"github.com/bsv-blockchain/go-sdk/wallet"
 	"github.com/lightwebinc/bcommon/bwallet"
+	"github.com/lightwebinc/bcommon/nodeapi"
 	"github.com/lightwebinc/bcommon/walletfund"
 )
 
@@ -150,8 +153,84 @@ const RegtestBits = "207fffff"
 // ErrNotRegtest is a node whose tip is not a regtest header.
 var ErrNotRegtest = errors.New("realtree: the node's chain is not regtest (its tip's target is not " + RegtestBits + "); a lab home takes coin only on a regtest chain you run")
 
-// ErrMainnetWallet is a wallet on mainnet asked to fund a lab home.
-var ErrMainnetWallet = errors.New("realtree: the wallet is on mainnet; a lab home takes coin only from a wallet on the lab's chain")
+// ErrWallet is a wallet a lab home does not take coin from: one that does
+// not say it is on a test network, or that does not follow the node's
+// chain.
+var ErrWallet = errors.New("realtree: the wallet is not on the lab's chain")
+
+// ErrHeaders is a header source that does not hold the node's chain.
+var ErrHeaders = errors.New("realtree: the header source does not hold the node's chain")
+
+// ErrPendingFund is a home with a wallet payment made and not yet taken.
+var ErrPendingFund = errors.New("realtree: a wallet payment is waiting to be taken")
+
+// settle is how long a mined payment's import is tried again while the
+// header source catches up with the node.
+const settle = 2 * time.Minute
+
+// PendingFunds are the wallet payments made to the home and not yet in its
+// pool, by txid.
+func (h *Home) PendingFunds() []string { return slices.Clone(h.st.PendingFunds) }
+
+// labChain checks, before any coin moves, that the node is a regtest chain
+// and that wallet and header source both follow it. A locking script names
+// no network, and a wallet says only "mainnet" or "testnet", so the proof
+// that all three are on one chain is a block: the header one below the
+// node's tip (buried, so a daemon a block behind still holds it), which the
+// wallet must answer byte for byte and the header source must hold.
+func (h *Home) labChain(ctx context.Context, n Node, w wallet.Interface, hc chaintracker.ChainTracker) (*nodeapi.Header, error) {
+	tip, err := n.Asset.BestHeader(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("realtree: node tip: %w", err)
+	}
+	if err := tip.Check(); err != nil {
+		return nil, fmt.Errorf("realtree: node tip: %w", err)
+	}
+	if !strings.EqualFold(tip.Bits, RegtestBits) || tip.Height < 2 {
+		return nil, ErrNotRegtest
+	}
+	at := tip.Height - 1
+	hash, err := n.Asset.HashAtHeight(ctx, at)
+	if err != nil {
+		return nil, fmt.Errorf("realtree: node block %d: %w", at, err)
+	}
+	hd, err := n.Asset.Header(ctx, hash)
+	if err != nil {
+		return nil, fmt.Errorf("realtree: node header %d: %w", at, err)
+	}
+	if err := hd.Check(); err != nil || hd.Hash != tip.Prev || !strings.EqualFold(hd.Bits, RegtestBits) {
+		return nil, fmt.Errorf("realtree: node header %d does not chain to its tip as a regtest header: %v", at, err)
+	}
+	root, err := chainhash.NewHashFromHex(hd.MerkleRoot)
+	if err != nil {
+		return nil, err
+	}
+	ok, err := hc.IsValidRootForHeight(ctx, root, at)
+	if err != nil {
+		return nil, fmt.Errorf("%w: block %d: %w", ErrHeaders, at, err)
+	}
+	if !ok {
+		return nil, fmt.Errorf("%w: it holds another block at height %d, or none", ErrHeaders, at)
+	}
+	if w == nil {
+		return tip, nil
+	}
+	net, err := w.GetNetwork(ctx, nil, Originator)
+	if err != nil {
+		return nil, fmt.Errorf("realtree: the wallet's network: %w", err)
+	}
+	if net == nil || net.Network != wallet.NetworkTestnet {
+		return nil, fmt.Errorf("%w: it does not say it is on a test network", ErrWallet)
+	}
+	wh, err := w.GetHeaderForHeight(ctx, wallet.GetHeaderArgs{Height: at}, Originator)
+	if err != nil {
+		return nil, fmt.Errorf("%w: it has no header for block %d: %w", ErrWallet, at, err)
+	}
+	if wh == nil || len(wh.Header) != 80 || chainhash.DoubleHashH(wh.Header).String() != hd.Hash {
+		return nil, fmt.Errorf("%w: its block %d is not the node's", ErrWallet, at)
+	}
+	return tip, nil
+}
 
 // FundFromWallet has a BRC-100 wallet pay sats to the home's funding key
 // and takes the payment into the pool once it has mined, its proof checked
@@ -159,13 +238,16 @@ var ErrMainnetWallet = errors.New("realtree: the wallet is on mainnet; a lab hom
 // nothing and needs no node credentials: the wallet chooses its coin,
 // broadcasts, and keeps its change.
 //
-// Two checks come before the wallet is asked to pay, because a locking
-// script names no network and a wallet on another chain would pay its coin
-// to a lab key: the node's tip must carry the regtest target
-// (ErrNotRegtest), and the wallet must not say it is on mainnet
-// (ErrMainnetWallet). A payment made and not in the pool when the wait
-// ends is a *walletfund.PendingError naming its txid: the coin is at the
-// home's key, and FundFromWallet is not asked again for it.
+// Before the wallet is asked to pay, the node must be a regtest chain and
+// the wallet and the header source must both follow it (ErrNotRegtest,
+// ErrWallet, ErrHeaders), and no earlier payment may be waiting
+// (ErrPendingFund).
+//
+// A payment is written to the home as waiting before its block is waited
+// for. One made and not in the pool when the wait ends is a
+// *walletfund.PendingError naming its txid: the coin is at the home's key,
+// and TakeFund takes it later. FundFromWallet does not pay again while it
+// waits.
 func (h *Home) FundFromWallet(ctx context.Context, n Node, w wallet.Interface, headers chaintracker.ChainTracker, sats uint64, p MintParams) (*WalletFund, error) {
 	if n.Asset == nil || w == nil || headers == nil {
 		return nil, errors.New("realtree: wallet funding needs the node's asset API, a wallet and a header source")
@@ -173,40 +255,105 @@ func (h *Home) FundFromWallet(ctx context.Context, n Node, w wallet.Interface, h
 	if sats == 0 {
 		return nil, errors.New("realtree: wallet funding needs an amount")
 	}
+	if len(h.st.PendingFunds) > 0 {
+		return nil, fmt.Errorf("%w: %s", ErrPendingFund, strings.Join(h.st.PendingFunds, ", "))
+	}
 	if _, err := h.FundAddress(); err != nil {
 		return nil, err
 	}
-	tip, err := n.Asset.BestHeader(ctx)
+	tip, err := h.labChain(ctx, n, w, headers)
 	if err != nil {
-		return nil, fmt.Errorf("realtree: node tip: %w", err)
-	}
-	if !strings.EqualFold(tip.Bits, RegtestBits) {
-		return nil, ErrNotRegtest
-	}
-	net, err := w.GetNetwork(ctx, nil, Originator)
-	if err != nil {
-		return nil, fmt.Errorf("realtree: the wallet's network: %w", err)
-	}
-	if net == nil || net.Network != wallet.NetworkTestnet {
-		return nil, ErrMainnetWallet
+		return nil, err
 	}
 	lock, err := h.Signer().FundScript()
 	if err != nil {
 		return nil, err
 	}
 	pay, err := walletfund.Pay(ctx, w, Originator, lock, sats, "Fund a bgateway lab home")
+	var pending *walletfund.PendingError
+	if errors.As(err, &pending) && pending.Txid != "" {
+		// The wallet made the payment and could not finish sending it: it
+		// may still mine.
+		h.st.PendingFunds = append(h.st.PendingFunds, pending.Txid)
+		if serr := h.save(); serr != nil {
+			return nil, errors.Join(err, serr)
+		}
+		return &WalletFund{Txid: pending.Txid}, err
+	}
 	if err != nil {
 		return nil, err
 	}
 	res := &WalletFund{Txid: pay.Txid}
+	h.st.PendingFunds = append(h.st.PendingFunds, pay.Txid)
+	if err := h.save(); err != nil {
+		return res, &walletfund.PendingError{Txid: pay.Txid, Err: err}
+	}
 	if p.Note != nil {
 		p.Note("the wallet paid %d sat in %s; waiting for the block that mines it", sats, pay.Txid)
 	}
-	im, err := walletfund.Import(ctx, pay, lock, headers, h.payer(n, tip.Height, &p, nil), n.Asset)
+	// The node shows a block before a header daemon beside it does: a
+	// payment that is mined and not yet provable is asked for again.
+	payer := h.payer(n, tip.Height, &p, nil)
+	var im *bwallet.Import
+	var until time.Time
+	for {
+		im, err = walletfund.Import(ctx, pay, lock, headers, payer, n.Asset)
+		if err == nil || !errors.As(err, &pending) || ctx.Err() != nil {
+			break
+		}
+		if _, _, perr := n.Asset.Proof(ctx, pay.Txid); perr != nil {
+			break // not mined: the wait for its block ended
+		}
+		if until.IsZero() {
+			until = time.Now().Add(settle)
+		}
+		if !time.Now().Before(until) {
+			break
+		}
+		if p.Note != nil {
+			p.Note("the payment is mined and its proof does not check yet (%v); asking again", pending.Err)
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(2 * time.Second):
+		}
+	}
 	if err != nil {
 		return res, err
 	}
+	return h.take(res, im)
+}
+
+// take puts an imported payment in the pool and stops waiting for it.
+func (h *Home) take(res *WalletFund, im *bwallet.Import) (*WalletFund, error) {
 	res.Txid, res.Height, res.Sats = im.Txid, im.Height, im.Sats
-	res.Added, err = h.wallet.Pool.Add(im.Outputs...)
-	return res, err
+	var err error
+	if res.Added, err = h.wallet.Pool.Add(im.Outputs...); err != nil {
+		return res, err
+	}
+	h.st.PendingFunds = slices.DeleteFunc(h.st.PendingFunds, func(id string) bool { return strings.EqualFold(id, im.Txid) })
+	return res, h.save()
+}
+
+// TakeFund takes a mined payment to the home's funding key into the pool
+// by its txid: one FundFromWallet made and could not take, or any other
+// payment to that key on the lab's chain. The node must be a regtest chain
+// the header source follows. A payment not mined yet is bwallet.ErrUnmined;
+// one already in the pool adds nothing.
+func (h *Home) TakeFund(ctx context.Context, n Node, headers chaintracker.ChainTracker, txid string) (*WalletFund, error) {
+	if n.Asset == nil || headers == nil {
+		return nil, errors.New("realtree: taking a payment needs the node's asset API and a header source")
+	}
+	if _, err := h.labChain(ctx, n, nil, headers); err != nil {
+		return nil, err
+	}
+	lock, err := h.Signer().FundScript()
+	if err != nil {
+		return nil, err
+	}
+	im, err := bwallet.ImportTxid(ctx, txid, lock, n.Asset, headers)
+	if err != nil {
+		return nil, err
+	}
+	return h.take(&WalletFund{}, im)
 }

@@ -107,8 +107,8 @@ bgateway runs on two kinds of chain, and on neither mainnet nor testnet:
   wallet on that chain (`-from-wallet`), or by mining (coinbase: only on a
   regtest chain you run (development and tests)). Its address is the
   testnet and regtest form and a mainnet form is refused; a wallet is asked
-  to pay only when the node's tip carries the regtest target and the wallet
-  does not say it is on mainnet.
+  to pay only when the node is a regtest chain and the wallet and the header
+  source both hold the node's own block.
 
 The router itself reads whatever headers its `-headers` file names, and
 `bca.Mainnet` is the paper's work rule, but no tool here mints a funding tree

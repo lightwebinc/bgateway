@@ -6,7 +6,8 @@ delivers a batch only when its stamp checks from headers, once, and its
 body opens. The stream itself is trusted for nothing.
 
 This is the first step of the BEEF over IP work. It is a lab feature: the
-home is funded by mining on a chain you run, and the formats may still
+home is funded on a regtest chain you run, by mining or from a wallet on
+that chain, and the formats may still
 change before anything is published under them.
 
 ## What is new here

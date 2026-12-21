@@ -40,8 +40,8 @@ that chain's headers ([Real-chain trees](#real-chain-trees-regtest)).
 | Mainnet, testnet | nothing | not supported |
 
 The regtest home is funded by `bgw-pub chain fund`: by a wallet on that
-chain (`-from-wallet`, asked to pay only when the node's tip carries the
-regtest target and the wallet does not say it is on mainnet), or by mining
+chain (`-from-wallet`, asked to pay only when the node is a regtest chain
+and wallet and header source both hold the node's own block), or by mining
 coinbase (coinbase: only on a regtest chain you run (development and
 tests)), to a testnet and regtest address; a mainnet-encoded address is
 refused. The router reads whatever headers
@@ -397,9 +397,12 @@ the node's JSON-RPC `generatetoaddress`, paying the funding key's testnet
 and regtest address (version 0x6f; a mainnet-encoded address is refused
 before anything is mined), each block's coinbase added to the pool. A
 coinbase is spendable once 100 blocks bury it, whoever mines them, so on a
-chain that mines on its own one funding block is enough. It is the only way
-coin enters the pool: there is no path that imports a payment from a
-wallet, which is why the home has no mainnet or testnet use. Mining and
+chain that mines on its own one funding block is enough. The other way coin
+enters the pool is a wallet on the same chain (`chain fund -from-wallet`),
+and it is held to that chain before anything is paid: the node's headers
+must carry the regtest target, and the wallet and the header source must
+both hold the node's own block one below its tip. That is why the home has
+no mainnet or testnet use. Mining and
 minting are deliberate steps; publishing never spends coin.
 
 **Minting** takes the fee coin from the pool through bcommon's

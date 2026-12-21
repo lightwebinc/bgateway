@@ -1,6 +1,8 @@
 // Package realtree mints bgateway funding trees on a regtest chain you run
 // (a Teranode regtest node), never mainnet or testnet: the pool is funded
-// only by mining coinbase, so it has no path that takes coin from a wallet.
+// by mining coinbase, or by a wallet shown to be on that same regtest chain
+// (FundFromWallet: the node's headers carry the regtest target, and wallet
+// and header source both hold the node's own block).
 //
 // Everywhere else in this repository a funding tree is mined on the
 // synthetic lab chain (internal/lab), whose headers no node knows. Here a
