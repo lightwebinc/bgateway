@@ -200,7 +200,7 @@ func (h *Home) Mint(ctx context.Context, n Node, p MintParams) (*TreeRecord, err
 		for i := len(sizes) - 1; i >= 0 && errors.Is(err, bwallet.ErrNoSpendable); i-- {
 			in, err = payer.TakeAtLeast(ctx, sizes[i])
 		}
-		if len(sizes) == 0 {
+		if errors.Is(err, bwallet.ErrNoSpendable) {
 			err = fmt.Errorf("%w of at least %d sat (the tree's value and its least fee)", bwallet.ErrNoSpendable, least)
 		}
 	}

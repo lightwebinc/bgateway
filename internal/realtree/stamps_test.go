@@ -7,10 +7,13 @@ import (
 	"errors"
 	"net"
 	"os"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/lightwebinc/bcommon/bwallet"
 	"github.com/lightwebinc/bcommon/goldentest"
 	"github.com/lightwebinc/bcommon/mint"
 	"github.com/lightwebinc/bcommon/postage"
@@ -381,5 +384,59 @@ func TestMintCoinJustLargeEnough(t *testing.T) {
 	p.Fees = mint.Fees{SatPerByte: 1, Floor: 250, Max: 4500}
 	if _, err := h.Mint(ctx, n, p); err != nil {
 		t.Fatalf("fee ceiling: %v", err)
+	}
+}
+
+// TestMintCoinOfSeveral: of small change, a coin that covers the tree's
+// least cost and not its real one, a coin that covers it well, and a far
+// larger coin, the mint spends the third: the smallest that is sure to do.
+func TestMintCoinOfSeveral(t *testing.T) {
+	h, f, n := fundedHome(t)
+	f.AutoMine = true
+	ctx := context.Background()
+	if _, err := h.Fund(ctx, n, 3, 0); err != nil {
+		t.Fatal(err)
+	}
+	f.Mine(100)
+	sizes := func() []uint64 {
+		var out []uint64
+		for _, o := range h.wallet.Pool.Outputs() {
+			out = append(out, o.Satoshis)
+		}
+		slices.Sort(out)
+		return out
+	}
+	whole := sizes()[3]
+	rec, err := h.Mint(ctx, n, mintParams(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Cut three of the four coins down, one mint each.
+	for _, left := range []uint64{4288, 7288, 20000} {
+		p := mintParams(1)
+		p.Satoshis = whole - 1 - rec.Fee - left
+		if _, err := h.Mint(ctx, n, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := sizes()
+	if len(got) != 4 || got[0] > 4300 || got[1] < 7200 || got[1] > 7300 || got[2] < 19900 || got[2] > 20100 || got[3] != whole {
+		t.Fatalf("pool before: %v", got)
+	}
+	// 64 x 100 costs about 9,855 sat: its least cost is 6,651.
+	p := mintParams(64)
+	p.Satoshis = 100
+	if _, err := h.Mint(ctx, n, p); err != nil {
+		t.Fatal(err)
+	}
+	after := sizes()
+	if len(after) != 4 || after[0] != got[0] || after[3] != whole || !slices.Contains(after, got[1]) || slices.Contains(after, got[2]) {
+		t.Fatalf("pool after: %v, before %v", after, got)
+	}
+	// No coin large enough: the refusal says how much is wanted.
+	p = mintParams(1)
+	p.Satoshis = whole
+	if _, err := h.Mint(ctx, n, p); !errors.Is(err, bwallet.ErrNoSpendable) || !strings.Contains(err.Error(), "at least") {
+		t.Fatalf("no coin: %v", err)
 	}
 }
