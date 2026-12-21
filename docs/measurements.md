@@ -1347,6 +1347,13 @@ In each the sender's offer was not taken, it backed off, and it spent one
 stamp for each try. A duplicate (the same carrier again) needs a stream
 replayed, which no command does: the unit tests cover it.
 
-**What it does not.** One host and loopback: nothing here is about a
-network. The synthetic packets are small. The rate past the reservation
+**Across two hosts.** The sender on one host and the listener on a lab
+host, over the lab's 10 Gb/s network, at the sender's default rate of
+1,000 packets a second: 1,357 batches (8,941 packets) were sent and each
+was delivered once, with no refusal, until the sender's last stamp was
+spent; the sender then stopped with exit code 1, as it does when stamps run
+out. This run proves the link between hosts and says nothing about rate.
+
+**What it does not.** The measured runs are one host and loopback: nothing
+in them is about a network. The synthetic packets are small. The rate past the reservation
 limit (signing a carrier for each batch, one at a time) was not profiled.
