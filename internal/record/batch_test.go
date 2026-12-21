@@ -1,0 +1,191 @@
+package record
+
+import (
+	"bytes"
+	"errors"
+	"testing"
+
+	"github.com/lightwebinc/bcommon/cbor"
+)
+
+func sampleBatch(t *testing.T) *Batch {
+	t.Helper()
+	body, err := EncodePackets([][]byte{{0x45, 1, 2}, {0x60, 3}}, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &Batch{Seq: 9, Type: TypeIPPackets, Body: body, Created: 1_800_000_000_000_000}
+	// The generator point: a key in its one encoding.
+	copy(r.Publisher[:], []byte{0x02, 0x79, 0xbe, 0x66, 0x7e, 0xf9, 0xdc, 0xbb, 0xac, 0x55, 0xa0, 0x62, 0x95, 0xce, 0x87, 0x0b, 0x07,
+		0x02, 0x9b, 0xfc, 0xdb, 0x2d, 0xce, 0x28, 0xd9, 0x59, 0xf2, 0x81, 0x5b, 0x16, 0xf8, 0x17, 0x98})
+	for i := range r.Network {
+		r.Network[i] = byte(i)
+	}
+	for i := range r.SheetKey {
+		r.SheetKey[i] = 0xa0 + byte(i)
+	}
+	return r
+}
+
+func TestBatchRoundTrip(t *testing.T) {
+	r := sampleBatch(t)
+	r.Unknown = map[uint64]RawMessage{12: {0x18, 0x2a}}
+	b, err := r.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	back, err := DecodeBatch(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := back.Encode()
+	if err != nil || !bytes.Equal(again, b) {
+		t.Fatalf("does not read back: %v", err)
+	}
+	if v, ok := IsBatch(b); !ok || v != 2 {
+		t.Fatal("not told as version 2")
+	}
+	pub, key, err := Peek(b)
+	if err != nil || pub != r.Publisher || key != r.SheetKey {
+		t.Fatalf("peek: %v", err)
+	}
+	// A seq of every head length keeps the peek's offsets right.
+	for _, seq := range []uint64{1, 23, 24, 255, 256, 65536, 1 << 32, 1<<64 - 1} {
+		r.Seq = seq
+		b, err := r.Encode()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, key, err := Peek(b); err != nil || key != r.SheetKey {
+			t.Fatalf("peek at seq %d: %v", seq, err)
+		}
+	}
+}
+
+func TestBatchRefusals(t *testing.T) {
+	edit := func(f func(*Batch)) error {
+		r := sampleBatch(t)
+		f(r)
+		_, err := r.Encode()
+		return err
+	}
+	for name, c := range map[string]struct {
+		f    func(*Batch)
+		want error
+	}{
+		"seq zero":           {func(r *Batch) { r.Seq = 0 }, ErrField},
+		"type zero":          {func(r *Batch) { r.Type = 0 }, ErrField},
+		"empty body":         {func(r *Batch) { r.Body = nil }, ErrField},
+		"key ref, no suite":  {func(r *Batch) { r.KeyRef = []byte{1} }, ErrField},
+		"suite 1, short ref": {func(r *Batch) { r.Suite = 1; r.KeyRef = make([]byte, 16) }, ErrField},
+		"suite 1, bad key":   {func(r *Batch) { r.Suite = 1; r.KeyRef = make([]byte, KeyRefSuite1) }, ErrField},
+		"suite 1, short body": {func(r *Batch) {
+			r.Suite = 1
+			r.KeyRef = append(r.Publisher[:], make([]byte, 16)...)
+			r.Body = make([]byte, 16)
+		}, ErrField},
+		"long key ref":         {func(r *Batch) { r.Suite = 9; r.KeyRef = make([]byte, 65) }, ErrBounds},
+		"sealed offer":         {func(r *Batch) { r.Type = TypeOffer; r.Suite = 9 }, ErrField},
+		"clear body not array": {func(r *Batch) { r.Body = []byte{0x01} }, ErrShape},
+		"bad padding":          {func(r *Batch) { r.Body = append(r.Body, 1) }, ErrMalformed},
+		"bad offer":            {func(r *Batch) { r.Type = TypeOffer; r.Body = make([]byte, OfferLen) }, ErrField},
+		"publisher not a key":  {func(r *Batch) { r.Publisher[0] = 4 }, ErrField},
+		"unknown key 64":       {func(r *Batch) { r.Unknown = map[uint64]RawMessage{64: {0x01}} }, ErrField},
+		"unknown key 9":        {func(r *Batch) { r.Unknown = map[uint64]RawMessage{9: {0x01}} }, ErrField},
+	} {
+		if err := edit(c.f); !errors.Is(err, c.want) {
+			t.Errorf("%s: %v, want %v", name, err, c.want)
+		}
+	}
+	// An unknown suite and an unknown payload type are opaque, not refused.
+	if err := edit(func(r *Batch) { r.Suite = 9; r.KeyRef = []byte{1, 2}; r.Body = []byte{7} }); err != nil {
+		t.Errorf("an unknown suite: %v", err)
+	}
+	if err := edit(func(r *Batch) { r.Type = 200; r.Body = []byte{7} }); err != nil {
+		t.Errorf("an unknown payload type: %v", err)
+	}
+}
+
+// TestBatchCritical: a key of 64 or above refuses the record on decode, and a
+// version 1 record is not a version 2 one.
+func TestBatchCritical(t *testing.T) {
+	r := sampleBatch(t)
+	b, _ := r.Encode()
+	v, err := cbor.DecodeValue(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := append(v.(cbor.Map), cbor.Pair{Key: uint64(64), Val: uint64(1)})
+	crit, err := cbor.Encode(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := DecodeBatch(crit); !errors.Is(err, ErrCritical) {
+		t.Fatalf("key 64: %v, want %v", err, ErrCritical)
+	}
+	m = append(v.(cbor.Map), cbor.Pair{Key: uint64(63), Val: uint64(1)})
+	fine, _ := cbor.Encode(m)
+	if _, err := DecodeBatch(fine); err != nil {
+		t.Fatalf("key 63: %v", err)
+	}
+	if _, err := DecodeBatch(b[:len(b)-1]); err == nil {
+		t.Fatal("a truncated record decoded")
+	}
+	if _, err := DecodeBatch(append(bytes.Clone(b), 0)); err == nil {
+		t.Fatal("a record with a trailing byte decoded")
+	}
+}
+
+func TestPacketsBody(t *testing.T) {
+	if _, err := EncodePackets([][]byte{{1}}, int(^uint(0)>>1)); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("padding past any bound: %v", err)
+	}
+	if _, err := EncodePackets(nil, 0); !errors.Is(err, ErrBounds) {
+		t.Fatalf("no packets: %v", err)
+	}
+	if _, err := EncodePackets([][]byte{make([]byte, MaxPacketSize+1)}, 0); !errors.Is(err, ErrBounds) {
+		t.Fatalf("a long packet: %v", err)
+	}
+	b, err := EncodePackets([][]byte{{1}, {2, 3}}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, pad := range []int{0, 1, 300} {
+		got, err := DecodePackets(append(bytes.Clone(b), make([]byte, pad)...))
+		if err != nil || len(got) != 2 || !bytes.Equal(got[1], []byte{2, 3}) {
+			t.Fatalf("pad %d: %v", pad, err)
+		}
+	}
+	if _, err := DecodePackets([]byte{0x80}); !errors.Is(err, ErrBounds) {
+		t.Fatalf("an empty array: %v", err)
+	}
+	if _, err := DecodePackets([]byte{0x81, 0x01}); !errors.Is(err, ErrShape) {
+		t.Fatalf("a packet that is a number: %v", err)
+	}
+	o := Offer{NotAfter: 1_900_000_000}
+	copy(o.OneTime[:], sampleBatch(t).Publisher[:])
+	if back, err := ParseOffer(o.Bytes()); err != nil || back != o {
+		t.Fatalf("offer: %v", err)
+	}
+}
+
+func FuzzDecodeBatch(f *testing.F) {
+	r := &Batch{Seq: 1, Type: 200, Body: []byte{1}}
+	copy(r.Publisher[:], []byte{0x02, 0x79, 0xbe, 0x66, 0x7e, 0xf9, 0xdc, 0xbb, 0xac, 0x55, 0xa0, 0x62, 0x95, 0xce, 0x87, 0x0b, 0x07,
+		0x02, 0x9b, 0xfc, 0xdb, 0x2d, 0xce, 0x28, 0xd9, 0x59, 0xf2, 0x81, 0x5b, 0x16, 0xf8, 0x17, 0x98})
+	b, _ := r.Encode()
+	f.Add(b)
+	f.Fuzz(func(t *testing.T, in []byte) {
+		got, err := DecodeBatch(in)
+		if err != nil {
+			return
+		}
+		again, err := got.Encode()
+		if err != nil || !bytes.Equal(again, in) {
+			t.Fatalf("an accepted record does not encode back: %v", err)
+		}
+		if pub, key, err := Peek(in); err != nil || pub != got.Publisher || key != got.SheetKey {
+			t.Fatalf("peek disagrees with decode: %v", err)
+		}
+	})
+}
