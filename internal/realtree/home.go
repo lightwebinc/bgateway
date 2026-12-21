@@ -325,7 +325,11 @@ type stampState struct {
 
 // loadStamps raises each sheet's reserved count to what the stamp file
 // holds. A home that says it keeps one and has none is refused: the stamps
-// it handed out are not known.
+// it handed out are not known. So is one whose stamp file holds less for a
+// sheet than the state file: the stamp file is written first and lowered
+// last, so that is not this home's own file as it was left (a copy from a
+// backup, an edit). An old copy that still holds as much as the state file
+// cannot be told from the true one.
 func loadStamps(path string, trees []TreeRecord) error {
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -340,9 +344,14 @@ func loadStamps(path string, trees []TreeRecord) error {
 	}
 	for i := range trees {
 		r := &trees[i]
-		if n, ok := ss.Reserved[r.Txid]; ok && r.SheetKey != "" && n > r.Reserved {
-			r.Reserved = min(n, r.Outputs)
+		if r.SheetKey == "" {
+			continue
 		}
+		n := ss.Reserved[r.Txid]
+		if n < r.Reserved {
+			return fmt.Errorf("realtree: %s holds %d reserved stamps for sheet %s and %s holds %d: it is not this home's own stamp file, and the stamps handed out are not known", stampFile, n, r.Txid, stateFile, r.Reserved)
+		}
+		r.Reserved = min(n, r.Outputs)
 	}
 	return nil
 }

@@ -370,7 +370,7 @@ func chainFundWallet(ctx context.Context, nf *nodeFlags, url, source, txid strin
 	case errors.Is(err, realtree.ErrPendingFund) && slices.Contains(h.PendingFunds(), zero):
 		return fmt.Errorf("%w; nothing was paid now; an earlier payment the wallet gave no name for is waiting (%s): find its txid in the wallet, take it with bgw-pub chain fund -home %s -asset %s -header-source %s -take TXID, then end the wait with -forget %s",
 			err, strings.Join(h.PendingFunds(), ", "), nf.home, nf.asset, source, zero)
-	case txid != "" && (errors.Is(err, bwallet.ErrPaysNothing) || errors.Is(err, bwallet.ErrSpent)):
+	case txid != "" && (errors.Is(err, bwallet.ErrPaysNothing) || errors.Is(err, bwallet.ErrSpent)) && !slices.Contains(h.PendingFunds(), strings.ToLower(txid)):
 		return fmt.Errorf("%w; it is no longer waited for", err)
 	case errors.Is(err, realtree.ErrPendingFund):
 		return fmt.Errorf("%w; nothing was paid now; "+later+"; if it never reached a block, bgw-pub chain fund -forget stops the wait",

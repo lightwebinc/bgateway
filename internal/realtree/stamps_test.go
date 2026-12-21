@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"net"
 	"os"
@@ -444,7 +445,8 @@ func TestMintCoinOfSeveral(t *testing.T) {
 
 // TestStampFile: reservations go to the small stamp file and leave the
 // state file alone after the first; the next run reads them from it; a
-// home whose stamp file is gone is refused; a clean end lowers both.
+// home whose stamp file is gone, or holds less than the state file, is
+// refused; a clean end writes both.
 func TestStampFile(t *testing.T) {
 	h, dir := sheetHome(t, 80)
 	ctx := context.Background()
@@ -469,8 +471,21 @@ func TestStampFile(t *testing.T) {
 	if err != nil || !bytes.Equal(before, after) {
 		t.Fatalf("the state file was written for a reservation: %v", err)
 	}
-	if !bytes.Contains(after, []byte(`"reserved": 16`)) {
-		t.Fatal("the state file does not hold the first reservation alone")
+	onDisk := func() int {
+		raw, err := os.ReadFile(state)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var st struct {
+			Trees []TreeRecord `json:"trees"`
+		}
+		if err := json.Unmarshal(raw, &st); err != nil || len(st.Trees) != 1 {
+			t.Fatalf("state file: %v", err)
+		}
+		return st.Trees[0].Reserved
+	}
+	if got := onDisk(); got != 16 {
+		t.Fatalf("the state file holds %d reserved, want the first reservation alone", got)
 	}
 	// The run ends without a release: the next starts past all it reserved.
 	h.Close()
@@ -482,11 +497,15 @@ func TestStampFile(t *testing.T) {
 	if st, err := s2.Next(ctx); err != nil || st.Vout != 48 {
 		t.Fatalf("next run: output %d, %v; want 48", st.Vout, err)
 	}
-	// A clean end: the one unused reservation is given back in both files.
+	// A clean end: the unused part of the reservation is given back, and
+	// both files hold what was handed out.
 	if err := s2.Release(); err != nil {
 		t.Fatal(err)
 	}
 	h2.Close()
+	if got := onDisk(); got != 49 {
+		t.Fatalf("the state file holds %d reserved after a release, want 49", got)
+	}
 	h3, err := Open(dir)
 	if err != nil {
 		t.Fatal(err)
@@ -495,20 +514,12 @@ func TestStampFile(t *testing.T) {
 		t.Fatalf("after a release: output %d, %v; want 49", st.Vout, err)
 	}
 	h3.Close()
-	// A count never goes down by the stamp file: an old copy of it is
-	// passed over for the state file's.
-	if err := os.WriteFile(filepath.Join(dir, stampFile), []byte(`{"version":1,"reserved":{}}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	h4, err := Open(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := h4.st.Trees[0].Reserved; got != 49 {
-		t.Fatalf("reserved %d from the state file, want 49", got)
-	}
-	h4.Close()
-	for _, bad := range []string{`{"version":2,"reserved":{}}`, `{`} {
+	// A stamp file that holds less than the state file is not this home's.
+	txid := h3.st.Trees[0].Txid
+	for _, bad := range []string{
+		`{"version":2,"reserved":{}}`, `{`, `{"version":1}`, `{"version":1,"reserved":{}}`,
+		`{"version":1,"reserved":{"` + txid + `":48}}`, `{"version":1,"reserved":{"` + txid + `":-1}}`,
+	} {
 		if err := os.WriteFile(filepath.Join(dir, stampFile), []byte(bad), 0o600); err != nil {
 			t.Fatal(err)
 		}

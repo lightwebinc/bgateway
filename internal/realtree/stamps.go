@@ -82,9 +82,9 @@ func (s *Stamps) Release() error {
 	if !changed {
 		return nil
 	}
-	// A count is the larger of the two files', so the state file is
-	// lowered first: an end between the two writes loses stamps, and
-	// repeats none.
+	// The stamp file never holds less than the state file, so the state
+	// file is written first: an end between the two writes loses stamps,
+	// and repeats none.
 	if err := s.h.save(); err != nil {
 		return err
 	}

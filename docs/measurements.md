@@ -1321,11 +1321,31 @@ second on the host, before and after one change.
 1. Before, the sender wrote and synced the whole state file for every 16
    stamps: 28 writes of 2.2 MB a second were the limit, not the CPU.
 2. After, a reservation is a file of about 1.5 kB. The rate rose by 41%.
-3. The limit is still the reservation: about 40 synced writes a second,
-   each a file sync, a rename and a directory sync. No core is busy. A
-   throwaway build that reserved 1,024 stamps at a time sent about 980
-   batches a second, which bounds what a larger reservation buys; a
-   killed run would then lose up to 1,023 stamps in place of 15.
+3. The reservation still looks like the limit: about 40 synced writes a
+   second, each a file sync, a rename and a directory sync, and no core
+   is busy. The evidence is indirect: a throwaway build that reserved
+   1,024 stamps at a time sent about 980 batches a second, which bounds
+   what a larger reservation buys; a killed run would then lose up to
+   1,023 stamps in place of 15. The reservations are about 60 kB a
+   second, so most of the 32 MB/s the disk still saw was not theirs: the
+   disk is shared with the rest of the host and with each end's record
+   of stamps seen, and the writers were not told apart.
+4. The two runs differ in length (10,000 and 5,000 batches); the rates
+   are medians over the busy seconds of each.
+
+**Refusals on the same link.** Each case is one sender asked for 64
+packets against a listener set to refuse it; nothing was delivered in any
+of them, and a clean run between them delivered all 64.
+
+| Listener set with | Counter that moved | Count |
+|---|---|---|
+| another peer's key (`-peer`) | `not_allowed` | 2 |
+| another network (`-topic`) | `wrong_network` | 2 |
+| `-max-age 5`, the sender's sheet 33 blocks old | `stale` | 4 |
+
+In each the sender's offer was not taken, it backed off, and it spent one
+stamp for each try. A duplicate (the same carrier again) needs a stream
+replayed, which no command does: the unit tests cover it.
 
 **What it does not.** One host and loopback: nothing here is about a
 network. The synthetic packets are small. The rate past the reservation
