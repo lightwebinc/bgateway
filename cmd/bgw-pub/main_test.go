@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bsv-blockchain/go-sdk/wallet"
 	"github.com/lightwebinc/bgateway/internal/carrier"
 	"github.com/lightwebinc/bgateway/internal/fakenode"
 	"github.com/lightwebinc/bgateway/internal/lab"
@@ -136,6 +137,41 @@ func TestChainCommands(t *testing.T) {
 	must(2, "nonsense")
 	must(1, "fund", "-home", home, "-rpc", f.RPCURL(), "-asset", f.AssetURL())                 // no -blocks
 	must(1, "fund", "-home", home, "-rpc", f.RPCURL(), "-asset", f.AssetURL(), "-blocks", "1") // no credentials
+	// Funding from a wallet: its flags, and a wallet on mainnet refused.
+	src := "chaintracks:http://127.0.0.1:1/chaintracks/v2"
+	must(1, "fund", "-home", home, "-asset", f.AssetURL(), "-from-wallet", "http://127.0.0.1:1")                                             // no -sats
+	must(1, "fund", "-home", home, "-asset", f.AssetURL(), "-from-wallet", "http://127.0.0.1:1", "-sats", "5")                               // no -header-source
+	must(1, "fund", "-home", home, "-asset", f.AssetURL(), "-from-wallet", "http://127.0.0.1:1", "-sats", "5", "-blocks", "1")               // two ways at once
+	must(1, "fund", "-home", home, "-asset", f.AssetURL(), "-from-wallet", "http://wallet.example", "-sats", "5", "-header-source", src)     // not loopback
+	must(1, "fund", "-home", home, "-asset", f.AssetURL(), "-from-wallet", "http://127.0.0.1:1", "-sats", "5", "-header-source", "woc:main") // a public chain
+	realWallet := openWallet
+	openWallet = func(string) (wallet.Interface, error) { return mainnetWallet{}, nil }
+	// A header source that does not answer: refused before the wallet is
+	// asked anything (the stand-in wallet would panic on a payment).
+	if out := must(1, "fund", "-home", home, "-asset", f.AssetURL(), "-from-wallet", "http://127.0.0.1:1", "-sats", "5", "-header-source", src); !strings.Contains(out, "header source does not hold") {
+		t.Fatalf("header source down: %s", out)
+	}
+	if out := must(1, "fund", "-home", home, "-asset", f.AssetURL(), "-take", strings.Repeat("ab", 32), "-header-source", src); !strings.Contains(out, "header source does not hold") {
+		t.Fatalf("take with the header source down: %s", out)
+	}
+	// Each refusal by its own words: these also fail for want of a header
+	// source, so the exit code alone would prove nothing.
+	for want, args := range map[string][]string{
+		"this host only":                          {"-from-wallet", "auth+https://wallet.example", "-sats", "5", "-header-source", src},
+		"-rpc does not go":                        {"-from-wallet", "http://127.0.0.1:1", "-sats", "5", "-header-source", src, "-rpc", f.RPCURL()},
+		"-sats does not go":                       {"-take", strings.Repeat("ab", 32), "-header-source", src, "-sats", "5"},
+		"-header-source does not go with -blocks": {"-rpc", f.RPCURL(), "-blocks", "1", "-header-source", src},
+		"-take needs a txid":                      {"-take", "", "-header-source", src},
+		"-take needs a txid (64":                  {"-take", strings.Repeat("ab", 32)},
+		"-forget needs a txid":                    {"-forget", "zz"},
+		"two ways to fund":                        {"-take", strings.Repeat("ab", 32), "-forget", strings.Repeat("ab", 32)},
+		"no payment " + strings.Repeat("ab", 32) + " is waiting": {"-forget", strings.Repeat("AB", 32)},
+	} {
+		if out := must(1, append([]string{"fund", "-home", home, "-asset", f.AssetURL()}, args...)...); !strings.Contains(out, want) {
+			t.Fatalf("fund %v: want %q in:\n%s", args, want, out)
+		}
+	}
+	openWallet = realWallet
 	if err := os.WriteFile(filepath.Join(home, "rpc-auth"), []byte(f.Auth+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -235,4 +271,12 @@ func TestChainCommands(t *testing.T) {
 			t.Fatalf("%s accepted", name)
 		}
 	}
+}
+
+// mainnetWallet is a wallet that says it is on mainnet and does nothing
+// else.
+type mainnetWallet struct{ wallet.Interface }
+
+func (mainnetWallet) GetNetwork(context.Context, any, string) (*wallet.GetNetworkResult, error) {
+	return &wallet.GetNetworkResult{Network: wallet.NetworkMainnet}, nil
 }

@@ -39,10 +39,12 @@ that chain's headers ([Real-chain trees](#real-chain-trees-regtest)).
 | A regtest chain you run (a Teranode regtest node, its JSON-RPC and asset API, an arcade or `sendrawtransaction`) | `bgw-pub chain`, `bgw-pub -chain-home` | the router trusts exactly the headers `bgw-pub chain headers` exports |
 | Mainnet, testnet | nothing | not supported |
 
-The regtest home is funded only by mining coinbase (`bgw-pub chain fund`;
-coinbase: only on a regtest chain you run (development and tests)), to a
-testnet and regtest address; a mainnet-encoded address is refused, and no
-command imports a payment from a wallet. The router reads whatever headers
+The regtest home is funded by `bgw-pub chain fund`: by a wallet on that
+chain (`-from-wallet`, asked to pay only when the node is a regtest chain
+and wallet and header source both hold the node's own block), or by mining
+coinbase (coinbase: only on a regtest chain you run (development and
+tests)), to a testnet and regtest address; a mainnet-encoded address is
+refused. The router reads whatever headers
 its `-headers` file names and implements the paper's mainnet work rule
 (`bca.Mainnet`), but no tool here mints a funding tree on a public network.
 
@@ -360,7 +362,7 @@ inner sources, against headers a node produced.
 
 ```text
    bgw-pub chain init    home: lab identity key, coin pool (0700, outside any repository)
-   bgw-pub chain fund    coinbase: only on a regtest chain you run (development and tests)
+   bgw-pub chain fund    from a wallet on the chain, or coinbase: only on a regtest chain you run (development and tests)
                          generatetoaddress to the home's funding key ─▶ coinbase in the pool
                          (spendable once 100 blocks bury it)
    bgw-pub chain mint    fee coin from the pool (producer.Payer.Take)
@@ -395,9 +397,12 @@ the node's JSON-RPC `generatetoaddress`, paying the funding key's testnet
 and regtest address (version 0x6f; a mainnet-encoded address is refused
 before anything is mined), each block's coinbase added to the pool. A
 coinbase is spendable once 100 blocks bury it, whoever mines them, so on a
-chain that mines on its own one funding block is enough. It is the only way
-coin enters the pool: there is no path that imports a payment from a
-wallet, which is why the home has no mainnet or testnet use. Mining and
+chain that mines on its own one funding block is enough. The other way coin
+enters the pool is a wallet on the same chain (`chain fund -from-wallet`),
+and it is held to that chain before anything is paid: the node's headers
+must carry the regtest target, and the wallet and the header source must
+both hold the node's own block one below its tip. That is why the home has
+no mainnet or testnet use. Mining and
 minting are deliberate steps; publishing never spends coin.
 
 **Minting** takes the fee coin from the pool through bcommon's
@@ -558,7 +563,7 @@ record bgateway writes has one.
 | `internal/bca` | Bitcoin-Certified Addresses and the router's cached, rate-limited checker |
 | `internal/flowdesc` | The flow descriptor: publisher key, topic, funding trees and BCA parameters |
 | `internal/pubsink` | The measurement harness: batcher, lab publisher (or one over a tree source and a wallet signer), packet sources, sink, loopback relay, tree store, and the send and receive log join |
-| `internal/realtree` | Real-chain trees on a regtest chain you run: the home (wallet, pool, trees, lock), funding by mined coinbase (coinbase: only on a regtest chain you run (development and tests)), minting through `producer.Payer`, the certified address against the real header, the flow descriptor, the publisher's tree source, and the headers export |
+| `internal/realtree` | Real-chain trees on a regtest chain you run: the home (wallet, pool, trees, lock), funding by mined coinbase (coinbase: only on a regtest chain you run (development and tests)) or by a wallet on that chain, minting through `producer.Payer`, the certified address against the real header, the flow descriptor, the publisher's tree source, and the headers export |
 | `internal/fakenode` | Tests only: a node and an arcade in process, mining real headers over real Merkle trees |
 | `internal/docscheck` | Tests only: every `bench/` file the documents cite exists and is not gitignored |
 | `cmd/*` | The seven commands above |
