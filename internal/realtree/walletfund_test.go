@@ -286,8 +286,16 @@ func TestFundFromWallet(t *testing.T) {
 	// A wallet that answers the txid and no transaction: the block is
 	// waited for and the payment taken by its txid.
 	w.noBEEF = true
+	f.AutoMine = false
+	p.Timeout = 5 * time.Second
+	go func() {
+		time.Sleep(150 * time.Millisecond)
+		f.Mine(1)
+	}()
 	res, err = h.FundFromWallet(ctx, n, w, hc, 20000, p)
 	w.noBEEF = false
+	f.AutoMine = true
+	p.Timeout = 300 * time.Millisecond
 	if err != nil || res.Txid != w.last || res.Added != 1 || len(h.PendingFunds()) != 0 {
 		t.Fatalf("no transaction answered: %+v %v, waiting %v", res, err, h.PendingFunds())
 	}
@@ -307,7 +315,6 @@ func TestFundFromWallet(t *testing.T) {
 	if err = h.ForgetFund(ctx, n, zero); err != nil || len(h.PendingFunds()) != 0 {
 		t.Fatalf("forget the nameless wait: %v, waiting %v", err, h.PendingFunds())
 	}
-	f.AutoMine = false
 
 	// The usual run, with a header source one answer behind the node for
 	// each new block: asked again, then taken.

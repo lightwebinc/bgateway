@@ -17,9 +17,11 @@ import (
 var ErrReserve = errors.New("realtree: stamps cannot be reserved")
 
 // Stamps hands out the unused stamps of the home's version 2 sheets, oldest
-// sheet first, each once. Like Source it writes a reservation to the home's
-// state file before an output is handed out (DefaultReserve at a time), so
-// no stamp is spent twice across runs, and it never mints. It is safe for
+// sheet first, each once. It writes a reservation to the home before an
+// output is handed out (DefaultReserve at a time), so no stamp is spent
+// twice across runs, and it never mints. The reservations go to a small
+// file of their own (stamps.json): the state file holds every sheet's
+// transaction and is megabytes in a home with many sheets. It is safe for
 // concurrent use.
 type Stamps struct {
 	h  *Home
@@ -80,7 +82,13 @@ func (s *Stamps) Release() error {
 	if !changed {
 		return nil
 	}
-	return s.h.save()
+	// A count is the larger of the two files', so the state file is
+	// lowered first: an end between the two writes loses stamps, and
+	// repeats none.
+	if err := s.h.save(); err != nil {
+		return err
+	}
+	return s.h.saveStamps()
 }
 
 // Left is how many stamps no run has taken, in the sheets this source hands
@@ -140,7 +148,7 @@ func (s *Stamps) Next(context.Context) (link.Stamp, error) {
 		if at >= r.Reserved {
 			was := r.Reserved
 			r.Reserved = min(r.Outputs, at+DefaultReserve)
-			if err := s.h.save(); err != nil {
+			if err := s.h.saveStamps(); err != nil {
 				r.Reserved = was
 				s.failed = fmt.Errorf("%w: %w in %s: %w", link.ErrStamps, ErrReserve, s.h.dir, err)
 				return st, s.failed
