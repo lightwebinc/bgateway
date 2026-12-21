@@ -345,7 +345,9 @@ run (development and tests). Where a wallet on the chain holds coin, it can
 pay the home instead, with nothing mined and no node credentials:
 `bgw-pub chain fund -home $LABHOME -asset $ASSET -from-wallet
 json+http://127.0.0.1:3321 -sats 100000 -header-source
-chaintracks:http://127.0.0.1:8090/chaintracks/v2`.
+chaintracks:http://127.0.0.1:8090/chaintracks/v2`. A payment that mines
+after the wait has ended is taken with `-take TXID` and the same
+`-asset` and `-header-source`.
 
 ```sh
 RPC=http://node.example:21292/ ASSET=http://node.example:20090 ARCADE=http://arcade.example:8080

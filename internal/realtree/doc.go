@@ -9,7 +9,8 @@
 // publisher keeps a lab key and a coin pool in a home directory (created
 // 0700, outside any repository), funds the pool by mining coinbase to its
 // own key through the node's JSON-RPC generatetoaddress (coinbase: only on
-// a regtest chain you run (development and tests)), and mints
+// a regtest chain you run (development and tests)) or by having a wallet
+// on that chain pay it (FundFromWallet, TakeFund), and mints
 // bgateway's own funding tree (carrier.BuildTree, with its certified-address
 // registration output) paying the fee from the pool through bcommon's
 // producer.Payer. The tree is settled for real (arcade, or the node's

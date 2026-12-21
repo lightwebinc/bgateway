@@ -37,7 +37,8 @@ the header source must both hold the node's own block).
   init     create the home: a lab identity key and an empty coin pool (0700)
   fund     -from-wallet: a BRC-100 wallet on the lab's chain pays the home's
            funding key, and the payment is taken once it mines (-take takes
-           one that mined too late, by its txid). Or
+           one that mined too late, by its txid; -forget stops waiting for
+           one that never mined). Or
            coinbase: only on a regtest chain you run (development and tests).
            Mines blocks paying the home's funding key (generatetoaddress);
            a coinbase is spendable once 100 blocks bury it
@@ -205,7 +206,7 @@ func printIdentity(h *realtree.Home, w io.Writer) error {
 
 func chainFund(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	var nf nodeFlags
-	fs := newFlagSet("fund", "fund -home DIR -asset URL -from-wallet URL -sats N -header-source SPEC\n       fund -home DIR -asset URL -take TXID -header-source SPEC\n       fund -home DIR -rpc URL -asset URL -blocks N\n\nFrom a wallet on the lab's chain, or coinbase: only on a regtest chain you run (development and tests)", stderr)
+	fs := newFlagSet("fund", "fund -home DIR -asset URL -from-wallet URL -sats N -header-source SPEC\n       fund -home DIR -asset URL -take TXID -header-source SPEC\n       fund -home DIR -asset URL -forget TXID\n       fund -home DIR -rpc URL -asset URL -blocks N\n\nFrom a wallet on the lab's chain, or coinbase: only on a regtest chain you run (development and tests)", stderr)
 	nf.register(fs, true, true, false)
 	blocks := fs.Int("blocks", 0, fmt.Sprintf("coinbase: only on a regtest chain you run (development and tests). Blocks to mine to the home's funding key (1 to %d); a coinbase matures after 100 more blocks, whoever mines them", realtree.MaxFundBlocks))
 	batch := fs.Int("batch", 30, "coinbase: only on a regtest chain you run (development and tests). Blocks per generatetoaddress call")
@@ -213,6 +214,7 @@ func chainFund(ctx context.Context, args []string, stdout, stderr io.Writer) err
 	sats := fs.Uint64("sats", 0, "with -from-wallet: satoshis the wallet pays the home's funding key")
 	headerSource := fs.String("header-source", "", "with -from-wallet or -take: where the payment's proof is checked, in bcommon's header source form (a header daemon: chaintracks:http://127.0.0.1:8090/chaintracks/v2)")
 	take := fs.String("take", "", "take a mined payment to the home's funding key into the pool by its txid: one -from-wallet made and could not take; needs -header-source")
+	forget := fs.String("forget", "", "stop waiting for a payment -from-wallet made that never reached a block (dropped, or the chain was reset), by its txid; refused while the node shows it mined")
 	timeout := fs.Duration("timeout", defaultChainTimeout, "with -from-wallet: how long to wait for the payment's proof")
 	poll := fs.Duration("poll", 5*time.Second, "with -from-wallet: how often to ask the node whether the payment mined")
 	if err := parseChainFlags(fs, args); err != nil {
@@ -226,9 +228,10 @@ func chainFund(ctx context.Context, args []string, stdout, stderr io.Writer) err
 		"-blocks":      {"rpc", "rpc-auth", "blocks", "batch"},
 		"-from-wallet": {"from-wallet", "sats", "header-source", "timeout", "poll"},
 		"-take":        {"take", "header-source"},
+		"-forget":      {"forget"},
 	}
 	chosen := ""
-	for _, name := range []string{"-blocks", "-from-wallet", "-take"} {
+	for _, name := range []string{"-blocks", "-from-wallet", "-take", "-forget"} {
 		if set[name[1:]] {
 			if chosen != "" {
 				return fmt.Errorf("%s and %s are two ways to fund: give one", chosen, name)
@@ -237,7 +240,7 @@ func chainFund(ctx context.Context, args []string, stdout, stderr io.Writer) err
 		}
 	}
 	if chosen == "" {
-		return errors.New("-from-wallet, -take or -blocks is required: funding is a deliberate step")
+		return errors.New("-from-wallet, -take, -forget or -blocks is required: funding is a deliberate step")
 	}
 	for name := range set {
 		if name != "home" && name != "asset" && !slices.Contains(way[chosen], name) {
@@ -249,12 +252,33 @@ func chainFund(ctx context.Context, args []string, stdout, stderr io.Writer) err
 		if *sats == 0 || *headerSource == "" || *timeout <= 0 || *poll <= 0 {
 			return errors.New("-from-wallet needs -sats and -header-source, and -timeout and -poll above zero")
 		}
+		if *fromWallet == "" {
+			return errors.New("-from-wallet needs the wallet's URL")
+		}
 		return chainFundWallet(ctx, &nf, *fromWallet, *headerSource, "", *sats, *timeout, *poll, stdout, stderr)
 	case "-take":
-		if *headerSource == "" {
-			return errors.New("-take needs -header-source")
+		if *headerSource == "" || !isTxid(*take) {
+			return errors.New("-take needs a txid (64 hex characters) and -header-source")
 		}
 		return chainFundWallet(ctx, &nf, "", *headerSource, *take, 0, 0, 0, stdout, stderr)
+	case "-forget":
+		if !isTxid(*forget) {
+			return errors.New("-forget needs a txid (64 hex characters)")
+		}
+		n, err := nf.node(false, true, false)
+		if err != nil {
+			return err
+		}
+		h, err := realtree.Open(nf.home)
+		if err != nil {
+			return err
+		}
+		defer h.Close()
+		if err := h.ForgetFund(ctx, n, *forget); err != nil {
+			return err
+		}
+		fmt.Fprintf(stdout, "payment %s is no longer waited for\n", strings.ToLower(*forget))
+		return nil
 	}
 	if *blocks < 1 {
 		return errors.New("-blocks must be at least 1")
@@ -342,12 +366,16 @@ func chainFundWallet(ctx context.Context, nf *nodeFlags, url, source, txid strin
 	var pending *walletfund.PendingError
 	switch {
 	case errors.Is(err, realtree.ErrPendingFund):
-		return fmt.Errorf("%w; "+later+" (nothing was paid now)", err, nf.home, nf.asset, source, strings.Join(h.PendingFunds(), " or "))
+		return fmt.Errorf("%w; nothing was paid now; "+later+"; if it never reached a block, bgw-pub chain fund -forget stops the wait",
+			err, nf.home, nf.asset, source, strings.Join(h.PendingFunds(), " or "))
+	case errors.Is(err, realtree.ErrNotRecorded) && errors.As(err, &pending):
+		return fmt.Errorf("the wallet made payment %s and it could NOT be written to the home as waiting (%w): do not run -from-wallet again before it is taken, or it is paid twice; "+later,
+			pending.Txid, pending.Err, nf.home, nf.asset, source, pending.Txid)
 	case errors.As(err, &pending):
 		return fmt.Errorf("the wallet made payment %s and it is not in the pool (%w): it is written down in the home as waiting, and is not paid again; "+later,
 			pending.Txid, pending.Err, nf.home, nf.asset, source, pending.Txid)
-	case err != nil && res != nil && res.Txid != "":
-		return fmt.Errorf("payment %s was not taken: %w", res.Txid, err)
+	case err != nil && res != nil && res.Txid != "" && txid == "":
+		return fmt.Errorf("the wallet made payment %s and it was not taken: %w; if it can be taken later: "+later, res.Txid, err, nf.home, nf.asset, source, res.Txid)
 	case err != nil:
 		return err
 	}
@@ -355,6 +383,12 @@ func chainFundWallet(ctx context.Context, nf *nodeFlags, url, source, txid strin
 	ps := h.Pool(res.Height)
 	fmt.Fprintf(stdout, "pool: %d output(s), %d sat, spendable %d sat, immature %d\n", ps.Outputs, ps.Balance, ps.Spendable, ps.Immature)
 	return nil
+}
+
+// isTxid is 64 hex characters.
+func isTxid(s string) bool {
+	b, err := hex.DecodeString(s)
+	return err == nil && len(b) == 32
 }
 
 func chainStatus(ctx context.Context, args []string, stdout, stderr io.Writer) error {

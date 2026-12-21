@@ -47,6 +47,9 @@ const (
 	// stateVersionSheets is the version of a state file that holds a
 	// version 2 sheet (TreeRecord.SheetKey).
 	stateVersionSheets = 2
+	// stateVersionPending is the version of a state file that holds a
+	// wallet payment waiting to be taken (state.PendingFunds).
+	stateVersionPending = 3
 )
 
 // Errors.
@@ -289,22 +292,27 @@ func (h *Home) load() error {
 	if err := json.Unmarshal(raw, &st); err != nil {
 		return fmt.Errorf("realtree: %s: %w", stateFile, err)
 	}
-	if st.Version != stateVersion && st.Version != stateVersionSheets {
-		return fmt.Errorf("realtree: %s: version %d, want %d or %d", stateFile, st.Version, stateVersion, stateVersionSheets)
+	if st.Version < stateVersion || st.Version > stateVersionPending {
+		return fmt.Errorf("realtree: %s: version %d, want %d to %d", stateFile, st.Version, stateVersion, stateVersionPending)
 	}
 	h.st = st
 	return nil
 }
 
 func (h *Home) save() error {
-	// A home that holds a version 2 sheet says so in its version: a build
-	// from before sheets refuses the file, where it would otherwise drop
-	// the sheet's key on its next save and spend the sheet as a tree.
+	// The version says what the file holds, so that a build from before a
+	// field refuses the file where it would otherwise drop the field on its
+	// next save: a sheet's key (and then spend the sheet as a tree), or a
+	// wallet payment that is waiting (and then pay again).
+	h.st.Version = stateVersion
 	for i := range h.st.Trees {
 		if h.st.Trees[i].SheetKey != "" {
 			h.st.Version = stateVersionSheets
 			break
 		}
+	}
+	if len(h.st.PendingFunds) > 0 {
+		h.st.Version = stateVersionPending
 	}
 	raw, err := json.MarshalIndent(&h.st, "", "  ")
 	if err != nil {

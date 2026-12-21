@@ -563,7 +563,7 @@ record bgateway writes has one.
 | `internal/bca` | Bitcoin-Certified Addresses and the router's cached, rate-limited checker |
 | `internal/flowdesc` | The flow descriptor: publisher key, topic, funding trees and BCA parameters |
 | `internal/pubsink` | The measurement harness: batcher, lab publisher (or one over a tree source and a wallet signer), packet sources, sink, loopback relay, tree store, and the send and receive log join |
-| `internal/realtree` | Real-chain trees on a regtest chain you run: the home (wallet, pool, trees, lock), funding by mined coinbase (coinbase: only on a regtest chain you run (development and tests)), minting through `producer.Payer`, the certified address against the real header, the flow descriptor, the publisher's tree source, and the headers export |
+| `internal/realtree` | Real-chain trees on a regtest chain you run: the home (wallet, pool, trees, lock), funding by mined coinbase (coinbase: only on a regtest chain you run (development and tests)) or by a wallet on that chain, minting through `producer.Payer`, the certified address against the real header, the flow descriptor, the publisher's tree source, and the headers export |
 | `internal/fakenode` | Tests only: a node and an arcade in process, mining real headers over real Merkle trees |
 | `internal/docscheck` | Tests only: every `bench/` file the documents cite exists and is not gitignored |
 | `cmd/*` | The seven commands above |

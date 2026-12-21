@@ -154,11 +154,23 @@ func TestChainCommands(t *testing.T) {
 	if out := must(1, "fund", "-home", home, "-asset", f.AssetURL(), "-take", strings.Repeat("ab", 32), "-header-source", src); !strings.Contains(out, "header source does not hold") {
 		t.Fatalf("take with the header source down: %s", out)
 	}
-	must(1, "fund", "-home", home, "-asset", f.AssetURL(), "-from-wallet", "auth+https://wallet.example", "-sats", "5", "-header-source", src)            // another machine
-	must(1, "fund", "-home", home, "-asset", f.AssetURL(), "-from-wallet", "http://127.0.0.1:1", "-sats", "5", "-header-source", src, "-rpc", f.RPCURL()) // a flag of another way
-	must(1, "fund", "-home", home, "-asset", f.AssetURL(), "-take", strings.Repeat("ab", 32), "-header-source", src, "-sats", "5")                        // likewise
-	must(1, "fund", "-home", home, "-rpc", f.RPCURL(), "-asset", f.AssetURL(), "-blocks", "1", "-header-source", src)                                     // likewise
-	must(1, "fund", "-home", home, "-asset", f.AssetURL(), "-take", strings.Repeat("ab", 32))                                                             // no -header-source
+	// Each refusal by its own words: these also fail for want of a header
+	// source, so the exit code alone would prove nothing.
+	for want, args := range map[string][]string{
+		"this host only":                          {"-from-wallet", "auth+https://wallet.example", "-sats", "5", "-header-source", src},
+		"-rpc does not go":                        {"-from-wallet", "http://127.0.0.1:1", "-sats", "5", "-header-source", src, "-rpc", f.RPCURL()},
+		"-sats does not go":                       {"-take", strings.Repeat("ab", 32), "-header-source", src, "-sats", "5"},
+		"-header-source does not go with -blocks": {"-rpc", f.RPCURL(), "-blocks", "1", "-header-source", src},
+		"-take needs a txid":                      {"-take", "", "-header-source", src},
+		"-take needs a txid (64":                  {"-take", strings.Repeat("ab", 32)},
+		"-forget needs a txid":                    {"-forget", "zz"},
+		"two ways to fund":                        {"-take", strings.Repeat("ab", 32), "-forget", strings.Repeat("ab", 32)},
+		"no payment " + strings.Repeat("ab", 32) + " is waiting": {"-forget", strings.Repeat("AB", 32)},
+	} {
+		if out := must(1, append([]string{"fund", "-home", home, "-asset", f.AssetURL()}, args...)...); !strings.Contains(out, want) {
+			t.Fatalf("fund %v: want %q in:\n%s", args, want, out)
+		}
+	}
 	openWallet = realWallet
 	if err := os.WriteFile(filepath.Join(home, "rpc-auth"), []byte(f.Auth+"\n"), 0o600); err != nil {
 		t.Fatal(err)

@@ -5,6 +5,7 @@ package realtree
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -28,6 +29,7 @@ type bank struct {
 	paid       int
 	f          *fakenode.Node
 	otherChain bool
+	noTxid     bool
 }
 
 func (b *bank) GetNetwork(context.Context, any, string) (*wallet.GetNetworkResult, error) {
@@ -71,7 +73,9 @@ func (b *bank) CreateAction(ctx context.Context, args wallet.CreateActionArgs, _
 		return nil, err
 	}
 	var id chainhash.Hash
-	copy(id[:], tx.TxID()[:])
+	if !b.noTxid {
+		copy(id[:], tx.TxID()[:])
+	}
 	return &wallet.CreateActionResult{Txid: id, Tx: beef}, nil
 }
 
@@ -107,7 +111,13 @@ func (c *nodeHeaders) IsValidRootForHeight(_ context.Context, root *chainhash.Ha
 	return ok && b.Header.MerkleRoot == *root, nil
 }
 
-func (c *nodeHeaders) CurrentHeight(context.Context) (uint32, error) { return c.f.Tip(), nil }
+func (c *nodeHeaders) CurrentHeight(context.Context) (uint32, error) {
+	tip := c.f.Tip()
+	if c.behind && !c.asked[tip] {
+		return tip - 1, nil
+	}
+	return tip, nil
+}
 
 // TestFundFromWallet funds a home from a wallet. Nothing is paid unless
 // node, wallet and header source are on one chain; a payment is taken once
@@ -116,8 +126,8 @@ func (c *nodeHeaders) CurrentHeight(context.Context) (uint32, error) { return c.
 // its txid.
 func TestFundFromWallet(t *testing.T) {
 	bh, f, n := fundedHome(t)
-	// The bank pays each time with a whole coinbase: give it a second.
-	if _, err := bh.Fund(context.Background(), n, 1, 0); err != nil {
+	// The bank pays each time with a whole coinbase: give it two more.
+	if _, err := bh.Fund(context.Background(), n, 2, 0); err != nil {
 		t.Fatal(err)
 	}
 	f.Mine(100)
@@ -174,14 +184,39 @@ func TestFundFromWallet(t *testing.T) {
 	if _, err := h.FundFromWallet(ctx, n, w, hc, 20000, p); !errors.Is(err, ErrPendingFund) || w.paid != 1 {
 		t.Fatalf("a second funding while one waits: %v, paid %d", err, w.paid)
 	}
-	// Taken by its txid, once; a second take adds nothing.
+	// Mined: it is not to be forgotten. Taken by its txid, once; a second
+	// take adds nothing.
 	f.Mine(1)
+	if err := h.ForgetFund(ctx, n, pending.Txid); !errors.Is(err, ErrMined) {
+		t.Fatalf("forget a mined payment: %v", err)
+	}
 	res, err = h.TakeFund(ctx, n, hc, pending.Txid)
 	if err != nil || res.Added != 1 || res.Sats != 20000 || len(h.PendingFunds()) != 0 {
 		t.Fatalf("take: %+v %v, waiting %v", res, err, h.PendingFunds())
 	}
 	if res, err = h.TakeFund(ctx, n, hc, pending.Txid); err != nil || res.Added != 0 {
 		t.Fatalf("second take: %+v %v", res, err)
+	}
+
+	// A payment that never reaches a block (the wallet's transaction is
+	// lost): the wait is ended by hand, and only while the node shows no
+	// block for it. A wallet that answers no txid is named by its
+	// transaction all the same.
+	w.noTxid = true
+	res, err = h.FundFromWallet(ctx, n, w, hc, 20000, p)
+	if !errors.As(err, &pending) || strings.Trim(pending.Txid, "0") == "" || h.PendingFunds()[0] != pending.Txid {
+		t.Fatalf("a wallet that answers no txid: %v, waiting %v", err, h.PendingFunds())
+	}
+	w.noTxid = false
+	if h.st.Version != stateVersionPending {
+		t.Fatalf("state version %d with a payment waiting", h.st.Version)
+	}
+	if err := h.ForgetFund(ctx, n, pending.Txid); err != nil || len(h.PendingFunds()) != 0 || h.st.Version != stateVersion {
+		t.Fatalf("forget: %v, waiting %v, version %d", err, h.PendingFunds(), h.st.Version)
+	}
+	f.Mine(1) // it mines after all: taken by its txid, though no longer waited for
+	if res, err = h.TakeFund(ctx, n, hc, pending.Txid); err != nil || res.Added != 1 {
+		t.Fatalf("take after forget: %+v %v", res, err)
 	}
 
 	// The usual run, with a header source one answer behind the node for
@@ -199,7 +234,7 @@ func TestFundFromWallet(t *testing.T) {
 	if res.Added != 1 || res.Sats != 30000 || res.Height == 0 || len(h.PendingFunds()) != 0 {
 		t.Fatalf("fund: %+v", res)
 	}
-	if ps := h.Pool(res.Height); ps.Outputs != 2 || ps.Spendable != 50000 {
+	if ps := h.Pool(res.Height); ps.Outputs != 3 || ps.Spendable != 70000 {
 		t.Fatalf("pool: %+v", ps)
 	}
 
