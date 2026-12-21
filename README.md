@@ -103,10 +103,12 @@ bgateway runs on two kinds of chain, and on neither mainnet nor testnet:
   asset API, and an arcade or the node's `sendrawtransaction`): `bgw-pub
   chain` mints bgateway's funding trees on it and `bgw-pub -chain-home`
   spends them, into a router that trusts exactly that chain's exported
-  headers. The home's coin pool is funded only by `bgw-pub chain fund`
-  (coinbase: only on a regtest chain you run (development and tests)); its
-  address is the testnet and regtest form, a mainnet form is refused, and
-  there is no path that imports coin from a wallet.
+  headers. The home's coin pool is funded by `bgw-pub chain fund`: from a
+  wallet on that chain (`-from-wallet`), or by mining (coinbase: only on a
+  regtest chain you run (development and tests)). Its address is the
+  testnet and regtest form and a mainnet form is refused; a wallet is asked
+  to pay only when the node's tip carries the regtest target and the wallet
+  does not say it is on mainnet.
 
 The router itself reads whatever headers its `-headers` file names, and
 `bca.Mainnet` is the paper's work rule, but no tool here mints a funding tree

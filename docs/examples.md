@@ -340,8 +340,12 @@ placeholders, and the output is from the run of
 chain, with txids, block hashes, heights and the addresses' interface
 identifiers elided.
 
-`bgw-pub chain fund` is coinbase: only on a regtest chain you run
-(development and tests). It is the only way coin enters the home's pool.
+`bgw-pub chain fund` as used here is coinbase: only on a regtest chain you
+run (development and tests). Where a wallet on the chain holds coin, it can
+pay the home instead, with nothing mined and no node credentials:
+`bgw-pub chain fund -home $LABHOME -asset $ASSET -from-wallet
+json+http://127.0.0.1:3321 -sats 100000 -header-source
+chaintracks:http://127.0.0.1:8090/chaintracks/v2`.
 
 ```sh
 RPC=http://node.example:21292/ ASSET=http://node.example:20090 ARCADE=http://arcade.example:8080

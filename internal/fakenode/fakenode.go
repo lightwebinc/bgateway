@@ -487,6 +487,28 @@ func (n *Node) serveAsset(w http.ResponseWriter, r *http.Request, p string) {
 			return
 		}
 		http.NotFound(w, r)
+	case strings.HasPrefix(p, "utxos/") && strings.HasSuffix(p, "/json"):
+		// The node's view of a transaction's outputs: each unspent ("OK")
+		// or spent ("SPENT") by a transaction the node knows.
+		id := strings.TrimSuffix(strings.TrimPrefix(p, "utxos/"), "/json")
+		tx, ok := n.known[id]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		outs := make([]map[string]any, len(tx.Outputs))
+		for i := range tx.Outputs {
+			outs[i] = map[string]any{"txid": id, "vout": i, "status": "OK"}
+		}
+		for by, other := range n.known {
+			for _, in := range other.Inputs {
+				if in.SourceTXID != nil && in.SourceTXID.String() == id && int(in.SourceTxOutIndex) < len(outs) {
+					outs[in.SourceTxOutIndex]["status"] = "SPENT"
+					outs[in.SourceTxOutIndex]["spendingData"] = map[string]any{"txId": by}
+				}
+			}
+		}
+		writeJSON(w, outs)
 	case strings.HasPrefix(p, "merkle_proof/"):
 		mp, _, ok := n.proofLocked(strings.TrimPrefix(p, "merkle_proof/"))
 		if !ok {

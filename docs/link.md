@@ -69,7 +69,8 @@ other end of the link, anything.
 
 Both ends need a home with a version 2 sheet, and the headers of the
 blocks that mined both sheets. With a regtest node (`$RPC`, `$ASSET`,
-`$ARCADE` are yours):
+`$ARCADE` are yours; a home can also be funded by a wallet on the chain,
+`chain fund -from-wallet`, see [configuration.md](configuration.md)):
 
 ```sh
 for end in a b; do

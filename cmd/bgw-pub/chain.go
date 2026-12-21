@@ -15,8 +15,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bsv-blockchain/go-sdk/wallet"
+	"github.com/lightwebinc/bcommon/headers"
+	"github.com/lightwebinc/bcommon/jsonwallet"
 	"github.com/lightwebinc/bcommon/nodeapi"
 	"github.com/lightwebinc/bcommon/publish"
+	"github.com/lightwebinc/bcommon/walletfund"
 
 	"github.com/lightwebinc/bgateway/internal/realtree"
 )
@@ -25,10 +29,14 @@ const chainUsage = `usage: bgw-pub chain COMMAND [flags]
 
 LAB ONLY: bgateway funding trees minted on a regtest chain you run (a
 Teranode regtest node), kept in a home directory outside any repository.
-There is no mainnet or testnet path: the pool is funded only by mining.
+There is no mainnet or testnet path: the pool is funded by mining, or by a
+wallet on that chain (the node's tip must carry the regtest target, and a
+mainnet wallet is refused).
 
   init     create the home: a lab identity key and an empty coin pool (0700)
-  fund     coinbase: only on a regtest chain you run (development and tests).
+  fund     -from-wallet: a BRC-100 wallet on the lab's chain pays the home's
+           funding key, and the payment is taken once it mines. Or
+           coinbase: only on a regtest chain you run (development and tests).
            Mines blocks paying the home's funding key (generatetoaddress);
            a coinbase is spendable once 100 blocks bury it
   mint     mint one funding tree with its certified-address registration,
@@ -195,15 +203,29 @@ func printIdentity(h *realtree.Home, w io.Writer) error {
 
 func chainFund(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	var nf nodeFlags
-	fs := newFlagSet("fund", "fund -home DIR -rpc URL -asset URL -blocks N\n\ncoinbase: only on a regtest chain you run (development and tests)", stderr)
+	fs := newFlagSet("fund", "fund -home DIR -asset URL -from-wallet URL -sats N -header-source SPEC\n       fund -home DIR -rpc URL -asset URL -blocks N\n\nFrom a wallet on the lab's chain, or coinbase: only on a regtest chain you run (development and tests)", stderr)
 	nf.register(fs, true, true, false)
-	blocks := fs.Int("blocks", 0, fmt.Sprintf("coinbase: only on a regtest chain you run (development and tests). Blocks to mine to the home's funding key (required, 1 to %d); a coinbase matures after 100 more blocks, whoever mines them", realtree.MaxFundBlocks))
+	blocks := fs.Int("blocks", 0, fmt.Sprintf("coinbase: only on a regtest chain you run (development and tests). Blocks to mine to the home's funding key (1 to %d); a coinbase matures after 100 more blocks, whoever mines them", realtree.MaxFundBlocks))
 	batch := fs.Int("batch", 30, "coinbase: only on a regtest chain you run (development and tests). Blocks per generatetoaddress call")
+	fromWallet := fs.String("from-wallet", "", "a BRC-100 wallet on the lab's chain that pays the home (json+http://127.0.0.1:PORT for a desktop wallet's JSON interface, http://127.0.0.1:PORT for the wallet wire); nothing is mined and no node credentials are needed")
+	sats := fs.Uint64("sats", 0, "with -from-wallet: satoshis the wallet pays the home's funding key")
+	headerSource := fs.String("header-source", "", "with -from-wallet: where the payment's proof is checked, in bcommon's header source form (a header daemon: chaintracks:http://127.0.0.1:8090/chaintracks/v2)")
+	timeout := fs.Duration("timeout", defaultChainTimeout, "with -from-wallet: how long to wait for the payment's proof")
+	poll := fs.Duration("poll", 5*time.Second, "with -from-wallet: how often to ask the node whether the payment mined")
 	if err := parseChainFlags(fs, args); err != nil {
 		return err
 	}
+	if *fromWallet != "" {
+		if *blocks != 0 {
+			return errors.New("-from-wallet and -blocks are two ways to fund: give one")
+		}
+		if *sats == 0 || *headerSource == "" {
+			return errors.New("-from-wallet needs -sats and -header-source")
+		}
+		return chainFundWallet(ctx, &nf, *fromWallet, *headerSource, *sats, *timeout, *poll, stdout, stderr)
+	}
 	if *blocks < 1 {
-		return errors.New("-blocks is required: mining is a deliberate step")
+		return errors.New("-blocks or -from-wallet is required: funding is a deliberate step")
 	}
 	n, err := nf.node(true, true, false)
 	if err != nil {
@@ -228,6 +250,62 @@ func chainFund(ctx context.Context, args []string, stdout, stderr io.Writer) err
 		fmt.Fprintln(stdout)
 	}
 	return err
+}
+
+// walletTimeout bounds the wallet's createAction: a spend may wait on its
+// user's approval.
+const walletTimeout = 5 * time.Minute
+
+// openWallet is the BRC-100 wallet at url. Tests replace it.
+var openWallet = func(url string) (wallet.Interface, error) {
+	return jsonwallet.Open(realtree.Originator, url, walletTimeout)
+}
+
+func chainFundWallet(ctx context.Context, nf *nodeFlags, url, source string, sats uint64, timeout, poll time.Duration, stdout, stderr io.Writer) error {
+	nf.rpc = ""
+	n, err := nf.node(false, true, false)
+	if err != nil {
+		return err
+	}
+	hc, err := headers.NewSource(source)
+	if err != nil {
+		return fmt.Errorf("-header-source: %w", err)
+	}
+	// The lab's chain is regtest: a source that serves header fields is
+	// checked against each header's own target, not mainnet's floor, and
+	// the public chains' API is no source for it.
+	if hc.Kind == headers.WhatsOnChain {
+		return errors.New("-header-source: a lab home's headers come from the lab's own chain, not a public chain's API")
+	}
+	if hc.Kind != headers.Native {
+		hc.Network = headers.Regtest
+	}
+	w, err := openWallet(url)
+	if err != nil {
+		return fmt.Errorf("-from-wallet: %w", err)
+	}
+	h, err := realtree.Open(nf.home)
+	if err != nil {
+		return err
+	}
+	defer h.Close()
+	fmt.Fprintf(stderr, "bgw-pub: asking the wallet to pay %d sat to the home (it may ask you to approve)\n", sats)
+	res, err := h.FundFromWallet(ctx, n, w, hc, sats, realtree.MintParams{Timeout: timeout, Poll: poll, Note: func(f string, a ...any) {
+		fmt.Fprintf(stderr, "bgw-pub: "+f+"\n", a...)
+	}})
+	var pending *walletfund.PendingError
+	switch {
+	case errors.As(err, &pending):
+		return fmt.Errorf("the wallet paid in %s and the payment is not in the pool (%w): the coin is at the home's funding key; do not pay again for it", pending.Txid, pending.Err)
+	case err != nil && res != nil:
+		return fmt.Errorf("the wallet paid in %s and it was not taken: %w", res.Txid, err)
+	case err != nil:
+		return err
+	}
+	fmt.Fprintf(stdout, "wallet payment %s mined at height %d: %d output(s) added, %d sat\n", res.Txid, res.Height, res.Added, res.Sats)
+	ps := h.Pool(res.Height)
+	fmt.Fprintf(stdout, "pool: %d output(s), %d sat, spendable %d sat, immature %d\n", ps.Outputs, ps.Balance, ps.Spendable, ps.Immature)
+	return nil
 }
 
 func chainStatus(ctx context.Context, args []string, stdout, stderr io.Writer) error {

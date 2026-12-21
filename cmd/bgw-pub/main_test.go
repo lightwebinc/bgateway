@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bsv-blockchain/go-sdk/wallet"
 	"github.com/lightwebinc/bgateway/internal/carrier"
 	"github.com/lightwebinc/bgateway/internal/fakenode"
 	"github.com/lightwebinc/bgateway/internal/lab"
@@ -136,6 +137,19 @@ func TestChainCommands(t *testing.T) {
 	must(2, "nonsense")
 	must(1, "fund", "-home", home, "-rpc", f.RPCURL(), "-asset", f.AssetURL())                 // no -blocks
 	must(1, "fund", "-home", home, "-rpc", f.RPCURL(), "-asset", f.AssetURL(), "-blocks", "1") // no credentials
+	// Funding from a wallet: its flags, and a wallet on mainnet refused.
+	src := "chaintracks:http://127.0.0.1:1/chaintracks/v2"
+	must(1, "fund", "-home", home, "-asset", f.AssetURL(), "-from-wallet", "http://127.0.0.1:1")                                             // no -sats
+	must(1, "fund", "-home", home, "-asset", f.AssetURL(), "-from-wallet", "http://127.0.0.1:1", "-sats", "5")                               // no -header-source
+	must(1, "fund", "-home", home, "-asset", f.AssetURL(), "-from-wallet", "http://127.0.0.1:1", "-sats", "5", "-blocks", "1")               // two ways at once
+	must(1, "fund", "-home", home, "-asset", f.AssetURL(), "-from-wallet", "http://wallet.example", "-sats", "5", "-header-source", src)     // not loopback
+	must(1, "fund", "-home", home, "-asset", f.AssetURL(), "-from-wallet", "http://127.0.0.1:1", "-sats", "5", "-header-source", "woc:main") // a public chain
+	realWallet := openWallet
+	openWallet = func(string) (wallet.Interface, error) { return mainnetWallet{}, nil }
+	if out := must(1, "fund", "-home", home, "-asset", f.AssetURL(), "-from-wallet", "http://127.0.0.1:1", "-sats", "5", "-header-source", src); !strings.Contains(out, "mainnet") {
+		t.Fatalf("mainnet wallet: %s", out)
+	}
+	openWallet = realWallet
 	if err := os.WriteFile(filepath.Join(home, "rpc-auth"), []byte(f.Auth+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -235,4 +249,12 @@ func TestChainCommands(t *testing.T) {
 			t.Fatalf("%s accepted", name)
 		}
 	}
+}
+
+// mainnetWallet is a wallet that says it is on mainnet and does nothing
+// else.
+type mainnetWallet struct{ wallet.Interface }
+
+func (mainnetWallet) GetNetwork(context.Context, any, string) (*wallet.GetNetworkResult, error) {
+	return &wallet.GetNetworkResult{Network: wallet.NetworkMainnet}, nil
 }
