@@ -7,11 +7,15 @@ import (
 	"errors"
 	"net"
 	"os"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/lightwebinc/bcommon/bwallet"
 	"github.com/lightwebinc/bcommon/goldentest"
+	"github.com/lightwebinc/bcommon/mint"
 	"github.com/lightwebinc/bcommon/postage"
 	"github.com/lightwebinc/bcommon/verify"
 
@@ -303,5 +307,136 @@ func TestStampsReleaseSinceVersion(t *testing.T) {
 	st, err := s2.Next(ctx)
 	if err != nil || st.Sheet.TxID().String() != h2.st.Trees[1].Txid || st.Vout != 0 {
 		t.Fatalf("next after since: %v", err)
+	}
+}
+
+// TestMintTakesACoinThatCovers: with small change first in the pool and a
+// larger coin behind it, a mint takes the one that covers the tree.
+func TestMintTakesACoinThatCovers(t *testing.T) {
+	h, f, n := fundedHome(t)
+	f.AutoMine = true
+	ctx := context.Background()
+	// Spend nearly all of the one coin: its change is a few thousand sat.
+	p := mintParams(8)
+	p.Satoshis = (h.wallet.Pool.Balance() - 5000) / 8
+	if _, err := h.Mint(ctx, n, p); err != nil {
+		t.Fatal(err)
+	}
+	small := h.wallet.Pool.Balance()
+	if small == 0 || small > 5000 {
+		t.Fatalf("change %d", small)
+	}
+	// A second, larger coin, younger than the change.
+	if _, err := h.Fund(ctx, n, 1, 0); err != nil {
+		t.Fatal(err)
+	}
+	f.Mine(100)
+	p = mintParams(64)
+	p.Satoshis = 100 // 6,400 sat and a fee: more than the change holds
+	if _, err := h.Mint(ctx, n, p); err != nil {
+		t.Fatalf("the mint did not take the coin that covers it: %v", err)
+	}
+}
+
+// TestMintCoinJustLargeEnough: a sole coin that covers the tree and its
+// real fee, though not a generous estimate of the fee, still mints; so do a
+// flat fee, where the estimate adds nothing, and a fee ceiling between the
+// real fee and the estimate.
+func TestMintCoinJustLargeEnough(t *testing.T) {
+	h, f, n := fundedHome(t)
+	f.AutoMine = true
+	ctx := context.Background()
+	// Cut the one coin down to about 10,900 sat: a one-output tree's fee is
+	// learned from a first mint, then the rest is put into a second.
+	p := mintParams(1)
+	rec, err := h.Mint(ctx, n, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Satoshis = h.wallet.Pool.Balance() - 1 - rec.Fee - 10890
+	if _, err := h.Mint(ctx, n, p); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.wallet.Pool.Balance(); got < 10880 || got > 10900 || h.wallet.Pool.Count() != 1 {
+		t.Fatalf("pool: %d sat in %d coins", got, h.wallet.Pool.Count())
+	}
+	// 64 x 100 costs about 9,855 sat; the estimate would ask for 11,520.
+	p = mintParams(64)
+	p.Satoshis = 100
+	if _, err := h.Mint(ctx, n, p); err != nil {
+		t.Fatalf("a coin that covers the tree was refused: %v", err)
+	}
+
+	// A flat fee: small change ahead of a larger coin, and the estimate no
+	// help. Then a ceiling the real fee is under and the estimate over.
+	if _, err := h.Fund(ctx, n, 1, 0); err != nil {
+		t.Fatal(err)
+	}
+	f.Mine(100)
+	small := h.wallet.Pool.Outputs()[0].Satoshis
+	p = mintParams(1)
+	p.Satoshis = small - 100 // with its fee, more than the change holds
+	p.Fees = mint.Fees{Rate: mint.Rate{Sats: 1, Bytes: 100000}, Floor: 250}
+	if _, err := h.Mint(ctx, n, p); err != nil {
+		t.Fatalf("flat fee: %v", err)
+	}
+	p = mintParams(64)
+	p.Fees = mint.Fees{SatPerByte: 1, Floor: 250, Max: 4500}
+	if _, err := h.Mint(ctx, n, p); err != nil {
+		t.Fatalf("fee ceiling: %v", err)
+	}
+}
+
+// TestMintCoinOfSeveral: of small change, a coin that covers the tree's
+// least cost and not its real one, a coin that covers it well, and a far
+// larger coin, the mint spends the third: the smallest that is sure to do.
+func TestMintCoinOfSeveral(t *testing.T) {
+	h, f, n := fundedHome(t)
+	f.AutoMine = true
+	ctx := context.Background()
+	if _, err := h.Fund(ctx, n, 3, 0); err != nil {
+		t.Fatal(err)
+	}
+	f.Mine(100)
+	sizes := func() []uint64 {
+		var out []uint64
+		for _, o := range h.wallet.Pool.Outputs() {
+			out = append(out, o.Satoshis)
+		}
+		slices.Sort(out)
+		return out
+	}
+	whole := sizes()[3]
+	rec, err := h.Mint(ctx, n, mintParams(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Cut three of the four coins down, one mint each.
+	for _, left := range []uint64{4288, 7288, 20000} {
+		p := mintParams(1)
+		p.Satoshis = whole - 1 - rec.Fee - left
+		if _, err := h.Mint(ctx, n, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := sizes()
+	if len(got) != 4 || got[0] > 4300 || got[1] < 7200 || got[1] > 7300 || got[2] < 19900 || got[2] > 20100 || got[3] != whole {
+		t.Fatalf("pool before: %v", got)
+	}
+	// 64 x 100 costs about 9,855 sat: its least cost is 6,651.
+	p := mintParams(64)
+	p.Satoshis = 100
+	if _, err := h.Mint(ctx, n, p); err != nil {
+		t.Fatal(err)
+	}
+	after := sizes()
+	if len(after) != 4 || after[0] != got[0] || after[3] != whole || !slices.Contains(after, got[1]) || slices.Contains(after, got[2]) {
+		t.Fatalf("pool after: %v, before %v", after, got)
+	}
+	// No coin large enough: the refusal says how much is wanted.
+	p = mintParams(1)
+	p.Satoshis = whole
+	if _, err := h.Mint(ctx, n, p); !errors.Is(err, bwallet.ErrNoSpendable) || !strings.Contains(err.Error(), "at least") {
+		t.Fatalf("no coin: %v", err)
 	}
 }
