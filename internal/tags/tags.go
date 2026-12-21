@@ -7,6 +7,9 @@
 // assigns to bgateway: the protocol [1, "bgateway"], the key id "flow", and
 // the prefix "gw" with the types 0x01 (funding) and 0x04 (registration). The
 // prefix "bg" is not used; it collides with another application's.
+// Record version 2 (internal/stamp) adds two key ids under the same protocol,
+// to be entered in the registry when the pipeline moves to it: "batch" for
+// the record's key, and 32 hex characters, one per sheet, for a stamp's key.
 // The registry marks them provisional until bgateway first commits them on
 // chain, so nothing here is frozen yet.
 package tags
