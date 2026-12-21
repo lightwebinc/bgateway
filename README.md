@@ -9,7 +9,7 @@
 > **Experimental software: research prototype.** bgateway builds on [bstack](https://github.com/lightwebinc/bstack) and [BSV Layered Multicast](https://github.com/lightwebinc/bsv-multicast). It is published to be built on and improved. Interfaces, formats and behavior may change rapidly between releases; pin an exact version.
 
 > [!NOTE]
-> **Deferred.** This prototype is not under active development. Dependencies are kept current and CI runs; the items under Status that it does not do stay open.
+> **Restarted 2026-12-21.** After a deferral from 2026-10-10 this prototype is under active work again, as the data path of the BEEF over IP program. What it does not do yet is listed under Status.
 
 bgateway is a research prototype that carries **IP packets in batches inside
 unmined BSV carrier transactions, delivered over the BEEF object plane.** A
@@ -140,7 +140,7 @@ local JSON files). Nothing is frozen: the tags and protocol come from
 bcommon's registry and stay provisional until first committed on chain, and
 every record, carrier and descriptor bgateway writes may change before then.
 
-bgateway builds on [bcommon](https://github.com/lightwebinc/bcommon) v0.50.0
+bgateway builds on [bcommon](https://github.com/lightwebinc/bcommon) v0.51.0
 for what the overlay applications share, with go-sdk pinned at exactly
 v1.7.11 ([docs/architecture.md](docs/architecture.md#what-comes-from-bcommon)).
 
