@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/hex"
 	"errors"
 	"flag"
@@ -292,6 +293,7 @@ type mintFlags struct {
 	sats                        uint64
 	topic, prefix               string
 	timeout, poll               time.Duration
+	v2                          bool
 }
 
 func (mf *mintFlags) register(fs *flag.FlagSet, all bool) {
@@ -300,6 +302,7 @@ func (mf *mintFlags) register(fs *flag.FlagSet, all bool) {
 		fs.Uint64Var(&mf.sats, "sats", 1, "satoshis in each funding output")
 		fs.StringVar(&mf.topic, "topic", "tm_bgw_lab", "the topic whose flow descriptor names the tree")
 		fs.StringVar(&mf.prefix, "prefix", DefaultPrefix.String(), "the /64 the tree's registration names: the certified address's subnet")
+		fs.BoolVar(&mf.v2, "v2", false, "mint a version 2 sheet: its stamps under a key of its own, for record version 2 and bgw-link (at most 1023 outputs; a version 1 router does not take it)")
 		fs.IntVar(&mf.modifiers, "modifiers", 8, "modifiers the registration commits to (1 to 32)")
 	}
 	fs.IntVar(&mf.labBits, "lab-bits", 1, "LAB ONLY: verify the certified address under the lab work rule with this many leading zero header bits (a router's -bca-lab-bits must not ask for more)")
@@ -320,12 +323,26 @@ func (mf *mintFlags) params(stderr io.Writer) (realtree.MintParams, error) {
 		}
 		p.Prefix = pfx
 	}
+	if mf.v2 {
+		if mf.outputs > 1023 {
+			return p, errors.New("-v2: a sheet holds at most 1023 stamps")
+		}
+		var k [16]byte
+		if _, err := rand.Read(k[:]); err != nil {
+			return p, err
+		}
+		p.SheetKey = &k
+	}
 	return p, nil
 }
 
 func printTree(w io.Writer, h *realtree.Home, t *realtree.TreeRecord) {
-	fmt.Fprintf(w, "tree %s\n  height %d, block %s\n  header hash leading zero bits %d\n  outputs %d x %d sat, fee %d sat\n  certified address %s (prefix %s, topic %s)\n  flow descriptor %s\n",
-		t.Txid, t.Height, t.Block, t.ZeroBits, t.Outputs, t.Satoshis, t.Fee, t.Address, t.Prefix, t.Topic, h.DescriptorPath(t.Topic))
+	fmt.Fprintf(w, "tree %s\n  height %d, block %s\n  header hash leading zero bits %d\n  outputs %d x %d sat, fee %d sat\n  certified address %s (prefix %s, topic %s)\n",
+		t.Txid, t.Height, t.Block, t.ZeroBits, t.Outputs, t.Satoshis, t.Fee, t.Address, t.Prefix, t.Topic)
+	if t.SheetKey == "" { // a version 2 sheet is in no flow descriptor
+		fmt.Fprintf(w, "  flow descriptor %s\n", h.DescriptorPath(t.Topic))
+	}
+	fmt.Fprint(w, sheetLine(t))
 }
 
 func chainMint(ctx context.Context, args []string, stdout, stderr io.Writer) error {
@@ -441,4 +458,12 @@ func chainHeaders(ctx context.Context, args []string, stdout, stderr io.Writer) 
 	fmt.Fprintf(stderr, "bgw-pub: exported %d whole headers, heights %d to %d; nBits %s; header hash leading zero bits min %d, max %d (bits:headers %s); a router's -bca-lab-bits at most %d certifies under every one\n",
 		sum.Count, sum.From, sum.To, strings.Join(nbits, ","), sum.MinZeroBits, sum.MaxZeroBits, strings.Join(hist, " "), sum.MinZeroBits)
 	return nil
+}
+
+// sheetLine says a tree is a version 2 sheet.
+func sheetLine(t *realtree.TreeRecord) string {
+	if t.SheetKey == "" {
+		return ""
+	}
+	return "  version 2 sheet, stamp key id " + t.SheetKey + "\n"
 }

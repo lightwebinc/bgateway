@@ -1,0 +1,154 @@
+package realtree
+
+import (
+	"context"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"sync"
+
+	"github.com/bsv-blockchain/go-sdk/transaction"
+
+	"github.com/lightwebinc/bgateway/internal/link"
+)
+
+// ErrReserve is a reservation of stamps that could not be written to the
+// home.
+var ErrReserve = errors.New("realtree: stamps cannot be reserved")
+
+// Stamps hands out the unused stamps of the home's version 2 sheets, oldest
+// sheet first, each once. Like Source it writes a reservation to the home's
+// state file before an output is handed out (DefaultReserve at a time), so
+// no stamp is spent twice across runs, and it never mints. It is safe for
+// concurrent use.
+type Stamps struct {
+	h  *Home
+	mu sync.Mutex
+	// next is the next output of each sheet this run hands out; a sheet is
+	// parsed once.
+	next map[string]int
+	txs  map[string]*transaction.Transaction
+	// oldest, when set, is the lowest block height a sheet may lie at to be
+	// handed out (Since).
+	oldest uint32
+	// failed is the reservation that could not be written: after it this
+	// source hands out nothing.
+	failed error
+}
+
+var _ link.Stamps = (*Stamps)(nil)
+
+// Stamps returns the home's version 2 stamps.
+func (h *Home) Stamps() *Stamps {
+	return &Stamps{h: h, next: map[string]int{}, txs: map[string]*transaction.Transaction{}}
+}
+
+// Since makes the source pass over every sheet mined below height: one a
+// peer would refuse as too old. It returns how many stamps that leaves
+// unused in the sheets passed over.
+func (s *Stamps) Since(height uint32) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.oldest = height
+	n := 0
+	for i := range s.h.st.Trees {
+		r := &s.h.st.Trees[i]
+		if r.SheetKey != "" && r.Proven() && r.Height < height {
+			n += r.Outputs - r.Reserved
+		}
+	}
+	return n
+}
+
+// Release gives back what this run reserved and did not hand out, so the
+// next run starts at the first unused stamp. For a clean end only: after
+// it the source hands out nothing.
+func (s *Stamps) Release() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.failed != nil {
+		return s.failed
+	}
+	s.failed = errors.New("realtree: the stamp source was released")
+	changed := false
+	for i := range s.h.st.Trees {
+		r := &s.h.st.Trees[i]
+		if at, ok := s.next[r.Txid]; ok && at < r.Reserved {
+			r.Reserved, changed = at, true
+		}
+	}
+	if !changed {
+		return nil
+	}
+	return s.h.save()
+}
+
+// Left is how many stamps no run has taken, in the sheets this source hands
+// out.
+func (s *Stamps) Left() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for i := range s.h.st.Trees {
+		r := &s.h.st.Trees[i]
+		if r.SheetKey == "" || !r.Proven() || r.Height < s.oldest {
+			continue
+		}
+		at := r.Reserved
+		if v, ok := s.next[r.Txid]; ok {
+			at = v
+		}
+		n += r.Outputs - at
+	}
+	return n
+}
+
+// Next returns the next unused stamp. A reservation that cannot be written
+// ends the source: every later call answers that error, so no stamp goes
+// out that the disk does not show as taken.
+func (s *Stamps) Next(context.Context) (link.Stamp, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.failed != nil {
+		return link.Stamp{}, s.failed
+	}
+	for i := range s.h.st.Trees {
+		r := &s.h.st.Trees[i]
+		if r.SheetKey == "" || !r.Proven() || r.Height < s.oldest {
+			continue
+		}
+		at, had := s.next[r.Txid]
+		if !had {
+			at = r.Reserved // outputs below it were taken by an earlier run
+		}
+		if at >= r.Outputs {
+			continue
+		}
+		var st link.Stamp
+		kb, err := hex.DecodeString(r.SheetKey)
+		if err != nil || len(kb) != len(st.Key) {
+			return st, fmt.Errorf("realtree: sheet %s key is not %d bytes of hex", r.Txid, len(st.Key))
+		}
+		copy(st.Key[:], kb)
+		tx := s.txs[r.Txid]
+		if tx == nil {
+			if tx, err = r.Transaction(); err != nil {
+				return st, err
+			}
+			s.txs[r.Txid] = tx
+		}
+		if at >= r.Reserved {
+			was := r.Reserved
+			r.Reserved = min(r.Outputs, at+DefaultReserve)
+			if err := s.h.save(); err != nil {
+				r.Reserved = was
+				s.failed = fmt.Errorf("%w: %w in %s: %w", link.ErrStamps, ErrReserve, s.h.dir, err)
+				return st, s.failed
+			}
+		}
+		s.next[r.Txid] = at + 1
+		st.Sheet, st.Vout = tx, uint32(at) //nolint:gosec // below the sheet's output count
+		return st, nil
+	}
+	return link.Stamp{}, fmt.Errorf("%w: %w in %s: no version 2 sheet with stamps left (bgw-pub chain mint -v2 mints one)", link.ErrStamps, ErrNoTree, s.h.dir)
+}
