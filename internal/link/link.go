@@ -35,6 +35,20 @@ const (
 	// MaxKeys bounds the keys agreed under one offer: the one-time keys the
 	// peer may seal from before this gateway offers again.
 	MaxKeys = 16
+	// MaxSheets bounds the sheets held, the peer's and this gateway's own
+	// alike; the oldest goes first, and is asked for again if it is needed.
+	MaxSheets = 64
+	// ParkAge is how long a carrier waits for its sheet.
+	ParkAge = 30 * time.Second
+	// AskEvery is the least time between two requests for one sheet.
+	AskEvery = time.Second
+	// DefaultSyncEvery is how often the record of stamps used is made
+	// durable.
+	DefaultSyncEvery = 100 * time.Millisecond
+	// housekeeping is how often keys and parked carriers are looked over.
+	housekeeping = time.Second
+	// maxReplies bounds the replies waiting to be written.
+	maxReplies = 16
 )
 
 // Errors.
@@ -43,6 +57,11 @@ var (
 	ErrNoOffer = errors.New("link: the peer has offered no key that is still good")
 	// ErrConfig is a configuration that cannot run.
 	ErrConfig = errors.New("link: bad configuration")
+	// ErrNotRunning is a send or an offer with no stream to write to. No
+	// stamp is spent on it.
+	ErrNotRunning = errors.New("link: no stream")
+	// ErrClosed is a gateway used after Close.
+	ErrClosed = errors.New("link: closed")
 )
 
 // Stamp is one unused stamp: the mined sheet, the 16 bytes its stamp key is
@@ -77,8 +96,15 @@ type Config struct {
 	Deliver func(packets [][]byte)
 	// AllowClear forwards a batch that is not sealed; the default refuses.
 	AllowClear bool
-	// Period is how often a new key is offered; zero is DefaultPeriod.
+	// Period is how often a new key is offered; zero is DefaultPeriod. Both
+	// ends must use the same: an offer that ends more than two of the
+	// holder's periods ahead is refused.
 	Period time.Duration
+	// SyncEvery is how often the record of stamps used is made durable;
+	// zero is DefaultSyncEvery. Packets are not held for it: after a crash a
+	// batch from the last interval may be delivered once more, which IP
+	// allows.
+	SyncEvery time.Duration
 	// Now is the clock; nil is time.Now.
 	Now func() time.Time
 }
@@ -88,6 +114,9 @@ type Counters struct {
 	Forwarded  atomic.Uint64 // batches whose packets were delivered
 	Packets    atomic.Uint64 // packets delivered
 	Offers     atomic.Uint64 // offers of the peer's taken
+	OfferKept  atomic.Uint64 // offers of the peer's passed over: the one held ends no earlier
+	SyncFailed atomic.Uint64 // the record of stamps used did not reach the disk
+	AskDropped atomic.Uint64 // replies not written: too many waiting
 	Duplicates atomic.Uint64 // the same carrier on a stamp used here
 	DoubleUse  atomic.Uint64 // another carrier on a stamp used here
 	Stale      atomic.Uint64 // a sheet below the floor, too old or too young
@@ -122,24 +151,45 @@ type peerOffer struct {
 	ref      []byte
 }
 
+// waiting is the carriers parked for one sheet.
+type waiting struct {
+	carriers [][]byte
+	since    time.Time // the first carrier's arrival
+	asked    time.Time // the last request for the sheet
+}
+
+type reply struct {
+	kind   byte
+	object []byte
+}
+
 // Gateway is one end of a link.
 type Gateway struct {
-	cfg      Config
-	p        postage.Profile
+	cfg Config
+	p   postage.Profile
+
 	Counters Counters
 
-	wmu  sync.Mutex // serializes writes to the stream and guards sent
-	w    io.Writer
-	sent map[chainhash.Hash]bool
-	mine map[chainhash.Hash][]byte // this gateway's sheets, as proofs
+	// wmu serializes minting and writing, so a sheet always goes before the
+	// first carrier on it, and guards w, sent, mine and mineOrder.
+	wmu       sync.Mutex
+	w         io.Writer
+	replies   chan reply
+	sent      map[chainhash.Hash]bool
+	mine      map[chainhash.Hash][]byte // this gateway's sheets, as proofs
+	mineOrder []chainhash.Hash
 
-	mu     sync.Mutex
-	seq    uint64
-	offers map[[seal.OfferRefLen]byte]*own
-	peer   *peerOffer
-	held   map[chainhash.Hash]*postage.Sheet
-	parked map[chainhash.Hash][][]byte
-	nPark  int
+	mu        sync.Mutex
+	closed    bool
+	running   bool
+	seq       uint64
+	offered   time.Time // when the last offer was made
+	offers    map[[seal.OfferRefLen]byte]*own
+	peer      *peerOffer
+	held      map[chainhash.Hash]*postage.Sheet
+	heldOrder []chainhash.Hash
+	parked    map[chainhash.Hash]*waiting
+	nPark     int
 }
 
 // New makes one end of a link.
@@ -149,11 +199,16 @@ func New(cfg Config) (*Gateway, error) {
 		return nil, fmt.Errorf("%w: a wallet, a verifier with headers, stamps and a delivery are required", ErrConfig)
 	case cfg.Verifier.Policy.To != nil:
 		return nil, fmt.Errorf("%w: a batch stamp is made out to no door", ErrConfig)
+	case cfg.Verifier.Policy.Seen == nil:
+		return nil, fmt.Errorf("%w: a verifier with no record of stamps used would deliver a batch twice", ErrConfig)
 	case cfg.Identity == cfg.Peer:
 		return nil, fmt.Errorf("%w: the peer is this gateway", ErrConfig)
 	}
 	if cfg.Period <= 0 {
 		cfg.Period = DefaultPeriod
+	}
+	if cfg.SyncEvery <= 0 {
+		cfg.SyncEvery = DefaultSyncEvery
 	}
 	if cfg.Now == nil {
 		cfg.Now = time.Now
@@ -165,35 +220,99 @@ func New(cfg Config) (*Gateway, error) {
 		mine:   map[chainhash.Hash][]byte{},
 		offers: map[[seal.OfferRefLen]byte]*own{},
 		held:   map[chainhash.Hash]*postage.Sheet{},
-		parked: map[chainhash.Hash][][]byte{},
+		parked: map[chainhash.Hash]*waiting{},
 	}, nil
 }
 
 // Run serves the link over rw until ctx ends or the stream fails: it offers
-// a key now and every period, and checks every frame that arrives. Every
-// stream starts with a new offer, so a gateway that restarted, and so lost
-// what it held, is sealed to again at once.
+// a key now and every period, and checks every frame that arrives. One Run
+// at a time.
+//
+// Every stream starts clean: what was held of the peer's is dropped and a
+// new offer made, so a gateway that restarted, and so lost its keys, is
+// sealed to again at once. An offer costs a stamp, so a caller that
+// reconnects waits between tries.
+//
+// When rw is an io.Closer, Run closes it when ctx ends, which is what lets a
+// blocked read return; with any other stream the caller ends it.
 func (g *Gateway) Run(ctx context.Context, rw io.ReadWriter) error {
-	g.wmu.Lock()
-	g.w, g.sent = rw, map[chainhash.Hash]bool{}
-	g.wmu.Unlock()
-	if err := g.Offer(ctx); err != nil {
-		return err
+	g.mu.Lock()
+	switch {
+	case g.closed:
+		g.mu.Unlock()
+		return ErrClosed
+	case g.running:
+		g.mu.Unlock()
+		return fmt.Errorf("%w: the link is running already", ErrConfig)
 	}
+	g.running = true
+	g.dropPeer()
+	g.parked, g.nPark = map[chainhash.Hash]*waiting{}, 0
+	g.mu.Unlock()
+
+	replies := make(chan reply, maxReplies)
+	g.wmu.Lock()
+	g.w, g.replies, g.sent = rw, replies, map[chainhash.Hash]bool{}
+	g.wmu.Unlock()
+
 	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
+	var wg sync.WaitGroup
+	defer func() {
+		cancel()
+		wg.Wait()
+		g.wmu.Lock()
+		g.w, g.replies = nil, nil
+		g.wmu.Unlock()
+		g.sync()
+		g.mu.Lock()
+		g.running = false
+		g.mu.Unlock()
+	}()
+	if c, ok := rw.(io.Closer); ok {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-ctx.Done()
+			_ = c.Close()
+		}()
+	}
+	// Replies to what arrives are written here, never in the read loop: a
+	// peer that stops reading cannot stop this gateway reading.
+	wg.Add(1)
 	go func() {
-		t := time.NewTicker(g.cfg.Period)
-		defer t.Stop()
+		defer wg.Done()
 		for {
 			select {
 			case <-ctx.Done():
 				return
-			case <-t.C:
-				_ = g.Offer(ctx) // a failed offer is tried again next period
+			case r := <-replies:
+				g.wmu.Lock()
+				_ = WriteFrame(rw, r.kind, r.object)
+				g.wmu.Unlock()
 			}
 		}
 	}()
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		keep := time.NewTicker(housekeeping)
+		flush := time.NewTicker(g.cfg.SyncEvery)
+		defer keep.Stop()
+		defer flush.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-flush.C:
+				g.sync()
+			case <-keep.C:
+				g.keep(ctx)
+			}
+		}
+	}()
+	if err := g.Offer(ctx); err != nil {
+		return err
+	}
 	for {
 		kind, obj, err := ReadFrame(rw)
 		if err != nil {
@@ -215,10 +334,55 @@ func (g *Gateway) Run(ctx context.Context, rw io.ReadWriter) error {
 	}
 }
 
-// Close destroys every key this gateway holds for the link.
+// keep is the housekeeping: what has ended is destroyed, carriers that
+// waited too long for a sheet are dropped, and a new offer is made when one
+// is due. A failed offer is tried again at the next turn.
+func (g *Gateway) keep(ctx context.Context) {
+	now := g.cfg.Now()
+	g.mu.Lock()
+	g.expire(now)
+	for id, w := range g.parked {
+		if now.Sub(w.since) > ParkAge {
+			g.nPark -= len(w.carriers)
+			delete(g.parked, id)
+		}
+	}
+	due := !now.Before(g.offered.Add(g.cfg.Period))
+	g.mu.Unlock()
+	if due {
+		_ = g.Offer(ctx)
+	}
+}
+
+// sync makes the record of stamps used durable.
+func (g *Gateway) sync() {
+	if err := g.cfg.Verifier.Policy.Seen.Sync(); err != nil {
+		g.Counters.SyncFailed.Add(1)
+	}
+}
+
+// enqueue hands a reply to the writer, or drops it when too many wait.
+func (g *Gateway) enqueue(kind byte, object []byte) {
+	g.wmu.Lock()
+	ch := g.replies
+	g.wmu.Unlock()
+	if ch == nil {
+		return
+	}
+	select {
+	case ch <- reply{kind, object}:
+	default:
+		g.Counters.AskDropped.Add(1)
+	}
+}
+
+// Close destroys every key this gateway holds for the link, for good: a
+// closed gateway offers and sends nothing. The caller ends Run by ending its
+// context or its stream.
 func (g *Gateway) Close() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	g.closed = true
 	for ref, o := range g.offers {
 		g.drop(ref, o)
 	}
@@ -254,8 +418,14 @@ func (g *Gateway) expire(now time.Time) {
 }
 
 // mint signs a carrier for r on this gateway's next stamp and writes it, its
-// sheet first when the peer has not been sent it on this stream.
+// sheet first when the peer has not been sent it on this stream. With no
+// stream it spends no stamp.
 func (g *Gateway) mint(ctx context.Context, r *record.Batch) error {
+	g.wmu.Lock()
+	defer g.wmu.Unlock()
+	if g.w == nil {
+		return ErrNotRunning
+	}
 	st, err := g.cfg.Stamps.Next(ctx)
 	if err != nil {
 		return fmt.Errorf("link: stamp: %w", err)
@@ -271,17 +441,17 @@ func (g *Gateway) mint(ctx context.Context, r *record.Batch) error {
 		return fmt.Errorf("link: mint: %w", err)
 	}
 	id := *st.Sheet.TxID()
-	g.wmu.Lock()
-	defer g.wmu.Unlock()
-	if g.w == nil {
-		return fmt.Errorf("%w: the link is not running", ErrConfig)
-	}
 	if _, ok := g.mine[id]; !ok {
 		proof, err := st.Sheet.AtomicBEEF(false)
 		if err != nil {
 			return fmt.Errorf("link: sheet proof: %w", err)
 		}
 		g.mine[id] = proof
+		g.mineOrder = append(g.mineOrder, id)
+		if len(g.mineOrder) > MaxSheets {
+			delete(g.mine, g.mineOrder[0])
+			g.mineOrder = g.mineOrder[1:]
+		}
 	}
 	if !g.sent[id] {
 		if err := WriteFrame(g.w, KindSheet, g.mine[id]); err != nil {
@@ -299,7 +469,7 @@ func (g *Gateway) next() uint64 {
 }
 
 // Offer makes a new one-time key and offers it to the peer, good for two
-// periods.
+// periods. An offer that is not sent leaves no key behind.
 func (g *Gateway) Offer(ctx context.Context) error {
 	priv, pub, err := seal.OneTime()
 	if err != nil {
@@ -307,13 +477,30 @@ func (g *Gateway) Offer(ctx context.Context) error {
 	}
 	now := g.cfg.Now()
 	end := now.Add(2 * g.cfg.Period)
+	ref := seal.OfferRef(pub)
 	g.mu.Lock()
+	if g.closed {
+		g.mu.Unlock()
+		seal.Zero(priv)
+		return ErrClosed
+	}
 	g.expire(now)
-	g.offers[seal.OfferRef(pub)] = &own{priv: priv, pub: pub, notAfter: end, keys: map[[seal.KeyRefLen]byte]*seal.Key{}}
+	o := &own{priv: priv, pub: pub, notAfter: end, keys: map[[seal.KeyRefLen]byte]*seal.Key{}}
+	g.offers[ref] = o
 	seq := g.next()
 	g.mu.Unlock()
-	return g.mint(ctx, &record.Batch{Seq: seq, Type: record.TypeOffer,
+	err = g.mint(ctx, &record.Batch{Seq: seq, Type: record.TypeOffer,
 		Body: record.Offer{OneTime: pub, NotAfter: uint32(end.Unix())}.Bytes()}) //nolint:gosec // before 2106
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if err != nil {
+		if g.offers[ref] == o {
+			g.drop(ref, o)
+		}
+		return err
+	}
+	g.offered = now
+	return nil
 }
 
 // Send seals packets to the peer's offer and sends them as one batch, with
@@ -325,7 +512,17 @@ func (g *Gateway) Send(ctx context.Context, packets [][]byte, pad int) error {
 		return err
 	}
 	now := g.cfg.Now()
+	g.wmu.Lock()
+	up := g.w != nil
+	g.wmu.Unlock()
+	if !up {
+		return ErrNotRunning // before a seq or a stamp is spent
+	}
 	g.mu.Lock()
+	if g.closed {
+		g.mu.Unlock()
+		return ErrClosed
+	}
 	g.expire(now)
 	po := g.peer
 	if po == nil || !now.Before(po.notAfter.Add(-Skew)) {
@@ -350,9 +547,10 @@ func (g *Gateway) resend(obj []byte) {
 		return
 	}
 	g.wmu.Lock()
-	defer g.wmu.Unlock()
-	if proof, ok := g.mine[chainhash.Hash(obj)]; ok && g.w != nil {
-		_ = WriteFrame(g.w, KindSheet, proof)
+	proof, ok := g.mine[chainhash.Hash(obj)]
+	g.wmu.Unlock()
+	if ok {
+		g.enqueue(KindSheet, proof)
 	}
 }
 
@@ -370,20 +568,34 @@ func (g *Gateway) count(code verify.Code) {
 	}
 }
 
-// sheet takes a sheet and checks the carriers that waited for it.
+// sheet takes a sheet and checks the carriers that waited for it. A sheet
+// that is refused leaves them waiting: it is asked for again when the next
+// carrier on it arrives, so a header source one block behind costs a moment,
+// not the sheet.
 func (g *Gateway) sheet(ctx context.Context, proof []byte) {
 	s, code, _ := g.cfg.Verifier.AddSheet(ctx, proof, g.p)
 	if code != verify.Verified {
 		g.count(code)
 		return
 	}
+	id := s.ID()
 	g.mu.Lock()
-	g.held[s.ID()] = s
-	waiting := g.parked[s.ID()]
-	delete(g.parked, s.ID())
-	g.nPark -= len(waiting)
+	if _, ok := g.held[id]; !ok {
+		g.heldOrder = append(g.heldOrder, id)
+		if len(g.heldOrder) > MaxSheets {
+			delete(g.held, g.heldOrder[0])
+			g.heldOrder = g.heldOrder[1:]
+		}
+	}
+	g.held[id] = s
+	var carriers [][]byte
+	if w := g.parked[id]; w != nil {
+		carriers = w.carriers
+		g.nPark -= len(carriers)
+		delete(g.parked, id)
+	}
 	g.mu.Unlock()
-	for _, c := range waiting {
+	for _, c := range carriers {
 		g.carrier(ctx, c)
 	}
 }
@@ -408,22 +620,31 @@ func (g *Gateway) carrier(ctx context.Context, raw []byte) {
 	g.mu.Lock()
 	s := g.held[pk.Sheet]
 	if s == nil {
-		if g.nPark >= MaxParked {
-			g.mu.Unlock()
-			g.Counters.ParkFull.Add(1)
-			return
+		now := g.cfg.Now()
+		w := g.parked[pk.Sheet]
+		if w == nil {
+			w = &waiting{since: now}
+			g.parked[pk.Sheet] = w
 		}
-		first := len(g.parked[pk.Sheet]) == 0
-		g.parked[pk.Sheet] = append(g.parked[pk.Sheet], raw)
-		g.nPark++
+		ask := now.Sub(w.asked) >= AskEvery
+		if ask {
+			w.asked = now
+		}
+		full := g.nPark >= MaxParked
+		if !full {
+			w.carriers = append(w.carriers, raw)
+			g.nPark++
+		} else if len(w.carriers) == 0 {
+			delete(g.parked, pk.Sheet)
+		}
 		g.mu.Unlock()
-		g.Counters.Parked.Add(1)
-		if first {
-			g.wmu.Lock()
-			if g.w != nil {
-				_ = WriteFrame(g.w, KindNeedSheet, pk.Sheet[:])
-			}
-			g.wmu.Unlock()
+		if full {
+			g.Counters.ParkFull.Add(1)
+		} else {
+			g.Counters.Parked.Add(1)
+		}
+		if ask {
+			g.enqueue(KindNeedSheet, pk.Sheet[:])
 		}
 		return
 	}
@@ -434,15 +655,8 @@ func (g *Gateway) carrier(ctx context.Context, raw []byte) {
 		g.count(code)
 		return
 	}
-	// The verifier wrote the stamp to its record; make that durable before
-	// acting on it, as its contract asks. A record that syncs in groups does
-	// so here at its own pace.
-	if seen := g.cfg.Verifier.Policy.Seen; seen != nil {
-		if err := seen.Sync(); err != nil {
-			g.Counters.Refused.Add(1)
-			return
-		}
-	}
+	// The verifier wrote the stamp to its record. The record reaches the
+	// disk every SyncEvery, and packets are not held for it (Config).
 	g.act(st.Payload)
 }
 
@@ -485,6 +699,7 @@ func (g *Gateway) takeOffer(r *record.Batch) {
 	defer g.mu.Unlock()
 	g.expire(now)
 	if g.peer != nil && !end.After(g.peer.notAfter) {
+		g.Counters.OfferKept.Add(1)
 		return // the one held ends no earlier
 	}
 	e, ePub, err := seal.OneTime()

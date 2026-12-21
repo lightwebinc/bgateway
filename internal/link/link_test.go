@@ -326,8 +326,10 @@ func TestParkedThenAsked(t *testing.T) {
 	ck := &clock{t: time.Unix(1_800_000_000, 0)}
 	a.start(t, b.id, network, ck, false)
 	b.start(t, a.id, network, ck, false)
-	var toB, fromB bytes.Buffer
-	a.g.w, b.g.w = &toB, &fromB
+	var toB bytes.Buffer
+	fromB, fromA := make(chan reply, 4), make(chan reply, 4)
+	a.g.w, b.g.w = &toB, &bytes.Buffer{}
+	a.g.replies, b.g.replies = fromA, fromB
 	if err := a.g.Offer(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -340,18 +342,50 @@ func TestParkedThenAsked(t *testing.T) {
 	if b.g.Counters.Parked.Load() != 1 || b.g.Counters.Offers.Load() != 0 {
 		t.Fatal("a carrier without its sheet was not parked")
 	}
-	k, want, err := ReadFrame(&fromB)
-	if err != nil || k != KindNeedSheet || !bytes.Equal(want, a.st.sheet.TxID()[:]) {
-		t.Fatalf("no request for the sheet: kind %d, %v", k, err)
+	ask := <-fromB
+	if ask.kind != KindNeedSheet || !bytes.Equal(ask.object, a.st.sheet.TxID()[:]) {
+		t.Fatalf("no request for the sheet: kind %d", ask.kind)
+	}
+	// A second carrier at once parks and does not ask again; one a second
+	// later does.
+	b.g.carrier(ctx, offer)
+	if len(fromB) != 0 {
+		t.Fatal("the sheet was asked for twice within a second")
+	}
+	ck.Add(AskEvery)
+	b.g.carrier(ctx, offer)
+	if again := <-fromB; again.kind != KindNeedSheet {
+		t.Fatal("the sheet was not asked for again")
 	}
 	// The sender answers the request.
-	a.g.resend(want)
-	if k, again, _ := ReadFrame(&toB); k != KindSheet || !bytes.Equal(again, sheetProof) {
+	a.g.resend(ask.object)
+	if r := <-fromA; r.kind != KindSheet || !bytes.Equal(r.object, sheetProof) {
 		t.Fatal("the sender did not send the sheet again")
 	}
+	// The receiver's headers are a block behind: the sheet is refused, the
+	// carriers stay, and the sheet is taken once the headers catch up.
+	root := c.tr.Roots[a.st.sheet.MerklePath.BlockHeight]
+	delete(c.tr.Roots, a.st.sheet.MerklePath.BlockHeight)
 	b.g.sheet(ctx, sheetProof)
-	if b.g.Counters.Offers.Load() != 1 {
-		t.Fatal("the sheet did not release the parked carrier")
+	if b.g.Counters.Offers.Load() != 0 || b.g.nPark != 3 {
+		t.Fatalf("a refused sheet: offers %d, parked %d", b.g.Counters.Offers.Load(), b.g.nPark)
+	}
+	c.tr.Roots[a.st.sheet.MerklePath.BlockHeight] = root
+	b.g.sheet(ctx, sheetProof)
+	if b.g.Counters.Offers.Load() != 1 || b.g.Counters.Duplicates.Load() != 2 || b.g.nPark != 0 {
+		t.Fatalf("the sheet did not release the parked carriers: offers %d, duplicates %d, parked %d",
+			b.g.Counters.Offers.Load(), b.g.Counters.Duplicates.Load(), b.g.nPark)
+	}
+	// A carrier that waited too long is dropped.
+	b.g.mu.Lock()
+	b.g.held = map[chainhash.Hash]*postage.Sheet{}
+	b.g.mu.Unlock()
+	b.g.carrier(ctx, offer)
+	ck.Add(ParkAge + time.Second)
+	b.g.offered = ck.Now() // no offer is due
+	b.g.keep(ctx)
+	if b.g.nPark != 0 || len(b.g.parked) != 0 {
+		t.Fatal("a carrier outlived its wait")
 	}
 	// The park is bounded.
 	for range MaxParked + 3 {
@@ -465,4 +499,166 @@ func TestFrames(t *testing.T) {
 			t.Fatalf("header %x: %v", h, err)
 		}
 	}
+}
+
+// TestNoStream: with no stream nothing is spent, and a closed gateway does
+// nothing; a verifier with no record of stamps used is refused.
+func TestNoStream(t *testing.T) {
+	ctx := context.Background()
+	c := newChain()
+	a, b := newEnd(t, c, 0x68, 4), newEnd(t, c, 0x69, 4)
+	network := sha256.Sum256([]byte("tm_lab_net"))
+	ck := &clock{t: time.Unix(1_800_000_000, 0)}
+	a.start(t, b.id, network, ck, false)
+	if err := a.g.Offer(ctx); !errors.Is(err, ErrNotRunning) {
+		t.Fatalf("an offer with no stream: %v", err)
+	}
+	if err := a.g.Send(ctx, [][]byte{{0x45}}, 0); !errors.Is(err, ErrNotRunning) {
+		t.Fatalf("a send with no stream: %v", err)
+	}
+	if a.st.next != 0 || len(a.g.offers) != 0 {
+		t.Fatalf("with no stream: %d stamps spent, %d keys held", a.st.next, len(a.g.offers))
+	}
+	a.g.Close()
+	if err := a.g.Run(ctx, &bytes.Buffer{}); !errors.Is(err, ErrClosed) {
+		t.Fatalf("a closed gateway ran: %v", err)
+	}
+	_, err := New(Config{Wallet: a.w, Identity: a.id, Peer: b.id, Stamps: a.st, Deliver: func([][]byte) {},
+		Verifier: &postage.Verifier{Headers: c.tr}})
+	if !errors.Is(err, ErrConfig) {
+		t.Fatalf("a verifier with no record of stamps used: %v", err)
+	}
+}
+
+// TestReconnect: a second stream starts clean. What was held of the peer's is
+// dropped, both offer again, and packets cross; the seq goes on.
+func TestReconnect(t *testing.T) {
+	c := newChain()
+	a, b := newEnd(t, c, 0x6a, 12), newEnd(t, c, 0x6b, 12)
+	network := sha256.Sum256([]byte("tm_lab_net"))
+	ck := &clock{t: time.Unix(1_800_000_000, 0)}
+	a.start(t, b.id, network, ck, false)
+	b.start(t, a.id, network, ck, false)
+	var seqs []uint64
+	for round := 1; round <= 2; round++ {
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{}, 2)
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		accepted := make(chan net.Conn, 1)
+		go func() { cn, _ := ln.Accept(); accepted <- cn }()
+		ca, err := net.Dial("tcp", ln.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		cb := <-accepted
+		go func() { _ = a.g.Run(ctx, ca); done <- struct{}{} }()
+		go func() { _ = b.g.Run(ctx, cb); done <- struct{}{} }()
+		want := uint64(round)
+		wait(t, "both offers", func() bool { return a.g.Counters.Offers.Load() == want && b.g.Counters.Offers.Load() == want })
+		if err := a.g.Send(ctx, [][]byte{{0x45, byte(round)}}, 0); err != nil {
+			t.Fatal(err)
+		}
+		wait(t, "delivery", func() bool { return b.delivered() == round })
+		a.g.mu.Lock()
+		seqs = append(seqs, a.g.seq)
+		a.g.mu.Unlock()
+		// Ending the context ends Run, which closes the stream.
+		cancel()
+		<-done
+		<-done
+		ln.Close()
+		a.g.mu.Lock()
+		running := a.g.running
+		a.g.mu.Unlock()
+		if running || a.g.Send(context.Background(), [][]byte{{0x45}}, 0) != ErrNotRunning {
+			t.Fatal("the link outlived its stream")
+		}
+	}
+	if seqs[0] != 2 || seqs[1] != 4 {
+		t.Fatalf("seqs %v: a new stream must not start the seq again", seqs)
+	}
+	if a.st.next != 4 {
+		t.Fatalf("%d stamps spent, want 4 (two offers, two batches)", a.st.next)
+	}
+}
+
+// TestManySenders: sends from many goroutines while offers are replaced give
+// every batch delivered once, and no seq twice.
+func TestManySenders(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	c := newChain()
+	a, b := newEnd(t, c, 0x6c, 200), newEnd(t, c, 0x6d, 20)
+	network := sha256.Sum256([]byte("tm_lab_net"))
+	ck := &clock{t: time.Unix(1_800_000_000, 0)}
+	a.start(t, b.id, network, ck, false)
+	b.start(t, a.id, network, ck, false)
+	connect(t, ctx, a.g, b.g)
+	wait(t, "both offers", func() bool { return a.g.Counters.Offers.Load() == 1 && b.g.Counters.Offers.Load() == 1 })
+	const senders, each = 8, 12
+	var wg sync.WaitGroup
+	for s := range senders {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range each {
+				if err := a.g.Send(ctx, [][]byte{{0x45, byte(s), byte(i)}}, 0); err != nil {
+					t.Error(err)
+				}
+				if i%4 == 0 && s == 0 {
+					ck.Add(time.Minute)
+					_ = b.g.Offer(ctx)
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	wait(t, "every delivery", func() bool { return b.delivered() == senders*each })
+	seen := map[[2]byte]bool{}
+	b.mu.Lock()
+	for _, batch := range b.got {
+		k := [2]byte{batch[0][1], batch[0][2]}
+		if seen[k] {
+			t.Fatalf("batch %v delivered twice", k)
+		}
+		seen[k] = true
+	}
+	b.mu.Unlock()
+	if n := b.g.Counters.Unopened.Load() + b.g.Counters.Duplicates.Load() + b.g.Counters.DoubleUse.Load(); n != 0 {
+		t.Fatalf("%d batches unopened, duplicate or double use", n)
+	}
+}
+
+// TestIdleKeys: with no traffic at all, housekeeping destroys keys when
+// their offers end.
+func TestIdleKeys(t *testing.T) {
+	a, b, ck, _, ctx := pair(t, false)
+	a.g.mu.Lock()
+	e := a.g.peer.e
+	a.g.mu.Unlock()
+	var privs []*ec.PrivateKey
+	b.g.mu.Lock()
+	for _, o := range b.g.offers {
+		privs = append(privs, o.priv)
+	}
+	b.g.mu.Unlock()
+	ck.Add(2*time.Hour + time.Second)
+	// No stream to offer on in this call: only what has ended goes.
+	a.g.mu.Lock()
+	a.g.expire(ck.Now())
+	gone := a.g.peer == nil
+	a.g.mu.Unlock()
+	b.g.mu.Lock()
+	b.g.expire(ck.Now())
+	left := len(b.g.offers)
+	b.g.mu.Unlock()
+	if !gone || left != 0 || e.D.Sign() != 0 || privs[0].D.Sign() != 0 {
+		t.Fatalf("keys outlived their end: peer gone %v, own offers %d", gone, left)
+	}
+	// The running link then offers again by itself, within its housekeeping.
+	wait(t, "a new offer after the old ones ended", func() bool { return a.g.Counters.Offers.Load() == 2 })
+	_ = ctx
 }
