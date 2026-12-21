@@ -1292,3 +1292,41 @@ fresh router:
   their value is bookkeeping.
 
 Raw logs, txids, heights and block hashes are not published.
+
+## 14. The unicast link on the lab chain (2026-12-21)
+
+Two `bgw-link` ends on one host over loopback, version 2 sheets mined on
+the lab chain, the homes funded from a lab wallet (`bgw-pub chain fund
+-from-wallet`). The sender's home held 22 sheets of 1,023 stamps, so its
+state file was 2.2 MB. Batches of 8 synthetic packets, sealed, no rate
+limit. Every batch sent was delivered once and no refusal counter moved in
+either run. Method: USE (utilization, saturation, errors) sampled each
+second on the host, before and after one change.
+
+| | Before | After |
+|---|---|---|
+| Change | stamps reserved in the state file | stamps reserved in `stamps.json` |
+| Batches | 10,000 | 5,000 |
+| Batches a second, median | 448 | 631 |
+| Packets a second | about 3,600 | about 5,050 |
+| CPU, all cores, mean | 10% | 7% |
+| CPU, busiest core, peak | 78% | 30% |
+| Home's disk, write peak | 68 MB/s | 32 MB/s |
+| Home's disk, utilization peak | 40% | 58% |
+| Home's disk, queue peak | 2.2 | 14.4 |
+| TCP retransmits on the host | 34 | 26 |
+
+**What it shows.**
+
+1. Before, the sender wrote and synced the whole state file for every 16
+   stamps: 28 writes of 2.2 MB a second were the limit, not the CPU.
+2. After, a reservation is a file of about 1.5 kB. The rate rose by 41%.
+3. The limit is still the reservation: about 40 synced writes a second,
+   each a file sync, a rename and a directory sync. No core is busy. A
+   throwaway build that reserved 1,024 stamps at a time sent about 980
+   batches a second, which bounds what a larger reservation buys; a
+   killed run would then lose up to 1,023 stamps in place of 15.
+
+**What it does not.** One host and loopback: nothing here is about a
+network. The synthetic packets are small. The rate past the reservation
+limit (signing a carrier for each batch, one at a time) was not profiled.
