@@ -305,3 +305,31 @@ func TestStampsReleaseSinceVersion(t *testing.T) {
 		t.Fatalf("next after since: %v", err)
 	}
 }
+
+// TestMintTakesACoinThatCovers: with small change first in the pool and a
+// larger coin behind it, a mint takes the one that covers the tree.
+func TestMintTakesACoinThatCovers(t *testing.T) {
+	h, f, n := fundedHome(t)
+	f.AutoMine = true
+	ctx := context.Background()
+	// Spend nearly all of the one coin: its change is a few thousand sat.
+	p := mintParams(8)
+	p.Satoshis = (h.wallet.Pool.Balance() - 5000) / 8
+	if _, err := h.Mint(ctx, n, p); err != nil {
+		t.Fatal(err)
+	}
+	small := h.wallet.Pool.Balance()
+	if small == 0 || small > 5000 {
+		t.Fatalf("change %d", small)
+	}
+	// A second, larger coin, younger than the change.
+	if _, err := h.Fund(ctx, n, 1, 0); err != nil {
+		t.Fatal(err)
+	}
+	f.Mine(100)
+	p = mintParams(64)
+	p.Satoshis = 100 // 6,400 sat and a fee: more than the change holds
+	if _, err := h.Mint(ctx, n, p); err != nil {
+		t.Fatalf("the mint did not take the coin that covers it: %v", err)
+	}
+}

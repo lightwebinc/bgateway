@@ -172,7 +172,14 @@ func (h *Home) Mint(ctx context.Context, n Node, p MintParams) (*TreeRecord, err
 	settler := &trackedSettler{Settler: n.Settler}
 	payer := h.payer(n, tip.Height, &p, settler)
 	before := h.wallet.Pool.Outputs()
-	in, err := payer.Take(ctx)
+	// A coin that covers the tree: the pool's first may be change too small
+	// for it while a larger one waits behind. The size is an upper estimate
+	// (an output is under 64 bytes); the fee loop settles the real one.
+	feeCap, err := p.Fees.For(1024 + 64*p.Outputs)
+	if err != nil {
+		return nil, err
+	}
+	in, err := payer.TakeAtLeast(ctx, uint64(p.Outputs)*p.Satoshis+feeCap) //nolint:gosec // outputs checked above
 	if err != nil {
 		if ps := h.Pool(tip.Height); ps.MaturesAt > 0 {
 			return nil, fmt.Errorf("%w (the next coinbase matures at height %d; the tip is %d)", err, ps.MaturesAt, tip.Height)
