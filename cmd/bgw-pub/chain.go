@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/bsv-blockchain/go-sdk/wallet"
+	"github.com/lightwebinc/bcommon/bwallet"
 	"github.com/lightwebinc/bcommon/headers"
 	"github.com/lightwebinc/bcommon/jsonwallet"
 	"github.com/lightwebinc/bcommon/nodeapi"
@@ -364,7 +365,13 @@ func chainFundWallet(ctx context.Context, nf *nodeFlags, url, source, txid strin
 		}})
 	}
 	var pending *walletfund.PendingError
+	zero := strings.Repeat("0", 64)
 	switch {
+	case errors.Is(err, realtree.ErrPendingFund) && slices.Contains(h.PendingFunds(), zero):
+		return fmt.Errorf("%w; nothing was paid now; an earlier payment the wallet gave no name for is waiting (%s): find its txid in the wallet, take it with bgw-pub chain fund -home %s -asset %s -header-source %s -take TXID, then end the wait with -forget %s",
+			err, strings.Join(h.PendingFunds(), ", "), nf.home, nf.asset, source, zero)
+	case txid != "" && (errors.Is(err, bwallet.ErrPaysNothing) || errors.Is(err, bwallet.ErrSpent)) && !slices.Contains(h.PendingFunds(), strings.ToLower(txid)):
+		return fmt.Errorf("%w; it is no longer waited for", err)
 	case errors.Is(err, realtree.ErrPendingFund):
 		return fmt.Errorf("%w; nothing was paid now; "+later+"; if it never reached a block, bgw-pub chain fund -forget stops the wait",
 			err, nf.home, nf.asset, source, strings.Join(h.PendingFunds(), " or "))

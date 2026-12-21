@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"net"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -438,5 +440,97 @@ func TestMintCoinOfSeveral(t *testing.T) {
 	p.Satoshis = whole
 	if _, err := h.Mint(ctx, n, p); !errors.Is(err, bwallet.ErrNoSpendable) || !strings.Contains(err.Error(), "at least") {
 		t.Fatalf("no coin: %v", err)
+	}
+}
+
+// TestStampFile: reservations go to the small stamp file and leave the
+// state file alone after the first; the next run reads them from it; a
+// home whose stamp file is gone, or holds less than the state file, is
+// refused; a clean end writes both.
+func TestStampFile(t *testing.T) {
+	h, dir := sheetHome(t, 80)
+	ctx := context.Background()
+	state := filepath.Join(dir, stateFile)
+	s := h.Stamps()
+	if _, err := s.Next(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if h.st.Version != stateVersionStampFile {
+		t.Fatalf("state version %d with a stamp file", h.st.Version)
+	}
+	before, err := os.ReadFile(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i < 40; i++ { // three reservations of 16 in all
+		if st, err := s.Next(ctx); err != nil || int(st.Vout) != i {
+			t.Fatalf("stamp %d: output %d, %v", i, st.Vout, err)
+		}
+	}
+	after, err := os.ReadFile(state)
+	if err != nil || !bytes.Equal(before, after) {
+		t.Fatalf("the state file was written for a reservation: %v", err)
+	}
+	onDisk := func() int {
+		raw, err := os.ReadFile(state)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var st struct {
+			Trees []TreeRecord `json:"trees"`
+		}
+		if err := json.Unmarshal(raw, &st); err != nil || len(st.Trees) != 1 {
+			t.Fatalf("state file: %v", err)
+		}
+		return st.Trees[0].Reserved
+	}
+	if got := onDisk(); got != 16 {
+		t.Fatalf("the state file holds %d reserved, want the first reservation alone", got)
+	}
+	// The run ends without a release: the next starts past all it reserved.
+	h.Close()
+	h2, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s2 := h2.Stamps()
+	if st, err := s2.Next(ctx); err != nil || st.Vout != 48 {
+		t.Fatalf("next run: output %d, %v; want 48", st.Vout, err)
+	}
+	// A clean end: the unused part of the reservation is given back, and
+	// both files hold what was handed out.
+	if err := s2.Release(); err != nil {
+		t.Fatal(err)
+	}
+	h2.Close()
+	if got := onDisk(); got != 49 {
+		t.Fatalf("the state file holds %d reserved after a release, want 49", got)
+	}
+	h3, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st, err := h3.Stamps().Next(ctx); err != nil || st.Vout != 49 {
+		t.Fatalf("after a release: output %d, %v; want 49", st.Vout, err)
+	}
+	h3.Close()
+	// A stamp file that holds less than the state file is not this home's.
+	txid := h3.st.Trees[0].Txid
+	for _, bad := range []string{
+		`{"version":2,"reserved":{}}`, `{`, `{"version":1}`, `{"version":1,"reserved":{}}`,
+		`{"version":1,"reserved":{"` + txid + `":48}}`, `{"version":1,"reserved":{"` + txid + `":-1}}`,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, stampFile), []byte(bad), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Open(dir); err == nil {
+			t.Fatalf("a home with stamp file %q opened", bad)
+		}
+	}
+	if err := os.Remove(filepath.Join(dir, stampFile)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Open(dir); err == nil || !strings.Contains(err.Error(), stampFile) {
+		t.Fatalf("a home without its stamp file: %v", err)
 	}
 }

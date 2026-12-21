@@ -35,6 +35,7 @@ type bank struct {
 	wrongTx    bool   // answer the parent's transaction in place of the payment
 	sayParent  bool   // name the parent's txid, answer the payment
 	noBEEF     bool   // answer the txid alone
+	after      func() // called once the payment is submitted
 	last       string // the last payment's txid
 }
 
@@ -93,6 +94,9 @@ func (b *bank) CreateAction(ctx context.Context, args wallet.CreateActionArgs, _
 	}
 	if b.noBEEF {
 		beef = nil
+	}
+	if b.after != nil {
+		b.after()
 	}
 	return &wallet.CreateActionResult{Txid: id, Tx: beef}, nil
 }
@@ -286,8 +290,21 @@ func TestFundFromWallet(t *testing.T) {
 	// A wallet that answers the txid and no transaction: the block is
 	// waited for and the payment taken by its txid.
 	w.noBEEF = true
+	f.AutoMine = false
+	p.Timeout = 5 * time.Second
+	mined := make(chan struct{})
+	w.after = func() { // the block comes a while after the wallet has paid
+		go func() {
+			defer close(mined)
+			time.Sleep(150 * time.Millisecond)
+			f.Mine(1)
+		}()
+	}
 	res, err = h.FundFromWallet(ctx, n, w, hc, 20000, p)
-	w.noBEEF = false
+	<-mined
+	w.noBEEF, w.after = false, nil
+	f.AutoMine = true
+	p.Timeout = 300 * time.Millisecond
 	if err != nil || res.Txid != w.last || res.Added != 1 || len(h.PendingFunds()) != 0 {
 		t.Fatalf("no transaction answered: %+v %v, waiting %v", res, err, h.PendingFunds())
 	}
@@ -307,7 +324,6 @@ func TestFundFromWallet(t *testing.T) {
 	if err = h.ForgetFund(ctx, n, zero); err != nil || len(h.PendingFunds()) != 0 {
 		t.Fatalf("forget the nameless wait: %v, waiting %v", err, h.PendingFunds())
 	}
-	f.AutoMine = false
 
 	// The usual run, with a header source one answer behind the node for
 	// each new block: asked again, then taken.

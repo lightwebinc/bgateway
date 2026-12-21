@@ -316,8 +316,10 @@ floor, and the change goes back to the home's funding key. The home's
 files: `identity.json` (the lab key) and `wallet.json` (the pool), both
 bcommon's embedded wallet; `bgateway.json` (the trees: raw tree, BUMP,
 block, whole header, the header's leading zero bits, modifiers, prefix,
-address, reserved outputs); `flows/`; `lock`; and `rpc-auth` when the
-operator puts it there. None of it belongs in a repository.
+address, reserved outputs); `stamps.json` (how many stamps of each
+version 2 sheet are reserved, once `bgw-link` has run: the live count,
+where `bgateway.json` may hold an older, lower one); `flows/`; `lock`;
+and `rpc-auth` when the operator puts it there. None of it belongs in a repository.
 
 ## bgw-link
 
@@ -375,6 +377,13 @@ does not redial, which would only cost the peer its stamps), and when
 Stamps are reserved in the home 16 at a time before any is handed out, so a
 run that is killed loses up to 15 unused stamps and never repeats one. A
 clean end (a signal, or `-count` done) gives the unused ones back.
+The reservations are written to `stamps.json`, a small file of its own:
+`bgateway.json` holds every sheet's transaction and is megabytes in a home
+with many sheets. The two files belong together: a home that has used
+`stamps.json` does not open without it, nor with one that holds less than
+`bgateway.json`, and does not open in an older build. Copy a home whole or
+not at all: an old `stamps.json` that still holds as much as
+`bgateway.json` cannot be told from the true one, and stamps would repeat.
 
 ## bgw-sink
 

@@ -50,6 +50,15 @@ const (
 	// stateVersionPending is the version of a state file that holds a
 	// wallet payment waiting to be taken (state.PendingFunds).
 	stateVersionPending = 3
+	// stateVersionStampFile is the version of a state file whose sheets'
+	// reservations are kept in stampFile beside it (state.StampFile).
+	stateVersionStampFile = 4
+	// stampFile holds how many stamps of each sheet are reserved: a small
+	// file, written for every reservation where the state file, which
+	// holds every sheet's transaction, would be written whole.
+	stampFile = "stamps.json"
+	// stampFileVersion is stampFile's schema version.
+	stampFileVersion = 1
 )
 
 // Errors.
@@ -127,6 +136,9 @@ type state struct {
 	// PendingFunds are wallet payments made to the home and not yet in its
 	// pool, by txid (FundFromWallet, TakeFund).
 	PendingFunds []string `json:"pending_funds,omitempty"`
+	// StampFile says the sheets' reservations are kept in stampFile: a
+	// sheet's reserved count is the larger of the two files'.
+	StampFile bool `json:"stamp_file,omitempty"`
 }
 
 // Home is an open lab home: the embedded wallet (identity and coin pool),
@@ -292,10 +304,83 @@ func (h *Home) load() error {
 	if err := json.Unmarshal(raw, &st); err != nil {
 		return fmt.Errorf("realtree: %s: %w", stateFile, err)
 	}
-	if st.Version < stateVersion || st.Version > stateVersionPending {
-		return fmt.Errorf("realtree: %s: version %d, want %d to %d", stateFile, st.Version, stateVersion, stateVersionPending)
+	if st.Version < stateVersion || st.Version > stateVersionStampFile {
+		return fmt.Errorf("realtree: %s: version %d, want %d to %d", stateFile, st.Version, stateVersion, stateVersionStampFile)
+	}
+	if st.StampFile {
+		if err := loadStamps(filepath.Join(h.dir, stampFile), st.Trees); err != nil {
+			return err
+		}
 	}
 	h.st = st
+	return nil
+}
+
+// stampState is stampFile's content: the reserved count of each sheet, by
+// its txid.
+type stampState struct {
+	Version  int            `json:"version"`
+	Reserved map[string]int `json:"reserved"`
+}
+
+// loadStamps raises each sheet's reserved count to what the stamp file
+// holds. A home that says it keeps one and has none is refused: the stamps
+// it handed out are not known. So is one whose stamp file holds less for a
+// sheet than the state file: the stamp file is written first and lowered
+// last, so that is not this home's own file as it was left (a copy from a
+// backup, an edit). An old copy that still holds as much as the state file
+// cannot be told from the true one.
+func loadStamps(path string, trees []TreeRecord) error {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("realtree: the home keeps its stamp reservations in %s and it cannot be read: %w", stampFile, err)
+	}
+	var ss stampState
+	if err := json.Unmarshal(raw, &ss); err != nil {
+		return fmt.Errorf("realtree: %s: %w", stampFile, err)
+	}
+	if ss.Version != stampFileVersion {
+		return fmt.Errorf("realtree: %s: version %d, want %d", stampFile, ss.Version, stampFileVersion)
+	}
+	for i := range trees {
+		r := &trees[i]
+		if r.SheetKey == "" {
+			continue
+		}
+		n := ss.Reserved[r.Txid]
+		if n < r.Reserved {
+			return fmt.Errorf("realtree: %s holds %d reserved stamps for sheet %s and %s holds %d: it is not this home's own stamp file, and the stamps handed out are not known", stampFile, n, r.Txid, stateFile, r.Reserved)
+		}
+		r.Reserved = min(n, r.Outputs)
+	}
+	return nil
+}
+
+// saveStamps writes the sheets' reserved counts to the stamp file, and on
+// the home's first use of it says so in the state file, after the stamp
+// file is on disk.
+func (h *Home) saveStamps() error {
+	ss := stampState{Version: stampFileVersion, Reserved: map[string]int{}}
+	for i := range h.st.Trees {
+		if r := &h.st.Trees[i]; r.SheetKey != "" && r.Reserved > 0 {
+			ss.Reserved[r.Txid] = r.Reserved
+		}
+	}
+	raw, err := json.Marshal(&ss)
+	if err != nil {
+		return err
+	}
+	if err := writeAtomic(filepath.Join(h.dir, stampFile), append(raw, '\n'), 0o600); err != nil {
+		return err
+	}
+	if h.st.StampFile {
+		return nil
+	}
+	h.st.StampFile = true
+	if err := h.save(); err != nil {
+		h.st.StampFile = false
+		return err
+	}
 	return nil
 }
 
@@ -313,6 +398,9 @@ func (h *Home) save() error {
 	}
 	if len(h.st.PendingFunds) > 0 {
 		h.st.Version = stateVersionPending
+	}
+	if h.st.StampFile {
+		h.st.Version = stateVersionStampFile
 	}
 	raw, err := json.MarshalIndent(&h.st, "", "  ")
 	if err != nil {
