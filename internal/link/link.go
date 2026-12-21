@@ -88,7 +88,8 @@ type Config struct {
 	// Network is the network's TopicID.
 	Network [32]byte
 	// Verifier checks what arrives. It is this network's alone, its policy
-	// the router's constraints; its MaxBytes should be stamp.MaxProof.
+	// the router's constraints; its MaxBytes should be stamp.MaxProof. New
+	// puts a lock around its record of stamps used (Policy.Seen).
 	Verifier *postage.Verifier
 	// Stamps is this gateway's own postage.
 	Stamps Stamps
@@ -149,6 +150,36 @@ type peerOffer struct {
 	e        *ec.PrivateKey
 	key      *seal.Key
 	ref      []byte
+}
+
+// guarded serializes a record of stamps used.
+type guarded struct {
+	mu sync.Mutex
+	s  postage.Seen
+}
+
+func (g *guarded) Lookup(o postage.Outpoint) ([32]byte, bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.s.Lookup(o)
+}
+
+func (g *guarded) Add(o postage.Outpoint, c [32]byte, h uint32) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.s.Add(o, c, h)
+}
+
+func (g *guarded) Sync() error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.s.Sync()
+}
+
+func (g *guarded) Floor() uint32 {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.s.Floor()
 }
 
 // waiting is the carriers parked for one sheet.
@@ -216,6 +247,12 @@ func New(cfg Config) (*Gateway, error) {
 	}
 	if cfg.SyncEvery <= 0 {
 		cfg.SyncEvery = DefaultSyncEvery
+	}
+	// The record is synced from a goroutine of its own while the verifier
+	// reads and writes it, and a record (postage.Log) need not be safe for
+	// two: guard it.
+	if _, ok := cfg.Verifier.Policy.Seen.(*guarded); !ok {
+		cfg.Verifier.Policy.Seen = &guarded{s: cfg.Verifier.Policy.Seen}
 	}
 	if cfg.Now == nil {
 		cfg.Now = time.Now

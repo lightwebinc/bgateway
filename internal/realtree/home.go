@@ -88,7 +88,10 @@ type TreeRecord struct {
 	Address   string   `json:"address,omitempty"`
 	// Reserved is how many of the tree's outputs, from 0, a publisher has
 	// taken: outputs [0, Reserved) are never handed out again.
-	Reserved int       `json:"reserved"`
+	Reserved int `json:"reserved"`
+	// SheetKey, hex, is set on a version 2 sheet: the 16 bytes its stamps'
+	// key is derived from. A version 1 tree has none.
+	SheetKey string    `json:"sheet_key,omitempty"`
 	Minted   time.Time `json:"minted"`
 }
 

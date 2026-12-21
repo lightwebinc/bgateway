@@ -1,6 +1,6 @@
 #
 # Multi-stage Dockerfile for bgateway. Produces every command (bgw-router,
-# bgw-pub, bgw-sink, bgw-dissect, bgw-bench, bgw-bca-mainnet) as a static,
+# bgw-pub, bgw-link, bgw-sink, bgw-dissect, bgw-bench, bgw-bca-mainnet) as a static,
 # pure-Go binary under /usr/local/bin on a distroless nonroot base.
 #
 # The image is CGO_ENABLED=0, so it carries the default and decred ECDSA

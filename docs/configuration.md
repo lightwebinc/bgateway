@@ -262,7 +262,7 @@ key derived from a public label; the router's usage tap and its metrics
 ```text
 bgw-pub chain init    -home DIR
 bgw-pub chain fund    -home DIR -rpc URL -asset URL -blocks N
-bgw-pub chain mint    -home DIR -asset URL -settle arcade:URL|rpc [-rpc URL] [flags]
+bgw-pub chain mint    -home DIR -asset URL -settle arcade:URL|rpc [-rpc URL] [-v2] [flags]
 bgw-pub chain prove   -home DIR -asset URL [flags]
 bgw-pub chain status  -home DIR [-asset URL]
 bgw-pub chain headers -asset URL -from HEIGHT [-to HEIGHT] [-out FILE]
@@ -310,6 +310,42 @@ bcommon's embedded wallet; `bgateway.json` (the trees: raw tree, BUMP,
 block, whole header, the header's leading zero bits, modifiers, prefix,
 address, reserved outputs); `flows/`; `lock`; and `rpc-auth` when the
 operator puts it there. None of it belongs in a repository.
+
+## bgw-link
+
+```text
+bgw-link -home DIR -peer HEX -headers FILE -seen FILE -listen ADDR [flags]
+bgw-link -home DIR -peer HEX -headers FILE -seen FILE -dial ADDR   [flags]
+```
+
+LAB ONLY. One end of a unicast link ([link.md](link.md)). No flag but the
+ones in the table has a default that reaches outside the host.
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `-home` | required | the lab home: this gateway's identity and its version 2 sheets (`bgw-pub chain mint -v2`). One process holds a home |
+| `-peer` | required | the other gateway's identity key, 66 hex characters. It is the one publisher allowed |
+| `-headers` | required | the blocks this gateway trusts ([the headers file](#the-headers-file)); it must hold the blocks of both ends' sheets |
+| `-seen` | required | the record of stamps used, a file this gateway alone holds. Keep it across runs: without it a batch could be delivered twice |
+| `-listen`, `-dial` | exactly one | accept the peer's stream, one at a time, or open it |
+| `-topic` | `tm_bgw_link` | the network's topic name; the network is its TopicID. The same at both ends |
+| `-period` | `1h` | how often a new one-time key is offered. The same at both ends |
+| `-min-value` | `1` | least face value of a stamp, in satoshis |
+| `-max-age` | `144` | how many blocks below the tip a sheet may lie; 0 is any |
+| `-allow-clear` | off | deliver a batch that is not sealed |
+| `-tun` | none | read packets from this TUN device and write delivered packets to it (Linux). Traffic the link cannot take is dropped, not queued |
+| `-count`, `-rate`, `-packet-size` | `0`, `1000`, `1280` | with no `-tun`: make this many IPv6/UDP packets, at this many a second (0 is as fast as the link takes them) |
+| `-batch-packets`, `-batch-wait` | `8`, `5ms` | packets in a batch, and the longest one waits for its batch to fill |
+| `-pad` | `0` | zero bytes of padding inside each sealed body |
+| `-retry` | `5s` | wait between tries to connect, at least 1 s: every stream costs one stamp for its offer |
+| `-linger` | `1s` | with `-count`, how long to stay up after the last packet |
+| `-stats` | `0` | write the counters to stderr this often |
+
+On exit it writes one JSON line of counters to stdout: batches and packets
+sent and delivered, stamps left, and one count for each reason something
+was dropped (`duplicates`, `double_use`, `stale`, `refused`, `not_allowed`,
+`wrong_network`, `clear_refused`, `unopened`, `bad_body`, `bad_offer`,
+`park_full`, `sync_failed`, `replies_dropped`, `emit_errors`).
 
 ## bgw-sink
 

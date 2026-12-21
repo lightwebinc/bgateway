@@ -76,6 +76,10 @@ type TreeParams struct {
 	// Registration is the BCA registration the tree carries. IdentityHash is
 	// filled from the signer's identity key when left zero.
 	Registration Registration
+	// SheetKey, when set, makes a version 2 sheet: its outputs are locked to
+	// the key this names (StampKey), one per sheet, where a version 1 tree
+	// uses the one flow key. Record version 2 spends it (internal/stamp).
+	SheetKey *[16]byte
 	// RegistrationSatoshis is the registration output's value; zero means 1.
 	RegistrationSatoshis uint64
 	// Change, when not nil, receives whatever the funding output holds beyond
@@ -121,7 +125,13 @@ func BuildTree(ctx context.Context, s Signer, p TreeParams, f Funding) (*transac
 		return nil, fmt.Errorf("%w: funding holds %d, tree needs %d and a fee of %d", ErrParams, have, need, fee)
 	}
 
-	flow, err := FlowKey(ctx, s)
+	var flow *ec.PublicKey
+	var err error
+	if p.SheetKey != nil {
+		flow, err = StampKey(ctx, s, *p.SheetKey)
+	} else {
+		flow, err = FlowKey(ctx, s)
+	}
 	if err != nil {
 		return nil, err
 	}

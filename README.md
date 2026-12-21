@@ -39,7 +39,7 @@ the inner packets.
 
 | | |
 | --- | --- |
-| Go | `go install github.com/lightwebinc/bgateway/cmd/bgw-router@latest` (and likewise `bgw-pub`, `bgw-sink`, `bgw-dissect`, `bgw-bench`, `bgw-bca-mainnet`; Go 1.27.2 or later) |
+| Go | `go install github.com/lightwebinc/bgateway/cmd/bgw-router@latest` (and likewise `bgw-pub`, `bgw-link`, `bgw-sink`, `bgw-dissect`, `bgw-bench`, `bgw-bca-mainnet`; Go 1.27.2 or later) |
 | Binary | [Releases](https://github.com/lightwebinc/bgateway/releases): `bgateway_<version>_<os>_<arch>.tar.gz` for Linux and macOS, amd64 and arm64, each with all six commands, `LICENSE`, `NOTICE`, `LICENSE-THIRD-PARTY` and this README, plus `SHA256SUMS` |
 | Container | `docker run --rm ghcr.io/lightwebinc/bgateway:<version> bgw-router -h` (every command under `/usr/local/bin`; [configuration](docs/configuration.md#the-container-image)) |
 | Source | `make test`, then `go build -o bin/ ./cmd/...` |
@@ -76,6 +76,7 @@ seam, and a live ping and web page carried both ways.
 | `bgw-sink` | The measurement sink on a consumer's BEEF lane (optionally verifying and parking); `report` joins the send and receive logs, `relay` stands in for the plane on one host |
 | `bgw-dissect` | A lane capture taken apart layer by layer: outer TCP/IP, BRC-149 records, BEEF, the carrier transaction, the batch record, the inner packets |
 | `bgw-bench` | The router end to end on one host, publisher process to router over loopback, swept over backends, batch shapes and core counts |
+| `bgw-link` | One end of a unicast link between two gateways: IP packets in sealed batches, each on a stamp the other end checks from headers with bcommon's postage verifier. Needs no fabric. Lab only |
 | `bgw-bca-mainnet` | A Bitcoin-Certified Address under the paper's mainnet work rule, on a synthetic chain ground to real difficulty 1 |
 
 ## Documentation
@@ -87,6 +88,7 @@ seam, and a live ping and web page carried both ways.
 | Copy a working command (loopback runs, the router, parking, certified sources, regtest trees, the bflow seam, a live ping) | [docs/examples.md](docs/examples.md) |
 | See what was measured: router CPU on one host, the plane under load, BCA under the mainnet rule, regtest funding trees | [docs/measurements.md](docs/measurements.md) |
 | Connect the router to bflow's pay-per-flow channel | [docs/bflow-seam.md](docs/bflow-seam.md) |
+| Run a sealed link between two gateways, and what the record version 2 is | [docs/link.md](docs/link.md) |
 | Read the Bitcoin-Certified Address construction and its lab relaxation | [internal/bca/README.md](internal/bca/README.md) |
 
 ## Supported networks

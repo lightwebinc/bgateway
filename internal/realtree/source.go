@@ -41,8 +41,8 @@ func (h *Home) Source() *Source {
 func (s *Source) NextTree(context.Context) (*pubsink.SourceTree, error) {
 	for i := range s.h.st.Trees {
 		r := &s.h.st.Trees[i]
-		if !r.Proven() || r.Reserved >= r.Outputs {
-			continue
+		if !r.Proven() || r.Reserved >= r.Outputs || r.SheetKey != "" {
+			continue // a version 2 sheet is spent by Stamps, not here
 		}
 		if _, had := s.base[r.Txid]; had {
 			continue
