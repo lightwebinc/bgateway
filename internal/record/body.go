@@ -29,8 +29,8 @@ func EncodePackets(packets [][]byte, pad int) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("record: encode packets: %w", err)
 	}
-	if len(b)+pad > MaxRecordSize {
-		return nil, fmt.Errorf("%w: body of %d bytes", ErrTooLarge, len(b)+pad)
+	if pad > MaxRecordSize-len(b) {
+		return nil, fmt.Errorf("%w: body of %d bytes and %d of padding", ErrTooLarge, len(b), pad)
 	}
 	return append(b, make([]byte, pad)...), nil
 }

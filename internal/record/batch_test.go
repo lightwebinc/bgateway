@@ -73,12 +73,17 @@ func TestBatchRefusals(t *testing.T) {
 		f    func(*Batch)
 		want error
 	}{
-		"seq zero":             {func(r *Batch) { r.Seq = 0 }, ErrField},
-		"type zero":            {func(r *Batch) { r.Type = 0 }, ErrField},
-		"empty body":           {func(r *Batch) { r.Body = nil }, ErrField},
-		"key ref, no suite":    {func(r *Batch) { r.KeyRef = []byte{1} }, ErrField},
-		"suite 1, short ref":   {func(r *Batch) { r.Suite = 1; r.KeyRef = make([]byte, 16) }, ErrField},
-		"suite 1, bad key":     {func(r *Batch) { r.Suite = 1; r.KeyRef = make([]byte, KeyRefSuite1) }, ErrField},
+		"seq zero":           {func(r *Batch) { r.Seq = 0 }, ErrField},
+		"type zero":          {func(r *Batch) { r.Type = 0 }, ErrField},
+		"empty body":         {func(r *Batch) { r.Body = nil }, ErrField},
+		"key ref, no suite":  {func(r *Batch) { r.KeyRef = []byte{1} }, ErrField},
+		"suite 1, short ref": {func(r *Batch) { r.Suite = 1; r.KeyRef = make([]byte, 16) }, ErrField},
+		"suite 1, bad key":   {func(r *Batch) { r.Suite = 1; r.KeyRef = make([]byte, KeyRefSuite1) }, ErrField},
+		"suite 1, short body": {func(r *Batch) {
+			r.Suite = 1
+			r.KeyRef = append(r.Publisher[:], make([]byte, 16)...)
+			r.Body = make([]byte, 16)
+		}, ErrField},
 		"long key ref":         {func(r *Batch) { r.Suite = 9; r.KeyRef = make([]byte, 65) }, ErrBounds},
 		"sealed offer":         {func(r *Batch) { r.Type = TypeOffer; r.Suite = 9 }, ErrField},
 		"clear body not array": {func(r *Batch) { r.Body = []byte{0x01} }, ErrShape},
@@ -132,6 +137,9 @@ func TestBatchCritical(t *testing.T) {
 }
 
 func TestPacketsBody(t *testing.T) {
+	if _, err := EncodePackets([][]byte{{1}}, int(^uint(0)>>1)); !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("padding past any bound: %v", err)
+	}
 	if _, err := EncodePackets(nil, 0); !errors.Is(err, ErrBounds) {
 		t.Fatalf("no packets: %v", err)
 	}

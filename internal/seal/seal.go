@@ -64,7 +64,7 @@ func OneTime() (*ec.PrivateKey, [33]byte, error) {
 }
 
 // Zero overwrites a private key's scalar, best effort: Go may have copied it
-// before.
+// before. Derive refuses a zeroed key.
 func Zero(p *ec.PrivateKey) {
 	if p != nil && p.D != nil {
 		clear(p.D.Bits())
@@ -96,10 +96,9 @@ func SplitKeyRef(ref []byte) (senderOneTime [33]byte, offer [OfferRefLen]byte, e
 	return senderOneTime, offer, nil
 }
 
-// Key is one sealing key.
+// Key is one sealing key. It is not safe for use while Forget runs.
 type Key struct {
 	aead cipher.AEAD
-	raw  [32]byte
 }
 
 // Derive agrees the key: mine is this side's one-time private key and theirs
@@ -109,8 +108,18 @@ func Derive(mine *ec.PrivateKey, theirs [33]byte, n Names) (*Key, error) {
 	if mine == nil {
 		return nil, fmt.Errorf("%w: no one-time private key", ErrKey)
 	}
+	// A zeroed key still carries its public half, and multiplying by zero
+	// gives a point anyone can compute: refuse it, and take the public half
+	// from the scalar, never from what the key says of itself.
+	if mine.D == nil || mine.D.Sign() == 0 {
+		return nil, fmt.Errorf("%w: the one-time private key was destroyed", ErrKey)
+	}
+	d := mine.D.FillBytes(make([]byte, 32))
+	fresh, freshPub := ec.PrivateKeyFromBytes(d)
+	clear(d)
 	var own [33]byte
-	copy(own[:], mine.PubKey().Compressed())
+	copy(own[:], freshPub.Compressed())
+	defer Zero(fresh)
 	if !(own == n.SenderOneTime && theirs == n.ReceiverOneTime) && !(own == n.ReceiverOneTime && theirs == n.SenderOneTime) {
 		return nil, fmt.Errorf("%w: the one-time keys are not the two the names carry", ErrKey)
 	}
@@ -123,12 +132,16 @@ func Derive(mine *ec.PrivateKey, theirs [33]byte, n Names) (*Key, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrKey, err)
 	}
-	point, err := mine.DeriveSharedSecret(peer)
+	point, err := fresh.DeriveSharedSecret(peer)
 	if err != nil {
 		return nil, fmt.Errorf("seal: agree: %w", err)
 	}
+	if point == nil || point.X == nil || point.Y == nil || (point.X.Sign() == 0 && point.Y.Sign() == 0) {
+		return nil, fmt.Errorf("%w: the two keys agree on no point", ErrKey)
+	}
 	x := point.Compressed()[1:] // the 32-byte x coordinate
 	prk, err := hkdf.Extract(sha256.New, x, []byte(Domain))
+	clear(x)
 	if err != nil {
 		return nil, fmt.Errorf("seal: extract: %w", err)
 	}
@@ -145,9 +158,8 @@ func Derive(mine *ec.PrivateKey, theirs [33]byte, n Names) (*Key, error) {
 		return nil, fmt.Errorf("seal: expand: %w", err)
 	}
 	k := &Key{}
-	copy(k.raw[:], okm)
+	block, err := aes.NewCipher(okm)
 	clear(okm)
-	block, err := aes.NewCipher(k.raw[:])
 	if err != nil {
 		return nil, fmt.Errorf("seal: cipher: %w", err)
 	}
@@ -157,11 +169,9 @@ func Derive(mine *ec.PrivateKey, theirs [33]byte, n Names) (*Key, error) {
 	return k, nil
 }
 
-// Forget zeroes the key, best effort, and makes it unusable.
-func (k *Key) Forget() {
-	clear(k.raw[:])
-	k.aead = nil
-}
+// Forget drops the key and makes it unusable. The cipher's own copy of the
+// key is left to the collector: Go gives no way to clear it.
+func (k *Key) Forget() { k.aead = nil }
 
 // AAD is the associated data of a sealed body: the record magic, publisher,
 // network, payload type, suite and key reference, in that order.

@@ -56,6 +56,8 @@ const (
 	// KeyRefSuite1 is suite 1's key reference: the sender's one-time key,
 	// then 16 bytes naming the receiver's offer.
 	KeyRefSuite1 = 33 + 16
+	// SealOverhead is what suite 1 adds to a body: the cipher's tag.
+	SealOverhead = 16
 )
 
 // Payload types.
@@ -126,6 +128,9 @@ func (r *Batch) validateRest() error {
 		}
 		if _, err := bguard.ParsePubKey(r.KeyRef[:33]); err != nil {
 			return fmt.Errorf("%w: suite 1 one-time key: %v", ErrField, err)
+		}
+		if len(r.Body) <= SealOverhead {
+			return fmt.Errorf("%w: suite 1 body of %d bytes cannot hold a sealed byte", ErrField, len(r.Body))
 		}
 	}
 	if r.Type == TypeOffer && r.Suite != SuiteNone {
