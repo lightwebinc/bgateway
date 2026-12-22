@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"flag"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"github.com/bsv-blockchain/go-sdk/wallet"
+	"github.com/lightwebinc/bcommon/bca"
 	"github.com/lightwebinc/bcommon/bwallet"
 	"github.com/lightwebinc/bcommon/headers"
 	"github.com/lightwebinc/bcommon/jsonwallet"
@@ -52,7 +54,10 @@ the header source must both hold the node's own block).
   mint     mint one funding tree with its certified-address registration,
            pay its fee from the pool, settle it, wait for its proof, derive
            and verify the certified address against the real header, and
-           write the flow descriptor; with -v2, a sheet of stamps only
+           write the flow descriptor; with -v2, a sheet of stamps only;
+           with -topic-sheet, a sheet whose stamps prove topics
+  topic    prove a topic of the home's topic sheet to the home's identity:
+           print its name (tm_pt_...) and write its ownership proof
   prove    wait again for the proof of a tree or registration whose mint
            stopped after it was settled, and finish it (trees first)
   status   the home's identity, coin and trees
@@ -77,6 +82,7 @@ func chainMain(ctx context.Context, args []string, stdout, stderr io.Writer) int
 		"mint":     chainMint,
 		"register": chainRegister,
 		"cert":     chainCert,
+		"topic":    chainTopic,
 		"prove":    chainProve,
 		"status":   chainStatus,
 		"headers":  chainHeaders,
@@ -483,7 +489,7 @@ type mintFlags struct {
 	sats                        uint64
 	topic, prefix               string
 	timeout, poll               time.Duration
-	v2                          bool
+	v2, topicSheet              bool
 }
 
 func (mf *mintFlags) register(fs *flag.FlagSet, all bool) {
@@ -493,6 +499,7 @@ func (mf *mintFlags) register(fs *flag.FlagSet, all bool) {
 		fs.StringVar(&mf.topic, "topic", "tm_bgw_lab", "the topic whose flow descriptor names the tree")
 		fs.StringVar(&mf.prefix, "prefix", DefaultPrefix.String(), "the /64 the tree's registration names: the certified address's subnet")
 		fs.BoolVar(&mf.v2, "v2", false, "mint a version 2 sheet: its stamps under a key of its own, for record version 2 and bgw-link (at most 1023 outputs; a version 1 router does not take it)")
+		fs.BoolVar(&mf.topicSheet, "topic-sheet", false, "mint a topic sheet: topic interest stamps (bcommon postage) that prove this home's topics (chain topic), one a proof; never spent by the link")
 		fs.IntVar(&mf.modifiers, "modifiers", 8, "modifiers the registration commits to (1 to 32)")
 	}
 	fs.IntVar(&mf.labBits, "lab-bits", 1, "LAB ONLY: verify the certified address under the lab work rule with this many leading zero header bits (a router's -bca-lab-bits must not ask for more)")
@@ -513,9 +520,13 @@ func (mf *mintFlags) params(stderr io.Writer) (realtree.MintParams, error) {
 		}
 		p.Prefix = pfx
 	}
-	if mf.v2 {
+	if mf.v2 && mf.topicSheet {
+		return p, errors.New("-v2 and -topic-sheet are two kinds of sheet: give one")
+	}
+	p.Interest = mf.topicSheet
+	if mf.v2 || mf.topicSheet {
 		if mf.outputs > 1023 {
-			return p, errors.New("-v2: a sheet holds at most 1023 stamps")
+			return p, errors.New("a sheet holds at most 1023 stamps")
 		}
 		var k [16]byte
 		if _, err := rand.Read(k[:]); err != nil {
@@ -527,6 +538,11 @@ func (mf *mintFlags) params(stderr io.Writer) (realtree.MintParams, error) {
 }
 
 func printTree(w io.Writer, h *realtree.Home, t *realtree.TreeRecord) {
+	if t.Interest {
+		fmt.Fprintf(w, "topic sheet %s\n  height %d, block %s\n  stamps %d x %d sat, fee %d sat: one proves a topic (chain topic)\n",
+			t.Txid, t.Height, t.Block, t.Outputs, t.Satoshis, t.Fee)
+		return
+	}
 	if t.SheetKey != "" { // a sheet: stamps only, in no flow descriptor
 		fmt.Fprintf(w, "sheet %s\n  height %d, block %s\n  stamps %d x %d sat, fee %d sat, topic %s\n",
 			t.Txid, t.Height, t.Block, t.Outputs, t.Satoshis, t.Fee, t.Topic)
@@ -634,6 +650,44 @@ func chainCert(_ context.Context, args []string, stdout, stderr io.Writer) error
 		return err
 	}
 	fmt.Fprintf(stdout, "address %s\ncertificate %s (%d bytes)\n", addr, out, len(b))
+	return nil
+}
+
+// chainTopic proves one topic of the home's topic sheet.
+func chainTopic(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	var home, out string
+	var n uint
+	fs := newFlagSet("topic", "topic -home DIR -out FILE [-n N]", stderr)
+	fs.StringVar(&home, "home", "", "the lab home directory (required)")
+	fs.UintVar(&n, "n", 0, "which topic of the sheet: each number is another network. A topic proven before is written again; a new one uses a stamp of the oldest topic sheet with one left, and the name printed says which sheet")
+	fs.StringVar(&out, "out", "", "write the ownership proof to this file (mode 0644; required): a gateway's -topic-proof")
+	if err := parseChainFlags(fs, args); err != nil {
+		return err
+	}
+	if out == "" {
+		return errors.New("-out is required")
+	}
+	if n > 1<<32-1 {
+		return errors.New("-n is out of range")
+	}
+	h, err := realtree.Open(home)
+	if err != nil {
+		return err
+	}
+	defer h.Close()
+	name, proof, err := h.TopicProof(ctx, uint32(n))
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(out, proof, 0o644); err != nil { //nolint:gosec // a proof is public
+		return err
+	}
+	id := sha256.Sum256([]byte(name))
+	pfx, err := bca.PrefixV1.Network(id)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "topic %s\nprefix %s\nproof %s (%d bytes)\n", name, pfx, out, len(proof))
 	return nil
 }
 
@@ -756,6 +810,9 @@ func chainHeaders(ctx context.Context, args []string, stdout, stderr io.Writer) 
 func sheetLine(t *realtree.TreeRecord) string {
 	if t.SheetKey == "" {
 		return ""
+	}
+	if t.Interest {
+		return "  topic sheet, stamp key id " + t.SheetKey + "\n"
 	}
 	return "  version 2 sheet, stamp key id " + t.SheetKey + "\n"
 }

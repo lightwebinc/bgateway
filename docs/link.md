@@ -40,9 +40,42 @@ counter. A frame that does not parse as a frame ends the stream.
 | 6 | sealed, unless clear traffic is allowed | `clear_refused` |
 | 7 | the body opens under a key agreed with one of this gateway's offers that has not ended | `unopened` |
 | 8 | the opened body is 1 to 256 packets of at most 9,000 bytes, then only zero padding | `bad_body` |
+| 9 | on a provable name, each packet is IPv6 with its source inside the network's prefix; with `-certified` (on any name), each packet is IPv6 and its source is an address the peer certified on this stream | per packet: `not_ipv6`, `outside_prefix`, `forged_source`. The other packets of the batch are delivered |
 
 A sheet is checked once (`AddSheet`: its Merkle path against the headers
 file, its age), then held; at most 64 sheets are held.
+
+## Names and addresses
+
+A lab name (`tm_bgw_link`) is a word both ends agree on. A provable name
+is owned: `tm_pt_<sheet txid>_<n>` is topic n of a topic sheet, and its
+owner signs an ownership proof with a stamp of that sheet (bcommon
+`postage`, `MintOwner` and `ProveTopic`).
+
+| Point | How |
+|---|---|
+| The name is proven once | at start, each end checks `-topic-proof` against its headers file: the sheet is mined, the owner signed for this topic, and the owner is this gateway or its peer. A proof of another topic, another owner, or none, ends the run |
+| The prefix comes from the name | `fd` and the first 40 bits of the TopicID: a /48 (bcommon `bca.PrefixV1`). Nothing is configured |
+| Sources inside the prefix | on a provable name, a packet whose source is outside the /48, or that is not IPv6, is dropped and counted |
+| Certified sources | with `-certified`, a packet is delivered only from an address the peer has shown a certificate for. Each end shows its `-cert` files after its first offer on a stream; the other end checks each with bcommon `bca.Verify` under the peer's key (the registration is mined, the peer's registration key signed it and accepted its outpoint, the header carries the work), and that the address is inside the prefix |
+| Bounded | at most 16 certificates are checked on a stream, each at most 16 KB, and none before the peer's first offer there has verified, so a stranger costs nothing. A new stream starts from none |
+| Shown too early | if the peer's offer waited for its sheet, the certificates behind it were passed over; the receiver asks for them again once the offer is taken, and the sender answers once a stream |
+
+A certificate proves the interface identifier under the peer's key. It
+does not prove the /64: which station may use which subnet is the owner's
+grant, which this link does not have yet.
+
+```sh
+bgw-pub chain mint  -home ~/bgw-a -asset $ASSET -settle arcade:$ARCADE -topic-sheet -outputs 4
+bgw-pub chain topic -home ~/bgw-a -n 0 -out topic.proof      # prints the name and its prefix
+bgw-pub chain register -home ~/bgw-a -asset $ASSET -settle arcade:$ARCADE -prefix $PREFIX_64
+bgw-pub chain cert  -home ~/bgw-a -out cert-0.bin            # prints the address
+bgw-link ... -topic $NAME -topic-proof topic.proof -cert cert-0.bin -certified -lab-bits 1
+```
+
+The headers file must hold the block of the topic sheet, and whole
+headers (`bgw-pub chain headers` writes them) for the blocks of the
+registrations whose certificates are checked.
 
 ## Keys
 
@@ -113,5 +146,7 @@ kernel routes into the device, both ways.
 | A killed run loses up to 15 stamps | stamps are reserved in the home 16 at a time; a clean end gives the unused ones back |
 | The headers file is read once at start | a sheet mined later is refused as unknown until the file is extended and the gateway restarted |
 | The record of stamps used reaches the disk every 100 ms | packets are not held for it; after a crash a batch from the last 100 ms may be delivered once more |
-| No certified source addresses on the link | the station's registration is a transaction of its own (`bgw-pub chain register`, or `bgw-pub register` through a wallet), and a version 2 sheet carries stamps only; the link does not check inner sources yet |
+| No grants | a certificate proves the interface identifier, not the /64; any station the peer key names may use any subnet of the network. One end of the link must be the topic's owner |
+| Certificates are checked when shown | a registration spent later (withdrawn) is not noticed until the next stream, and only by a gateway with a view of spends, which the link does not have |
+| The sender does not check its own sources | a packet the peer will refuse still costs its batch a stamp; the receiver's counters say so |
 | Not measured | no throughput figure exists for the link yet |

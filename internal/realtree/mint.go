@@ -19,8 +19,11 @@ import (
 	ec "github.com/bsv-blockchain/go-sdk/primitives/ec"
 	"github.com/bsv-blockchain/go-sdk/script"
 	"github.com/bsv-blockchain/go-sdk/transaction"
+	"github.com/bsv-blockchain/go-sdk/wallet"
 	"github.com/lightwebinc/bcommon/bwallet"
+	bcarrier "github.com/lightwebinc/bcommon/carrier"
 	"github.com/lightwebinc/bcommon/mint"
+	"github.com/lightwebinc/bcommon/postage"
 	"github.com/lightwebinc/bcommon/producer"
 	"github.com/lightwebinc/bcommon/publish"
 
@@ -61,6 +64,10 @@ type MintParams struct {
 	// SheetKey, when set, mints a version 2 sheet under this key (record
 	// version 2 and the unicast link spend it); nil mints a version 1 tree.
 	SheetKey *[16]byte
+	// Interest, with SheetKey, mints a topic sheet in place of a batch
+	// sheet: topic interest stamps (bcommon postage) made out to no door,
+	// which prove this home's topics (TopicProof).
+	Interest bool
 	// Fees is the fee policy; the zero value is mint.LegacyFees (1 sat/byte,
 	// floor 250), the rate every recorded tree was minted at.
 	Fees mint.Fees
@@ -81,6 +88,8 @@ func (p *MintParams) check() error {
 		return fmt.Errorf("realtree: %d outputs, want 1 to %d", p.Outputs, MaxOutputs)
 	case p.SheetKey != nil && p.Outputs > MaxSheetOutputs:
 		return fmt.Errorf("realtree: %d outputs, want 1 to %d in a version 2 sheet", p.Outputs, MaxSheetOutputs)
+	case p.Interest && p.SheetKey == nil:
+		return errors.New("realtree: a topic sheet needs a sheet key")
 	case p.Satoshis < 1:
 		return errors.New("realtree: a funding output holds at least 1 satoshi")
 	case p.Topic == "" || len(p.Topic) > 64:
@@ -248,7 +257,7 @@ func (h *Home) Mint(ctx context.Context, n Node, p MintParams) (*TreeRecord, err
 		Topic: p.Topic, Minted: p.Now().UTC(),
 	}
 	if p.SheetKey != nil {
-		rec.SheetKey = hex.EncodeToString(p.SheetKey[:])
+		rec.SheetKey, rec.Interest = hex.EncodeToString(p.SheetKey[:]), p.Interest
 	} else {
 		rec.Prefix, rec.Modifiers = p.Prefix.String(), modifierHex(mods)
 	}
@@ -411,6 +420,25 @@ func (o oneHeader) Header(height uint32) (*block.Header, bool) {
 // with a fee, measures it, and signs again with the fee its size asks for,
 // until the fee covers the size (the approach of bcommon's mint builders).
 func buildTree(ctx context.Context, s carrier.Signer, p MintParams, reg carrier.Registration, change *script.Script, in mint.Input) (*transaction.Transaction, uint64, error) {
+	if p.Interest {
+		w, ok := s.(wallet.Interface)
+		if !ok {
+			return nil, 0, errors.New("realtree: a topic sheet needs the home's wallet")
+		}
+		lock, err := bcarrier.FundingLock(ctx, w, Originator, postage.InterestParams(*p.SheetKey, nil))
+		if err != nil {
+			return nil, 0, err
+		}
+		tree, err := mint.FundingTree(lock, p.Outputs, p.Satoshis, in, change, p.Fees)
+		if err != nil {
+			return nil, 0, err
+		}
+		var out uint64
+		for _, o := range tree.Outputs {
+			out += o.Satoshis
+		}
+		return tree, in.Tx.Outputs[in.Vout].Satoshis - out, nil
+	}
 	fee := p.Fees.Floor
 	for pass := 0; pass < maxFeePasses; pass++ {
 		tree, err := carrier.BuildTree(ctx, s, carrier.TreeParams{

@@ -26,15 +26,19 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"os"
 	"os/signal"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
 
+	"github.com/lightwebinc/bcommon/bca"
 	"github.com/lightwebinc/bcommon/guard"
 	"github.com/lightwebinc/bcommon/postage"
+	"github.com/lightwebinc/bcommon/verify"
 
 	"github.com/lightwebinc/bgateway/internal/emit"
 	"github.com/lightwebinc/bgateway/internal/lab"
@@ -59,37 +63,53 @@ type config struct {
 	clear                                               bool
 	count, packetSize, batch, pad                       int
 	rate                                                float64
+	topicProof, source                                  string
+	certs                                               certFiles
+	certified                                           bool
+	labBits                                             int
 }
+
+// certFiles is -cert given more than once.
+type certFiles []string
+
+func (c *certFiles) String() string     { return strings.Join(*c, ",") }
+func (c *certFiles) Set(s string) error { *c = append(*c, s); return nil }
 
 // summary is the one line written on exit.
 type summary struct {
-	Sent        uint64 `json:"batches_sent"`
-	SentPackets uint64 `json:"packets_sent"`
-	NoOffer     uint64 `json:"sends_without_offer"`
-	TunDropped  uint64 `json:"tun_dropped"`
-	SendErrors  uint64 `json:"send_errors"`
-	StampsLeft  int    `json:"stamps_left"`
-	Forwarded   uint64 `json:"batches_delivered"`
-	Packets     uint64 `json:"packets_delivered"`
-	Offers      uint64 `json:"offers_taken"`
-	OfferKept   uint64 `json:"offers_passed_over"`
-	Duplicates  uint64 `json:"duplicates"`
-	DoubleUse   uint64 `json:"double_use"`
-	Stale       uint64 `json:"stale"`
-	Refused     uint64 `json:"refused"`
-	NotAllowed  uint64 `json:"not_allowed"`
-	WrongNet    uint64 `json:"wrong_network"`
-	Clear       uint64 `json:"clear_refused"`
-	Unopened    uint64 `json:"unopened"`
-	BadBody     uint64 `json:"bad_body"`
-	BadOffer    uint64 `json:"bad_offer"`
-	Parked      uint64 `json:"parked"`
-	ParkFull    uint64 `json:"park_full"`
-	ParkAged    uint64 `json:"park_aged"`
-	Skipped     uint64 `json:"skipped"`
-	SyncFailed  uint64 `json:"sync_failed"`
-	AskDropped  uint64 `json:"replies_dropped"`
-	EmitErrors  uint64 `json:"emit_errors"`
+	Sent          uint64 `json:"batches_sent"`
+	SentPackets   uint64 `json:"packets_sent"`
+	NoOffer       uint64 `json:"sends_without_offer"`
+	TunDropped    uint64 `json:"tun_dropped"`
+	SendErrors    uint64 `json:"send_errors"`
+	StampsLeft    int    `json:"stamps_left"`
+	Forwarded     uint64 `json:"batches_delivered"`
+	Packets       uint64 `json:"packets_delivered"`
+	Offers        uint64 `json:"offers_taken"`
+	OfferKept     uint64 `json:"offers_passed_over"`
+	Duplicates    uint64 `json:"duplicates"`
+	DoubleUse     uint64 `json:"double_use"`
+	Stale         uint64 `json:"stale"`
+	Refused       uint64 `json:"refused"`
+	NotAllowed    uint64 `json:"not_allowed"`
+	WrongNet      uint64 `json:"wrong_network"`
+	Clear         uint64 `json:"clear_refused"`
+	Unopened      uint64 `json:"unopened"`
+	BadBody       uint64 `json:"bad_body"`
+	BadOffer      uint64 `json:"bad_offer"`
+	Parked        uint64 `json:"parked"`
+	ParkFull      uint64 `json:"park_full"`
+	ParkAged      uint64 `json:"park_aged"`
+	Skipped       uint64 `json:"skipped"`
+	SyncFailed    uint64 `json:"sync_failed"`
+	AskDropped    uint64 `json:"replies_dropped"`
+	EmitErrors    uint64 `json:"emit_errors"`
+	Certs         uint64 `json:"certificates_taken"`
+	CertRefused   uint64 `json:"certificates_refused"`
+	CertEarly     uint64 `json:"certificates_early"`
+	NotIPv6       uint64 `json:"not_ipv6"`
+	OutsidePrefix uint64 `json:"outside_prefix"`
+	ForgedSource  uint64 `json:"forged_source"`
 }
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
@@ -98,7 +118,12 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	fs.StringVar(&c.home, "home", "", "the lab home directory holding this gateway's identity and version 2 sheets (required)")
 	fs.StringVar(&c.peer, "peer", "", "the other gateway's identity key, 66 hex characters: the one publisher allowed (required)")
-	fs.StringVar(&c.topic, "topic", "tm_bgw_link", "the network's topic name; the network is its TopicID")
+	fs.StringVar(&c.topic, "topic", "tm_bgw_link", "the network's topic name; the network is its TopicID. A provable name (tm_pt_...) needs -topic-proof, and turns on the network's prefix: a packet is delivered only from a source inside it")
+	fs.StringVar(&c.topicProof, "topic-proof", "", "the ownership proof of a provable topic (bgw-pub chain topic): checked once, at start, against -headers")
+	fs.Var(&c.certs, "cert", "a certificate of an inner address of this gateway's (bgw-pub chain cert -out), shown to the peer on every stream; repeat for more")
+	fs.BoolVar(&c.certified, "certified", false, "deliver a packet only from an address the peer has shown a certificate for; -headers must hold whole headers")
+	fs.IntVar(&c.labBits, "lab-bits", 0, "LAB ONLY: check the peer's certificates under the lab work rule with this many leading zero header bits (0 = the real rule)")
+	fs.StringVar(&c.source, "source", "", "with -count: the made packets' source address (default: a documentation address)")
 	fs.StringVar(&c.listen, "listen", "", "accept the peer's stream on this TCP address, one at a time")
 	fs.StringVar(&c.dial, "dial", "", "open the stream to the peer at this TCP address")
 	fs.StringVar(&c.headers, "headers", "", `file of "HEIGHT MERKLE_ROOT_HEX" or "HEIGHT HEADER_HEX" lines: the blocks this gateway trusts (required)`)
@@ -152,12 +177,25 @@ func serve(ctx context.Context, c config, stdout, stderr io.Writer) error {
 		return errors.New("-tun and -count are two sources of packets: give one")
 	case c.count < 0 || c.pad < 0:
 		return errors.New("-count and -pad must not be negative")
+	case c.labBits < 0 || c.labBits > 256:
+		return errors.New("-lab-bits must be 0 to 256")
+	}
+	provable := strings.HasPrefix(c.topic, postage.TopicPrefix)
+	if provable != (c.topicProof != "") {
+		return fmt.Errorf("a provable topic (%s...) and -topic-proof go together", postage.TopicPrefix)
 	}
 	var src *pubsink.SyntheticSource
 	if c.count > 0 {
 		var err error
 		if src, err = pubsink.NewSyntheticSource(c.packetSize); err != nil {
 			return err
+		}
+		if c.source != "" {
+			a, err := netip.ParseAddr(c.source)
+			if err != nil || !a.Is6() || a.Is4In6() {
+				return fmt.Errorf("-source %q is not an IPv6 address", c.source)
+			}
+			src.Src = a
 		}
 	}
 	var peer [33]byte
@@ -211,9 +249,60 @@ func serve(ctx context.Context, c config, stdout, stderr io.Writer) error {
 	if stamps.Left() == 0 {
 		return fmt.Errorf("%w in %s: no version 2 sheet with stamps left that is young enough (bgw-pub chain mint -v2 mints one)", realtree.ErrNoTree, c.home)
 	}
+	network := sha256.Sum256([]byte(c.topic))
+	var prefix netip.Prefix
+	if provable {
+		// The name is proven once, here: the proof's sheet is mined under a
+		// header this gateway holds, and its owner signed for this topic.
+		proof, err := os.ReadFile(c.topicProof)
+		if err != nil {
+			return fmt.Errorf("-topic-proof: %w", err)
+		}
+		topic, code, why := (&postage.Verifier{Headers: tracker, MaxBytes: stamp.MaxProof}).ProveTopic(ctx, proof, &network)
+		if code != verify.Verified {
+			return fmt.Errorf("-topic-proof does not prove %s: %s (%s)", c.topic, code, why)
+		}
+		// Until an owner can grant its network to others, one end of the
+		// link must be the owner: a proof is public, and without this any
+		// two gateways could run on anyone's name and prefix.
+		if topic.Owner != id && topic.Owner != peer {
+			return fmt.Errorf("-topic-proof proves %s to %x, which is neither this gateway nor -peer", c.topic, topic.Owner)
+		}
+		if prefix, err = bca.PrefixV1.Network(network); err != nil {
+			return err
+		}
+		fmt.Fprintf(stderr, "bgw-link: topic %s is proven to %x by sheet %s at height %d; the network's prefix is %s\n",
+			topic.Name, topic.Owner, topic.Sheet, topic.Height, prefix)
+	}
+	var shown [][]byte
+	for _, f := range c.certs {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			return fmt.Errorf("-cert: %w", err)
+		}
+		cert, err := bca.ParseCert(b, link.MaxCert)
+		if err != nil {
+			return fmt.Errorf("-cert %s: %w", f, err)
+		}
+		addr, err := bca.Generate(cert)
+		if err != nil {
+			return fmt.Errorf("-cert %s: %w", f, err)
+		}
+		if cert.PublicKey != id {
+			return fmt.Errorf("-cert %s certifies %s to another key than this home's", f, addr)
+		}
+		if prefix.IsValid() && !prefix.Contains(addr) {
+			return fmt.Errorf("-cert %s certifies %s, outside the network's prefix %s: the peer would refuse it", f, addr, prefix)
+		}
+		shown = append(shown, b)
+	}
+	certParams := bca.Mainnet(bca.FromStore(tracker))
+	if c.labBits > 0 {
+		certParams = bca.Lab(bca.FromStore(tracker), c.labBits)
+	}
 	g, err := link.New(link.Config{
 		Wallet: h.Wallet(), Originator: "bgateway", Identity: id, Peer: peer,
-		Network: sha256.Sum256([]byte(c.topic)),
+		Network: network, Prefix: prefix, Certified: c.certified, CertParams: certParams, Certs: shown,
 		Verifier: &postage.Verifier{Headers: tracker, MaxBytes: stamp.MaxProof,
 			Policy: postage.Policy{MinValue: c.minValue, MaxAge: uint32(c.maxAge), MinConf: 1, Seen: seen}}, //nolint:gosec // bounded above
 		Stamps: stamps, AllowClear: c.clear, Period: c.period, Answer: c.listen != "",
@@ -256,6 +345,8 @@ func serve(ctx context.Context, c config, stdout, stderr io.Writer) error {
 		s.ParkAged = k.ParkAged.Load()
 		s.Skipped, s.SyncFailed, s.AskDropped = k.Skipped.Load(), k.SyncFailed.Load(), k.AskDropped.Load()
 		s.EmitErrors = emitErrors.Load()
+		s.Certs, s.CertRefused, s.CertEarly = k.Certs.Load(), k.CertRefused.Load(), k.CertEarly.Load()
+		s.NotIPv6, s.OutsidePrefix, s.ForgedSource = k.NotIPv6.Load(), k.OutsidePrefix.Load(), k.ForgedSource.Load()
 		return s
 	}
 	if c.stats > 0 {
