@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"time"
 
+	"github.com/bsv-blockchain/go-sdk/chainhash"
 	ec "github.com/bsv-blockchain/go-sdk/primitives/ec"
 	"github.com/bsv-blockchain/go-sdk/script"
 	"github.com/bsv-blockchain/go-sdk/transaction"
@@ -46,10 +47,13 @@ type RegistrationRecord struct {
 	ZeroBits int    `json:"zero_bits,omitempty"`
 	// Prefix is the /64 registered; Modifiers the committed modifiers, hex,
 	// in order.
-	Prefix    string    `json:"prefix"`
-	Modifiers []string  `json:"modifiers"`
-	Fee       uint64    `json:"fee"`
-	Minted    time.Time `json:"minted"`
+	Prefix    string   `json:"prefix"`
+	Modifiers []string `json:"modifiers"`
+	// Acceptance is the registration key's signature over the registration's
+	// outpoint, hex (bca.SignOutpoint): every certificate carries it.
+	Acceptance string    `json:"acceptance,omitempty"`
+	Fee        uint64    `json:"fee"`
+	Minted     time.Time `json:"minted"`
 }
 
 // Proven reports whether the registration carries its proof and header.
@@ -300,6 +304,11 @@ func (h *Home) finishRegistration(ctx context.Context, n Node, tx *transaction.T
 	r.Pending, r.FeeInput = false, nil
 	r.BUMP, r.Height, r.Block, r.Header = proof.Hex(), height, blockHash, hex.EncodeToString(hdr.Bytes())
 	r.ZeroBits = headerwork.LeadingZeroBits(hdr.Hash())
+	acc, err := bca.SignOutpoint(ctx, h.wallet, Originator, *tx.TxID(), 0)
+	if err != nil {
+		return nil, fmt.Errorf("realtree: the registration's acceptance: %w", err)
+	}
+	r.Acceptance = hex.EncodeToString(acc)
 	if err := h.save(); err != nil {
 		return nil, err
 	}
@@ -340,14 +349,32 @@ func (h *Home) Certificate(mod int, count uint8) (*bca.Cert, netip.Addr, error) 
 	if err != nil {
 		return nil, netip.Addr{}, fmt.Errorf("realtree: registration prefix: %w", err)
 	}
-	return NewCertificate(raw, proof, [bca.HeaderSize]byte(hb), pfx, r.Modifiers, h.Signer().Identity, mod, count)
+	if r.Acceptance == "" {
+		// A registration proven by a build from before the acceptance: the
+		// home signs for its own outpoint now, once.
+		txid := chainhash.DoubleHashH(raw)
+		acc, err := bca.SignOutpoint(context.Background(), h.wallet, Originator, txid, 0)
+		if err != nil {
+			return nil, netip.Addr{}, fmt.Errorf("realtree: the registration's acceptance: %w", err)
+		}
+		r.Acceptance = hex.EncodeToString(acc)
+		if err := h.save(); err != nil {
+			return nil, netip.Addr{}, err
+		}
+	}
+	acc, err := hex.DecodeString(r.Acceptance)
+	if err != nil {
+		return nil, netip.Addr{}, fmt.Errorf("realtree: registration acceptance: %w", err)
+	}
+	return NewCertificate(raw, proof, [bca.HeaderSize]byte(hb), pfx, r.Modifiers, h.Signer().Identity, acc, mod, count)
 }
 
 // NewCertificate is the certificate for modifier mod (of the hex modifiers
 // mods, in order) at collision count count, of a registration in raw (a
 // whole transaction) proven by proof into the block of header, for prefix
-// and the identity key, with the address it certifies.
-func NewCertificate(raw []byte, proof *transaction.MerklePath, header [bca.HeaderSize]byte, prefix netip.Prefix, mods []string, identity *ec.PublicKey, mod int, count uint8) (*bca.Cert, netip.Addr, error) {
+// and the identity key, carrying the registrant's acceptance of the
+// registration's outpoint, with the address it certifies.
+func NewCertificate(raw []byte, proof *transaction.MerklePath, header [bca.HeaderSize]byte, prefix netip.Prefix, mods []string, identity *ec.PublicKey, acceptance []byte, mod int, count uint8) (*bca.Cert, netip.Addr, error) {
 	ms := make([]bca.Modifier, len(mods))
 	for i, s := range mods {
 		b, err := hex.DecodeString(s)
@@ -370,7 +397,7 @@ func NewCertificate(raw []byte, proof *transaction.MerklePath, header [bca.Heade
 	a := prefix.Addr().As16()
 	c := &bca.Cert{
 		Modifier: tree.Modifier(mod), Prefix: [bca.PrefixSize]byte(a[:bca.PrefixSize]), CollisionCount: count,
-		Header: header, Tx: raw, TxProof: proof, ModifierProof: mp,
+		Header: header, Tx: raw, TxProof: proof, ModifierProof: mp, Acceptance: acceptance,
 	}
 	copy(c.PublicKey[:], identity.Compressed())
 	addr, err := bca.Generate(c)

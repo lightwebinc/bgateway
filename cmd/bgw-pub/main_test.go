@@ -206,7 +206,7 @@ func TestChainCommands(t *testing.T) {
 	if out = must(0, "cert", "-home", home, "-modifier", "2", "-out", certFile); !strings.Contains(out, "address 2001:db8:0:9:") {
 		t.Fatalf("cert:\n%s", out)
 	}
-	if b, err := os.ReadFile(certFile); err != nil || string(b[:4]) != "cac\x01" {
+	if b, err := os.ReadFile(certFile); err != nil || string(b[:4]) != "cac\x02" {
 		t.Fatalf("the certificate file: %v", err)
 	}
 	must(1, "cert", "-home", home, "-modifier", "3") // three modifiers: 0 to 2

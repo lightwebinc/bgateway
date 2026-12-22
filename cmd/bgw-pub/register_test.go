@@ -42,6 +42,13 @@ type payWallet struct {
 	coinVout uint32
 	// history is every registration paid, all listed in the basket.
 	history []transaction.Outpoint
+	// signed counts createSignature calls.
+	signed int
+}
+
+func (w *payWallet) CreateSignature(ctx context.Context, args wallet.CreateSignatureArgs, o string) (*wallet.CreateSignatureResult, error) {
+	w.signed++
+	return w.Interface.CreateSignature(ctx, args, o)
 }
 
 func newPayWallet(t *testing.T, c *testchain.Chain, seed byte) *payWallet {
@@ -203,16 +210,23 @@ func TestRegisterFromWallet(t *testing.T) {
 		t.Fatalf("finish: %d certificates:\n%s", n, out)
 	}
 
+	// The acceptance is signed once and kept: a second -finish asks the
+	// wallet for no signature.
+	before := w.signed
+	must(0, "2001:db8:0:5:", "-wallet", url, "-dir", dir, "-finish", "-header-source", src, "-spends", spends, "-lab-bits", "1")
+	if w.signed != before {
+		t.Fatalf("a second -finish signed %d more time(s)", w.signed-before)
+	}
 	// Each certificate reads back and verifies on its own.
 	rec, err := readRegistration(filepath.Join(dir, registrationFile))
-	if err != nil || len(rec.Addresses) != 3 || rec.BUMP == "" || rec.Header == "" {
+	if err != nil || len(rec.Addresses) != 3 || rec.BUMP == "" || rec.Header == "" || rec.Acceptance == "" {
 		t.Fatalf("record: %+v %v", rec, err)
 	}
 	hc, _ := headers.NewSource(src)
 	hc.Network = headers.Regtest
 	for i, a := range rec.Addresses {
 		b, err := os.ReadFile(filepath.Join(dir, "cert-"+string(rune('0'+i))+".bin"))
-		if err != nil || !bytes.HasPrefix(b, []byte("cac\x01")) {
+		if err != nil || !bytes.HasPrefix(b, []byte("cac\x02")) {
 			t.Fatalf("cert %d: %v", i, err)
 		}
 		cert, err := bca.ParseCert(b, 0)
@@ -264,6 +278,35 @@ func TestRegisterFromWallet(t *testing.T) {
 		t.Fatalf("change first: %+v", rec)
 	}
 	must(0, "2001:db8:0:a:", "-wallet", url, "-dir", second, "-finish", "-header-source", src, "-spends", spends, "-lab-bits", "1")
+	// The same registration twice in the basket and no txid to go by: the
+	// search refuses to choose.
+	twin := filepath.Join(t.TempDir(), "twin")
+	trec, _ := readRegistration(filepath.Join(lost, registrationFile))
+	trec.Txid, trec.Tx, trec.Acceptance, trec.BUMP = "", "", "", ""
+	if err := os.MkdirAll(twin, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeRegistration(filepath.Join(twin, registrationFile), &trec); err != nil {
+		t.Fatal(err)
+	}
+	use(odd)
+	lostTx := odd.paid
+	cp := transaction.NewTransaction()
+	unlock, _ := p2pkh.Unlock(odd.key, nil)
+	lostTx.MerklePath, _, _ = c.Proof(lostTx.TxID().String())
+	cp.AddInputFromTx(lostTx, 0, unlock)
+	cp.AddOutput(&transaction.TransactionOutput{Satoshis: 1, LockingScript: lostTx.Outputs[1].LockingScript})
+	cp.AddOutput(&transaction.TransactionOutput{Satoshis: lostTx.Outputs[0].Satoshis - 201, LockingScript: lostTx.Outputs[0].LockingScript})
+	if err := cp.Sign(); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Send(cp); err != nil {
+		t.Fatal(err)
+	}
+	odd.history = append(odd.history, transaction.Outpoint{Txid: *cp.TxID(), Index: 0})
+	must(1, "holds this registration twice", "-wallet", url, "-dir", twin, "-finish", "-header-source", src, "-spends", spends, "-lab-bits", "1")
+	odd.history = odd.history[:len(odd.history)-1]
+
 	// One that paid nothing: no output in the basket carries it.
 	none := newPayWallet(t, c, 0x45)
 	none.failAfterSend = true
