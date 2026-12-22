@@ -1365,8 +1365,8 @@ on one host.
 |---|---|---|---|
 | Sender CPU, busiest core | peak 38%, mean 19% | run queue 11 of 32 | - |
 | Sender disk | peak 74% busy, 26 MB/s written | queue peak 1.7, I/O pressure 14% | - |
-| Sender 10 Gb/s port | 7 MB/s (1%) | no drops | 0 |
-| Sender TCP pipe | - | send queue peak 10.7 kB, limited by the receiver's window 16% of its busy time | 0 retransmitted |
+| Sender 10 Gb/s port | 7 MB/s (1%) | no drops on the port (2 on the bond above it) | 0 |
+| Sender TCP pipe | - | send queue peak 10.7 kB, limited by the receiver's window 16% of its busy time | `ss` retrans 0/6 (none outstanding, 6 in all) |
 | Switch | - | no port dropped | - |
 | Receiver CPU, busiest core | peak 21%, mean 6% | run queue 2 of 16 | - |
 | Receiver disk | peak 4% busy, 25 MB/s written | queue peak 0.2 | - |
