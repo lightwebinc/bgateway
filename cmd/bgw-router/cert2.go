@@ -48,16 +48,9 @@ func loadCerts2(ctx context.Context, files []string, params cbca.Params) (*certs
 	}
 	cs := &certs2{held: map[certKey]struct{}{}}
 	for _, f := range files {
-		st, err := os.Stat(f)
+		b, err := readCert(f)
 		if err != nil {
-			return nil, fmt.Errorf("-cert: %w", err)
-		}
-		if st.Size() > maxCertFile {
-			return nil, fmt.Errorf("-cert %s: %d bytes, at most %d", f, st.Size(), maxCertFile)
-		}
-		b, err := os.ReadFile(f)
-		if err != nil {
-			return nil, fmt.Errorf("-cert: %w", err)
+			return nil, err
 		}
 		c, err := cbca.ParseCert(b, maxCertFile)
 		if err != nil {
@@ -77,6 +70,23 @@ func loadCerts2(ctx context.Context, files []string, params cbca.Params) (*certs
 		cs.held[certKey{c.PublicKey, addr}] = struct{}{}
 	}
 	return cs, nil
+}
+
+// readCert reads one certificate file, bounded whatever the path is.
+func readCert(path string) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("-cert: %w", err)
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, maxCertFile+1))
+	if err != nil {
+		return nil, fmt.Errorf("-cert %s: %w", path, err)
+	}
+	if len(b) > maxCertFile {
+		return nil, fmt.Errorf("-cert %s: more than %d bytes", path, maxCertFile)
+	}
+	return b, nil
 }
 
 // Certified answers the policy: did publisher certify src? The tree and

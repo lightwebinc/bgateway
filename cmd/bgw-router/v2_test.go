@@ -579,22 +579,50 @@ func TestV2Certified(t *testing.T) {
 		}
 	}
 
+	// The address is matched whole: the same address with another sec
+	// value, or the u or g bit set, is not the one certified.
+	for _, flip := range []byte{0x20, 0x02, 0x01} {
+		v := pa.As16()
+		v[8] ^= flip
+		if r.certs.Certified(p.id, chainhash.Hash{}, carrier.Registration{}, netip.AddrFrom16(v)) {
+			t.Errorf("a variant of the certified address (bit %#x) passed", flip)
+		}
+	}
+	if !r.certs.Certified(p.id, chainhash.Hash{}, carrier.Registration{}, pa) || r.certs.Certified(q.id, chainhash.Hash{}, carrier.Registration{}, pa) {
+		t.Error("the certified address is not bound to its publisher")
+	}
+	big := filepath.Join(t.TempDir(), "big.bin")
+	if err := os.WriteFile(big, make([]byte, maxCertFile+1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
 	// What must not start: the rule with no certificate, a certificate
 	// under the real work rule on a lab block, one whose header the router
 	// does not hold, one that is not a certificate, and -cert on version 1.
-	for name, tune := range map[string]func(c *config){
-		"no certificate":    func(c *config) { c.certs = nil },
-		"real work rule":    func(c *config) { c.bcaLabBits = 0 },
-		"header not held":   func(c *config) { c.headers = p.headersWith(t, store, 2001) },
-		"not a certificate": func(c *config) { c.certs = certFiles{pol} },
-		"version 1":         func(c *config) { c.v2 = false },
-		"roots only":        func(c *config) { c.headers = p.headersFile(t) },
+	// Each must be refused for its own reason, named in the error.
+	for name, tc := range map[string]struct {
+		tune func(c *config)
+		want string
+	}{
+		"no certificate":    {func(c *config) { c.certs, c.bcaLabBits = nil, 0 }, "under -v2 needs -cert"},
+		"real work rule":    {func(c *config) { c.bcaLabBits = 0 }, pc},
+		"header not held":   {func(c *config) { c.headers = p.headersWith(t, store, 2001) }, qc},
+		"not a certificate": {func(c *config) { c.certs = certFiles{pol} }, "-cert " + pol},
+		"version 1":         {func(c *config) { c.v2 = false }, "-cert needs -v2"},
+		"roots only":        {func(c *config) { c.headers = p.headersFile(t) }, pc},
+		"any root":          {func(c *config) { c.headers, c.trustAny = "", true }, "not -trust-any-root"},
+		"negative bits":     {func(c *config) { c.bcaLabBits = -1 }, "must not be negative"},
+		"oversize file":     {func(c *config) { c.certs = certFiles{big} }, "more than"},
 	} {
-		c := with(func(c *config) { c.v2 = true; set(c); tune(c) })
-		if r, err := build(c, io.Discard); err == nil {
+		c := with(func(c *config) { c.v2 = true; set(c); tc.tune(c) })
+		r, err := build(c, io.Discard)
+		switch {
+		case err == nil:
 			closeVerifier(r, c)
 			r.out.Close()
 			t.Errorf("%s: built", name)
+		case !strings.Contains(err.Error(), tc.want):
+			t.Errorf("%s: refused for another reason: %v", name, err)
 		}
 	}
 }

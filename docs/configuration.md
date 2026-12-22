@@ -47,7 +47,7 @@ explicitly.
 | `-headers` | none | the blocks this router trusts: a file of `HEIGHT MERKLE_ROOT_HEX` or `HEIGHT HEADER_HEX` lines (see [the headers file](#the-headers-file)); whole headers are needed to bind certified addresses |
 | `-trust-any-root` | `false` | LAB MEASUREMENT ONLY: accept every Merkle root. SPV cost is paid but trust is not anchored. Exclusive with `-headers`; logs a warning |
 | `-flows` | none | a flow descriptor file, or a directory of `*.json` descriptors: the publishers' BCA parameters, for `certified` inner_src rules, and their registering trees as a tree source. Needs `-headers` |
-| `-bca-lab-bits` | `0` | LAB ONLY: certify addresses under the lab proof-of-work rule with this minimum of leading zero header bits (`0` = the paper's rule, 16 x (sec + 2) zero bits). Needs `-flows`; logs a warning |
+| `-bca-lab-bits` | `0` | LAB ONLY: certify addresses under the lab proof-of-work rule with this minimum of leading zero header bits (`0` = the paper's rule, 16 x (sec + 2) zero bits). Needs `-flows`, or `-cert` under `-v2`; logs a warning |
 
 A policy with a `certified` inner_src rule refuses to load without
 `-flows`, and says so. At startup the router warns for every descriptor
@@ -143,8 +143,8 @@ failure behavior are in [bflow-seam.md](bflow-seam.md).
 | --- | --- | --- |
 | `-v2` | off | read record version 2: each object is checked as a batch on a stamp of a sheet, by the checker every version 2 station shares (`internal/fabric`). A router reads one version: with `-v2` a version 1 record is refused |
 | `-stamps-log` | none | the file that records the stamps used, so a restart does not take a batch twice. Required with `-v2 -listen`; without it (`-in` only) the record lives in memory. One router holds the file at a time (a lock file sits beside it) |
-| `-cert` | none | a certificate of an inner address of a publisher's (`bgw-pub chain cert -out`), for certified `inner_src` rules; repeat for more (at most 4096 files of at most 16 KiB) |
 | `-stamps-sync` | `1s` | how often the record of stamps used is written through to disk. A stop that is not a clean exit forgets the stamps used since the last write: those batches could be taken once more after the restart |
+| `-cert` | none | a certificate of an inner address of a publisher's (`bgw-pub chain cert -out`), for certified `inner_src` rules; repeat for more (at most 4096 files of at most 16 KiB) |
 
 Under `-v2`:
 
@@ -188,7 +188,8 @@ Under `-v2`:
   the lab work rule); one that does not verify stops the router. A policy
   with a certified rule and no `-cert` is refused at start, and so is
   `-flows`, which is version 1's. Certificates are read at start only:
-  restart the router to add or drop one.
+  restart the router to add or drop one. A registration withdrawn (its
+  output spent) after that is not noticed: drop the file and restart.
 - `-sig-path`, `-max-trees*` and `-max-pending*` do not apply. A sheet needs
   one confirmation and a face value of at least 1 satoshi a stamp.
 - The counters are `bgw_router_v2_*`: accepted, refused per reason (the

@@ -29,7 +29,7 @@
 //	                certified address's header as well as its root)
 //	-flows          flow descriptor file, or directory of *.json descriptors:
 //	                the publishers' BCA parameters; needed by a policy with a
-//	                certified inner_src rule
+//	                certified inner_src rule (version 1; -cert under -v2)
 //	-bca-lab-bits   LAB ONLY: certify under the lab proof-of-work rule with this
 //	                minimum (0 = the paper's rule, 16*(sec+2) zero bits)
 //	-trust-any-root lab measurement only: accept every Merkle root (SPV cost is
@@ -250,7 +250,7 @@ func parseArgs(args []string, stderr io.Writer) (config, error) {
 	fs.DurationVar(&c.treeFetchTimeout, "tree-fetch-timeout", treesource.DefaultFetchTimeout, fmt.Sprintf("bound on one tree fetch, response included (0 = the default, at most %v)", capParkMaxAge))
 	fs.IntVar(&c.treeFetchQueue, "tree-fetch-queue", verify.DefaultFetchQueue, fmt.Sprintf("trees waiting for a fetch slot when every one is busy, one entry per txid; past it a fetch is dropped (0 = the default, at most %d)", capFetchQueue))
 	fs.IntVar(&c.treeFetchAttempts, "tree-fetch-attempts", verify.DefaultFetchAttempts, fmt.Sprintf("fetches of one tree while its batches wait: the first and its retries, after a backoff that doubles (0 = the default, at most %d)", capFetchAttempts))
-	fs.BoolVar(&c.v2, "v2", false, "read record version 2: each object is checked as a batch on a stamp of a sheet (internal/fabric). The park and fetch flags then apply to sheets; -sig-path, -max-trees* and -max-pending* do not apply, and a policy with a certified inner_src rule is refused")
+	fs.BoolVar(&c.v2, "v2", false, "read record version 2: each object is checked as a batch on a stamp of a sheet (internal/fabric). The park and fetch flags then apply to sheets; -sig-path, -max-trees* and -max-pending* do not apply, and a policy with a certified inner_src rule needs -cert")
 	fs.Var(&c.certs, "cert", "with -v2, a certificate of an inner address of a publisher's (bgw-pub chain cert -out), checked at start, for certified inner_src rules; repeat for more (needs -headers with whole headers)")
 	fs.StringVar(&c.stampsLog, "stamps-log", "", "with -v2, the file that records the stamps used, so a restart does not take a batch twice; required with -listen")
 	fs.DurationVar(&c.stampsSync, "stamps-sync", DefaultStampsSync, "with -v2, how often the record of stamps used is written through to disk; a stop forgets the stamps used since the last write")
@@ -327,10 +327,13 @@ func assemble(c config, stderr io.Writer) (*Router, *bca.Adapter, error) {
 	case len(c.certs) > 0 && !c.v2:
 		return nil, nil, errors.New("-cert needs -v2 (version 1 certifies through -flows)")
 	case len(c.certs) > 0 && store == nil:
-		return nil, nil, errors.New("-cert needs -headers with whole headers: a certificate is bound to its block's header")
+		return nil, nil, errors.New("-cert needs -headers with whole headers, not -trust-any-root: a certificate is bound to its block's header")
+	case len(c.certs) > 0 && c.bcaLabBits < 0:
+		return nil, nil, errors.New("-bca-lab-bits must not be negative")
 	case len(c.certs) > 0:
 		params := cbca.Mainnet(cbca.FromStore(store))
 		if c.bcaLabBits > 0 {
+			fmt.Fprintln(stderr, "bgw-router: WARNING: -bca-lab-bits checks certificates under the lab proof-of-work rule, not the paper's work")
 			params = cbca.Lab(cbca.FromStore(store), c.bcaLabBits)
 		}
 		if certs, err = loadCerts2(context.Background(), c.certs, params); err != nil {
