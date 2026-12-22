@@ -1532,3 +1532,36 @@ one at a time, are fewer parses of the same public key within one check,
 and the stamp's spend checked directly in place of the script engine. Each
 is in bcommon `postage`, and each gets this section's table again under
 the exclusive lock.
+
+## 16. The fabric path on record version 2, on the lab chain (2026-12-22)
+
+`bgw-pub -v2` writing straight to `bgw-router -v2` (`-deliver`, no plane)
+on one host over loopback, at commit `0512d90`. One version 2 sheet of 400
+stamps and one registration of 8 addresses were mined on the lab chain
+through the lab's broadcaster; two certificates were written (`chain
+cert`), and the router was given the first (`-cert`), whole headers
+(`-headers`), the lab work rule at 1 bit, a stamp record (`-stamps-log`)
+and a policy that takes one publisher and only certified sources in the
+registered /64. Batches of 8 synthetic packets at the publisher's default
+1,000 packets a second. A fresh router and stamp record for each case; a
+UDP counter stood behind the router's emitter.
+
+| Case | Sent | Router counters | Datagrams out |
+|---|---|---|---|
+| Source = the certified address | 200 batches, 1,600 packets | `v2_accepted` 200, `v2_sheets` 1, `v2_stamps_recorded` 200, `v2_certified` 1,600 | 1,600 |
+| Source = an address nobody certified | 8 batches, 64 packets | `v2_accepted` 8, `v2_not_certified` 64, batches `no_packet_forwarded` 8 | 0 |
+| Source = the second certified address, its certificate not given to the router | 8 batches, 64 packets | `v2_accepted` 8, `v2_not_certified` 64 | 0 |
+| A policy listing another publisher | 8 batches | `v2_refused{not_allowed}` 8 | 0 |
+| Source = the certified address, again | 8 batches, 64 packets | `v2_accepted` 8, `v2_certified` 64 | 64 |
+
+**A first attempt delivered nothing, correctly.** The home held an older
+sheet with stamps left and the publisher spent that one first; its block
+was below the first header given to the router. The router refused the
+sheet twice (`bad_sheet`), and the 198 batches that arrived without it
+waited in the park and expired (`sheet_miss`). The headers file must reach
+back to every sheet the home may spend.
+
+**What it does not show.** No plane: the publisher wrote to the router
+directly, one to one. No rate (section 15). No batch sent twice and no
+restart on the stamp record, which no command can stage; the unit tests
+cover both.
