@@ -106,6 +106,8 @@ type end struct {
 	got   [][][]byte
 	seen  *memSeen
 	chain *chain
+	// tune, when set, changes the configuration start builds.
+	tune func(*Config)
 }
 
 func (e *end) delivered() int { e.mu.Lock(); defer e.mu.Unlock(); return len(e.got) }
@@ -143,13 +145,17 @@ func newEnd(t *testing.T, c *chain, seed byte, n int) *end {
 
 func (e *end) start(t *testing.T, peer [33]byte, network [32]byte, ck *clock, clear bool) {
 	t.Helper()
-	g, err := New(Config{
+	cfg := Config{
 		Wallet: e.w, Originator: orig, Identity: e.id, Peer: peer, Network: network,
 		Verifier: &postage.Verifier{Headers: e.chain.tr, MaxBytes: stamp.MaxProof,
 			Policy: postage.Policy{MinValue: 1, MaxAge: 144, MinConf: 1, Seen: e.seen}},
 		Stamps: e.st, AllowClear: clear, Period: time.Hour, Now: ck.Now,
 		Deliver: func(p [][]byte) { e.mu.Lock(); e.got = append(e.got, p); e.mu.Unlock() },
-	})
+	}
+	if e.tune != nil {
+		e.tune(&cfg)
+	}
+	g, err := New(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}

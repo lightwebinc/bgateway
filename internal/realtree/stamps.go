@@ -55,7 +55,7 @@ func (s *Stamps) Since(height uint32) int {
 	n := 0
 	for i := range s.h.st.Trees {
 		r := &s.h.st.Trees[i]
-		if r.SheetKey != "" && r.Proven() && r.Height < height {
+		if r.SheetKey != "" && !r.Interest && r.Proven() && r.Height < height {
 			n += r.Outputs - r.Reserved
 		}
 	}
@@ -99,7 +99,7 @@ func (s *Stamps) Left() int {
 	n := 0
 	for i := range s.h.st.Trees {
 		r := &s.h.st.Trees[i]
-		if r.SheetKey == "" || !r.Proven() || r.Height < s.oldest {
+		if r.SheetKey == "" || r.Interest || !r.Proven() || r.Height < s.oldest {
 			continue
 		}
 		at := r.Reserved
@@ -122,7 +122,7 @@ func (s *Stamps) Next(context.Context) (link.Stamp, error) {
 	}
 	for i := range s.h.st.Trees {
 		r := &s.h.st.Trees[i]
-		if r.SheetKey == "" || !r.Proven() || r.Height < s.oldest {
+		if r.SheetKey == "" || r.Interest || !r.Proven() || r.Height < s.oldest {
 			continue
 		}
 		at, had := s.next[r.Txid]

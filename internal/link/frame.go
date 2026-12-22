@@ -23,6 +23,9 @@ const (
 	KindCarrier byte = 2
 	// KindNeedSheet asks for a sheet: its 32-byte txid, in hash byte order.
 	KindNeedSheet byte = 3
+	// KindCert is a certificate of an inner address of the sender's
+	// (bcommon bca), as bca.ParseCert takes it.
+	KindCert byte = 4
 )
 
 // MaxFrame bounds a frame's kind byte and object.

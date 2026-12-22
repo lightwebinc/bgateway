@@ -267,7 +267,8 @@ bgw-pub chain fund    -home DIR -asset URL -forget TXID
 bgw-pub chain fund    -home DIR -rpc URL -asset URL -blocks N
 bgw-pub chain register -home DIR -asset URL -settle arcade:URL|rpc [-rpc URL] [flags]
 bgw-pub chain cert    -home DIR [-modifier N] [-count N] [-out FILE]
-bgw-pub chain mint    -home DIR -asset URL -settle arcade:URL|rpc [-rpc URL] [-v2] [flags]
+bgw-pub chain topic   -home DIR -out FILE [-n N]
+bgw-pub chain mint    -home DIR -asset URL -settle arcade:URL|rpc [-rpc URL] [-v2 | -topic-sheet] [flags]
 bgw-pub chain prove   -home DIR -asset URL [flags]
 bgw-pub chain status  -home DIR [-asset URL]
 bgw-pub chain headers -asset URL -from HEIGHT [-to HEIGHT] [-out FILE]
@@ -392,7 +393,12 @@ ones in the table has a default that reaches outside the host.
 | `-headers` | required | the blocks this gateway trusts ([the headers file](#the-headers-file)); it must hold the blocks of both ends' sheets |
 | `-seen` | required | the record of stamps used, a file this gateway alone holds. Keep it across runs: without it a batch could be delivered twice |
 | `-listen`, `-dial` | exactly one | accept the peer's stream, one at a time, or open it. The end that listens spends nothing on a stream until the peer's first offer has verified, and ends a stream that brings none within 10 s: connecting costs a stranger's target no stamp. The first offer must also have been made within the last 70 s, so an older one of the peer's shown again by someone else is not answered. Still, a stranger who holds the one stream keeps the peer out for those 10 s: listen where only the peer can reach |
-| `-topic` | `tm_bgw_link` | the network's topic name; the network is its TopicID. The same at both ends |
+| `-topic` | `tm_bgw_link` | the network's topic name; the network is its TopicID. The same at both ends. A provable name (`tm_pt_...`) needs `-topic-proof` and turns on the network's prefix ([link.md](link.md#names-and-addresses)) |
+| `-topic-proof` | none | the ownership proof of a provable topic (`bgw-pub chain topic`), checked once at start against `-headers` |
+| `-cert` | none | a certificate of an inner address of this gateway's (`bgw-pub chain cert -out`), shown to the peer on every stream; repeat for more, at most 16 |
+| `-certified` | off | deliver a packet only from an address the peer has shown a certificate for. `-headers` must hold whole headers for the blocks of the peer's registrations |
+| `-lab-bits` | `0` | LAB ONLY: check the peer's certificates under the lab work rule with this many leading zero header bits; 0 is the real rule |
+| `-source` | a documentation address | with `-count`: the made packets' source address |
 | `-period` | `1h` | how often a new one-time key is offered, at least 2 minutes. The same at both ends |
 | `-min-value` | `1` | least face value of a stamp, in satoshis |
 | `-max-age` | `144` | how many blocks below the tip a sheet may lie; 0 is any. The tip is the highest block in `-headers`. This gateway's own sheets older than that are not spent (the peer is taken to hold the same headers and limit), and the command says how many stamps that leaves unused |
@@ -417,7 +423,9 @@ one count for each reason something was dropped or put off:
 | `send_errors` | batches not sent for any other reason |
 | `duplicates`, `double_use`, `stale`, `refused`, `not_allowed`, `wrong_network`, `clear_refused`, `unopened`, `bad_body`, `bad_offer` | arriving records refused, by reason ([link.md](link.md)) |
 | `parked`, `park_full`, `park_aged` | carriers held for their sheet; dropped because too many were held; dropped because the sheet did not come within 30 s |
-| `skipped` | frames of a kind, payload type or suite this build does not know |
+| `skipped` | frames of a kind, payload type or suite this build does not know; a certificate where none is asked for |
+| `certificates_taken`, `certificates_refused`, `certificates_early` | the peer's certificates that verified; that did not, or came after the 16th; that came before its first offer and were not looked at |
+| `not_ipv6`, `outside_prefix`, `forged_source` | packets dropped, on a named network: not IPv6; source outside the network's prefix; source not certified by the peer |
 | `sync_failed`, `replies_dropped`, `emit_errors` | the record of stamps used did not reach the disk; replies not written; delivered packets the device refused |
 
 The exit status is 0 on a clean end (a signal included). It is 2 for a flag

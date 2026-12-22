@@ -365,6 +365,14 @@ writes the certificates once it is mined, each verified under the paper's
 rule ([configuration.md](configuration.md#bgw-pub-register)). The version 1
 funding tree still carries its own registration output, as above.
 
+**Named networks.** A network's name may be a provable topic
+(`tm_pt_<sheet txid>_<n>`, bcommon `postage`): its owner proves it with a
+stamp of a topic sheet, a gateway checks that proof once, and the network's
+inner /48 is derived from the name (`fd` and the first 40 bits of the
+TopicID). On such a network the link delivers a packet only from a source
+inside the prefix and, when asked, only from an address the peer has
+certified ([link.md](link.md#names-and-addresses)).
+
 ## Real-chain trees (regtest)
 
 Every other tree in this repository is mined on the synthetic lab chain.

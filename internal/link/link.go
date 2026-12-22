@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net/netip"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -14,6 +15,7 @@ import (
 	ec "github.com/bsv-blockchain/go-sdk/primitives/ec"
 	"github.com/bsv-blockchain/go-sdk/transaction"
 	"github.com/bsv-blockchain/go-sdk/wallet"
+	"github.com/lightwebinc/bcommon/bca"
 	"github.com/lightwebinc/bcommon/carrier"
 	"github.com/lightwebinc/bcommon/postage"
 	"github.com/lightwebinc/bcommon/verify"
@@ -33,6 +35,11 @@ const (
 	Skew = time.Minute
 	// MaxParked bounds the carriers held while their sheet is asked for.
 	MaxParked = 64
+	// MaxCerts bounds the certificates shown, and checked, on one stream.
+	MaxCerts = 16
+	// MaxCert bounds one certificate: its registering transaction, proof
+	// and header. A registration is a small transaction.
+	MaxCert = 16 << 10
 	// MaxKeys bounds the keys agreed under one offer: the one-time keys the
 	// peer may seal from before this gateway offers again.
 	MaxKeys = 16
@@ -122,6 +129,19 @@ type Config struct {
 	// batch from the last interval may be delivered once more, which IP
 	// allows.
 	SyncEvery time.Duration
+	// Prefix, when valid, is the network's inner prefix: a packet is
+	// delivered only if it is IPv6 and its source is inside it.
+	Prefix netip.Prefix
+	// Certified asks more of a packet's source: it must be an address the
+	// peer has shown a certificate for on this stream, checked under
+	// CertParams (its Chain is then required). A certificate proves the
+	// interface identifier under the peer's key, never the prefix.
+	Certified  bool
+	CertParams bca.Params
+	// Certs are this gateway's own certificates, shown to the peer after
+	// this gateway's first offer on every stream: at most MaxCerts, each at
+	// most MaxCert bytes.
+	Certs [][]byte
 	// Now is the clock; nil is time.Now.
 	Now func() time.Time
 }
@@ -148,6 +168,13 @@ type Counters struct {
 	ParkFull   atomic.Uint64 // carriers dropped: too many held
 	ParkAged   atomic.Uint64 // carriers dropped: their sheet did not come in time
 	Skipped    atomic.Uint64 // frames of an unknown kind, payload type or suite
+
+	Certs         atomic.Uint64 // certificates of the peer's that verified
+	CertRefused   atomic.Uint64 // certificates that did not, or one too many
+	CertEarly     atomic.Uint64 // certificates before the peer's first offer: not looked at
+	NotIPv6       atomic.Uint64 // packets dropped: not IPv6, where a source is checked
+	OutsidePrefix atomic.Uint64 // packets dropped: the source is outside the network's prefix
+	ForgedSource  atomic.Uint64 // packets dropped: the source is no certified address of the peer's
 }
 
 // own is one of this gateway's offers: the one-time key and the keys agreed
@@ -248,6 +275,14 @@ type Gateway struct {
 	heldOrder []chainhash.Hash
 	parked    map[chainhash.Hash]*waiting
 	nPark     int
+
+	peerKey *ec.PublicKey
+	// The peer's certified addresses on this stream, how many certificates
+	// it has had checked, and whether ours were shown: the read loop's and
+	// Offer's, under mu.
+	certs     map[netip.Addr]struct{}
+	certTries int
+	showed    bool
 }
 
 // New makes one end of a link.
@@ -261,6 +296,21 @@ func New(cfg Config) (*Gateway, error) {
 		return nil, fmt.Errorf("%w: a verifier with no record of stamps used would deliver a batch twice", ErrConfig)
 	case cfg.Identity == cfg.Peer:
 		return nil, fmt.Errorf("%w: the peer is this gateway", ErrConfig)
+	case cfg.Certified && cfg.CertParams.Chain == nil:
+		return nil, fmt.Errorf("%w: certified sources need a header source to check certificates against", ErrConfig)
+	case cfg.Prefix.IsValid() && (!cfg.Prefix.Addr().Is6() || cfg.Prefix.Addr().Is4In6() || cfg.Prefix.Masked() != cfg.Prefix):
+		return nil, fmt.Errorf("%w: %v is not a masked IPv6 prefix", ErrConfig, cfg.Prefix)
+	case len(cfg.Certs) > MaxCerts:
+		return nil, fmt.Errorf("%w: %d certificates, at most %d", ErrConfig, len(cfg.Certs), MaxCerts)
+	}
+	for i, c := range cfg.Certs {
+		if len(c) == 0 || len(c) > MaxCert {
+			return nil, fmt.Errorf("%w: certificate %d is %d bytes, at most %d", ErrConfig, i, len(c), MaxCert)
+		}
+	}
+	peerKey, err := ec.PublicKeyFromBytes(cfg.Peer[:])
+	if err != nil {
+		return nil, fmt.Errorf("%w: the peer's key: %v", ErrConfig, err)
 	}
 	if cfg.Period <= 0 {
 		cfg.Period = DefaultPeriod
@@ -281,14 +331,16 @@ func New(cfg Config) (*Gateway, error) {
 		cfg.Now = time.Now
 	}
 	return &Gateway{
-		cfg:    cfg,
-		p:      stamp.Profile(),
-		sent:   map[chainhash.Hash]bool{},
-		mine:   map[chainhash.Hash][]byte{},
-		offers: map[[seal.OfferRefLen]byte]*own{},
-		held:   map[chainhash.Hash]*postage.Sheet{},
-		parked: map[chainhash.Hash]*waiting{},
-		kick:   make(chan struct{}, 1),
+		cfg:     cfg,
+		peerKey: peerKey,
+		certs:   map[netip.Addr]struct{}{},
+		p:       stamp.Profile(),
+		sent:    map[chainhash.Hash]bool{},
+		mine:    map[chainhash.Hash][]byte{},
+		offers:  map[[seal.OfferRefLen]byte]*own{},
+		held:    map[chainhash.Hash]*postage.Sheet{},
+		parked:  map[chainhash.Hash]*waiting{},
+		kick:    make(chan struct{}, 1),
 	}, nil
 }
 
@@ -322,6 +374,7 @@ func (g *Gateway) Run(ctx context.Context, rw io.ReadWriter) error {
 	g.dropPeer()
 	g.parked, g.nPark = map[chainhash.Hash]*waiting{}, 0
 	g.heard, g.quiet = false, nil
+	g.certs, g.certTries, g.showed = map[netip.Addr]struct{}{}, 0, false
 	// An answering end spends nothing on a stream until the peer has
 	// proven itself, and does not wait long for that.
 	if d, ok := rw.(interface{ SetReadDeadline(time.Time) error }); ok && g.cfg.Answer {
@@ -427,6 +480,8 @@ func (g *Gateway) Run(ctx context.Context, rw io.ReadWriter) error {
 			g.carrier(ctx, obj)
 		case KindNeedSheet:
 			g.resend(obj)
+		case KindCert:
+			g.cert(ctx, obj)
 		default:
 			g.Counters.Skipped.Add(1)
 		}
@@ -603,15 +658,114 @@ func (g *Gateway) Offer(ctx context.Context) error {
 	err = g.mint(ctx, &record.Batch{Seq: seq, Type: record.TypeOffer,
 		Body: record.Offer{OneTime: pub, NotAfter: uint32(end.Unix())}.Bytes()}, gen) //nolint:gosec // before 2106
 	g.mu.Lock()
-	defer g.mu.Unlock()
 	if err != nil {
 		if g.offers[ref] == o {
 			g.drop(ref, o)
 		}
+		g.mu.Unlock()
 		return err
 	}
 	g.offered = now
+	show := !g.showed && g.gen == gen && len(g.cfg.Certs) > 0
+	if show {
+		g.showed = true
+	}
+	g.mu.Unlock()
+	if show {
+		return g.show(gen)
+	}
 	return nil
+}
+
+// show writes this gateway's certificates to the stream numbered gen. They
+// go after its first offer there, so the peer, which looks at none before
+// it has taken an offer, has taken one by the time they arrive.
+func (g *Gateway) show(gen uint64) error {
+	g.wmu.Lock()
+	defer g.wmu.Unlock()
+	if g.w == nil || g.wgen != gen {
+		return ErrNotRunning
+	}
+	for _, c := range g.cfg.Certs {
+		if err := WriteFrame(g.w, KindCert, c); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// cert checks a certificate of the peer's and, if it holds, takes its
+// address as a source the peer may send from on this stream. Nothing is
+// looked at before the peer's first offer here has verified, and at most
+// MaxCerts are checked on a stream, so the work a stream can ask for is
+// bounded and a stranger can ask for none.
+func (g *Gateway) cert(ctx context.Context, raw []byte) {
+	if !g.cfg.Certified {
+		g.Counters.Skipped.Add(1)
+		return
+	}
+	g.mu.Lock()
+	heard, full := g.heard, g.certTries >= MaxCerts
+	if heard && !full {
+		g.certTries++
+	}
+	g.mu.Unlock()
+	switch {
+	case !heard:
+		g.Counters.CertEarly.Add(1)
+		return
+	case full, len(raw) > MaxCert:
+		g.Counters.CertRefused.Add(1)
+		return
+	}
+	c, err := bca.ParseCert(raw, MaxCert)
+	if err != nil {
+		g.Counters.CertRefused.Add(1)
+		return
+	}
+	addr, err := bca.Generate(c)
+	if err != nil || (g.cfg.Prefix.IsValid() && !g.cfg.Prefix.Contains(addr)) {
+		g.Counters.CertRefused.Add(1)
+		return
+	}
+	if err := bca.Verify(ctx, addr, g.peerKey, c, g.cfg.CertParams); err != nil {
+		g.Counters.CertRefused.Add(1)
+		return
+	}
+	g.mu.Lock()
+	g.certs[addr] = struct{}{}
+	g.mu.Unlock()
+	g.Counters.Certs.Add(1)
+}
+
+// admit keeps the packets whose source this network allows the peer.
+func (g *Gateway) admit(pkts [][]byte) [][]byte {
+	if !g.cfg.Prefix.IsValid() && !g.cfg.Certified {
+		return pkts
+	}
+	out := pkts[:0]
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for _, p := range pkts {
+		// An IPv6 header is 40 bytes; the source is bytes 8 to 23.
+		if len(p) < 40 || p[0]>>4 != 6 {
+			g.Counters.NotIPv6.Add(1)
+			continue
+		}
+		src := netip.AddrFrom16([16]byte(p[8:24]))
+		if g.cfg.Prefix.IsValid() && !g.cfg.Prefix.Contains(src) {
+			g.Counters.OutsidePrefix.Add(1)
+			continue
+		}
+		if g.cfg.Certified {
+			if _, ok := g.certs[src]; !ok {
+				g.Counters.ForgedSource.Add(1)
+				continue
+			}
+		}
+		out = append(out, p)
+	}
+	return out
 }
 
 // Send seals packets to the peer's offer and sends them as one batch, with
@@ -879,6 +1033,9 @@ func (g *Gateway) packets(r *record.Batch) {
 	pkts, err := record.DecodePackets(plain)
 	if err != nil {
 		g.Counters.BadBody.Add(1)
+		return
+	}
+	if pkts = g.admit(pkts); len(pkts) == 0 {
 		return
 	}
 	g.Counters.Forwarded.Add(1)
