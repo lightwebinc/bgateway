@@ -85,9 +85,9 @@ func (p *MintParams) check() error {
 		return errors.New("realtree: a funding output holds at least 1 satoshi")
 	case p.Topic == "" || len(p.Topic) > 64:
 		return fmt.Errorf("realtree: topic %q", p.Topic)
-	case !p.Prefix.IsValid() || !p.Prefix.Addr().Is6() || p.Prefix.Addr().Is4In6() || p.Prefix.Bits() != bca.PrefixSize*8 || p.Prefix.Masked() != p.Prefix:
+	case p.SheetKey == nil && (!p.Prefix.IsValid() || !p.Prefix.Addr().Is6() || p.Prefix.Addr().Is4In6() || p.Prefix.Bits() != bca.PrefixSize*8 || p.Prefix.Masked() != p.Prefix):
 		return fmt.Errorf("realtree: prefix %v is not an IPv6 /64", p.Prefix)
-	case p.Modifiers < 1 || p.Modifiers > bca.MaxModifiers:
+	case p.SheetKey == nil && (p.Modifiers < 1 || p.Modifiers > bca.MaxModifiers):
 		return fmt.Errorf("realtree: %d modifiers, want 1 to %d", p.Modifiers, bca.MaxModifiers)
 	case p.LabBits < 1 || p.LabBits > 256:
 		return fmt.Errorf("realtree: lab bits %d, want 1 to 256", p.LabBits)
@@ -119,7 +119,9 @@ type trackedSettler struct {
 
 func (t *trackedSettler) Submit(ctx context.Context, tx *transaction.Transaction) error {
 	err := t.Settler.Submit(ctx, tx)
-	if err == nil {
+	// An unresolved submission was taken and may yet mine: it counts as
+	// submitted, so its record is kept pending, never forgotten.
+	if err == nil || errors.Is(err, publish.ErrUnresolved) {
 		t.submitted = true
 	}
 	return err
@@ -220,13 +222,17 @@ func (h *Home) Mint(ctx context.Context, n Node, p MintParams) (*TreeRecord, err
 	if !ok {
 		return nil, errors.New("realtree: the payer's fee input is not a pool coin")
 	}
-	mods, err := bca.GenerateModifiers(p.Rand, p.Modifiers)
-	if err != nil {
-		return nil, err
-	}
 	sg := h.Signer()
-	prefix := prefixBytes(p.Prefix)
-	reg := mods.Registration(sg.Identity, prefix)
+	// A version 1 tree carries its registration; a version 2 sheet carries
+	// stamps only (the station registers once: Register).
+	var mods *bca.ModifierTree
+	var reg carrier.Registration
+	if p.SheetKey == nil {
+		if mods, err = bca.GenerateModifiers(p.Rand, p.Modifiers); err != nil {
+			return nil, err
+		}
+		reg = mods.Registration(sg.Identity, prefixBytes(p.Prefix))
+	}
 	change, err := sg.FundScript()
 	if err != nil {
 		return nil, err
@@ -239,18 +245,23 @@ func (h *Home) Mint(ctx context.Context, n Node, p MintParams) (*TreeRecord, err
 	rec := TreeRecord{
 		Txid: txid, Tx: tree.Hex(), Pending: true, FeeInput: &taken,
 		Outputs: p.Outputs, Satoshis: p.Satoshis, Fee: fee,
-		Topic: p.Topic, Prefix: p.Prefix.String(), Modifiers: modifierHex(mods),
-		Minted: p.Now().UTC(),
+		Topic: p.Topic, Minted: p.Now().UTC(),
 	}
 	if p.SheetKey != nil {
 		rec.SheetKey = hex.EncodeToString(p.SheetKey[:])
+	} else {
+		rec.Prefix, rec.Modifiers = p.Prefix.String(), modifierHex(mods)
 	}
 	h.st.Trees = append(h.st.Trees, rec)
 	if err := h.save(); err != nil {
 		h.st.Trees = h.st.Trees[:len(h.st.Trees)-1]
 		return nil, err
 	}
-	p.note("funding tree %s: %d outputs of %d sat, registration for %v, fee %d sat, %d bytes", txid, p.Outputs, p.Satoshis, p.Prefix, fee, tree.Size())
+	if p.SheetKey != nil {
+		p.note("sheet %s: %d stamps of %d sat, fee %d sat, %d bytes", txid, p.Outputs, p.Satoshis, fee, tree.Size())
+	} else {
+		p.note("funding tree %s: %d outputs of %d sat, registration for %v, fee %d sat, %d bytes", txid, p.Outputs, p.Satoshis, p.Prefix, fee, tree.Size())
+	}
 	mp, height, err := payer.SettleAndWait(ctx, "funding tree", tree)
 	if err != nil {
 		if !settler.submitted {
@@ -301,6 +312,26 @@ func (h *Home) Prove(ctx context.Context, n Node, p MintParams) ([]TreeRecord, e
 			return out, err
 		}
 	}
+	// The registration after the trees: a slow or stuck one holds no tree
+	// back (chain register -forget ends one that will never mine).
+	if r := h.st.Registration; r != nil && r.Pending {
+		tx, err := hex.DecodeString(r.Tx)
+		if err != nil {
+			return out, err
+		}
+		reg, err := transaction.NewTransactionFromBytes(tx)
+		if err != nil {
+			return out, err
+		}
+		payer := h.payer(n, 0, &p, nil)
+		mp, height, err := payer.Await(ctx, "registration", reg)
+		if err != nil {
+			return out, err
+		}
+		if _, err := h.finishRegistration(ctx, n, reg, mp, height, &p); err != nil {
+			return out, err
+		}
+	}
 	return out, nil
 }
 
@@ -332,6 +363,13 @@ func (h *Home) finish(ctx context.Context, n Node, payer *producer.Payer, txid s
 	rec.Pending, rec.FeeInput = false, nil
 	rec.BUMP, rec.Height, rec.Block, rec.Header = mp.Hex(), height, blockHash, hex.EncodeToString(hdr.Bytes())
 	rec.ZeroBits = bca.LeadingZeroBits(bca.HeaderHash(hdr.Bytes()))
+	if rec.SheetKey != "" {
+		if err := h.save(); err != nil {
+			return nil, err
+		}
+		p.note("sheet %s: mined at height %d in block %s", txid, height, blockHash)
+		return rec, nil
+	}
 	cert, addr, err := rec.cert(h.Signer().Identity)
 	if err != nil {
 		return nil, err
@@ -381,9 +419,16 @@ func buildTree(ctx context.Context, s carrier.Signer, p MintParams, reg carrier.
 		if err != nil {
 			return nil, 0, err
 		}
-		sh, err := carrier.ReadTree(tree)
-		if err != nil || sh.M != p.Outputs || sh.Registration != reg {
-			return nil, 0, fmt.Errorf("realtree: built tree does not read back as a %d-output funding tree: %v", p.Outputs, err)
+		if p.SheetKey != nil {
+			m, _, err := carrier.TreeOutputs(tree)
+			if err != nil || m != p.Outputs || len(tree.Outputs) > m+1 {
+				return nil, 0, fmt.Errorf("realtree: built sheet does not read back as %d stamps and change: %v", p.Outputs, err)
+			}
+		} else {
+			sh, err := carrier.ReadTree(tree)
+			if err != nil || sh.M != p.Outputs || sh.Registration != reg {
+				return nil, 0, fmt.Errorf("realtree: built tree does not read back as a %d-output funding tree: %v", p.Outputs, err)
+			}
 		}
 		need, err := p.Fees.For(tree.Size())
 		if err != nil {

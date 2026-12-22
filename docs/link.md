@@ -113,5 +113,5 @@ kernel routes into the device, both ways.
 | A killed run loses up to 15 stamps | stamps are reserved in the home 16 at a time; a clean end gives the unused ones back |
 | The headers file is read once at start | a sheet mined later is refused as unknown until the file is extended and the gateway restarted |
 | The record of stamps used reaches the disk every 100 ms | packets are not held for it; after a crash a batch from the last 100 ms may be delivered once more |
-| No certified source addresses on the link | the registration output is on the sheet, but the link does not check inner sources yet |
+| No certified source addresses on the link | the station's registration is a transaction of its own (`bgw-pub chain register`, or `bgw-pub register` through a wallet), and a version 2 sheet carries stamps only; the link does not check inner sources yet |
 | Not measured | no throughput figure exists for the link yet |

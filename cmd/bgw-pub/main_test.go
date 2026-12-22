@@ -190,6 +190,27 @@ func TestChainCommands(t *testing.T) {
 	if !strings.Contains(out, " proven height ") || !strings.Contains(out, "reserved 0") {
 		t.Fatalf("status:\n%s", out)
 	}
+	// The station's one registration, and its certificates.
+	must(1, "cert", "-home", home) // none yet
+	out = must(0, "register", "-home", home, "-asset", f.AssetURL(), "-settle", "arcade:"+f.ArcadeURL(), "-prefix", "2001:db8:0:9::/64", "-modifiers", "3", "-poll", "10ms")
+	if !strings.Contains(out, "registration ") || !strings.Contains(out, "first certified address 2001:db8:0:9:") {
+		t.Fatalf("register:\n%s", out)
+	}
+	if out := must(1, "register", "-home", home, "-asset", f.AssetURL(), "-settle", "arcade:"+f.ArcadeURL(), "-poll", "10ms"); !strings.Contains(out, "registered already") {
+		t.Fatalf("a second register:\n%s", out)
+	}
+	if out = must(0, "status", "-home", home); !strings.Contains(out, "registration ") || !strings.Contains(out, "prefix 2001:db8:0:9::/64, 3 modifiers") {
+		t.Fatalf("status with a registration:\n%s", out)
+	}
+	certFile := filepath.Join(t.TempDir(), "cert.bin")
+	if out = must(0, "cert", "-home", home, "-modifier", "2", "-out", certFile); !strings.Contains(out, "address 2001:db8:0:9:") {
+		t.Fatalf("cert:\n%s", out)
+	}
+	if b, err := os.ReadFile(certFile); err != nil || string(b[:4]) != "cac\x01" {
+		t.Fatalf("the certificate file: %v", err)
+	}
+	must(1, "cert", "-home", home, "-modifier", "3") // three modifiers: 0 to 2
+	must(1, "cert", "-home", home, "-count", "3")
 	hdrs := filepath.Join(t.TempDir(), "headers.txt")
 	out = must(0, "headers", "-asset", f.AssetURL(), "-from", "3095", "-out", hdrs)
 	if !strings.Contains(out, "exported ") || !strings.Contains(out, "nBits 207fffff") {

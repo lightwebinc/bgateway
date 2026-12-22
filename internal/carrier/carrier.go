@@ -78,7 +78,9 @@ type TreeParams struct {
 	Registration Registration
 	// SheetKey, when set, makes a version 2 sheet: its outputs are locked to
 	// the key this names (StampKey), one per sheet, where a version 1 tree
-	// uses the one flow key. Record version 2 spends it (internal/stamp).
+	// uses the one flow key. Record version 2 spends it (internal/stamp). A
+	// sheet carries stamps only: no registration output, since a station
+	// registers once, under a key of its own (bcommon bca).
 	SheetKey *[16]byte
 	// RegistrationSatoshis is the registration output's value; zero means 1.
 	RegistrationSatoshis uint64
@@ -94,7 +96,8 @@ type TreeParams struct {
 // BuildTree builds and signs a funding tree: outputs 0 to M-1 are funding
 // outputs under the flow key, output M is the registration output, and output
 // M+1 is change when TreeParams.Change is set and something remains after
-// TreeParams.Fee.
+// TreeParams.Fee. A version 2 sheet (TreeParams.SheetKey) has no
+// registration output, so its change is output M.
 func BuildTree(ctx context.Context, s Signer, p TreeParams, f Funding) (*transaction.Transaction, error) {
 	if s == nil {
 		return nil, fmt.Errorf("%w: nil signer", ErrParams)
@@ -105,8 +108,12 @@ func BuildTree(ctx context.Context, s Signer, p TreeParams, f Funding) (*transac
 	if f.Source == nil || int(f.Vout) >= len(f.Source.Outputs) || f.Unlocker == nil {
 		return nil, fmt.Errorf("%w: funding output missing", ErrParams)
 	}
+	sheet := p.SheetKey != nil
 	regSats := p.RegistrationSatoshis
-	if regSats == 0 {
+	switch {
+	case sheet:
+		regSats = 0
+	case regSats == 0:
 		regSats = 1
 	}
 	if p.Satoshis > (math.MaxUint64-regSats)/uint64(p.Outputs) {
@@ -135,21 +142,23 @@ func BuildTree(ctx context.Context, s Signer, p TreeParams, f Funding) (*transac
 	if err != nil {
 		return nil, err
 	}
-	reg := p.Registration
-	if reg.IdentityHash == ([32]byte{}) {
-		id, err := IdentityKey(ctx, s)
-		if err != nil {
-			return nil, err
-		}
-		reg = NewRegistration(id, reg.ModifierRoot, reg.SubnetPrefix)
-	}
 	fundLock, err := FundingLock(flow)
 	if err != nil {
 		return nil, err
 	}
-	regLock, err := RegistrationLock(flow, reg)
-	if err != nil {
-		return nil, err
+	var regLock *script.Script
+	if !sheet {
+		reg := p.Registration
+		if reg.IdentityHash == ([32]byte{}) {
+			id, err := IdentityKey(ctx, s)
+			if err != nil {
+				return nil, err
+			}
+			reg = NewRegistration(id, reg.ModifierRoot, reg.SubnetPrefix)
+		}
+		if regLock, err = RegistrationLock(flow, reg); err != nil {
+			return nil, err
+		}
 	}
 
 	tx := transaction.NewTransaction()
@@ -159,7 +168,9 @@ func BuildTree(ctx context.Context, s Signer, p TreeParams, f Funding) (*transac
 		// Every funding output shares one locking script; nothing mutates it.
 		tx.AddOutput(&transaction.TransactionOutput{Satoshis: p.Satoshis, LockingScript: fundLock})
 	}
-	tx.AddOutput(&transaction.TransactionOutput{Satoshis: regSats, LockingScript: regLock})
+	if regLock != nil {
+		tx.AddOutput(&transaction.TransactionOutput{Satoshis: regSats, LockingScript: regLock})
+	}
 	if p.Change != nil && have > need+fee {
 		tx.AddOutput(&transaction.TransactionOutput{Satoshis: have - need - fee, LockingScript: p.Change})
 	}
