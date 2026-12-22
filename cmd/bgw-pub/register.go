@@ -40,7 +40,8 @@ asked to pay and is never to be removed once it may have: its modifiers are
 the only way to the addresses. Once the payment is mined, -finish reads it
 and its proof from the wallet (finding it in the wallet's basket by its
 modifiers when the wallet named no transaction), the block's header from
--header-source, checks on the chain that the output is unspent (-spends),
+-header-source (the proof from -spends when the wallet has none yet),
+checks on the chain that the output is unspent (-spends),
 has the wallet sign once for the registration's outpoint (which every
 certificate carries, so a copy of the lock in someone else's transaction
 certifies nothing), and writes a certificate for every modifier
@@ -90,7 +91,7 @@ func registerMain(ctx context.Context, args []string, stdout, stderr io.Writer) 
 	mods := fs.Int("modifiers", 8, fmt.Sprintf("modifiers committed to, one address each (1 to %d)", bca.MaxModifiers))
 	finish := fs.Bool("finish", false, "finish a mined registration: read its proof, check it, write the certificates")
 	source := fs.String("header-source", "", "with -finish: where the block's header is read, in bcommon's header source form (woc:main, chaintracks:URL ...); one that serves header fields")
-	spends := fs.String("spends", "", "with -finish: where the chain is asked whether the registration output is unspent: woc:main, woc:test or asset:URL (a node's asset API). Default: WhatsOnChain of the header source's network when that is woc")
+	spends := fs.String("spends", "", "with -finish: where the chain is asked whether the registration output is unspent, and for its proof when the wallet has none yet: woc:main, woc:test or asset:URL (a node's asset API). Default: WhatsOnChain of the header source's network when that is woc")
 	labBits := fs.Int("lab-bits", 0, "with -finish: check under the lab rule of this many zero bits on a regtest chain, not the paper's rule (tests and the lab)")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -219,7 +220,7 @@ func registerMake(ctx context.Context, url, dir, prefix string, n int, stdout, s
 
 // spendView is where -finish asks whether the registration output is
 // unspent: -spends, or WhatsOnChain of the header source's network.
-func spendView(spec string, hc *headers.Client) (bca.SpendView, error) {
+func spendView(spec string, hc *headers.Client) (nodeapi.Chain, error) {
 	if spec == "" {
 		if hc.Kind != headers.WhatsOnChain {
 			return nil, errors.New("-spends is required with this -header-source: where the chain says whether the output is unspent (woc:main, woc:test or asset:URL)")
@@ -311,7 +312,14 @@ func registerFinish(ctx context.Context, url, dir, source, spends string, labBit
 		return err
 	}
 	if proof == nil {
-		return fmt.Errorf("the wallet holds no proof of %s yet: it is not mined, or the wallet has not caught up; try again later", rec.Txid)
+		// A wallet may hold a mined payment for a while without its proof.
+		// The chain's is as good: it is checked against the header below,
+		// as the wallet's would be.
+		var perr error
+		if proof, _, perr = sv.Proof(ctx, rec.Txid); perr != nil || proof == nil {
+			return fmt.Errorf("no proof of %s yet, from the wallet or from -spends (%v): it is not mined; try again later", rec.Txid, perr)
+		}
+		fmt.Fprintf(stderr, "bgw-pub: the wallet holds no proof of %s yet; using the chain's\n", rec.Txid)
 	}
 	hdr, err := bca.FromClient(hc).Header(ctx, proof.BlockHeight)
 	if err != nil {
@@ -319,7 +327,7 @@ func registerFinish(ctx context.Context, url, dir, source, spends string, labBit
 	}
 	root, err := proof.ComputeRoot(tx.TxID())
 	if err != nil || *root != hdr.MerkleRoot {
-		return fmt.Errorf("the wallet's proof of %s does not reach the header at height %d (%v): the source and the wallet are on different chains, or the block was replaced", rec.Txid, proof.BlockHeight, err)
+		return fmt.Errorf("the proof of %s does not reach the header at height %d (%v): the source and the wallet are on different chains, or the block was replaced", rec.Txid, proof.BlockHeight, err)
 	}
 	header := [bca.HeaderSize]byte(hdr.Bytes())
 	raw := tx.Bytes()
