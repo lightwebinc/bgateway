@@ -24,7 +24,9 @@ change before anything is published under them.
 On the fabric the publisher (`bgw-pub -v2`) and the router
 (`bgw-router -v2`) speak record version 2 when asked, through one shared
 package (`internal/fabric`); without the flag both still speak version 1.
-The certified source rule is not read under version 2 yet. A version 1
+Under version 2 the router answers a certified source rule from the
+publishers' certificates (`-cert`), the same certificates `bgw-link` shows
+its peer. A version 1
 router does not take a version 2 sheet, and `bgw-link` does not take a
 version 1 tree.
 

@@ -29,7 +29,7 @@
 //	                certified address's header as well as its root)
 //	-flows          flow descriptor file, or directory of *.json descriptors:
 //	                the publishers' BCA parameters; needed by a policy with a
-//	                certified inner_src rule
+//	                certified inner_src rule (version 1; -cert under -v2)
 //	-bca-lab-bits   LAB ONLY: certify under the lab proof-of-work rule with this
 //	                minimum (0 = the paper's rule, 16*(sec+2) zero bits)
 //	-trust-any-root lab measurement only: accept every Merkle root (SPV cost is
@@ -91,6 +91,8 @@
 //	-stamps-log     with -v2, the file that records the stamps used;
 //	                required with -listen
 //	-stamps-sync    with -v2, how often that record is written through
+//	-cert           with -v2, a publisher's certificate of an inner address,
+//	                for certified inner_src rules; repeat for more
 package main
 
 import (
@@ -113,6 +115,7 @@ import (
 
 	"github.com/bsv-blockchain/go-sdk/chainhash"
 	"github.com/bsv-blockchain/go-sdk/transaction/chaintracker"
+	cbca "github.com/lightwebinc/bcommon/bca"
 	"github.com/lightwebinc/bcommon/postage"
 
 	"github.com/lightwebinc/bgateway/internal/backends"
@@ -152,7 +155,14 @@ type config struct {
 	v2                                                                  bool
 	stampsLog                                                           string
 	stampsSync                                                          time.Duration
+	certs                                                               certFiles
 }
+
+// certFiles is -cert given more than once.
+type certFiles []string
+
+func (c *certFiles) String() string     { return strings.Join(*c, ",") }
+func (c *certFiles) Set(s string) error { *c = append(*c, s); return nil }
 
 // defaults is the configuration the flags start from: every bound at its
 // package default. Tests build on it so a zero field never means "none".
@@ -240,7 +250,8 @@ func parseArgs(args []string, stderr io.Writer) (config, error) {
 	fs.DurationVar(&c.treeFetchTimeout, "tree-fetch-timeout", treesource.DefaultFetchTimeout, fmt.Sprintf("bound on one tree fetch, response included (0 = the default, at most %v)", capParkMaxAge))
 	fs.IntVar(&c.treeFetchQueue, "tree-fetch-queue", verify.DefaultFetchQueue, fmt.Sprintf("trees waiting for a fetch slot when every one is busy, one entry per txid; past it a fetch is dropped (0 = the default, at most %d)", capFetchQueue))
 	fs.IntVar(&c.treeFetchAttempts, "tree-fetch-attempts", verify.DefaultFetchAttempts, fmt.Sprintf("fetches of one tree while its batches wait: the first and its retries, after a backoff that doubles (0 = the default, at most %d)", capFetchAttempts))
-	fs.BoolVar(&c.v2, "v2", false, "read record version 2: each object is checked as a batch on a stamp of a sheet (internal/fabric). The park and fetch flags then apply to sheets; -sig-path, -max-trees* and -max-pending* do not apply, and a policy with a certified inner_src rule is refused")
+	fs.BoolVar(&c.v2, "v2", false, "read record version 2: each object is checked as a batch on a stamp of a sheet (internal/fabric). The park and fetch flags then apply to sheets; -sig-path, -max-trees* and -max-pending* do not apply, and a policy with a certified inner_src rule needs -cert")
+	fs.Var(&c.certs, "cert", "with -v2, a certificate of an inner address of a publisher's (bgw-pub chain cert -out), checked at start, for certified inner_src rules; repeat for more (needs -headers with whole headers)")
 	fs.StringVar(&c.stampsLog, "stamps-log", "", "with -v2, the file that records the stamps used, so a restart does not take a batch twice; required with -listen")
 	fs.DurationVar(&c.stampsSync, "stamps-sync", DefaultStampsSync, "with -v2, how often the record of stamps used is written through to disk; a stop forgets the stamps used since the last write")
 	fs.StringVar(&c.usageListen, "usage-listen", "", "loopback address to serve the bflow usage tap on: GET /v1/usage (JSON lines of bgw-v1 leaves) and /v1/bflow/usage (bflow's tap document); empty = off")
@@ -307,7 +318,30 @@ func assemble(c config, stderr io.Writer) (*Router, *bca.Adapter, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	pol, err := loadPolicy(c.policy, adapter)
+	var checker policy.CertChecker
+	if adapter != nil {
+		checker = adapter
+	}
+	var certs *certs2
+	switch {
+	case len(c.certs) > 0 && !c.v2:
+		return nil, nil, errors.New("-cert needs -v2 (version 1 certifies through -flows)")
+	case len(c.certs) > 0 && store == nil:
+		return nil, nil, errors.New("-cert needs -headers with whole headers, not -trust-any-root: a certificate is bound to its block's header")
+	case len(c.certs) > 0 && c.bcaLabBits < 0:
+		return nil, nil, errors.New("-bca-lab-bits must not be negative")
+	case len(c.certs) > 0:
+		params := cbca.Mainnet(cbca.FromStore(store))
+		if c.bcaLabBits > 0 {
+			fmt.Fprintln(stderr, "bgw-router: WARNING: -bca-lab-bits checks certificates under the lab proof-of-work rule, not the paper's work")
+			params = cbca.Lab(cbca.FromStore(store), c.bcaLabBits)
+		}
+		if certs, err = loadCerts2(context.Background(), c.certs, params); err != nil {
+			return nil, nil, err
+		}
+		checker = certs
+	}
+	pol, err := loadPolicy(c.policy, checker, c.v2)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -388,6 +422,7 @@ func assemble(c config, stderr io.Writer) (*Router, *bca.Adapter, error) {
 		r.SetTrace(os.Stderr)
 	}
 	r.httpSrc = httpSrc
+	r.certs = certs
 	r.SetMeterPublishers(c.meterPublishers)
 	r.SetLimits(Limits{MaxConns: c.maxConns, IdleTimeout: c.idleTimeout, RecordTimeout: c.recordTimeout, MaxInFlight: c.maxInFlight})
 	if err := bflowSeams(r, c); err != nil {
@@ -409,10 +444,8 @@ func assemble(c config, stderr io.Writer) (*Router, *bca.Adapter, error) {
 // version2 gives r the version 2 intake.
 func version2(r *Router, c config, tracker chaintracker.ChainTracker, src verify.TreeSource, known func([33]byte) bool, maxObj int) error {
 	switch {
-	case r.p.CertifiedRules():
-		return errors.New("-v2: a certified inner_src rule is not read under version 2 yet")
 	case c.flows != "":
-		return errors.New("-v2: -flows is not read under version 2 yet")
+		return errors.New("-v2: -flows is version 1's; give the publishers' certificates with -cert")
 	case c.stampsLog == "" && c.listen != "":
 		return errors.New("-v2 with -listen needs -stamps-log: without it a restart would take a batch twice")
 	case c.stampsSync <= 0:
@@ -497,6 +530,9 @@ func serve(ctx context.Context, c config, stdin io.Reader, stderr io.Writer) err
 	}
 	if r.v2 != nil {
 		extra = append(extra, r.v2.writeMetrics)
+	}
+	if r.certs != nil {
+		extra = append(extra, r.certs.writeMetrics)
 	}
 	stopSeams, err := startSeams(ctx, r, c, stderr)
 	if err != nil {
@@ -704,9 +740,9 @@ func openEmitter(spec string) (emit.Emitter, error) {
 // loadPolicy loads the policy with the BCA adapter as its CertChecker. With
 // no adapter (no -flows), a policy with a certified inner_src rule is refused
 // with a message naming -flows.
-func loadPolicy(path string, adapter *bca.Adapter) (*policy.Policy, error) {
-	if adapter != nil {
-		return policy.Load(path, adapter)
+func loadPolicy(path string, checker policy.CertChecker, v2 bool) (*policy.Policy, error) {
+	if checker != nil {
+		return policy.Load(path, checker)
 	}
 	pol, err := policy.Load(path, nil)
 	if err == nil {
@@ -715,6 +751,9 @@ func loadPolicy(path string, adapter *bca.Adapter) (*policy.Policy, error) {
 	// A certified rule is the only thing a checker changes: when the policy
 	// loads with one, that rule was the refusal.
 	if _, cerr := policy.Load(path, refuseAll{}); cerr == nil {
+		if v2 {
+			return nil, fmt.Errorf("policy %s has a certified inner_src rule, which under -v2 needs -cert (the publishers' certificates, with -headers) to check inner sources against: %w", path, err)
+		}
 		return nil, fmt.Errorf("policy %s has a certified inner_src rule, which needs -flows (the publishers' flow descriptors, with -headers) to check inner sources against: %w", path, err)
 	}
 	return nil, err
@@ -733,8 +772,8 @@ func (refuseAll) Certified([33]byte, chainhash.Hash, carrier.Registration, netip
 // nil without -flows.
 func loadFlows(c config, store *lab.HeaderStore, stderr io.Writer) (*bca.Adapter, *flowdesc.Store, error) {
 	if c.flows == "" {
-		if c.bcaLabBits != 0 {
-			return nil, nil, errors.New("-bca-lab-bits needs -flows")
+		if c.bcaLabBits != 0 && len(c.certs) == 0 {
+			return nil, nil, errors.New("-bca-lab-bits needs -flows, or -cert under -v2")
 		}
 		return nil, nil, nil
 	}

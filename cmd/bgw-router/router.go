@@ -70,6 +70,8 @@ type Router struct {
 	feed  *fundedFeed
 	// v2 is the version 2 intake (-v2); nil reads version 1.
 	v2 *intake2
+	// certs is the version 2 certificate checker (nil without -cert).
+	certs *certs2
 }
 
 type seqKey struct {
