@@ -1448,14 +1448,25 @@ One over the median rate; the difference is what version 2 adds to a batch.
 | 64x64 | 190 us | 802 us | 612 us | 73 us | 553 us | 480 us |
 
 Version 2 adds about 480 to 870 us to a batch, most of it whatever the
-batch holds. That fixed cost is what a profile of the check shows (default backend, 1x1280,
-`BenchmarkCheck` in `internal/fabric`): about half is two signature checks
-(the record's, and the stamp's spend through the script engine), about 40%
-two key derivations from the publisher's identity (the record key and the
-stamp key), and most of the rest parsing the publisher's key. Version 1 makes one
-signature check against a key it holds with the tree. The derivations and
-the key parse run in go-sdk's own curve code whatever the backend, which is
-why the native backend moves version 2 so little.
+batch holds. A profile of the check shows where that fixed cost goes
+(default backend, 1x1280, `BenchmarkCheck` in `internal/fabric`, samples
+under bcommon's check only):
+
+| Share of the check | What |
+|---|---|
+| about 52% | two signature checks: the record's, and the stamp's spend inside the script engine |
+| about 19% | parsing public keys (each parse of a compressed key costs a square root) |
+| about 13% | deriving the record key and the stamp key from the publisher's identity |
+| about 8% | the rest of the script engine's spend check (transaction ids, set-up) |
+| about 8% | decoding the carrier and hashing |
+
+Version 1 makes one signature check against a key it holds with the tree.
+The native backend takes both of version 2's signature checks: it saves
+about 230 us a batch on version 2 and about 120 us on version 1's one
+check. What is left on the native backend, about 480 us, is the key
+parsing, the derivations, the decoding and the script engine's own work,
+none of which a signature backend touches. That is why the ratio against
+version 1 is worst on the native backend.
 
 ### 15.3 The record of stamps used
 
@@ -1501,8 +1512,23 @@ cores the router's cores were less busy in both versions (0.74 to 0.92 at
 
 ### 15.5 What this decides
 
-Version 1 stays until version 2's fixed cost is brought down. The first
-change to try, alone, is to keep per sheet what is the same for every batch
-on it: the parsed identity and the two derived keys. A second, after it, is
-the stamp's spend checked directly in place of the script engine. Each is
-in bcommon `postage`, and each gets this section's table again.
+Version 1 stays until version 2's fixed cost is brought down. No single
+change removes it: the signature checks are needed, and the rest is spread
+over key parsing, derivation, decoding and the script engine.
+
+One change has been tried, alone: keeping per sheet the two keys derived
+from the publisher's identity (bcommon `postage`, not merged). Two short
+runs on a shared host, without the exclusive lock, so indicative only:
+
+| Backend | Shape | Before | With the keys kept | Gain |
+|---|---|---|---|---|
+| default | 1x1280 | 1,236 to 1,260 /s | 1,421 to 1,553 /s | 13 to 23% |
+| bdk | 1x1280 | 1,838 to 1,878 /s | 2,393 to 2,430 /s | about 30% |
+| default | 64x1280 | 753 to 823 /s | 839 to 869 /s | 2 to 12% |
+| bdk | 64x1280 | 883 to 988 /s | 986 to 1,117 /s | about 12% |
+
+That brings the worst ratio from 11.4 to about 9. The next changes to try,
+one at a time, are fewer parses of the same public key within one check,
+and the stamp's spend checked directly in place of the script engine. Each
+is in bcommon `postage`, and each gets this section's table again under
+the exclusive lock.
