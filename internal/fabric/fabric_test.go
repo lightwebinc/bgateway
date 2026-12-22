@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/bsv-blockchain/go-sdk/chainhash"
 	ec "github.com/bsv-blockchain/go-sdk/primitives/ec"
@@ -147,7 +148,7 @@ func TestCheck(t *testing.T) {
 	// Another router, which holds nothing.
 	c2 := newChecker(t, tr, nil)
 	_, r = c2.Check(ctx, second, net1)
-	if r == nil || r.Reason != Miss || r.Sheet != *st.Sheet.TxID() || r.Publisher != p.id {
+	if r == nil || r.Reason != Miss || r.Sheet != *st.Sheet.TxID() || r.Publisher != p.id || !r.Claimed {
 		t.Fatalf("an object whose sheet is not held: %v", r)
 	}
 	proof, err := st.Sheet.AtomicBEEF(false)
@@ -202,8 +203,8 @@ func TestRefusals(t *testing.T) {
 	want := func(what string, obj []byte, network [32]byte, reason Reason) {
 		t.Helper()
 		before := c.Counters.Refused[reason].Load()
-		_, r := c.Check(ctx, obj, network)
-		if r == nil || r.Reason != reason || c.Counters.Refused[reason].Load() != before+1 {
+		b, r := c.Check(ctx, obj, network)
+		if b != nil || r == nil || r.Reason != reason || c.Counters.Refused[reason].Load() != before+1 {
 			t.Fatalf("%s: %v, want %s", what, r, reason)
 		}
 	}
@@ -214,7 +215,14 @@ func TestRefusals(t *testing.T) {
 	want("the same object again", good, net1, Duplicate)
 	want("another carrier on the stamp", p.mint(t, at(0), net1, packets(1, 50), false), net1, DoubleUse)
 	other := sha256.Sum256([]byte("tm_other"))
-	want("a record for another network", p.mint(t, at(1), net1, pk, false), other, WrongNet)
+	// A copy shown under another topic is refused and leaves the stamp
+	// unused: the real delivery after it is taken.
+	crossed := p.mint(t, at(1), net1, pk, false)
+	want("a record for another network", crossed, other, WrongNet)
+	if _, r := c.Check(ctx, crossed, net1); r != nil {
+		t.Fatalf("the real delivery after a copy under another topic: %v", r)
+	}
+	want("a payload type that is not packets", typed(t, p, at(3), record.TypeOffer), net1, Type)
 	want("a sealed batch", sealed(t, p, at(2)), net1, Sealed)
 	want("a publisher not admitted", q.mint(t, q.sheet(t, 2), net1, pk, true), net1, NotAllowed)
 	want("not a BEEF object", []byte("hello"), net1, Malformed)
@@ -223,9 +231,7 @@ func TestRefusals(t *testing.T) {
 	tr2 := &goldentest.Tracker{Roots: map[uint32]string{}, Tip: 1000}
 	lone := newPub(t, tr2, 0x61)
 	want("a sheet under no header held", lone.mint(t, lone.sheet(t, 2), net1, pk, true), net1, BadSheet)
-	// The stamp of a refused record is used all the same.
-	want("the wrong network's stamp again", p.mint(t, at(1), net1, pk, false), net1, DoubleUse)
-	if c.Counters.Accepted.Load() != 1 {
+	if c.Counters.Accepted.Load() != 2 {
 		t.Fatalf("%d accepted", c.Counters.Accepted.Load())
 	}
 	if len(Reasons()) != int(nReasons)-1 || Reason(200).String() != "unknown" {
@@ -291,6 +297,7 @@ func TestConfig(t *testing.T) {
 		"no verifier": {},
 		"no headers":  {Verifier: &postage.Verifier{}},
 		"no record":   {Verifier: &postage.Verifier{Headers: tr}},
+		"a door":      {Verifier: &postage.Verifier{Headers: tr, Policy: postage.Policy{Seen: &memSeen{}, To: postage.WalletBinder(nil, orig)}}},
 	} {
 		if _, err := New(cfg); !errors.Is(err, ErrConfig) {
 			t.Errorf("%s: %v", name, err)
@@ -336,5 +343,106 @@ func BenchmarkCheck(b *testing.B) {
 			}
 			b.ReportMetric(float64(shape.n)*float64(b.N)/b.Elapsed().Seconds(), "pkts/s")
 		})
+	}
+}
+
+// typed is an object whose record carries another payload type.
+func typed(t *testing.T, p *pub, st Stamp, typ uint8) []byte {
+	t.Helper()
+	body := record.Offer{OneTime: p.id, NotAfter: 1_900_000_000}.Bytes()
+	rec := &record.Batch{Publisher: p.id, Network: net1, Seq: 98, SheetKey: st.Key, Type: typ, Suite: record.SuiteNone, Body: body, Created: 1}
+	payload, err := rec.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	car, err := bcarrier.Mint(context.Background(), p.w, orig, stamp.Params(st.Key), payload, st.Sheet, st.Vout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	car.Inputs[0].SourceTransaction = st.Sheet
+	obj, err := car.AtomicBEEF(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return obj
+}
+
+// counting counts the questions put to the header source.
+type counting struct {
+	*goldentest.Tracker
+	n atomic.Int32
+}
+
+func (c *counting) IsValidRootForHeight(ctx context.Context, root *chainhash.Hash, height uint32) (bool, error) {
+	c.n.Add(1)
+	return c.Tracker.IsValidRootForHeight(ctx, root, height)
+}
+
+// TestBadSheetRemembered: a sheet the headers do not confirm is asked about
+// once, not for every object that brings it; after a moment it is asked
+// about again, and taken once the header is there.
+func TestBadSheetRemembered(t *testing.T) {
+	ctx := context.Background()
+	theirs := &goldentest.Tracker{Roots: map[uint32]string{}, Tip: 1000}
+	p := newPub(t, theirs, 0x61)
+	st := p.sheet(t, 4)
+	ours := &counting{Tracker: &goldentest.Tracker{Roots: map[uint32]string{}, Tip: 1000}}
+	now := time.Unix(1_800_000_000, 0)
+	c, err := New(Config{Now: func() time.Time { return now }, Verifier: &postage.Verifier{Headers: ours, MaxBytes: stamp.MaxProof,
+		Policy: postage.Policy{MinValue: 1, MinConf: 1, Seen: &memSeen{m: map[postage.Outpoint][32]byte{}}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	obj := p.mint(t, st, net1, packets(1, 60), true)
+	for range 5 {
+		_, r := c.Check(ctx, obj, net1)
+		if r == nil || r.Reason != BadSheet || r.Sheet != *st.Sheet.TxID() {
+			t.Fatalf("a sheet under no header held: %v", r)
+		}
+	}
+	if n := ours.n.Load(); n != 1 {
+		t.Fatalf("the header source was asked %d times for one bad sheet", n)
+	}
+	// The header arrives; the refusal is not kept past its moment.
+	for h, root := range theirs.Roots {
+		ours.Roots[h] = root
+	}
+	now = now.Add(badLag + time.Second)
+	if _, r := c.Check(ctx, obj, net1); r != nil {
+		t.Fatalf("once the header is held: %v", r)
+	}
+}
+
+// failing is a record of stamps used that cannot be written.
+type failing struct{ memSeen }
+
+func (f *failing) Add(postage.Outpoint, [32]byte, uint32) error { return errors.New("disk full") }
+
+// TestUnavailable: no verdict is not a refusal. The stamp was not recorded,
+// so the same object is taken once the record can be written.
+func TestUnavailable(t *testing.T) {
+	ctx := context.Background()
+	tr := &goldentest.Tracker{Roots: map[uint32]string{}, Tip: 1000}
+	p := newPub(t, tr, 0x61)
+	f := &failing{memSeen{m: map[postage.Outpoint][32]byte{}}}
+	c := newChecker(t, tr, func(cfg *Config) { cfg.Verifier.Policy.Seen = f })
+	obj := p.mint(t, p.sheet(t, 2), net1, packets(1, 60), true)
+	if _, r := c.Check(ctx, obj, net1); r == nil || r.Reason != Unavailable {
+		t.Fatalf("a record that cannot be written: %v", r)
+	}
+	c2 := newChecker(t, tr, nil)
+	if _, r := c2.Check(ctx, obj, net1); r != nil {
+		t.Fatal(r)
+	}
+}
+
+// TestMintNeedsPath: an object cannot carry a sheet that has no Merkle path.
+func TestMintNeedsPath(t *testing.T) {
+	tr := &goldentest.Tracker{Roots: map[uint32]string{}, Tip: 1000}
+	p := newPub(t, tr, 0x61)
+	st := p.sheet(t, 2)
+	st.Sheet.MerklePath = nil
+	if _, err := Mint(context.Background(), p.w, orig, p.id, st, net1, 1, 1, packets(1, 60), true); err == nil {
+		t.Fatal("minted with a sheet that has no path")
 	}
 }

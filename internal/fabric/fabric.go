@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/bsv-blockchain/go-sdk/chainhash"
 	"github.com/bsv-blockchain/go-sdk/transaction"
@@ -39,26 +40,27 @@ type Reason uint8
 
 // Reasons.
 const (
-	OK         Reason = iota
-	Oversize          // the object is larger than the bound
-	Malformed         // not a BEEF object, or it does not parse
-	Shape             // the subject is not a carrier: one input, no proof of its own
-	Miss              // the sheet is not held and did not come with the object
-	BadSheet          // the sheet that came with the object was refused
-	NotAllowed        // the publisher is not admitted
-	Duplicate         // the same carrier on a stamp used here
-	DoubleUse         // another carrier on a stamp used here
-	Stale             // a sheet below the floor, too old or too young
-	Refused           // any other refusal of the verifier's
-	WrongNet          // a record for another network than the delivery's
-	Type              // a payload type that is not packets
-	Sealed            // a sealed batch: nothing on the fabric is
-	BadBody           // not packets
+	OK          Reason = iota
+	Oversize           // the object is larger than the bound
+	Malformed          // not a BEEF object, or it does not parse
+	Shape              // the subject is not a carrier: one input, no proof of its own
+	Miss               // the sheet is not held and did not come with the object
+	BadSheet           // the sheet that came with the object was refused
+	NotAllowed         // the publisher is not admitted
+	Duplicate          // the same carrier on a stamp used here
+	DoubleUse          // another carrier on a stamp used here
+	Stale              // a sheet below the floor, too old or too young
+	Refused            // any other refusal of the verifier's
+	WrongNet           // a record for another network than the delivery's
+	Type               // a payload type that is not packets
+	Sealed             // a sealed batch: nothing on the fabric is
+	BadBody            // not packets
+	Unavailable        // no verdict: the header source or the record of stamps used did not answer
 	nReasons
 )
 
 var reasonNames = [nReasons]string{"ok", "oversize", "malformed", "shape", "sheet_miss", "bad_sheet", "not_allowed",
-	"duplicate", "double_use", "stale", "refused", "wrong_network", "type", "sealed", "bad_body"}
+	"duplicate", "double_use", "stale", "refused", "wrong_network", "type", "sealed", "bad_body", "unavailable"}
 
 func (r Reason) String() string {
 	if r < nReasons {
@@ -79,7 +81,7 @@ func Reasons() []Reason {
 // Refusal is an object not delivered.
 type Refusal struct {
 	Reason Reason
-	// Sheet is the sheet a Miss waits for.
+	// Sheet is the sheet a Miss waits for, or the one BadSheet refused.
 	Sheet chainhash.Hash
 	// Publisher is who the object claims to be from, when it parsed that
 	// far (nothing has checked the claim on a Miss).
@@ -97,7 +99,7 @@ type Batch struct {
 	Seq       uint64
 	// Created is when the publisher made it, microseconds since 1970.
 	Created uint64
-	// Sheet and Vout are the stamp it used; Height the sheet's block.
+	// Sheet and Vout are the stamp it used.
 	Sheet   chainhash.Hash
 	Vout    uint32
 	Packets [][]byte
@@ -114,8 +116,10 @@ type Config struct {
 	// should be stamp.MaxProof.
 	Verifier *postage.Verifier
 	// Admit, when set, says whether a publisher may send on a network. It
-	// is asked before the carrier's signatures are checked, on the
-	// record's own claim, and that claim is then proven.
+	// is asked on the record's own claim, before any signature is checked,
+	// and the claim is then proven. It is a policy, not a shield: anyone
+	// can name an admitted publisher, and is found out only at the
+	// signature.
 	Admit func(publisher [33]byte, network [32]byte) bool
 	// MaxObject bounds an object; zero is stamp.MaxProof.
 	MaxObject int
@@ -123,7 +127,13 @@ type Config struct {
 	// oldest goes first; its batches then answer Miss until it is shown
 	// again, and the record of stamps used still refuses a second use.
 	MaxSheets int
+	// Now is the clock; nil is time.Now.
+	Now func() time.Time
 }
+
+// The record of stamps used (Verifier.Policy.Seen) is wrapped by New in a
+// lock of its own, in place: after New, reach it through the Checker (Sync)
+// or through Verifier.Policy.Seen, never through a handle kept from before.
 
 // Counters count what a Checker did.
 type Counters struct {
@@ -144,7 +154,20 @@ type Checker struct {
 	mu    sync.RWMutex
 	held  map[chainhash.Hash]*postage.Sheet
 	order []chainhash.Hash
+	// bad remembers sheets that were refused, so the same bad sheet shown
+	// again costs a lookup: until the time held, which is short for a
+	// Merkle path the headers did not confirm (the header source may be a
+	// block behind) and long for any other refusal.
+	bad      map[chainhash.Hash]time.Time
+	badOrder []chainhash.Hash
 }
+
+// How long a refused sheet is remembered, and how many are.
+const (
+	badLag   = 10 * time.Second
+	badFinal = 10 * time.Minute
+	maxBad   = 4096
+)
 
 // ErrConfig is a configuration that cannot run.
 var ErrConfig = errors.New("fabric: bad configuration")
@@ -199,7 +222,10 @@ func New(cfg Config) (*Checker, error) {
 	if _, ok := cfg.Verifier.Policy.Seen.(*seen); !ok {
 		cfg.Verifier.Policy.Seen = &seen{s: cfg.Verifier.Policy.Seen}
 	}
-	return &Checker{cfg: cfg, p: stamp.Profile(), held: map[chainhash.Hash]*postage.Sheet{}}, nil
+	if cfg.Now == nil {
+		cfg.Now = time.Now
+	}
+	return &Checker{cfg: cfg, p: stamp.Profile(), held: map[chainhash.Hash]*postage.Sheet{}, bad: map[chainhash.Hash]time.Time{}}, nil
 }
 
 // Sync makes the record of stamps used durable.
@@ -220,32 +246,62 @@ func (c *Checker) refuse(r Reason, format string, args ...any) *Refusal {
 // AddSheet checks a sheet (Atomic BEEF of the sheet with its Merkle path)
 // and holds it. A sheet held already is checked again and replaced.
 func (c *Checker) AddSheet(ctx context.Context, proof []byte) (chainhash.Hash, *Refusal) {
+	s, r := c.add(ctx, proof)
+	if r != nil {
+		return chainhash.Hash{}, r
+	}
+	return s.ID(), nil
+}
+
+func (c *Checker) add(ctx context.Context, proof []byte) (*postage.Sheet, *Refusal) {
 	s, code, why := c.cfg.Verifier.AddSheet(ctx, proof, c.p)
 	if code != verify.Verified {
 		r := BadSheet
-		if code == verify.RefusedStale {
+		switch code {
+		case verify.RefusedStale:
 			r = Stale
+		case verify.Error:
+			r = Unavailable
 		}
-		return chainhash.Hash{}, c.refuse(r, "%s: %s", code, why)
+		return nil, c.refuse(r, "%s: %s", code, why)
 	}
 	c.hold(s)
-	return s.ID(), nil
+	return s, nil
 }
 
 func (c *Checker) hold(s *postage.Sheet) {
 	id := s.ID()
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	delete(c.bad, id)
 	if _, ok := c.held[id]; !ok {
 		c.order = append(c.order, id)
 		c.Counters.Sheets.Add(1)
 		if len(c.order) > c.cfg.MaxSheets {
 			delete(c.held, c.order[0])
-			c.order = c.order[1:]
+			c.order = append(c.order[:0:0], c.order[1:]...)
 			c.Counters.Evicted.Add(1)
 		}
 	}
 	c.held[id] = s
+}
+
+// remember notes a refused sheet until the time its refusal stands.
+func (c *Checker) remember(id chainhash.Hash, lag bool) {
+	d := badFinal
+	if lag {
+		d = badLag
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, ok := c.bad[id]; !ok {
+		c.badOrder = append(c.badOrder, id)
+		if len(c.badOrder) > maxBad {
+			delete(c.bad, c.badOrder[0])
+			c.badOrder = append(c.badOrder[:0:0], c.badOrder[1:]...)
+		}
+	}
+	c.bad[id] = c.cfg.Now().Add(d)
 }
 
 // Check checks one object delivered under network (the delivery's TopicID)
@@ -277,47 +333,12 @@ func (c *Checker) Check(ctx context.Context, obj []byte, network [32]byte) (*Bat
 		r.Publisher, r.Claimed = pub, true
 		return nil, r
 	}
-	c.mu.RLock()
-	s := c.held[pk.Sheet]
-	c.mu.RUnlock()
-	if s == nil {
-		// The sheet came with the object: check it, once, and hold it.
-		if src := tx.Inputs[0].SourceTransaction; src != nil && src.MerklePath != nil {
-			proof, err := src.AtomicBEEF(false)
-			if err != nil {
-				return nil, c.refuse(BadSheet, "%v", err)
-			}
-			if _, r := c.AddSheet(ctx, proof); r != nil {
-				r.Publisher, r.Claimed = pub, true
-				return nil, r
-			}
-			c.mu.RLock()
-			s = c.held[pk.Sheet]
-			c.mu.RUnlock()
-		}
-		if s == nil {
-			r := c.refuse(Miss, "sheet %s is not held", pk.Sheet)
-			r.Sheet, r.Publisher, r.Claimed = pk.Sheet, pub, true
-			return nil, r
-		}
-	}
-	st, code, why := c.cfg.Verifier.CheckOn(ctx, s, raw, c.p)
-	if code != verify.Verified {
-		r := Refused
-		switch code {
-		case verify.RefusedReplay:
-			r = Duplicate
-		case verify.RefusedFork:
-			r = DoubleUse
-		case verify.RefusedStale:
-			r = Stale
-		}
-		return nil, c.refuse(r, "%s: %s", code, why)
-	}
-	// The stamp is used from here on, whatever the record turns out to be.
-	rec, err := record.DecodeBatch(st.Payload)
+	// The record is judged before the stamp is: these are the bytes the
+	// verifier will prove, and a copy shown under another topic must leave
+	// the stamp unused, or anyone could spend a publisher's stamps for it.
+	rec, err := record.DecodeBatch(pk.Payload)
 	if err != nil {
-		return nil, c.refuse(Refused, "%v", err)
+		return nil, c.refuse(Shape, "%v", err)
 	}
 	switch {
 	case rec.Network != network:
@@ -331,6 +352,58 @@ func (c *Checker) Check(ctx context.Context, obj []byte, network [32]byte) (*Bat
 	if err != nil {
 		return nil, c.refuse(BadBody, "%v", err)
 	}
+	claim := func(r *Refusal) *Refusal {
+		r.Sheet, r.Publisher, r.Claimed = pk.Sheet, pub, true
+		return r
+	}
+	c.mu.RLock()
+	s := c.held[pk.Sheet]
+	until, bad := c.bad[pk.Sheet]
+	c.mu.RUnlock()
+	if s == nil {
+		src := tx.Inputs[0].SourceTransaction
+		switch {
+		case src == nil:
+			return nil, claim(c.refuse(Miss, "sheet %s is not held", pk.Sheet))
+		case src.MerklePath == nil:
+			return nil, claim(c.refuse(BadSheet, "the sheet came with no Merkle path"))
+		case bad && c.cfg.Now().Before(until):
+			return nil, claim(c.refuse(BadSheet, "sheet %s was refused a moment ago", pk.Sheet))
+		}
+		// The sheet came with the object: check it, once, and hold it.
+		proof, err := src.AtomicBEEF(false)
+		if err != nil {
+			return nil, claim(c.refuse(BadSheet, "%v", err))
+		}
+		var r *Refusal
+		if s, r = c.add(ctx, proof); r != nil {
+			if r.Reason != Unavailable {
+				c.remember(pk.Sheet, r.Reason == BadSheet)
+			}
+			return nil, claim(r)
+		}
+		if s.ID() != pk.Sheet {
+			return nil, claim(c.refuse(BadSheet, "the sheet that came is not the one the carrier spends"))
+		}
+	}
+	_, code, why := c.cfg.Verifier.CheckOn(ctx, s, raw, c.p)
+	if code != verify.Verified {
+		r := Refused
+		switch code {
+		case verify.RefusedReplay:
+			r = Duplicate
+		case verify.RefusedFork:
+			r = DoubleUse
+		case verify.RefusedStale:
+			r = Stale
+		case verify.Error:
+			r = Unavailable
+		}
+		return nil, c.refuse(r, "%s: %s", code, why)
+	}
+	// The stamp is recorded, and reaches the disk at the caller's next
+	// Sync: after a crash a batch from the last interval may be delivered
+	// once more, which IP allows.
 	c.Counters.Accepted.Add(1)
 	c.Counters.Packets.Add(uint64(len(pkts)))
 	return &Batch{Publisher: rec.Publisher, Network: rec.Network, Seq: rec.Seq, Created: rec.Created,
@@ -370,7 +443,11 @@ func Mint(ctx context.Context, w wallet.Interface, originator string, identity [
 			return nil, errors.New("fabric: the sheet has no Merkle path")
 		}
 		car.Inputs[0].SourceTransaction = st.Sheet
-		return car.AtomicBEEF(false)
+		obj, err := car.AtomicBEEF(false)
+		if err == nil && len(obj) > stamp.MaxProof {
+			err = fmt.Errorf("fabric: the object with its sheet is %d bytes, over the %d a router takes", len(obj), stamp.MaxProof)
+		}
+		return obj, err
 	}
 	car.Inputs[0].SourceTransaction = nil
 	return carrier.BEEFTxidOnly(car)
