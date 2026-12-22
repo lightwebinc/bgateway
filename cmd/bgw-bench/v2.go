@@ -34,6 +34,14 @@ import (
 // Each stream's router side has its own checker and its own record of
 // stamps used, both replaced at every cycle boundary, as the version 1 run
 // replaces its verifier: a replayed cycle uses the same stamps again.
+//
+// What this does not measure: a router has one checker and one record of
+// stamps used for every connection, so the locks streams would share there
+// are not contended here (version 1 is run the same way, a verifier per
+// stream, so the two versions compare; the efficiency column is not the
+// router's scaling on a shared record). With -stamps-dir the log's Add path
+// is measured, on at most -tree entries, not the router's write-through
+// every -stamps-sync or a log grown large.
 
 const originator = "bgateway"
 
@@ -142,7 +150,7 @@ func (s *stage) newCycle2() (*cycle2, error) {
 	chk, err := fabric.New(fabric.Config{
 		Verifier: &postage.Verifier{Headers: s.w.store, MaxBytes: stamp.MaxProof,
 			Policy: postage.Policy{MinValue: 1, MinConf: 1, Seen: seen}},
-		MaxObject: stamp.MaxProof,
+		MaxObject: min(carrier.MaxObjectOpen, stamp.MaxProof),
 		Admit:     func(pub [33]byte, _ [32]byte) bool { return s.pol.AdmitPublisher(pub) },
 	})
 	if err != nil {

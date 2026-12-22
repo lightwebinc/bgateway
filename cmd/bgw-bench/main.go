@@ -205,6 +205,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case c.record != 1 && c.record != 2:
 		fmt.Fprintln(stderr, "bgw-bench: -record must be 1 or 2")
 		return 2
+	case c.record == 2 && path != "direct":
+		fmt.Fprintln(stderr, "bgw-bench: -sig-path does not apply to -record 2: the shared checker has one path")
+		return 2
 	case c.record == 1 && c.stampsDir != "":
 		fmt.Fprintln(stderr, "bgw-bench: -stamps-dir needs -record 2")
 		return 2
@@ -680,6 +683,11 @@ func bench(c config, stdout, stderr io.Writer) error {
 		fmt.Fprintf(stderr, "built %s: %d records, %d bytes per cycle, V2 object %d B, cold object %d B, in %s\n",
 			sh.name, w.records, len(w.cycle), w.objV2, w.objCold, time.Since(t).Round(time.Millisecond))
 	}
+	// The signature path is version 1's choice; version 2 has one.
+	pathName := c.path.String()
+	if c.record == 2 {
+		pathName = "n/a"
+	}
 	var results []result
 	for run := 1; run <= c.runs; run++ {
 		for _, be := range c.backends {
@@ -692,7 +700,7 @@ func bench(c config, stdout, stderr io.Writer) error {
 					r.run = run
 					results = append(results, r)
 					fmt.Fprintf(stdout, "RESULT run=%d record=%d backend=%s path=%s shape=%s cores=%d batches_per_s=%.0f pkts_per_s=%.0f pkts_per_s_per_core=%.0f cpu_util=%.2f host_cpus=%.1f router_cpus=%.2f pub_cpus=%.2f other_cpus=%.1f load=%s\n",
-						run, c.record, be, c.path, sh.name, n, r.batches, r.pkts, r.pkts/float64(n), r.cpuUtil, r.hostCPUs, r.routerCPUs, r.pubCPUs, r.otherCPUs, loadAvg())
+						run, c.record, be, pathName, sh.name, n, r.batches, r.pkts, r.pkts/float64(n), r.cpuUtil, r.hostCPUs, r.routerCPUs, r.pubCPUs, r.otherCPUs, loadAvg())
 				}
 			}
 		}
