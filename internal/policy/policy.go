@@ -20,6 +20,8 @@ import (
 	"github.com/bsv-blockchain/go-sdk/chainhash"
 	"github.com/decred/dcrd/dcrec/secp256k1/v4"
 
+	"github.com/lightwebinc/shard-common/objfmt"
+
 	"github.com/lightwebinc/bgateway/internal/carrier"
 	"github.com/lightwebinc/bgateway/internal/policy/packet"
 	"github.com/lightwebinc/bgateway/internal/record"
@@ -282,6 +284,7 @@ type Policy struct {
 	allow      map[[33]byte]struct{}
 	block      map[[33]byte]struct{}
 	topics     map[string]struct{}
+	topicIDs   map[[32]byte]string
 	src        []srcRule
 	dst        []netip.Prefix
 	groups     []netip.Prefix
@@ -393,7 +396,7 @@ func parseAction(s string, empty bool) (bool, error) {
 
 // New compiles c. cert may be nil when no inner_src rule is certified.
 func New(c Config, cert CertChecker) (*Policy, error) {
-	p := &Policy{cfg: c, cert: cert, now: time.Now, topics: map[string]struct{}{}}
+	p := &Policy{cfg: c, cert: cert, now: time.Now, topics: map[string]struct{}{}, topicIDs: map[[32]byte]string{}}
 	var err error
 	if p.allow, err = parseKeys(c.Publisher.Allow); err != nil {
 		return nil, err
@@ -406,6 +409,7 @@ func New(c Config, cert CertChecker) (*Policy, error) {
 			return nil, fmt.Errorf("policy: topic %q", t)
 		}
 		p.topics[t] = struct{}{}
+		p.topicIDs[objfmt.TopicID(t)] = t
 	}
 	for _, r := range c.InnerSrc {
 		pr, err := parsePrefix(r.Prefix)
@@ -527,6 +531,24 @@ func (p *Policy) Config() Config { return p.cfg }
 
 // SetClock replaces the clock (tests).
 func (p *Policy) SetClock(now func() time.Time) { p.now = now }
+
+// TopicName is the served topic whose TopicID is id: a version 2 record
+// names its network by TopicID alone.
+func (p *Policy) TopicName(id [32]byte) (string, bool) {
+	t, ok := p.topicIDs[id]
+	return t, ok
+}
+
+// CertifiedRules reports whether any inner_src rule asks for a certified
+// source.
+func (p *Policy) CertifiedRules() bool {
+	for _, r := range p.src {
+		if r.certified {
+			return true
+		}
+	}
+	return false
+}
 
 // AdmitPublisher is the cheap publisher rule, run before any signature
 // (verify.Options.Admit): a blocked key is refused, then any funded

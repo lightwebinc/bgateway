@@ -86,6 +86,11 @@
 //	-funded-feed    bflow's funded-state feed: http://<loopback IP>:<port>/v1/funded
 //	                or a file; needs a policy with a "funded" rule
 //	-funded-poll    funded-state feed poll interval
+//	-v2             read record version 2 (docs/configuration.md, "Record
+//	                version 2"): the park and fetch flags then apply to sheets
+//	-stamps-log     with -v2, the file that records the stamps used;
+//	                required with -listen
+//	-stamps-sync    with -v2, how often that record is written through
 package main
 
 import (
@@ -108,6 +113,7 @@ import (
 
 	"github.com/bsv-blockchain/go-sdk/chainhash"
 	"github.com/bsv-blockchain/go-sdk/transaction/chaintracker"
+	"github.com/lightwebinc/bcommon/postage"
 
 	"github.com/lightwebinc/bgateway/internal/backends"
 	"github.com/lightwebinc/bgateway/internal/bca"
@@ -116,6 +122,7 @@ import (
 	"github.com/lightwebinc/bgateway/internal/flowdesc"
 	"github.com/lightwebinc/bgateway/internal/lab"
 	"github.com/lightwebinc/bgateway/internal/policy"
+	"github.com/lightwebinc/bgateway/internal/stamp"
 	"github.com/lightwebinc/bgateway/internal/treesource"
 	"github.com/lightwebinc/bgateway/internal/verify"
 )
@@ -142,6 +149,9 @@ type config struct {
 	usageListen, fundedFeed                                             string
 	usagePeriod, fundedPoll                                             time.Duration
 	usageRing, usageRingBytes, usageMaxKeys                             int
+	v2                                                                  bool
+	stampsLog                                                           string
+	stampsSync                                                          time.Duration
 }
 
 // defaults is the configuration the flags start from: every bound at its
@@ -156,7 +166,7 @@ func defaults() config {
 		maxInFlight: DefaultMaxInFlight,
 		parkMaxAge:  verify.DefaultParkMaxAge, parkMax: verify.DefaultMaxParked, parkMaxBytes: verify.DefaultMaxParkedBytes,
 		parkMaxPerPub: verify.DefaultMaxParkedPerPublisher, parkMaxPerTree: verify.DefaultMaxParkedPerTree,
-		treeFetchTimeout: treesource.DefaultFetchTimeout, usagePeriod: DefaultUsagePeriod,
+		treeFetchTimeout: treesource.DefaultFetchTimeout, usagePeriod: DefaultUsagePeriod, stampsSync: DefaultStampsSync,
 		treeFetchQueue: verify.DefaultFetchQueue, treeFetchAttempts: verify.DefaultFetchAttempts,
 		usageRing: DefaultUsageRing, usageRingBytes: DefaultUsageRingByte,
 		usageMaxKeys: DefaultUsageMaxKeys, fundedPoll: DefaultFundedPoll,
@@ -230,6 +240,9 @@ func parseArgs(args []string, stderr io.Writer) (config, error) {
 	fs.DurationVar(&c.treeFetchTimeout, "tree-fetch-timeout", treesource.DefaultFetchTimeout, fmt.Sprintf("bound on one tree fetch, response included (0 = the default, at most %v)", capParkMaxAge))
 	fs.IntVar(&c.treeFetchQueue, "tree-fetch-queue", verify.DefaultFetchQueue, fmt.Sprintf("trees waiting for a fetch slot when every one is busy, one entry per txid; past it a fetch is dropped (0 = the default, at most %d)", capFetchQueue))
 	fs.IntVar(&c.treeFetchAttempts, "tree-fetch-attempts", verify.DefaultFetchAttempts, fmt.Sprintf("fetches of one tree while its batches wait: the first and its retries, after a backoff that doubles (0 = the default, at most %d)", capFetchAttempts))
+	fs.BoolVar(&c.v2, "v2", false, "read record version 2: each object is checked as a batch on a stamp of a sheet (internal/fabric). The park and fetch flags then apply to sheets; -sig-path, -max-trees* and -max-pending* do not apply, and a policy with a certified inner_src rule is refused")
+	fs.StringVar(&c.stampsLog, "stamps-log", "", "with -v2, the file that records the stamps used, so a restart does not take a batch twice; required with -listen")
+	fs.DurationVar(&c.stampsSync, "stamps-sync", DefaultStampsSync, "with -v2, how often the record of stamps used is written through to disk; a stop forgets the stamps used since the last write")
 	fs.StringVar(&c.usageListen, "usage-listen", "", "loopback address to serve the bflow usage tap on: GET /v1/usage (JSON lines of bgw-v1 leaves) and /v1/bflow/usage (bflow's tap document); empty = off")
 	fs.DurationVar(&c.usagePeriod, "usage-period", DefaultUsagePeriod, "usage tap period: whole seconds, aligned to the unix epoch (match the bflow contract's interval_sec)")
 	fs.IntVar(&c.usageRing, "usage-ring", DefaultUsageRing, fmt.Sprintf("usage tap records held (at most %d)", capUsageRing))
@@ -381,7 +394,57 @@ func assemble(c config, stderr io.Writer) (*Router, *bca.Adapter, error) {
 		_ = out.Close()
 		return nil, nil, err
 	}
+	if c.v2 {
+		if err := version2(r, c, tracker, src, known, maxObj); err != nil {
+			_ = out.Close()
+			return nil, nil, err
+		}
+	} else if c.stampsLog != "" {
+		_ = out.Close()
+		return nil, nil, errors.New("-stamps-log needs -v2")
+	}
 	return r, adapter, nil
+}
+
+// version2 gives r the version 2 intake.
+func version2(r *Router, c config, tracker chaintracker.ChainTracker, src verify.TreeSource, known func([33]byte) bool, maxObj int) error {
+	switch {
+	case r.p.CertifiedRules():
+		return errors.New("-v2: a certified inner_src rule is not read under version 2 yet")
+	case c.flows != "":
+		return errors.New("-v2: -flows is not read under version 2 yet")
+	case c.stampsLog == "" && c.listen != "":
+		return errors.New("-v2 with -listen needs -stamps-log: without it a restart would take a batch twice")
+	case c.stampsSync <= 0:
+		return errors.New("-stamps-sync must be above zero")
+	}
+	var seen postage.Seen = &memSeen{m: map[postage.Outpoint][32]byte{}}
+	var lg *postage.Log
+	if c.stampsLog != "" {
+		var err error
+		if lg, err = postage.OpenLog(c.stampsLog); err != nil {
+			return fmt.Errorf("-stamps-log: %w", err)
+		}
+		seen = lg
+	}
+	in, err := newIntake2(r, intake2Options{
+		Verifier: &postage.Verifier{Headers: tracker, MaxBytes: stamp.MaxProof,
+			Policy: postage.Policy{MinValue: 1, MinConf: 1, Seen: seen}},
+		Log: lg, Source: src, Known: known, MaxObject: min(maxObj, stamp.MaxProof),
+		Park: verify.ParkOptions{
+			MaxAge: c.parkMaxAge, MaxEntries: c.parkMax, MaxBytes: c.parkMaxBytes,
+			MaxPerPublisher: c.parkMaxPerPub, MaxPerTree: c.parkMaxPerTree,
+		},
+		FetchTimeout: c.treeFetchTimeout, Attempts: c.treeFetchAttempts, SyncEvery: c.stampsSync,
+	})
+	if err != nil {
+		if lg != nil {
+			_ = lg.Close()
+		}
+		return err
+	}
+	r.v2 = in
+	return nil
 }
 
 // bflowSeams sets up the usage tap and the funded-state feed input.
@@ -432,6 +495,9 @@ func serve(ctx context.Context, c config, stdin io.Reader, stderr io.Writer) err
 	if r.httpSrc != nil {
 		extra = append(extra, func(w io.Writer) { writeTreeFetchMetrics(w, r.httpSrc) })
 	}
+	if r.v2 != nil {
+		extra = append(extra, r.v2.writeMetrics)
+	}
 	stopSeams, err := startSeams(ctx, r, c, stderr)
 	if err != nil {
 		return err
@@ -467,6 +533,9 @@ func serve(ctx context.Context, c config, stdin io.Reader, stderr io.Writer) err
 		// age; wait for them so the counters are whole.
 		dctx, cancel := context.WithTimeout(ctx, r.v.ParkOptions().MaxAge+c.treeFetchTimeout+time.Second)
 		_ = r.v.Drain(dctx)
+		if r.v2 != nil {
+			_ = r.v2.drain(dctx)
+		}
 		cancel()
 		closeVerifier(r, c)
 		r.WriteMetrics(stderr)
@@ -492,6 +561,11 @@ func closeVerifier(r *Router, c config) {
 	ctx, cancel := context.WithTimeout(context.Background(), c.treeFetchTimeout+time.Second)
 	defer cancel()
 	_ = r.v.Close(ctx)
+	if r.v2 != nil {
+		if err := r.v2.close(ctx); err != nil {
+			fmt.Fprintln(os.Stderr, "bgw-router: record of stamps used:", err)
+		}
+	}
 }
 
 // treeSources builds the tree source a miss asks: the flow descriptors'
