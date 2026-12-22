@@ -143,6 +143,7 @@ failure behavior are in [bflow-seam.md](bflow-seam.md).
 | --- | --- | --- |
 | `-v2` | off | read record version 2: each object is checked as a batch on a stamp of a sheet, by the checker every version 2 station shares (`internal/fabric`). A router reads one version: with `-v2` a version 1 record is refused |
 | `-stamps-log` | none | the file that records the stamps used, so a restart does not take a batch twice. Required with `-v2 -listen`; without it (`-in` only) the record lives in memory. One router holds the file at a time (a lock file sits beside it) |
+| `-cert` | none | a certificate of an inner address of a publisher's (`bgw-pub chain cert -out`), for certified `inner_src` rules; repeat for more (at most 4096 files of at most 16 KiB) |
 | `-stamps-sync` | `1s` | how often the record of stamps used is written through to disk. A stop that is not a clean exit forgets the stamps used since the last write: those batches could be taken once more after the restart |
 
 Under `-v2`:
@@ -179,13 +180,21 @@ Under `-v2`:
   `topic` list holds a name with that TopicID. A version 2 record carries
   no mode: the policy treats it as a publisher that takes either, so it is
   stripped and emitted when the policy's `mode` allows that.
-- A policy with a certified `inner_src` rule and `-flows` are refused at
-  start: certificates by publisher are not read yet.
+- A certified `inner_src` rule is answered from `-cert`: a packet passes
+  when the batch's publisher is the registrant of a certificate for
+  exactly the packet's source address. Each certificate is checked once,
+  at start, under the registrant's own key and the header the router holds
+  for its block (`-headers` with whole headers; `-bca-lab-bits` selects
+  the lab work rule); one that does not verify stops the router. A policy
+  with a certified rule and no `-cert` is refused at start, and so is
+  `-flows`, which is version 1's. Certificates are read at start only:
+  restart the router to add or drop one.
 - `-sig-path`, `-max-trees*` and `-max-pending*` do not apply. A sheet needs
   one confirmation and a face value of at least 1 satoshi a stamp.
 - The counters are `bgw_router_v2_*`: accepted, refused per reason (the
   checker's reasons, plus `delivery`, `park_full` and `panic`), sheets held
-  and evicted, the park, sheet fetches, and the record of stamps used. The
+  and evicted, the park, sheet fetches, the record of stamps used, and with
+  `-cert` the certificates held and the packets certified or not. The
   policy, emit and usage counters are the same as version 1. In the
   per-publisher counters every refusal before policy is counted under the
   unknown publisher: a refused batch's publisher is not proven.
@@ -302,7 +311,7 @@ bgw-pub [flags]
 | `-seq-start` | `0` | first batch seq (`0` = the current unix microseconds, unique across runs) |
 | `-deliver` | `false` | LAB ONLY: write each submission as the BRC-149 delivery record the plane would hand a consumer, straight to a router's `-listen` or a sink's `-addr`, with no plane in between |
 | `-chain-home` | none | LAB ONLY: spend the funding trees minted on a regtest chain you run and kept in this home (`bgw-pub chain mint`) instead of minting lab trees. It never mines and never mints; with no tree left it stops. `-lab-depth`, `-tree-outputs`, `-seed` and `-identity` shape lab trees and are refused with it |
-| `-v2` | off | publish record version 2: each batch on a stamp of the home's version 2 sheets (`bgw-pub chain mint -v2`), as a BEEF object a version 2 checker takes (`internal/fabric`). Needs `-chain-home`. The sheet rides in the first object of a run on it and, with `-tree-every N`, on every stamp whose number is a multiple of N; `-tree-listen` serves the sheets. `-mode` is ignored and `-src certified` is refused: a sheet carries no address, so give `-src` the station's certified address (`bgw-pub chain cert` prints it). An empty `-src` is `2001:db8::1`. The router does not take version 2 yet |
+| `-v2` | off | publish record version 2: each batch on a stamp of the home's version 2 sheets (`bgw-pub chain mint -v2`), as a BEEF object a version 2 checker takes (`internal/fabric`). Needs `-chain-home`. The sheet rides in the first object of a run on it and, with `-tree-every N`, on every stamp whose number is a multiple of N; `-tree-listen` serves the sheets. `-mode` is ignored and `-src certified` is refused: a sheet carries no address, so give `-src` the station's certified address (`bgw-pub chain cert` prints it). An empty `-src` is `2001:db8::1`. A router reads these with `bgw-router -v2` |
 | `-trace` | `false` | one line per published carrier to stderr: its txid, the tree output it spends, its encoding and size, and a summary of each inner packet |
 | `-src` | none | the synthetic packets' IPv6 source: an address, or `certified`, the certified address of the tree each batch spends (needs `-chain-home`, where it is the default unless `-v2`; each packet's UDP checksum is recomputed). Empty in lab mode or under `-v2` is `2001:db8::1`. Not with `-pcap` or `-tun` |
 

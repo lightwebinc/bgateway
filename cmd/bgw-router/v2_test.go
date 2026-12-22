@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"sort"
@@ -16,13 +17,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bsv-blockchain/go-sdk/block"
 	"github.com/bsv-blockchain/go-sdk/chainhash"
 	ec "github.com/bsv-blockchain/go-sdk/primitives/ec"
 	"github.com/bsv-blockchain/go-sdk/script"
 	"github.com/bsv-blockchain/go-sdk/transaction"
 	"github.com/bsv-blockchain/go-sdk/wallet"
+	cbca "github.com/lightwebinc/bcommon/bca"
 	bcarrier "github.com/lightwebinc/bcommon/carrier"
 	"github.com/lightwebinc/bcommon/goldentest"
+	"github.com/lightwebinc/bcommon/headerwork"
 	"github.com/lightwebinc/shard-common/objfmt"
 
 	"github.com/lightwebinc/bgateway/internal/carrier"
@@ -434,5 +438,163 @@ func TestV2Known(t *testing.T) {
 	recv(1)
 	if !r.v2.isKnown(p.id) || r.v2.isKnown(other) {
 		t.Fatal("a batch that passed did not make its publisher known")
+	}
+}
+
+// cert2 registers one modifier for p under pfx in a block of its own at
+// height, with whole headers written to a headers file, and returns the
+// certificate file and the certified address.
+func (p *pub2) cert2(t *testing.T, store *headerwork.Store, height uint32, pfx netip.Prefix) (string, netip.Addr) {
+	t.Helper()
+	ctx := context.Background()
+	id, err := p.w.GetPublicKey(ctx, wallet.GetPublicKeyArgs{IdentityKey: true}, "bgateway")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree, err := cbca.GenerateModifiers(bytes.NewReader(bytes.Repeat([]byte{byte(height), 7, 9}, 64)), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := pfx.Addr().As16()
+	prefix := [cbca.PrefixSize]byte(a[:cbca.PrefixSize])
+	lock, err := cbca.NewRegistration(id.PublicKey, tree.Root(), prefix).Lock(ctx, p.w, "bgateway")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx := transaction.NewTransaction()
+	src := chainhash.Hash(bytes.Repeat([]byte{0x11}, 32))
+	tx.AddInput(&transaction.TransactionInput{SourceTXID: &src, UnlockingScript: &script.Script{}, SequenceNumber: 0xffffffff})
+	tx.AddOutput(&transaction.TransactionOutput{Satoshis: 1, LockingScript: lock})
+	raw := tx.Bytes()
+	txid := chainhash.DoubleHashH(raw)
+	sibling := chainhash.Hash(bytes.Repeat([]byte{0x33}, 32))
+	isTxid := true
+	mp := transaction.NewMerklePath(height, [][]*transaction.PathElement{{
+		{Offset: 0, Hash: &txid, Txid: &isTxid},
+		{Offset: 1, Hash: &sibling},
+	}})
+	root, err := mp.ComputeRoot(&txid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := &block.Header{Version: 1, MerkleRoot: *root, Timestamp: 1_700_000_000, Bits: 0x207fffff}
+	if _, err := headerwork.Grind(h, 1); err != nil {
+		t.Fatal(err)
+	}
+	store.RegisterHeader(height, h)
+	acc, err := cbca.SignOutpoint(ctx, p.w, "bgateway", txid, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proof, err := tree.Proof(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &cbca.Cert{Modifier: tree.Modifier(0), Prefix: prefix, Header: [cbca.HeaderSize]byte(h.Bytes()),
+		Tx: raw, TxProof: mp, ModifierProof: proof, Acceptance: acc}
+	copy(c.PublicKey[:], id.PublicKey.Compressed())
+	b, err := c.MarshalBinary()
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr, err := cbca.Generate(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "cert.bin")
+	if err := os.WriteFile(path, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path, addr
+}
+
+// headersWith is p's sheets' roots and the certificate blocks' whole
+// headers in one file.
+func (p *pub2) headersWith(t *testing.T, store *headerwork.Store, heights ...uint32) string {
+	t.Helper()
+	body, err := os.ReadFile(p.headersFile(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range heights {
+		hdr, ok := store.Header(h)
+		if !ok {
+			t.Fatal("no header")
+		}
+		body = append(body, fmt.Sprintf("%d %x\n", h, hdr.Bytes())...)
+	}
+	path := filepath.Join(t.TempDir(), "headers.txt")
+	if err := os.WriteFile(path, body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+const certifiedSrc = `{"prefix": "2001:db8:1::/48", "certified": true}`
+
+// TestV2Certified: under a certified rule a packet goes out only from an
+// address its batch's publisher certified. Another publisher's certified
+// address, and an address nobody certified, are refused.
+func TestV2Certified(t *testing.T) {
+	p := newPub2(t, 0x2b)
+	q := newPub2(t, 0x2c)
+	q.roots = p.roots
+	st := p.sheet(t, 8)
+	qs := q.sheet(t, 8)
+	store := headerwork.NewStore()
+	pfx := netip.MustParsePrefix("2001:db8:1:5::/64")
+	pc, pa := p.cert2(t, store, 2001, pfx)
+	qc, qa := q.cert2(t, store, 2002, pfx)
+	headers := p.headersWith(t, store, 2001, 2002)
+	doc := fmt.Sprintf(`{"publisher": {"allow": [%q, %q]}, "topic": [%q], "inner_src": [%s],
+  "inner_dst": {"prefixes": ["2001:db8:2::/48"]}, "proto_port": {"default": "allow"}, "mtu": 1500}`,
+		hex.EncodeToString(p.id[:]), hex.EncodeToString(q.id[:]), topic, certifiedSrc)
+	pol := filepath.Join(t.TempDir(), "router.json")
+	if err := os.WriteFile(pol, []byte(doc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	set := func(c *config) { c.policy, c.headers, c.bcaLabBits, c.certs = pol, headers, 1, certFiles{pc, qc} }
+	r, recv := router2(t, p, set)
+	ctx := context.Background()
+	from := func(a netip.Addr, payload string) []byte {
+		return udp6(netip.AddrPortFrom(a, 4000).String(), "[2001:db8:2::20]:5000", 64, payload)
+	}
+	own, theirs, nobody := from(pa, "mine"), from(qa, "theirs"), from(netip.MustParseAddr("2001:db8:1:5::99"), "nobody")
+	r.Handle(ctx, p.delivery(t, st, 0, true, own, theirs, nobody))
+	r.Handle(ctx, q.delivery(t, qs, 0, true, from(qa, "q's own")))
+	got := recv(2)
+	want := [][]byte{own, from(qa, "q's own")}
+	for i := range want {
+		w := append([]byte{}, want[i]...)
+		w[7]-- // the hop limit
+		if !bytes.Equal(got[i], w) {
+			t.Fatalf("packet %d:\n got %x\nwant %x", i, got[i], w)
+		}
+	}
+	var b bytes.Buffer
+	r.certs.writeMetrics(&b)
+	for _, l := range []string{"bgw_router_v2_certificates 2", "bgw_router_v2_certified_total 2", "bgw_router_v2_not_certified_total 2"} {
+		if !metric(t, b.String(), l) {
+			t.Errorf("metrics lack %q:\n%s", l, b.String())
+		}
+	}
+
+	// What must not start: the rule with no certificate, a certificate
+	// under the real work rule on a lab block, one whose header the router
+	// does not hold, one that is not a certificate, and -cert on version 1.
+	for name, tune := range map[string]func(c *config){
+		"no certificate":    func(c *config) { c.certs = nil },
+		"real work rule":    func(c *config) { c.bcaLabBits = 0 },
+		"header not held":   func(c *config) { c.headers = p.headersWith(t, store, 2001) },
+		"not a certificate": func(c *config) { c.certs = certFiles{pol} },
+		"version 1":         func(c *config) { c.v2 = false },
+		"roots only":        func(c *config) { c.headers = p.headersFile(t) },
+	} {
+		c := with(func(c *config) { c.v2 = true; set(c); tune(c) })
+		if r, err := build(c, io.Discard); err == nil {
+			closeVerifier(r, c)
+			r.out.Close()
+			t.Errorf("%s: built", name)
+		}
 	}
 }

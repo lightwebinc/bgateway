@@ -415,10 +415,15 @@ func (in *intake2) drain(ctx context.Context) error { return in.park.Wait(ctx) }
 
 // close stops fetches, refuses what is still parked, waits (bounded by
 // ctx) for the goroutines, and makes the record of stamps used durable.
+// A second call does nothing.
 func (in *intake2) close(ctx context.Context) error {
 	in.mu.Lock()
+	was := in.closed
 	in.closed = true
 	in.mu.Unlock()
+	if was {
+		return nil
+	}
 	in.cancel()
 	in.park.ExpireAll()
 	done := make(chan struct{})
