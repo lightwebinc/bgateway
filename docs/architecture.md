@@ -553,7 +553,7 @@ record bgateway writes has one.
 | `internal/record` | The batch record: a deterministic CBOR codec on `bcommon/cbor` with a parse guard (`Decode`, and `DecodeTrusted` for a caller already holding the verified publisher key) |
 | `internal/lab` | A synthetic chain for tests: header store, Merkle proofs, ground headers (to a few zero bits or, on every core, a real nBits target), keys |
 | `internal/carrier` | The funding tree, the non-final batch carrier, and their BEEF and BRC-149 encodings |
-| `internal/backends` | Signature verifiers for go-sdk: default, decred, and native BDK (`-tags bdk`) |
+| `internal/backends` | Signature verifiers for go-sdk: default, decred, and native BDK (`-tags bdk`). The installer is bcommon's `sigbackend`; this package keeps the flag words and adds the decred verifier |
 | `internal/verify` | The verification pipeline: object bound, BEEF decode, tree check once per tree, spent set, the one input signature; the park for txid-only batches whose tree is not known yet |
 | `internal/treesource` | Tree sources for a miss: the flow descriptors' trees, and an HTTP fetch of Atomic BEEF by txid |
 | `internal/policy` | The policy record schema, read as policy B on the router (publishers, topics, inner sources and destinations, rates, rewrites, age policy, the `funded` rule) |
