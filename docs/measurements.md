@@ -1146,7 +1146,8 @@ Three more seeds (`bench/results/bca-mainnet/run-seed2.txt` to `run-seed4.txt`,
 
 One grind worker costs a median 887 ns per candidate header (1.13 million
 per second; `BenchmarkGrindTarget`, `-count 5`, in
-`bench/results/bca-mainnet/grind-bench.txt`); it hashes the header's fixed
+`bench/results/bca-mainnet/grind-bench.txt`; the benchmark now lives in
+bcommon's `headerwork` package); it hashes the header's fixed
 first 64 bytes once and resumes from that state. The host was busy (load
 average 32 to 218 across the four runs, counting the grind's own 72 threads,
 and 109 to 119 around the benchmark with nothing of ours running), so 72

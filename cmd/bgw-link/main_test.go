@@ -289,8 +289,10 @@ func TestOutOfStamps(t *testing.T) {
 	if err := json.Unmarshal([]byte(outB.String()), &b); err != nil {
 		t.Fatalf("receiver summary %q: %v", outB.String(), err)
 	}
-	// The sender gave up at once, so its last batch may not have arrived.
-	if b.StampsLeft != 63 || b.Forwarded < 1 || b.Forwarded > 2 {
+	// The sender gave up at once and the receiver was stopped straight
+	// after, so either of its two batches may not have been taken. What
+	// is being checked is the one stamp the answer cost.
+	if b.StampsLeft != 63 || b.Forwarded > 2 {
 		t.Fatalf("the receiver: %d stamps left (want 63), %d batches", b.StampsLeft, b.Forwarded)
 	}
 }
