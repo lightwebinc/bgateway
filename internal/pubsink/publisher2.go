@@ -2,6 +2,7 @@ package pubsink
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -118,6 +119,9 @@ func (p *Publisher2) Fits(pol Policy) error {
 	return nil
 }
 
+// Hint says what to change when an object does not fit.
+func (p *Publisher2) Hint() string { return "lower -batch-bytes" }
+
 // Trees is the number of sheets spent from so far.
 func (p *Publisher2) Trees() int { return len(p.shown) }
 
@@ -147,6 +151,9 @@ func (p *Publisher2) Build(ctx context.Context, b *Batch) (*Sent, error) {
 	now := p.cfg.Now()
 	created := uint64(now.UnixMicro()) //nolint:gosec // a clock after 1970
 	obj, id, err := fabric.Mint(ctx, p.cfg.Wallet, p.cfg.Originator, p.cfg.Identity, st, p.network, p.seq, created, b.Packets, withSheet)
+	if errors.Is(err, fabric.ErrSize) {
+		return nil, fmt.Errorf("%w: %w", ErrObject, err)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -162,12 +169,12 @@ func (p *Publisher2) Build(ctx context.Context, b *Batch) (*Sent, error) {
 		return nil, err
 	}
 	if first {
-		p.shown[sheet] = true
 		if p.cfg.Sheets != nil {
 			if err := p.cfg.Sheets.Add(st.Sheet); err != nil {
 				return nil, err
 			}
 		}
+		p.shown[sheet] = true
 	}
 	s := &Sent{Object: obj, Submission: sub, Carrier: id, Entry: SendEntry{
 		Pub: p.pubTag, Seq: p.seq, CreatedUs: created, Packets: len(b.Packets), PacketBytes: b.Bytes,

@@ -13,11 +13,13 @@ import (
 	"github.com/bsv-blockchain/go-sdk/chainhash"
 	ec "github.com/bsv-blockchain/go-sdk/primitives/ec"
 	"github.com/bsv-blockchain/go-sdk/script"
+
 	"github.com/bsv-blockchain/go-sdk/transaction"
 	"github.com/bsv-blockchain/go-sdk/wallet"
 	bcarrier "github.com/lightwebinc/bcommon/carrier"
 	"github.com/lightwebinc/bcommon/goldentest"
 	"github.com/lightwebinc/bcommon/postage"
+	"github.com/lightwebinc/bgateway/internal/carrier"
 
 	"github.com/lightwebinc/bgateway/internal/record"
 	"github.com/lightwebinc/bgateway/internal/stamp"
@@ -83,9 +85,13 @@ func (p *pub) sheet(tb testing.TB, n int) Stamp {
 func (p *pub) mint(tb testing.TB, st Stamp, network [32]byte, pkts [][]byte, withSheet bool) []byte {
 	tb.Helper()
 	p.seq++
-	obj, _, err := Mint(context.Background(), p.w, orig, p.id, st, network, p.seq, 1_800_000_000_000_000, pkts, withSheet)
+	obj, id, err := Mint(context.Background(), p.w, orig, p.id, st, network, p.seq, 1_800_000_000_000_000, pkts, withSheet)
 	if err != nil {
 		tb.Fatal(err)
+	}
+	// The txid Mint returns is the carrier's: the object's subject.
+	if _, got, _, err := carrier.DecodeBEEFWithID(obj, 1<<20); err != nil || got == nil || *got != id {
+		tb.Fatalf("Mint returned txid %s, the object's subject is %v (%v)", id, got, err)
 	}
 	return obj
 }

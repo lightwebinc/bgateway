@@ -410,6 +410,9 @@ func (c *Checker) Check(ctx context.Context, obj []byte, network [32]byte) (*Bat
 		Sheet: pk.Sheet, Vout: pk.Vout, Packets: pkts}, nil
 }
 
+// ErrSize is an object Mint built that is larger than a router takes.
+var ErrSize = errors.New("fabric: the object is too large")
+
 // Stamp is one unused stamp of a publisher's: the mined sheet, the 16 bytes
 // its stamp key is derived from, and the output.
 type Stamp struct {
@@ -448,7 +451,7 @@ func Mint(ctx context.Context, w wallet.Interface, originator string, identity [
 		car.Inputs[0].SourceTransaction = st.Sheet
 		obj, err := car.AtomicBEEF(false)
 		if err == nil && len(obj) > stamp.MaxProof {
-			err = fmt.Errorf("fabric: the object with its sheet is %d bytes, over the %d a router takes", len(obj), stamp.MaxProof)
+			err = fmt.Errorf("%w: with its sheet it is %d bytes, over the %d a router takes", ErrSize, len(obj), stamp.MaxProof)
 		}
 		return obj, id, err
 	}
