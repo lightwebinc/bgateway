@@ -354,7 +354,7 @@ modifiers, prefix and identity. Only when the wallet shows no such payment
 once it has settled may the file be removed. A second registration in the
 same `-dir` is refused. Once the payment is mined, `-finish` checks that the
 wallet is the registration's, reads the transaction and its proof from the
-wallet and the block's header from `-header-source`, checks the proof
+wallet (the proof from `-spends` when the wallet has not recorded it yet) and the block's header from `-header-source`, checks the proof
 against the header, asks the chain (`-spends`, not the wallet) that the
 output is unspent (a spent one has withdrawn its addresses), has the wallet
 sign once for the registration's outpoint (the acceptance every certificate
@@ -372,7 +372,7 @@ address: its place, the address and the certificate file.
 | `-modifiers` | `8` | modifiers committed to, one address each, 1 to 32 |
 | `-finish` | off | finish a mined registration |
 | `-header-source` | none, required with `-finish` | where the block's header is read, in bcommon's header source form; one that serves header fields (`woc:main`, `chaintracks:URL`), not a native source |
-| `-spends` | WhatsOnChain of the header source's network, when that is `woc:main` or `woc:test`; otherwise required | with `-finish`: where the chain is asked whether the registration output is unspent: `woc:main`, `woc:test` or `asset:URL` (a node's asset API) |
+| `-spends` | WhatsOnChain of the header source's network, when that is `woc:main` or `woc:test`; otherwise required | with `-finish`: where the chain is asked whether the registration output is unspent, and for its proof when the wallet has none yet: `woc:main`, `woc:test` or `asset:URL` (a node's asset API) |
 | `-lab-bits` | `0` (the paper's rule) | with `-finish`: check under the lab rule of this many zero bits against a regtest chain instead (tests and the lab) |
 
 ## bgw-link
