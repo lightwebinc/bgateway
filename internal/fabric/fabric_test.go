@@ -83,7 +83,7 @@ func (p *pub) sheet(tb testing.TB, n int) Stamp {
 func (p *pub) mint(tb testing.TB, st Stamp, network [32]byte, pkts [][]byte, withSheet bool) []byte {
 	tb.Helper()
 	p.seq++
-	obj, err := Mint(context.Background(), p.w, orig, p.id, st, network, p.seq, 1_800_000_000_000_000, pkts, withSheet)
+	obj, _, err := Mint(context.Background(), p.w, orig, p.id, st, network, p.seq, 1_800_000_000_000_000, pkts, withSheet)
 	if err != nil {
 		tb.Fatal(err)
 	}
@@ -442,7 +442,7 @@ func TestMintNeedsPath(t *testing.T) {
 	p := newPub(t, tr, 0x61)
 	st := p.sheet(t, 2)
 	st.Sheet.MerklePath = nil
-	if _, err := Mint(context.Background(), p.w, orig, p.id, st, net1, 1, 1, packets(1, 60), true); err == nil {
+	if _, _, err := Mint(context.Background(), p.w, orig, p.id, st, net1, 1, 1, packets(1, 60), true); err == nil {
 		t.Fatal("minted with a sheet that has no path")
 	}
 }

@@ -13,13 +13,13 @@ import (
 
 	"github.com/bsv-blockchain/go-sdk/chainhash"
 	ec "github.com/bsv-blockchain/go-sdk/primitives/ec"
-	"github.com/bsv-blockchain/go-sdk/transaction"
 	"github.com/bsv-blockchain/go-sdk/wallet"
 	"github.com/lightwebinc/bcommon/bca"
 	"github.com/lightwebinc/bcommon/carrier"
 	"github.com/lightwebinc/bcommon/postage"
 	"github.com/lightwebinc/bcommon/verify"
 
+	"github.com/lightwebinc/bgateway/internal/fabric"
 	"github.com/lightwebinc/bgateway/internal/record"
 	"github.com/lightwebinc/bgateway/internal/seal"
 	"github.com/lightwebinc/bgateway/internal/stamp"
@@ -81,11 +81,7 @@ var (
 
 // Stamp is one unused stamp: the mined sheet, the 16 bytes its stamp key is
 // derived from, and the output.
-type Stamp struct {
-	Sheet *transaction.Transaction
-	Key   [record.SheetKeySize]byte
-	Vout  uint32
-}
+type Stamp = fabric.Stamp
 
 // Stamps hands a gateway its own unused stamps, each once.
 type Stamps interface {
