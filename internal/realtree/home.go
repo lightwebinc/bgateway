@@ -53,6 +53,10 @@ const (
 	// stateVersionStampFile is the version of a state file whose sheets'
 	// reservations are kept in stampFile beside it (state.StampFile).
 	stateVersionStampFile = 4
+	// stateVersionTopic is the version of a state file that holds a topic
+	// sheet (TreeRecord.Interest): a build from before it would hand the
+	// sheet's stamps to the link as batch stamps.
+	stateVersionTopic = 6
 	// stampFile holds how many stamps of each sheet are reserved: a small
 	// file, written for every reservation where the state file, which
 	// holds every sheet's transaction, would be written whole.
@@ -106,7 +110,11 @@ type TreeRecord struct {
 	Reserved int `json:"reserved"`
 	// SheetKey, hex, is set on a version 2 sheet: the 16 bytes its stamps'
 	// key is derived from. A version 1 tree has none.
-	SheetKey string    `json:"sheet_key,omitempty"`
+	SheetKey string `json:"sheet_key,omitempty"`
+	// Interest marks a topic sheet: its stamps are topic interest stamps
+	// (bcommon postage), which prove topics (TopicProof) and carry no
+	// batch.
+	Interest bool      `json:"interest,omitempty"`
 	Minted   time.Time `json:"minted"`
 }
 
@@ -306,8 +314,8 @@ func (h *Home) load() error {
 	if err := json.Unmarshal(raw, &st); err != nil {
 		return fmt.Errorf("realtree: %s: %w", stateFile, err)
 	}
-	if st.Version < stateVersion || st.Version > stateVersionRegistration {
-		return fmt.Errorf("realtree: %s: version %d, want %d to %d", stateFile, st.Version, stateVersion, stateVersionRegistration)
+	if st.Version < stateVersion || st.Version > stateVersionTopic {
+		return fmt.Errorf("realtree: %s: version %d, want %d to %d", stateFile, st.Version, stateVersion, stateVersionTopic)
 	}
 	if st.StampFile {
 		if err := loadStamps(filepath.Join(h.dir, stampFile), st.Trees); err != nil {
@@ -406,6 +414,12 @@ func (h *Home) save() error {
 	}
 	if h.st.Registration != nil {
 		h.st.Version = stateVersionRegistration
+	}
+	for i := range h.st.Trees {
+		if h.st.Trees[i].Interest {
+			h.st.Version = stateVersionTopic
+			break
+		}
 	}
 	raw, err := json.MarshalIndent(&h.st, "", "  ")
 	if err != nil {
