@@ -42,6 +42,9 @@ type payWallet struct {
 	coinVout uint32
 	// history is every registration paid, all listed in the basket.
 	history []transaction.Outpoint
+	// noProof lists mined payments without their proof, as a wallet that
+	// has not caught up.
+	noProof bool
 	// signed counts createSignature calls.
 	signed int
 }
@@ -136,6 +139,9 @@ func (w *payWallet) ListOutputs(_ context.Context, args wallet.ListOutputsArgs, 
 	for _, op := range w.history {
 		tx := w.chain.Tx(op.Txid.String())
 		tx.MerklePath, _, _ = w.chain.Proof(op.Txid.String())
+		if w.noProof {
+			tx.MerklePath = nil
+		}
 		if _, err := beef.MergeTransaction(tx); err != nil {
 			return nil, err
 		}
@@ -324,6 +330,15 @@ func TestRegisterFromWallet(t *testing.T) {
 	unnamed := filepath.Join(t.TempDir(), "unnamed")
 	must(1, "named no transaction", "-wallet", url, "-dir", unnamed, "-prefix", "2001:db8:0:c::/64", "-modifiers", "1")
 	must(0, "found the registration in the wallet's basket", "-wallet", url, "-dir", unnamed, "-finish", "-header-source", src, "-spends", spends, "-lab-bits", "1")
+
+	// A wallet that has not caught up with its own mined payment: the
+	// chain's proof serves.
+	slow := newPayWallet(t, c, 0x48)
+	use(slow)
+	lag := filepath.Join(t.TempDir(), "lag")
+	must(0, "registration ", "-wallet", url, "-dir", lag, "-prefix", "2001:db8:0:d::/64", "-modifiers", "1")
+	slow.noProof = true
+	must(0, "using the chain's", "-wallet", url, "-dir", lag, "-finish", "-header-source", src, "-spends", spends, "-lab-bits", "1")
 
 	// A payment not mined yet: the wallet holds no proof.
 	use(newPayWallet(t, c, 0x43))
