@@ -68,6 +68,8 @@ type Router struct {
 	// funded-state feed into the policy's funded rule (nil when off).
 	usage *usageTap
 	feed  *fundedFeed
+	// v2 is the version 2 intake (-v2); nil reads version 1.
+	v2 *intake2
 }
 
 type seqKey struct {
@@ -167,6 +169,10 @@ func (r *Router) SetParking(on bool) { r.noPark = !on }
 // retained until then (ReadStream allocates each record afresh).
 func (r *Router) Handle(ctx context.Context, rec []byte) {
 	r.records.Add(1)
+	if r.v2 != nil {
+		r.v2.handle(ctx, rec)
+		return
+	}
 	if r.noPark {
 		b, err := r.v.VerifyDelivery(ctx, rec)
 		r.finish(rec, b, err)

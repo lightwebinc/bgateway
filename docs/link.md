@@ -21,9 +21,10 @@ change before anything is published under them.
 | Version 2 sheets | `internal/realtree` (`stamps.go`), `bgw-pub chain mint -v2` | a sheet whose stamps are under a key of its own, and a source that never hands a stamp out twice across runs |
 | The command | `cmd/bgw-link` | one end of a link |
 
-The router (`bgw-router`) still speaks record version 1 on the fabric. The
-publisher (`bgw-pub -v2`) can publish version 2, and the package both will
-share (`internal/fabric`) checks it; the router's move is next. A version 1
+On the fabric the publisher (`bgw-pub -v2`) and the router
+(`bgw-router -v2`) speak record version 2 when asked, through one shared
+package (`internal/fabric`); without the flag both still speak version 1.
+The certified source rule is not read under version 2 yet. A version 1
 router does not take a version 2 sheet, and `bgw-link` does not take a
 version 1 tree.
 
