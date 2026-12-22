@@ -34,6 +34,12 @@
 //
 //	GOWORK=off go run ./cmd/bgw-bench -duration 10s -cpus 1,2,4,8,16
 //	GOWORK=off go run -tags bdk ./cmd/bgw-bench -backends bdk
+//	GOWORK=off go run ./cmd/bgw-bench -record 2 -stamps-dir /dev/shm
+//
+// -record 2 runs the same loop on record version 2 (v2.go): the shared
+// checker (internal/fabric) in place of the version 1 verifier, one sheet
+// per cycle, and with -stamps-dir the router's durable record of stamps
+// used. Run both versions in one session to compare them.
 //
 // Loopback only. Every result line starting with "RESULT" is key=value for
 // scripts.
@@ -69,6 +75,7 @@ import (
 	"github.com/lightwebinc/bgateway/internal/lab"
 	"github.com/lightwebinc/bgateway/internal/policy"
 	"github.com/lightwebinc/bgateway/internal/policy/packet"
+	"github.com/lightwebinc/bgateway/internal/realtree"
 	"github.com/lightwebinc/bgateway/internal/record"
 	"github.com/lightwebinc/bgateway/internal/verify"
 )
@@ -99,6 +106,8 @@ type config struct {
 	tree             int
 	runs             int
 	inproc           bool
+	record           int    // 1 or 2
+	stampsDir        string // version 2: durable stamp record under this directory
 }
 
 type shape struct {
@@ -130,6 +139,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&path, "sig-path", "direct", "signature path: direct or interpreter")
 	fs.IntVar(&c.tree, "tree", 256, "funding tree outputs (records per replayed cycle)")
 	fs.IntVar(&c.runs, "runs", 3, "times the whole sweep is repeated")
+	fs.IntVar(&c.record, "record", 1, "record version on the fabric: 1 or 2")
+	fs.StringVar(&c.stampsDir, "stamps-dir", "", "with -record 2: keep each cycle's record of stamps used in the router's durable log, in a fresh file under this directory (use a memory backed one); empty keeps it in memory")
 	fs.StringVar(&pub, "publisher", "proc", "publisher placement: proc (separate process) or inproc (goroutines in the router's process)")
 	fs.StringVar(&pubTo, "publish-to", "", "internal: run as the publisher process, writing to this loopback address")
 	fs.StringVar(&pubFile, "publish-file", "", "internal: the cycle file the publisher process replays")
@@ -190,6 +201,17 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	c.path = p
+	switch {
+	case c.record != 1 && c.record != 2:
+		fmt.Fprintln(stderr, "bgw-bench: -record must be 1 or 2")
+		return 2
+	case c.record == 1 && c.stampsDir != "":
+		fmt.Fprintln(stderr, "bgw-bench: -stamps-dir needs -record 2")
+		return 2
+	case c.record == 2 && c.tree > realtree.MaxSheetOutputs:
+		fmt.Fprintf(stderr, "bgw-bench: -tree is at most %d with -record 2\n", realtree.MaxSheetOutputs)
+		return 2
+	}
 	if c.tree < 2 || c.tree > carrier.MaxTreeOutputs || c.duration <= 0 || c.warmup < 0 || c.runs < 1 {
 		fmt.Fprintln(stderr, "bgw-bench: -tree must be 2 to 65536, -duration positive and -runs at least 1")
 		return 2
@@ -280,17 +302,19 @@ func build(ctx context.Context, sh shape, m int, seed uint64) (*workload, error)
 
 // stage is the router side shared by every stream of one phase.
 type stage struct {
-	w       *workload
-	path    verify.Path
-	pol     *policy.Policy
-	rw      *emit.Rewriter
-	out     *emit.Discard
-	batches atomic.Uint64
-	packets atomic.Uint64
-	refused atomic.Uint64
-	dropped atomic.Uint64
-	firstMu sync.Mutex
-	first   error
+	w         *workload
+	path      verify.Path
+	pol       *policy.Policy
+	rw        *emit.Rewriter
+	out       *emit.Discard
+	record    int
+	stampsDir string
+	batches   atomic.Uint64
+	packets   atomic.Uint64
+	refused   atomic.Uint64
+	dropped   atomic.Uint64
+	firstMu   sync.Mutex
+	first     error
 }
 
 func (s *stage) fail(err error) {
@@ -313,6 +337,8 @@ func (s *stage) serveConn(ctx context.Context, c net.Conn) {
 	maxRec := objfmt.BEEFDeliveryHeaderSize + objfmt.BEEFRecordMaxEnvelope + carrier.MaxObjectOpen
 	var hdr [objfmt.BEEFDeliveryHeaderSize]byte
 	var v *verify.Verifier
+	var c2 *cycle2
+	defer func() { c2.close() }()
 	n := 0
 	for ctx.Err() == nil {
 		if _, err := io.ReadFull(br, hdr[:]); err != nil {
@@ -330,14 +356,29 @@ func (s *stage) serveConn(ctx context.Context, c net.Conn) {
 		}
 		if n%s.w.records == 0 {
 			var err error
-			if v, err = s.newVerifier(); err != nil {
+			if s.record == 2 {
+				c2.close()
+				c2, err = s.newCycle2()
+			} else {
+				v, err = s.newVerifier()
+			}
+			if err != nil {
 				s.fail(err)
 				return
 			}
 		}
 		n++
-		b, err := v.VerifyDelivery(ctx, rec)
+		var b *verify.Batch
+		var err error
+		if s.record == 2 {
+			b, err = s.check2(ctx, c2, rec)
+		} else {
+			b, err = v.VerifyDelivery(ctx, rec)
+		}
 		if err != nil {
+			if ctx.Err() != nil {
+				return // the phase ended under this check: not a refusal
+			}
 			s.refused.Add(1)
 			s.fail(err)
 			continue
@@ -492,7 +533,7 @@ func phase(c config, w *workload, be backends.Name, cores int) (result, error) {
 	if err != nil {
 		return result{}, err
 	}
-	s := &stage{w: w, path: c.path, pol: pol, rw: rw, out: &emit.Discard{}}
+	s := &stage{w: w, path: c.path, pol: pol, rw: rw, out: &emit.Discard{}, record: c.record, stampsDir: c.stampsDir}
 	backends.Install(be)
 	defer backends.InstallDefault()
 	prev := runtime.GOMAXPROCS(cores)
@@ -613,8 +654,8 @@ func bench(c config, stdout, stderr io.Writer) error {
 	if c.inproc {
 		pubMode = "in process"
 	}
-	fmt.Fprintf(stdout, "bgw-bench: %s, GOMAXPROCS max %d, NumCPU %d, sig path %s, tree %d, warmup %s, duration %s, runs %d, publisher %s\n",
-		runtime.Version(), runtime.GOMAXPROCS(0), runtime.NumCPU(), c.path, c.tree, c.warmup, c.duration, c.runs, pubMode)
+	fmt.Fprintf(stdout, "bgw-bench: %s, GOMAXPROCS max %d, NumCPU %d, record version %d, sig path %s, tree %d, warmup %s, duration %s, runs %d, publisher %s\n",
+		runtime.Version(), runtime.GOMAXPROCS(0), runtime.NumCPU(), c.record, c.path, c.tree, c.warmup, c.duration, c.runs, pubMode)
 	dir, err := os.MkdirTemp("", "bgw-bench-")
 	if err != nil {
 		return err
@@ -623,7 +664,11 @@ func bench(c config, stdout, stderr io.Writer) error {
 	loads := make(map[string]*workload)
 	for i, sh := range c.shapes {
 		t := time.Now()
-		w, err := build(ctx, sh, c.tree, uint64(i)+11)
+		mk := build
+		if c.record == 2 {
+			mk = build2
+		}
+		w, err := mk(ctx, sh, c.tree, uint64(i)+11)
 		if err != nil {
 			return fmt.Errorf("build %s: %w", sh.name, err)
 		}
@@ -646,8 +691,8 @@ func bench(c config, stdout, stderr io.Writer) error {
 					}
 					r.run = run
 					results = append(results, r)
-					fmt.Fprintf(stdout, "RESULT run=%d backend=%s path=%s shape=%s cores=%d batches_per_s=%.0f pkts_per_s=%.0f pkts_per_s_per_core=%.0f cpu_util=%.2f host_cpus=%.1f router_cpus=%.2f pub_cpus=%.2f other_cpus=%.1f load=%s\n",
-						run, be, c.path, sh.name, n, r.batches, r.pkts, r.pkts/float64(n), r.cpuUtil, r.hostCPUs, r.routerCPUs, r.pubCPUs, r.otherCPUs, loadAvg())
+					fmt.Fprintf(stdout, "RESULT run=%d record=%d backend=%s path=%s shape=%s cores=%d batches_per_s=%.0f pkts_per_s=%.0f pkts_per_s_per_core=%.0f cpu_util=%.2f host_cpus=%.1f router_cpus=%.2f pub_cpus=%.2f other_cpus=%.1f load=%s\n",
+						run, c.record, be, c.path, sh.name, n, r.batches, r.pkts, r.pkts/float64(n), r.cpuUtil, r.hostCPUs, r.routerCPUs, r.pubCPUs, r.otherCPUs, loadAvg())
 				}
 			}
 		}
