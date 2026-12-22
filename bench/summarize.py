@@ -140,7 +140,8 @@ def e2e(path):
     groups = {}
     order = []
     for r in rows:
-        k = (r["backend"], r["path"], r["shape"], int(r["cores"]))
+        # Record versions never share a row: a line without record= is version 1.
+        k = (r["backend"] + ("" if r.get("record", "1") == "1" else " v" + r["record"]), r["path"], r["shape"], int(r["cores"]))
         if k not in groups:
             groups[k] = []
             order.append(k)
