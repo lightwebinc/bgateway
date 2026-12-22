@@ -149,18 +149,25 @@ func TestProvableNetwork(t *testing.T) {
 		}
 	}
 
-	// Refused at start: a proof of another topic, a name with no proof, a
-	// certificate from outside the network.
+	// Refused at start, each for its own reason.
 	other := strings.TrimSuffix(name, "3") + "4"
-	for what, args := range map[string][]string{
-		"another topic's proof":  {"-topic", other, "-topic-proof", proofFile},
-		"no proof":               {"-topic", name},
-		"a proof and a lab name": {"-topic-proof", proofFile},
+	for what, tc := range map[string]struct {
+		args []string
+		say  string
+	}{
+		"another topic's proof":     {[]string{"-peer", idA, "-topic", other, "-topic-proof", proofFile}, "does not prove"},
+		"no proof":                  {[]string{"-peer", idA, "-topic", name}, "go together"},
+		"a proof and a lab name":    {[]string{"-peer", idA, "-topic-proof", proofFile}, "go together"},
+		"an owner at neither end":   {[]string{"-peer", idB, "-topic", name, "-topic-proof", proofFile}, "neither this gateway nor -peer"},
+		"another key's certificate": {[]string{"-peer", idA, "-topic", name, "-topic-proof", proofFile, "-cert", certFile}, "another key"},
 	} {
+		ctx, cancel := context.WithTimeout(ctx0, 20*time.Second)
 		var out, errw syncBuf
-		all := append([]string{"-home", dirB, "-peer", idA, "-headers", headers, "-seen", filepath.Join(work, "seen-x"),
-			"-listen", listen, "-retry", "1s"}, args...)
-		if code := run(ctx0, all, &out, &errw); code != 1 {
+		all := append([]string{"-home", dirB, "-headers", headers, "-seen", filepath.Join(work, "seen-x"),
+			"-listen", listen, "-retry", "1s"}, tc.args...)
+		code := run(ctx, all, &out, &errw)
+		cancel()
+		if code != 1 || !strings.Contains(errw.String(), tc.say) {
 			t.Errorf("%s: exit %d: %s", what, code, errw.String())
 		}
 	}

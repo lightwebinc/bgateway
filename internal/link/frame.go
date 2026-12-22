@@ -26,6 +26,9 @@ const (
 	// KindCert is a certificate of an inner address of the sender's
 	// (bcommon bca), as bca.ParseCert takes it.
 	KindCert byte = 4
+	// KindNeedCerts asks the peer to show its certificates again: no
+	// object. It is answered once on a stream.
+	KindNeedCerts byte = 5
 )
 
 // MaxFrame bounds a frame's kind byte and object.

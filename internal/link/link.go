@@ -283,6 +283,11 @@ type Gateway struct {
 	certs     map[netip.Addr]struct{}
 	certTries int
 	showed    bool
+	// early is a certificate of the peer's passed over before its offer
+	// was taken; asked that this end has asked for them again; again that
+	// the peer asked for ours and reshown that it was answered: each once
+	// a stream.
+	early, asked, again, reshown bool
 }
 
 // New makes one end of a link.
@@ -375,6 +380,7 @@ func (g *Gateway) Run(ctx context.Context, rw io.ReadWriter) error {
 	g.parked, g.nPark = map[chainhash.Hash]*waiting{}, 0
 	g.heard, g.quiet = false, nil
 	g.certs, g.certTries, g.showed = map[netip.Addr]struct{}{}, 0, false
+	g.early, g.asked, g.again, g.reshown = false, false, false, false
 	// An answering end spends nothing on a stream until the peer has
 	// proven itself, and does not wait long for that.
 	if d, ok := rw.(interface{ SetReadDeadline(time.Time) error }); ok && g.cfg.Answer {
@@ -482,6 +488,17 @@ func (g *Gateway) Run(ctx context.Context, rw io.ReadWriter) error {
 			g.resend(obj)
 		case KindCert:
 			g.cert(ctx, obj)
+		case KindNeedCerts:
+			// Answered from the housekeeping, never from the read loop.
+			g.mu.Lock()
+			if !g.reshown {
+				g.again = true
+			}
+			g.mu.Unlock()
+			select {
+			case g.kick <- struct{}{}:
+			default:
+			}
 		default:
 			g.Counters.Skipped.Add(1)
 		}
@@ -504,7 +521,18 @@ func (g *Gateway) keep(ctx context.Context) error {
 		}
 	}
 	due := !now.Before(g.offered.Add(g.cfg.Period)) && (g.heard || !g.cfg.Answer)
+	// The peer passed over our certificates (its sheet check or its offer
+	// check ran late) and asks for them again: once a stream, and only
+	// after they were shown.
+	again := g.again && g.showed && !g.reshown
+	if again {
+		g.again, g.reshown = false, true
+	}
+	gen := g.gen
 	g.mu.Unlock()
+	if again {
+		_ = g.show(gen)
+	}
 	if due {
 		// Any other failure is tried again at the next turn; with no stamp
 		// to be had there is no next turn.
@@ -708,6 +736,9 @@ func (g *Gateway) cert(ctx context.Context, raw []byte) {
 	heard, full := g.heard, g.certTries >= MaxCerts
 	if heard && !full {
 		g.certTries++
+	}
+	if !heard {
+		g.early = true
 	}
 	g.mu.Unlock()
 	switch {
@@ -995,6 +1026,12 @@ func (g *Gateway) takeOffer(r *record.Batch) {
 	g.Counters.Offers.Add(1)
 	if !g.heard {
 		g.heard = true
+		if g.early && !g.asked {
+			// Certificates came before this offer was taken (it waited
+			// for its sheet): ask for them again, once.
+			g.asked = true
+			g.enqueue(KindNeedCerts, nil)
+		}
 		if g.quiet != nil {
 			g.quiet()
 		}

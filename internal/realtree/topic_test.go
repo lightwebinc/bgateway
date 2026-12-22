@@ -1,6 +1,7 @@
 package realtree
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"testing"
@@ -70,6 +71,13 @@ func TestTopicProof(t *testing.T) {
 	other := postage.TopicID(*tx.TxID(), 8)
 	if _, code, _ := v.ProveTopic(ctx, proof, &other); code != verify.RefusedTopic {
 		t.Fatalf("the proof of topic 7 for topic 8: %s", code)
+	}
+	// Asked again, the same proof comes back and no stamp is used.
+	if again, p2, err := h.TopicProof(ctx, 7); err != nil || again != name || !bytes.Equal(p2, proof) {
+		t.Fatalf("the proof of topic 7 asked again: %s, %v", again, err)
+	}
+	if got := h.Trees()[len(h.Trees())-1].Reserved; got != 1 {
+		t.Fatalf("%d stamps reserved after one topic proven twice", got)
 	}
 	// One stamp a proof; the reservation is on disk.
 	if _, _, err := h.TopicProof(ctx, 8); err != nil {

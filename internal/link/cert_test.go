@@ -5,6 +5,8 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"io"
+	"net"
 	"net/netip"
 	"testing"
 	"time"
@@ -331,4 +333,91 @@ func TestCertsPerStream(t *testing.T) {
 	if held() != 0 {
 		t.Fatalf("%d addresses kept from the last stream", held())
 	}
+	b.g.mu.Lock()
+	tries := b.g.certTries
+	b.g.mu.Unlock()
+	if tries != 0 {
+		t.Fatalf("%d certificates counted against a stream that showed none", tries)
+	}
+}
+
+// TestCertsAskedAgain: when the peer's offer waits for its sheet, the
+// certificates behind it are passed over; once the offer is taken the
+// receiver asks, the sender shows them again, and they are taken.
+func TestCertsAskedAgain(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	c := newChain()
+	a, b := newEnd(t, c, 0x61, 12), newEnd(t, c, 0x62, 12)
+	network := sha256.Sum256([]byte("tm_lab_net"))
+	pfx, _ := bca.PrefixV1.Network(network)
+	store := headerwork.NewStore()
+	ca, addrs := certs(t, a.w, store, 700, subnet(pfx, 1), 2)
+	a.tune = func(cfg *Config) { cfg.Certs = ca }
+	b.tune = func(cfg *Config) {
+		cfg.Prefix, cfg.Certified, cfg.CertParams = pfx, true, bca.Lab(bca.FromStore(store), 1)
+	}
+	ck := &clock{t: time.Unix(1_800_000_000, 0)}
+	a.start(t, b.id, network, ck, false)
+	b.start(t, a.id, network, ck, false)
+	// The stream from a to b holds back a's first sheet until b asks for it.
+	connectVia(t, ctx, a.g, b.g, func(w io.Writer) io.Writer { return &holdSheet{w: w} })
+	k := &b.g.Counters
+	wait(t, "the certificates taken after all", func() bool { return k.Certs.Load() == 2 })
+	if k.CertEarly.Load() != 2 || k.Parked.Load() == 0 {
+		t.Fatalf("early %d, parked %d: the offer did not wait for its sheet", k.CertEarly.Load(), k.Parked.Load())
+	}
+	if err := a.g.Send(ctx, [][]byte{packet6(addrs[1])}, 0); err != nil {
+		t.Fatal(err)
+	}
+	wait(t, "delivery", func() bool { return b.delivered() == 1 })
+	// Asked a second time, a does not answer: once a stream.
+	b.g.enqueue(KindNeedCerts, nil)
+	time.Sleep(200 * time.Millisecond)
+	if n := k.Certs.Load() + k.CertRefused.Load(); n != 2 {
+		t.Fatalf("%d certificates seen: the sender answered twice", n)
+	}
+}
+
+// holdSheet drops the first sheet frame written through it, so the carrier
+// behind it arrives first and its sheet only when it is asked for.
+type holdSheet struct {
+	w    io.Writer
+	done bool
+}
+
+func (h *holdSheet) Write(p []byte) (int, error) {
+	if !h.done && len(p) > 4 && p[4] == KindSheet {
+		h.done = true
+		return len(p), nil
+	}
+	return h.w.Write(p)
+}
+
+// via is a stream whose writes pass through w.
+type via struct {
+	net.Conn
+	w io.Writer
+}
+
+func (v *via) Write(p []byte) (int, error) { return v.w.Write(p) }
+
+// connectVia is connect with a's writes passed through wrap.
+func connectVia(t *testing.T, ctx context.Context, a, b *Gateway, wrap func(io.Writer) io.Writer) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	accepted := make(chan net.Conn, 1)
+	go func() { c, _ := ln.Accept(); accepted <- c }()
+	ca, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cb := <-accepted
+	t.Cleanup(func() { _ = ca.Close(); _ = cb.Close() })
+	go func() { _ = a.Run(ctx, &via{Conn: ca, w: wrap(ca)}) }()
+	go func() { _ = b.Run(ctx, cb) }()
 }

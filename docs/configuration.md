@@ -425,7 +425,7 @@ one count for each reason something was dropped or put off:
 | `parked`, `park_full`, `park_aged` | carriers held for their sheet; dropped because too many were held; dropped because the sheet did not come within 30 s |
 | `skipped` | frames of a kind, payload type or suite this build does not know; a certificate where none is asked for |
 | `certificates_taken`, `certificates_refused`, `certificates_early` | the peer's certificates that verified; that did not, or came after the 16th; that came before its first offer and were not looked at |
-| `not_ipv6`, `outside_prefix`, `forged_source` | packets dropped, on a named network: not IPv6; source outside the network's prefix; source not certified by the peer |
+| `not_ipv6`, `outside_prefix`, `forged_source` | packets dropped where sources are checked (a provable name, or `-certified`): not IPv6; source outside the network's prefix; source not certified by the peer |
 | `sync_failed`, `replies_dropped`, `emit_errors` | the record of stamps used did not reach the disk; replies not written; delivered packets the device refused |
 
 The exit status is 0 on a clean end (a signal included). It is 2 for a flag

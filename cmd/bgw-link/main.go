@@ -262,6 +262,12 @@ func serve(ctx context.Context, c config, stdout, stderr io.Writer) error {
 		if code != verify.Verified {
 			return fmt.Errorf("-topic-proof does not prove %s: %s (%s)", c.topic, code, why)
 		}
+		// Until an owner can grant its network to others, one end of the
+		// link must be the owner: a proof is public, and without this any
+		// two gateways could run on anyone's name and prefix.
+		if topic.Owner != id && topic.Owner != peer {
+			return fmt.Errorf("-topic-proof proves %s to %x, which is neither this gateway nor -peer", c.topic, topic.Owner)
+		}
 		if prefix, err = bca.PrefixV1.Network(network); err != nil {
 			return err
 		}

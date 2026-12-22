@@ -659,13 +659,13 @@ func chainTopic(ctx context.Context, args []string, stdout, stderr io.Writer) er
 	var n uint
 	fs := newFlagSet("topic", "topic -home DIR -out FILE [-n N]", stderr)
 	fs.StringVar(&home, "home", "", "the lab home directory (required)")
-	fs.UintVar(&n, "n", 0, "which topic of the sheet: each number is another network")
+	fs.UintVar(&n, "n", 0, "which topic of the sheet: each number is another network. A topic proven before is written again; a new one uses a stamp of the oldest topic sheet with one left, and the name printed says which sheet")
 	fs.StringVar(&out, "out", "", "write the ownership proof to this file (mode 0644; required): a gateway's -topic-proof")
 	if err := parseChainFlags(fs, args); err != nil {
 		return err
 	}
 	if out == "" {
-		return errors.New("-out is required: the proof uses a stamp, so it is kept")
+		return errors.New("-out is required")
 	}
 	if n > 1<<32-1 {
 		return errors.New("-n is out of range")
