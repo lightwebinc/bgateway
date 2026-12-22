@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/bsv-blockchain/go-sdk/chainhash"
 	ec "github.com/bsv-blockchain/go-sdk/primitives/ec"
 	"github.com/bsv-blockchain/go-sdk/transaction"
 	"github.com/bsv-blockchain/go-sdk/wallet"
@@ -185,7 +186,11 @@ func registerMake(ctx context.Context, url, dir, prefix string, n int, stdout, s
 		// may have been signed and broadcast all the same.
 		return fmt.Errorf("the wallet's payment: %w. It may have paid anyway: keep %s, and run -finish, which looks for this registration in the wallet's %q basket; only if the wallet shows no such payment once it has settled may the file be removed to start again", err, path, registrationBasket)
 	}
-	// The txid first, before anything else is read: the wallet has paid.
+	// The txid first, before anything else is read: the wallet has paid. A
+	// wallet that names none (all zeros) leaves it to -finish's search.
+	if res.Txid == (chainhash.Hash{}) {
+		return fmt.Errorf("the wallet paid and named no transaction: keep %s, and run -finish once it is mined; it finds the registration in the wallet's %q basket", path, registrationBasket)
+	}
 	rec.Txid = res.Txid.String()
 	if err := writeRegistration(path, &rec); err != nil {
 		return fmt.Errorf("the wallet paid %s and it could NOT be written to %s (%w): note the txid, and do not register again", rec.Txid, path, err)

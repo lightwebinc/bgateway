@@ -36,6 +36,12 @@ type payWallet struct {
 	// RandomizeOutputs might; failAfterSend pays and broadcasts, then
 	// answers an error, as a call that timed out after the wallet acted.
 	changeFirst, failAfterSend bool
+	// zeroTxid names no transaction in a successful answer.
+	zeroTxid bool
+	// coinVout is the output of coin the next payment spends.
+	coinVout uint32
+	// history is every registration paid, all listed in the basket.
+	history []transaction.Outpoint
 }
 
 func newPayWallet(t *testing.T, c *testchain.Chain, seed byte) *payWallet {
@@ -77,10 +83,10 @@ func (w *payWallet) CreateAction(_ context.Context, args wallet.CreateActionArgs
 	change, _ := p2pkh.Lock(addr)
 	unlock, _ := p2pkh.Unlock(w.key, nil)
 	tx := transaction.NewTransaction()
-	tx.AddInputFromTx(w.coin, 0, unlock)
+	tx.AddInputFromTx(w.coin, w.coinVout, unlock)
 	lock := script.Script(args.Outputs[0].LockingScript)
 	reg := &transaction.TransactionOutput{Satoshis: args.Outputs[0].Satoshis, LockingScript: &lock}
-	chg := &transaction.TransactionOutput{Satoshis: w.coin.Outputs[0].Satoshis - 1 - 200, LockingScript: change}
+	chg := &transaction.TransactionOutput{Satoshis: w.coin.Outputs[w.coinVout].Satoshis - 1 - 200, LockingScript: change}
 	if w.changeFirst {
 		reg, chg = chg, reg
 	}
@@ -97,8 +103,16 @@ func (w *payWallet) CreateAction(_ context.Context, args wallet.CreateActionArgs
 		return nil, err
 	}
 	w.paid = tx
+	vout := uint32(0)
+	if w.changeFirst {
+		vout = 1
+	}
+	w.history = append(w.history, transaction.Outpoint{Txid: *tx.TxID(), Index: vout})
 	if w.failAfterSend {
 		return nil, errors.New("context deadline exceeded")
+	}
+	if w.zeroTxid {
+		return &wallet.CreateActionResult{Tx: beef}, nil
 	}
 	return &wallet.CreateActionResult{Txid: *tx.TxID(), Tx: beef}, nil
 }
@@ -107,22 +121,25 @@ func (w *payWallet) ListOutputs(_ context.Context, args wallet.ListOutputsArgs, 
 	if args.Basket != registrationBasket || args.Include != wallet.OutputIncludeEntireTransactions {
 		w.t.Errorf("listOutputs: %+v", args)
 	}
-	if w.paid == nil || w.spent {
-		return &wallet.ListOutputsResult{}, nil
+	res := &wallet.ListOutputsResult{}
+	if w.spent || len(w.history) == 0 {
+		return res, nil
 	}
-	tx := w.paid
-	tx.MerklePath, _, _ = w.chain.Proof(tx.TxID().String())
-	b, err := tx.BEEF()
+	beef := transaction.NewBeefV2()
+	for _, op := range w.history {
+		tx := w.chain.Tx(op.Txid.String())
+		tx.MerklePath, _, _ = w.chain.Proof(op.Txid.String())
+		if _, err := beef.MergeTransaction(tx); err != nil {
+			return nil, err
+		}
+		res.Outputs = append(res.Outputs, wallet.Output{Satoshis: 1, Spendable: true, Outpoint: op})
+	}
+	b, err := beef.Bytes()
 	if err != nil {
 		return nil, err
 	}
-	vout := uint32(0)
-	if w.changeFirst {
-		vout = 1
-	}
-	return &wallet.ListOutputsResult{TotalOutputs: 1, BEEF: b, Outputs: []wallet.Output{{
-		Satoshis: 1, Spendable: true, Outpoint: transaction.Outpoint{Txid: *tx.TxID(), Index: vout},
-	}}}, nil
+	res.BEEF, res.TotalOutputs = b, uint32(len(res.Outputs)) //nolint:gosec // a handful
+	return res, nil
 }
 
 func registerRun(t *testing.T, args ...string) (int, string) {
@@ -219,8 +236,13 @@ func TestRegisterFromWallet(t *testing.T) {
 	// first: the file is kept, and -finish finds the payment in the basket
 	// by its modifiers, at output 1.
 	odd := newPayWallet(t, c, 0x44)
-	odd.changeFirst, odd.failAfterSend = true, true
 	use(odd)
+	// An earlier registration by the same wallet and identity, of another
+	// prefix and modifiers, is in the basket too: the search must pass it.
+	must(0, "registration ", "-wallet", url, "-dir", filepath.Join(t.TempDir(), "earlier"), "-prefix", "2001:db8:0:b::/64", "-modifiers", "2")
+	odd.coin, odd.coinVout = odd.paid, 1
+	odd.coin.MerklePath, _, _ = c.Proof(odd.paid.TxID().String())
+	odd.changeFirst, odd.failAfterSend = true, true
 	lost := filepath.Join(t.TempDir(), "lost")
 	must(1, "may have paid anyway", "-wallet", url, "-dir", lost, "-prefix", "2001:db8:0:7::/64", "-modifiers", "2")
 	if rec, err := readRegistration(filepath.Join(lost, registrationFile)); err != nil || rec.Txid != "" || !rec.Asked || len(rec.Modifiers) != 2 {
@@ -248,8 +270,17 @@ func TestRegisterFromWallet(t *testing.T) {
 	use(none)
 	nothing := filepath.Join(t.TempDir(), "nothing")
 	must(1, "may have paid anyway", "-wallet", url, "-dir", nothing, "-prefix", "2001:db8:0:8::/64", "-modifiers", "1")
-	none.paid = nil
+	none.history = nil
 	must(1, "holds no output carrying this registration", "-wallet", url, "-dir", nothing, "-finish", "-header-source", src, "-spends", spends, "-lab-bits", "1")
+
+	// A wallet that pays and names no transaction: the file is kept, and
+	// -finish finds it by the search.
+	zero := newPayWallet(t, c, 0x47)
+	zero.zeroTxid = true
+	use(zero)
+	unnamed := filepath.Join(t.TempDir(), "unnamed")
+	must(1, "named no transaction", "-wallet", url, "-dir", unnamed, "-prefix", "2001:db8:0:c::/64", "-modifiers", "1")
+	must(0, "found the registration in the wallet's basket", "-wallet", url, "-dir", unnamed, "-finish", "-header-source", src, "-spends", spends, "-lab-bits", "1")
 
 	// A payment not mined yet: the wallet holds no proof.
 	use(newPayWallet(t, c, 0x43))
