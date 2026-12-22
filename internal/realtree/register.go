@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"time"
 
+	"github.com/bsv-blockchain/go-sdk/chainhash"
 	ec "github.com/bsv-blockchain/go-sdk/primitives/ec"
 	"github.com/bsv-blockchain/go-sdk/script"
 	"github.com/bsv-blockchain/go-sdk/transaction"
@@ -348,9 +349,22 @@ func (h *Home) Certificate(mod int, count uint8) (*bca.Cert, netip.Addr, error) 
 	if err != nil {
 		return nil, netip.Addr{}, fmt.Errorf("realtree: registration prefix: %w", err)
 	}
+	if r.Acceptance == "" {
+		// A registration proven by a build from before the acceptance: the
+		// home signs for its own outpoint now, once.
+		txid := chainhash.DoubleHashH(raw)
+		acc, err := bca.SignOutpoint(context.Background(), h.wallet, Originator, txid, 0)
+		if err != nil {
+			return nil, netip.Addr{}, fmt.Errorf("realtree: the registration's acceptance: %w", err)
+		}
+		r.Acceptance = hex.EncodeToString(acc)
+		if err := h.save(); err != nil {
+			return nil, netip.Addr{}, err
+		}
+	}
 	acc, err := hex.DecodeString(r.Acceptance)
-	if err != nil || len(acc) == 0 {
-		return nil, netip.Addr{}, fmt.Errorf("realtree: registration acceptance: %v", err)
+	if err != nil {
+		return nil, netip.Addr{}, fmt.Errorf("realtree: registration acceptance: %w", err)
 	}
 	return NewCertificate(raw, proof, [bca.HeaderSize]byte(hb), pfx, r.Modifiers, h.Signer().Identity, acc, mod, count)
 }

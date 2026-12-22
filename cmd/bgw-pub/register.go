@@ -409,6 +409,9 @@ func walletProof(ctx context.Context, w wallet.Interface, txid string, want bca.
 	if len(res.Outputs) > 0 && err != nil {
 		return nil, 0, nil, fmt.Errorf("the wallet's transactions: %w", err)
 	}
+	var found *transaction.Transaction
+	var foundVout uint32
+	var foundProof *transaction.MerklePath
 	for _, o := range res.Outputs {
 		id := o.Outpoint.Txid.String()
 		if txid != "" && id != txid {
@@ -425,7 +428,19 @@ func walletProof(ctx context.Context, w wallet.Interface, txid string, want bca.
 			}
 			continue
 		}
-		return tx, vout, beef.FindBump(id), nil
+		if txid != "" {
+			return tx, vout, beef.FindBump(id), nil
+		}
+		// With no txid to go by, one match only: a second output carrying
+		// the same registration is a copy of the lock, and which of the two
+		// the wallet paid is not for this search to guess.
+		if found != nil {
+			return nil, 0, nil, fmt.Errorf("the wallet's %q basket holds this registration twice (%s and %s): write the txid the wallet paid into the record's \"txid\" and run -finish again", registrationBasket, found.TxID(), id)
+		}
+		found, foundVout, foundProof = tx, vout, beef.FindBump(id)
+	}
+	if found != nil {
+		return found, foundVout, foundProof, nil
 	}
 	if txid != "" {
 		return nil, 0, nil, fmt.Errorf("the wallet's %q basket does not hold %s: it was spent (its addresses are withdrawn) or never paid", registrationBasket, txid)
