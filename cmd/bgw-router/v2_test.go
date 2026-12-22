@@ -365,3 +365,74 @@ func TestV2Flags(t *testing.T) {
 		}
 	}
 }
+
+// TestV2NotAdmitted: a publisher the policy does not admit is refused
+// before anything is parked or fetched.
+func TestV2NotAdmitted(t *testing.T) {
+	p := newPub2(t, 0x27)
+	stranger := newPub2(t, 0x28)
+	stranger.roots = p.roots
+	st := stranger.sheet(t, 4)
+	fetches := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) { fetches++; http.NotFound(w, q) }))
+	defer srv.Close()
+	r, _ := router2(t, p, func(c *config) { c.treeFetchURL = srv.URL })
+	a := udp6("[2001:db8:1::10]:4000", "[2001:db8:2::20]:5000", 64, "stranger")
+	r.Handle(context.Background(), stranger.delivery(t, st, 0, false, a))
+	r.Handle(context.Background(), stranger.delivery(t, st, 1, true, a))
+	text := metrics2(r)
+	for _, l := range []string{`bgw_router_v2_refused_total{reason="not_allowed"} 2`, "bgw_router_v2_parked_total 0",
+		"bgw_router_v2_sheet_fetches_total 0", "bgw_router_v2_sheets_total 0"} {
+		if !metric(t, text, l) {
+			t.Errorf("metrics lack %q", l)
+		}
+	}
+	if fetches != 0 {
+		t.Errorf("%d fetches for a publisher not admitted", fetches)
+	}
+}
+
+// TestV2RefusedBatchBringsSheet: after a restart a batch waits for a sheet
+// that then arrives inside a batch refused as a duplicate. The sheet is
+// held all the same, and the waiting batch goes out.
+func TestV2RefusedBatchBringsSheet(t *testing.T) {
+	p := newPub2(t, 0x29)
+	st := p.sheet(t, 8)
+	path := filepath.Join(t.TempDir(), "stamps.log")
+	a := udp6("[2001:db8:1::10]:4000", "[2001:db8:2::20]:5000", 64, "before")
+	b := udp6("[2001:db8:1::10]:4000", "[2001:db8:2::20]:5000", 64, "after")
+	first := p.delivery(t, st, 0, true, a)
+	ctx := context.Background()
+	r, recv := router2(t, p, func(c *config) { c.stampsLog = path })
+	r.Handle(ctx, append([]byte{}, first...))
+	same(t, recv(1), [][]byte{expect(t, a)})
+	closeVerifier(r, config{})
+	r, recv = router2(t, p, func(c *config) { c.stampsLog = path })
+	r.Handle(ctx, p.delivery(t, st, 1, false, b))
+	wait2(t, r, "bgw_router_v2_park_batches 1")
+	r.Handle(ctx, first)
+	same(t, recv(1), [][]byte{expect(t, b)})
+	wait2(t, r, `bgw_router_v2_refused_total{reason="duplicate"} 1`, "bgw_router_v2_park_released_total 1",
+		`bgw_router_v2_refused_total{reason="sheet_miss"} 0`)
+}
+
+// TestV2Known: a publisher is known to the park once a batch of its passed.
+func TestV2Known(t *testing.T) {
+	p := newPub2(t, 0x2a)
+	st := p.sheet(t, 4)
+	r, recv := router2(t, p, nil)
+	other := [33]byte{2, 9}
+	if !r.v2.isKnown(p.id) || r.v2.isKnown(other) {
+		t.Fatal("the policy's list is not what is known at the start")
+	}
+	r.v2.known = func([33]byte) bool { return false }
+	if r.v2.isKnown(p.id) {
+		t.Fatal("known with no list and no batch")
+	}
+	a := udp6("[2001:db8:1::10]:4000", "[2001:db8:2::20]:5000", 64, "proof")
+	r.Handle(context.Background(), p.delivery(t, st, 0, true, a))
+	recv(1)
+	if !r.v2.isKnown(p.id) || r.v2.isKnown(other) {
+		t.Fatal("a batch that passed did not make its publisher known")
+	}
+}

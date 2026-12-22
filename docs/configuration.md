@@ -153,21 +153,42 @@ Under `-v2`:
   At most 8 sheets are fetched at once; `-tree-fetch-queue` does not apply:
   with every slot busy, the next batch that parks for the sheet asks again.
 - A batch that parks is checked again when its sheet arrives, by a fetch or
-  inside a later batch, and is refused as `sheet_miss` at `-park-max-age`.
-  A refused batch's stamp is not used up. Batches of one sheet may be
-  emitted out of arrival order across a park.
+  inside a later batch (also one that is itself refused), and is refused as
+  `sheet_miss` at `-park-max-age`. A batch refused before policy
+  (`sheet_miss`, `park_full`, `wrong_network` and the like) leaves its stamp
+  unused; a batch that passes the check and is then dropped by policy has
+  used its stamp. Batches of one sheet may be emitted out of arrival order
+  across a park.
+- A sheet is fetched at most `-tree-fetch-attempts` times while its batches
+  wait. A fetch that fails is tried again after an eighth of
+  `-park-max-age`, then double that; a sheet the source does not have is
+  not asked for again.
+- When a batch parks, its publisher is only claimed: the sheet that would
+  prove it is what is missing. A record forged under an admitted
+  publisher's key therefore parks and starts a fetch under that
+  publisher's share, and can crowd out that publisher's own waiting
+  batches and fetches until its sheets are held. Carry sheets in band
+  (`bgw-pub -tree-every`) where forged input is possible. A publisher gets
+  its own park share when the policy lists it or a batch of its passed
+  here; every other claim shares a quarter of the park.
+- The record of stamps used grows by one entry (72 bytes) for every batch
+  taken and is not pruned yet. When a write to it fails, every later batch
+  is refused as `unavailable` until the router is restarted, and
+  `bgw_router_v2_stamps_sync_errors_total` climbs.
 - A record names its network by TopicID. It is served when the policy's
-  `topic` list holds a name with that TopicID; `mode` rules do not apply to
-  a version 2 record, which the policy treats as a publisher that takes
-  either mode.
+  `topic` list holds a name with that TopicID. A version 2 record carries
+  no mode: the policy treats it as a publisher that takes either, so it is
+  stripped and emitted when the policy's `mode` allows that.
 - A policy with a certified `inner_src` rule and `-flows` are refused at
   start: certificates by publisher are not read yet.
 - `-sig-path`, `-max-trees*` and `-max-pending*` do not apply. A sheet needs
   one confirmation and a face value of at least 1 satoshi a stamp.
 - The counters are `bgw_router_v2_*`: accepted, refused per reason (the
-  checker's reasons, plus `delivery` and `park_full`), sheets held and
-  evicted, the park, sheet fetches, and the record of stamps used. The
-  policy, emit, per-publisher and usage counters are the same as version 1.
+  checker's reasons, plus `delivery`, `park_full` and `panic`), sheets held
+  and evicted, the park, sheet fetches, and the record of stamps used. The
+  policy, emit and usage counters are the same as version 1. In the
+  per-publisher counters every refusal before policy is counted under the
+  unknown publisher: a refused batch's publisher is not proven.
 
 ## The policy document
 

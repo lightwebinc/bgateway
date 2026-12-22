@@ -104,8 +104,10 @@ type Batch struct {
 	// Created is when the publisher made it, microseconds since 1970.
 	Created uint64
 	// Sheet and Vout are the stamp it used.
-	Sheet   chainhash.Hash
-	Vout    uint32
+	Sheet chainhash.Hash
+	Vout  uint32
+	// Carrier is the carrier's txid.
+	Carrier chainhash.Hash
 	Packets [][]byte
 }
 
@@ -390,7 +392,7 @@ func (c *Checker) Check(ctx context.Context, obj []byte, network [32]byte) (*Bat
 			return nil, claim(c.refuse(BadSheet, "the sheet that came is not the one the carrier spends"))
 		}
 	}
-	_, code, why := c.cfg.Verifier.CheckOn(ctx, s, raw, c.p)
+	st, code, why := c.cfg.Verifier.CheckOn(ctx, s, raw, c.p)
 	if code != verify.Verified {
 		r := Refused
 		switch code {
@@ -403,7 +405,11 @@ func (c *Checker) Check(ctx context.Context, obj []byte, network [32]byte) (*Bat
 		case verify.Error:
 			r = Unavailable
 		}
-		return nil, c.refuse(r, "%s: %s", code, why)
+		// The sheet is named, and held: a caller with batches waiting for
+		// it can let them go though this one is refused.
+		rf := c.refuse(r, "%s: %s", code, why)
+		rf.Sheet = pk.Sheet
+		return nil, rf
 	}
 	// The stamp is recorded, and reaches the disk at the caller's next
 	// Sync: after a crash a batch from the last interval may be delivered
@@ -411,7 +417,7 @@ func (c *Checker) Check(ctx context.Context, obj []byte, network [32]byte) (*Bat
 	c.Counters.Accepted.Add(1)
 	c.Counters.Packets.Add(uint64(len(pkts)))
 	return &Batch{Publisher: rec.Publisher, Network: rec.Network, Seq: rec.Seq, Created: rec.Created,
-		Sheet: pk.Sheet, Vout: pk.Vout, Packets: pkts}, nil
+		Sheet: pk.Sheet, Vout: pk.Vout, Carrier: st.Carrier, Packets: pkts}, nil
 }
 
 // ErrSize is an object Mint built that is larger than a router takes.
