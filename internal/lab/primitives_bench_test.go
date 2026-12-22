@@ -115,7 +115,7 @@ func BenchmarkBUMPVerify(b *testing.B) {
 		b.Run(fmt.Sprintf("depth%d", depth), func(b *testing.B) {
 			s := NewHeaderStore()
 			txid := chainhash.DoubleHashH([]byte("bump bench"))
-			mp, err := s.Place(txid, depth, 1000, Rand(uint64(depth)))
+			mp, err := Place(s, txid, depth, 1000, Rand(uint64(depth)))
 			if err != nil {
 				b.Fatal(err)
 			}

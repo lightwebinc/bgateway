@@ -6,7 +6,6 @@
 package lab
 
 import (
-	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
@@ -19,81 +18,12 @@ import (
 	ec "github.com/bsv-blockchain/go-sdk/primitives/ec"
 	"github.com/bsv-blockchain/go-sdk/script"
 	"github.com/bsv-blockchain/go-sdk/transaction"
-	"github.com/bsv-blockchain/go-sdk/transaction/chaintracker"
 	"github.com/bsv-blockchain/go-sdk/transaction/template/p2pkh"
 	"github.com/decred/dcrd/dcrec/secp256k1/v4"
 )
 
 // MaxDepth bounds a synthetic block's tree height (2^32 leaves).
 const MaxDepth = 32
-
-// HeaderStore maps heights to Merkle roots (and, when registered, headers). It
-// implements go-sdk's chaintracker.ChainTracker. It is safe for concurrent use.
-type HeaderStore struct {
-	mu      sync.RWMutex
-	roots   map[uint32]chainhash.Hash
-	headers map[uint32]*block.Header
-	tip     uint32
-}
-
-var _ chaintracker.ChainTracker = (*HeaderStore)(nil)
-
-// NewHeaderStore returns an empty store.
-func NewHeaderStore() *HeaderStore {
-	return &HeaderStore{roots: map[uint32]chainhash.Hash{}, headers: map[uint32]*block.Header{}}
-}
-
-// Register records root as the Merkle root at height.
-func (s *HeaderStore) Register(height uint32, root chainhash.Hash) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.roots[height] = root
-	if height > s.tip {
-		s.tip = height
-	}
-}
-
-// RegisterHeader records h at height, and its Merkle root with it.
-func (s *HeaderStore) RegisterHeader(height uint32, h *block.Header) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	c := *h
-	s.headers[height] = &c
-	s.roots[height] = h.MerkleRoot
-	if height > s.tip {
-		s.tip = height
-	}
-}
-
-// Header returns a copy of the header at height, if one was registered.
-func (s *HeaderStore) Header(height uint32) (*block.Header, bool) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	h, ok := s.headers[height]
-	if !ok {
-		return nil, false
-	}
-	c := *h
-	return &c, true
-}
-
-// IsValidRootForHeight reports whether root is the registered root at height.
-func (s *HeaderStore) IsValidRootForHeight(_ context.Context, root *chainhash.Hash, height uint32) (bool, error) {
-	if root == nil {
-		return false, nil
-	}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	r, ok := s.roots[height]
-	return ok && r == *root, nil
-}
-
-// CurrentHeight returns the highest registered height.
-func (s *HeaderStore) CurrentHeight(context.Context) (uint32, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.tip, nil
-}
 
 // MerkleProof places txid at a random index of a synthetic block of 2^depth
 // leaves and returns a BUMP for it at height, with the root it proves. Only
@@ -143,7 +73,7 @@ func fillRandom(rng *rand.Rand, b []byte) {
 
 // Place places txid in a synthetic block at height, registers the root, and
 // returns the BUMP.
-func (s *HeaderStore) Place(txid chainhash.Hash, depth int, height uint32, rng *rand.Rand) (*transaction.MerklePath, error) {
+func Place(s *HeaderStore, txid chainhash.Hash, depth int, height uint32, rng *rand.Rand) (*transaction.MerklePath, error) {
 	mp, root, err := MerkleProof(txid, depth, height, rng)
 	if err != nil {
 		return nil, err
@@ -167,54 +97,6 @@ func NewHeader(prev, root chainhash.Hash, timestamp uint32) *block.Header {
 		MerkleRoot: root,
 		Timestamp:  timestamp,
 		Bits:       HeaderBits,
-	}
-}
-
-// LeadingZeroBits counts the leading zero bits of a block hash read as the
-// proof-of-work number, that is in display order (the last byte of the
-// internal order first), as a difficulty target compares it.
-func LeadingZeroBits(h chainhash.Hash) int {
-	n := 0
-	for i := len(h) - 1; i >= 0; i-- {
-		b := h[i]
-		if b == 0 {
-			n += 8
-			continue
-		}
-		for mask := byte(0x80); mask != 0 && b&mask == 0; mask >>= 1 {
-			n++
-		}
-		return n
-	}
-	return n
-}
-
-// MaxGrindBits bounds Grind so a test cannot ask for a search that never ends
-// in practice.
-const MaxGrindBits = 40
-
-// Grind increments h's nonce (and, when the nonce wraps, its timestamp) until
-// the double SHA-256 of the header has at least minBits leading zero bits. It
-// returns the number of hashes tried.
-func Grind(h *block.Header, minBits int) (uint64, error) {
-	if minBits < 0 || minBits > MaxGrindBits {
-		return 0, fmt.Errorf("lab: grind bits %d outside [0, %d]", minBits, MaxGrindBits)
-	}
-	buf := h.Bytes()
-	var tries uint64
-	for {
-		binary.LittleEndian.PutUint32(buf[76:], h.Nonce)
-		binary.LittleEndian.PutUint32(buf[68:], h.Timestamp)
-		first := sha256.Sum256(buf)
-		hash := chainhash.Hash(sha256.Sum256(first[:]))
-		tries++
-		if LeadingZeroBits(hash) >= minBits {
-			return tries, nil
-		}
-		h.Nonce++
-		if h.Nonce == 0 {
-			h.Timestamp++
-		}
 	}
 }
 

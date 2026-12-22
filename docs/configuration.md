@@ -181,7 +181,7 @@ The router's usage tap names the policy by the SHA-256 of this document.
 ## The headers file
 
 One block per line, blank lines and lines starting with `#` skipped, at
-most 64 MiB:
+most 256 MiB (a larger file is refused whole):
 
 ```text
 # HEIGHT MERKLE_ROOT (64 hex, the usual reversed chainhash order)
