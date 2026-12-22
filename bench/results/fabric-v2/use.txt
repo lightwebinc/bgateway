@@ -1,0 +1,14 @@
+USE table, window 1000000000000 s; read S! and E! first, then U!
+== aax (1719 s)
+  CPU (all)                  U mean   27% peak   59%              S runq max 39/32 cpus, PSI cpu  37%            E -                               S!   
+  CPU (busiest core)         U peak  100%, mean   67%             S softirq peak   3%                            E -                            U!      
+  CPU thermal/frequency      U temp max 90 C, freq min 3045/4982 MHz S hot                                          E -                               S!   
+  Memory                     U used peak   50% (30.1 GiB avail min) S PSI mem   1%, scans 0, swap 36524 pg         E oom kills 0                     S!   
+  NIC cibr0                  U rx peak     0 tx peak    14 MB/s (  1% of 10G) S missed 0, dropped 0                          E errors 0                             
+  NIC enp4s0                 U rx peak    14 tx peak     1 MB/s (  1% of 10G) S missed 0, dropped 0                          E errors 0                             
+  Softnet (rx backlog)       U -                                  S dropped 0, time_squeeze 300                  E -                               S!   
+  UDP sockets                U in peak 292 dgram/s                S RcvbufErrors 0, SndbufErrors 0               E InErrors 0                           
+  TCP                        U -                                  S backlog drops 0, rcvq drops 0                E retrans 14109, RSTs 1806           E!
+  Disk nvme0n1               U util peak  66%, wr peak    31 MB/s S queue peak 2.6, PSI io  13%                  E -                               S!   
+  Disk sda                   U util peak 203%, wr peak   261 MB/s S queue peak 3.1, PSI io  13%                  E -                            U! S!   
+  Disk sdb                   U util peak 155%, wr peak   262 MB/s S queue peak 3.1, PSI io  13%                  E -                            U! S!   

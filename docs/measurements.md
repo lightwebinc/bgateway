@@ -1382,3 +1382,127 @@ for long. One run, so the drop from 631 to 519 is not attributed.
 loopback, and the two-host run is one run on a quiet 10 Gb/s network with
 no distance. The synthetic packets are small. The rate past the reservation
 limit (signing a carrier for each batch, one at a time) was not profiled.
+
+## 15. The fabric path: record version 1 against version 2 (2026-12-22)
+
+Both versions of the router's per-record work, back to back in one session
+on one host, so the two share its condition. `bgw-bench` (section 2's end to
+end loop) ran with `-record 1` and then `-record 2` in each of three passes:
+shapes 1x1280, 16x1280, 64x1280 and 64x64, at 1, 8 and 16 cores, backends
+default and bdk, 2 s warm-up and 8 s measured per phase, cycles of 256
+records. Version 2 is the shared checker (`internal/fabric`) with one sheet
+per cycle and the router's durable record of stamps used on tmpfs. Loopback
+only. Raw lines: `bench/results/fabric-v2/`.
+
+Host: AMD Ryzen 9 5900XT (16 cores, 32 threads, SHA extensions), go1.27.5,
+the lab's load host, held for the run (no other lab work). This is not the
+host of sections 1 to 13, so the version 1 figures here are not those
+sections' figures.
+
+### 15.1 Batches per second
+
+Median of three passes, with the lowest and highest. No batch was refused
+and no packet dropped in any phase.
+
+| Backend | Shape | Cores | Version 1 batches/s | Version 2 batches/s | Version 1 over version 2 | Router CPU per core, v1 / v2 |
+|---|---|---|---|---|---|---|
+| default | 1x1280 | 1 | 6,037 (5,921 to 6,259) | 1,329 (1,300 to 1,349) | 4.5 | 0.97 / 0.98 |
+| default | 1x1280 | 8 | 41,222 (40,989 to 41,386) | 8,859 (8,807 to 8,895) | 4.7 | 0.92 / 0.92 |
+| default | 1x1280 | 16 | 69,115 (68,634 to 69,849) | 14,693 (13,830 to 14,883) | 4.7 | 0.92 / 0.92 |
+| default | 16x1280 | 1 | 4,827 (4,815 to 4,841) | 1,167 (1,123 to 1,177) | 4.1 | 0.99 / 0.99 |
+| default | 16x1280 | 8 | 30,132 (29,459 to 30,195) | 7,397 (7,279 to 7,512) | 4.1 | 0.92 / 0.91 |
+| default | 16x1280 | 16 | 41,669 (41,340 to 42,509) | 11,204 (10,386 to 11,243) | 3.7 | 0.83 / 0.87 |
+| default | 64x1280 | 1 | 2,891 (2,754 to 2,914) | 823 (797 to 848) | 3.5 | 0.98 / 0.98 |
+| default | 64x1280 | 8 | 14,554 (14,277 to 14,825) | 4,589 (4,325 to 4,683) | 3.2 | 0.88 / 0.89 |
+| default | 64x1280 | 16 | 15,682 (15,336 to 15,806) | 5,777 (5,188 to 5,867) | 2.7 | 0.77 / 0.80 |
+| default | 64x64 | 1 | 5,267 (5,197 to 5,335) | 1,247 (1,220 to 1,254) | 4.2 | 0.97 / 0.98 |
+| default | 64x64 | 8 | 34,693 (34,402 to 35,214) | 8,409 (8,343 to 8,410) | 4.1 | 0.92 / 0.92 |
+| default | 64x64 | 16 | 54,775 (54,762 to 55,050) | 13,365 (12,418 to 13,743) | 4.1 | 0.90 / 0.90 |
+| bdk | 1x1280 | 1 | 21,949 (21,572 to 22,728) | 1,919 (1,893 to 1,922) | 11.4 | 0.99 / 0.94 |
+| bdk | 1x1280 | 8 | 144,078 (141,365 to 144,089) | 13,134 (12,993 to 13,169) | 11.0 | 0.96 / 0.94 |
+| bdk | 1x1280 | 16 | 220,957 (219,400 to 228,344) | 21,533 (21,300 to 21,578) | 10.3 | 0.90 / 0.92 |
+| bdk | 16x1280 | 1 | 10,960 (10,878 to 11,380) | 1,607 (1,518 to 1,679) | 6.8 | 0.98 / 0.96 |
+| bdk | 16x1280 | 8 | 58,993 (58,236 to 61,620) | 10,248 (10,063 to 10,431) | 5.8 | 0.90 / 0.93 |
+| bdk | 16x1280 | 16 | 65,483 (60,376 to 66,123) | 14,784 (13,148 to 14,850) | 4.4 | 0.78 / 0.86 |
+| bdk | 64x1280 | 1 | 4,234 (4,180 to 4,370) | 1,018 (1,005 to 1,024) | 4.2 | 0.98 / 0.95 |
+| bdk | 64x1280 | 8 | 19,294 (18,495 to 20,377) | 5,403 (5,091 to 5,527) | 3.6 | 0.90 / 0.88 |
+| bdk | 64x1280 | 16 | 16,247 (14,500 to 16,448) | 6,033 (5,942 to 6,090) | 2.7 | 0.75 / 0.74 |
+| bdk | 64x64 | 1 | 13,715 (13,178 to 13,885) | 1,809 (1,722 to 1,838) | 7.6 | 0.97 / 0.96 |
+| bdk | 64x64 | 8 | 85,865 (73,093 to 89,059) | 11,942 (11,824 to 12,103) | 7.2 | 0.93 / 0.93 |
+| bdk | 64x64 | 16 | 115,366 (100,734 to 117,707) | 19,114 (16,184 to 19,173) | 6.0 | 0.84 / 0.90 |
+
+Version 2 takes 2.7 to 11.4 times the CPU of version 1 for one batch. The
+gap is widest where the signature is most of a batch (one packet) and with
+the native backend, which makes a one-packet version 1 batch 3.6 times
+cheaper (166 to 46 us) and a version 2 one 1.4 times (752 to 521 us).
+
+### 15.2 Time per batch at one core
+
+One over the median rate; the difference is what version 2 adds to a batch.
+
+| Shape | default: v1 | default: v2 | added | bdk: v1 | bdk: v2 | added |
+|---|---|---|---|---|---|---|
+| 1x1280 | 166 us | 752 us | 587 us | 46 us | 521 us | 476 us |
+| 16x1280 | 207 us | 857 us | 650 us | 91 us | 622 us | 531 us |
+| 64x1280 | 346 us | 1,215 us | 869 us | 236 us | 982 us | 746 us |
+| 64x64 | 190 us | 802 us | 612 us | 73 us | 553 us | 480 us |
+
+Version 2 adds about 480 to 870 us to a batch, most of it whatever the
+batch holds. That fixed cost is what a profile of the check shows (default backend, 1x1280,
+`BenchmarkCheck` in `internal/fabric`): about half is two signature checks
+(the record's, and the stamp's spend through the script engine), about 40%
+two key derivations from the publisher's identity (the record key and the
+stamp key), and most of the rest parsing the publisher's key. Version 1 makes one
+signature check against a key it holds with the tree. The derivations and
+the key parse run in go-sdk's own curve code whatever the backend, which is
+why the native backend moves version 2 so little.
+
+### 15.3 The record of stamps used
+
+| Backend | Shape | Cores | Stamps in the durable log (median of 3) | Stamps in memory (1 run) |
+|---|---|---|---|---|
+| bdk | 1x1280 | 1 | 1,919 | 2,045 |
+| bdk | 1x1280 | 8 | 13,134 | 13,012 |
+| bdk | 64x1280 | 1 | 1,018 | 1,086 |
+| bdk | 64x1280 | 8 | 5,403 | 5,267 |
+| default | 1x1280 | 1 | 1,329 | 1,318 |
+| default | 1x1280 | 8 | 8,859 | 8,007 |
+| default | 64x1280 | 1 | 823 | 815 |
+| default | 64x1280 | 8 | 4,589 | 4,506 |
+
+Keeping the stamps in the router's log on tmpfs shows no cost here: the log
+was within 7% of memory in every row, and faster by 10% in one. The memory
+figures are one run each. The bench writes at most 256 entries to a log before it starts a
+new one, and does not write through on a timer as the router does.
+
+### 15.4 The host during the run (USE)
+
+Sampled each second over the 1,719 s of the run.
+
+| Resource | Utilization | Saturation | Errors |
+|---|---|---|---|
+| CPU, all 32 | mean 27%, peak 59% | run queue up to 39 of 32, CPU pressure 37% | - |
+| CPU, busiest core | peak 100%, mean 67% | softirq peak 3% | - |
+| CPU heat and clock | 90 C at the hottest | clock as low as 3,045 of 4,982 MHz | - |
+| Memory | half used, 30 GiB free at the lowest | memory pressure 1%, no scans, 36,524 pages swapped | no OOM kill |
+| TCP, host wide | - | no backlog or receive queue drops | 14,109 retransmits and 1,806 resets, not attributed |
+| Network ports | 1% of 10 Gb/s | no drops | 0 |
+| Disks | two data disks busy, 260 MB/s written; the system disk 66% busy | queue peak 3.1, I/O pressure 13% | - |
+
+The bench's router side is CPU bound by design: at one core its core is 94
+to 99% busy in both versions. Three things on the host were not the bench:
+other processes used 1.6 to 3.9 CPUs during the measured
+windows, another job wrote to two data disks (the bench writes to tmpfs),
+and the CPU ran hot enough to lower its clock. All three fall on both
+versions alike within a pass, and the passes agree (the ranges above), so
+the ratios stand; the absolute rates are this host on this day. Past 8
+cores the router's cores were less busy in both versions (0.74 to 0.92 at
+16), so the 16-core rows say little about either version's scaling.
+
+### 15.5 What this decides
+
+Version 1 stays until version 2's fixed cost is brought down. The first
+change to try, alone, is to keep per sheet what is the same for every batch
+on it: the parsed identity and the two derived keys. A second, after it, is
+the stamp's spend checked directly in place of the script engine. Each is
+in bcommon `postage`, and each gets this section's table again.
