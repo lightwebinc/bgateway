@@ -43,12 +43,17 @@ the header source must both hold the node's own block).
            coinbase: only on a regtest chain you run (development and tests).
            Mines blocks paying the home's funding key (generatetoaddress);
            a coinbase is spendable once 100 blocks bury it
+  register mint the station's one registration (bcommon bca): its
+           certified addresses, under a key of its own, apart from any sheet;
+           pay its fee from the pool, settle it, wait for its proof and verify
+           the first address against the real header
+  cert     write the station's certificate for one of its addresses
   mint     mint one funding tree with its certified-address registration,
            pay its fee from the pool, settle it, wait for its proof, derive
            and verify the certified address against the real header, and
-           write the flow descriptor
-  prove    wait again for the proof of a tree whose mint stopped after it
-           was settled, and finish it
+           write the flow descriptor; with -v2, a sheet of stamps only
+  prove    wait again for the proof of a tree or registration whose mint
+           stopped after it was settled, and finish it
   status   the home's identity, coin and trees
   headers  export whole headers for a height range as a router's -headers file
 
@@ -66,12 +71,14 @@ func chainMain(ctx context.Context, args []string, stdout, stderr io.Writer) int
 		return 0
 	}
 	cmds := map[string]func(context.Context, []string, io.Writer, io.Writer) error{
-		"init":    chainInit,
-		"fund":    chainFund,
-		"mint":    chainMint,
-		"prove":   chainProve,
-		"status":  chainStatus,
-		"headers": chainHeaders,
+		"init":     chainInit,
+		"fund":     chainFund,
+		"mint":     chainMint,
+		"register": chainRegister,
+		"cert":     chainCert,
+		"prove":    chainProve,
+		"status":   chainStatus,
+		"headers":  chainHeaders,
 	}
 	f, ok := cmds[args[0]]
 	if !ok {
@@ -442,6 +449,14 @@ func chainStatus(ctx context.Context, args []string, stdout, stderr io.Writer) e
 	for _, id := range h.PendingFunds() {
 		fmt.Fprintf(stdout, "wallet payment %s is waiting to be taken (chain fund -take)\n", id)
 	}
+	if r, ok := h.Registration(); ok {
+		state := "proven"
+		if !r.Proven() {
+			state = "PENDING (bgw-pub chain prove)"
+		}
+		fmt.Fprintf(stdout, "registration %s %s height %d block %s prefix %s, %d modifiers, fee %d, zero bits %d\n",
+			r.Txid, state, r.Height, r.Block, r.Prefix, len(r.Modifiers), r.Fee, r.ZeroBits)
+	}
 	for _, t := range h.Trees() {
 		state := "proven"
 		if !t.Proven() {
@@ -511,12 +526,95 @@ func (mf *mintFlags) params(stderr io.Writer) (realtree.MintParams, error) {
 }
 
 func printTree(w io.Writer, h *realtree.Home, t *realtree.TreeRecord) {
+	if t.SheetKey != "" { // a sheet: stamps only, in no flow descriptor
+		fmt.Fprintf(w, "sheet %s\n  height %d, block %s\n  stamps %d x %d sat, fee %d sat, topic %s\n",
+			t.Txid, t.Height, t.Block, t.Outputs, t.Satoshis, t.Fee, t.Topic)
+		fmt.Fprint(w, sheetLine(t))
+		return
+	}
 	fmt.Fprintf(w, "tree %s\n  height %d, block %s\n  header hash leading zero bits %d\n  outputs %d x %d sat, fee %d sat\n  certified address %s (prefix %s, topic %s)\n",
 		t.Txid, t.Height, t.Block, t.ZeroBits, t.Outputs, t.Satoshis, t.Fee, t.Address, t.Prefix, t.Topic)
-	if t.SheetKey == "" { // a version 2 sheet is in no flow descriptor
-		fmt.Fprintf(w, "  flow descriptor %s\n", h.DescriptorPath(t.Topic))
-	}
+	fmt.Fprintf(w, "  flow descriptor %s\n", h.DescriptorPath(t.Topic))
 	fmt.Fprint(w, sheetLine(t))
+}
+
+func chainRegister(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	var nf nodeFlags
+	var prefix string
+	var modifiers, labBits int
+	var timeout, poll time.Duration
+	fs := newFlagSet("register", "register -home DIR -asset URL -settle arcade:URL|rpc [-rpc URL] [flags]", stderr)
+	nf.register(fs, true, true, true)
+	fs.StringVar(&prefix, "prefix", DefaultPrefix.String(), "the /64 the station's certified addresses sit in")
+	fs.IntVar(&modifiers, "modifiers", 8, "modifiers the registration commits to (1 to 32): one address each")
+	fs.IntVar(&labBits, "lab-bits", 1, "LAB ONLY: verify the first address under the lab work rule with this many leading zero header bits")
+	fs.DurationVar(&timeout, "timeout", defaultChainTimeout, "how long to wait for the registration's proof")
+	fs.DurationVar(&poll, "poll", 5*time.Second, "how often to ask the node whether it mined")
+	if err := parseChainFlags(fs, args); err != nil {
+		return err
+	}
+	pfx, err := netip.ParsePrefix(prefix)
+	if err != nil {
+		return fmt.Errorf("-prefix: %w", err)
+	}
+	n, err := nf.node(false, true, true)
+	if err != nil {
+		return err
+	}
+	h, err := realtree.Open(nf.home)
+	if err != nil {
+		return err
+	}
+	defer h.Close()
+	r, err := h.Register(ctx, n, realtree.RegisterParams{
+		Prefix: pfx, Modifiers: modifiers, LabBits: labBits, Timeout: timeout, Poll: poll,
+		Note: func(format string, args ...any) { fmt.Fprintf(stderr, "bgw-pub: "+format+"\n", args...) },
+	})
+	if r != nil && r.Proven() {
+		fmt.Fprintf(stdout, "registration %s\n  height %d, block %s\n  prefix %s, %d modifiers, fee %d sat\n", r.Txid, r.Height, r.Block, r.Prefix, len(r.Modifiers), r.Fee)
+		if _, addr, cerr := h.Certificate(0, 0); cerr == nil {
+			fmt.Fprintf(stdout, "  first certified address %s\n", addr)
+		}
+	}
+	return err
+}
+
+func chainCert(_ context.Context, args []string, stdout, stderr io.Writer) error {
+	var home, out string
+	var mod, count int
+	fs := newFlagSet("cert", "cert -home DIR [-modifier N] [-count C] [-out FILE]", stderr)
+	fs.StringVar(&home, "home", "", "the lab home directory (required)")
+	fs.IntVar(&mod, "modifier", 0, "which committed modifier: one address each")
+	fs.IntVar(&count, "count", 0, "the collision count (0 to 2), for an address duplicate address detection found in use")
+	fs.StringVar(&out, "out", "", "write the certificate's bytes to this file (mode 0644); without it they are printed in hex")
+	if err := parseChainFlags(fs, args); err != nil {
+		return err
+	}
+	if count < 0 || count > 2 {
+		return errors.New("-count must be 0, 1 or 2")
+	}
+	h, err := realtree.Open(home)
+	if err != nil {
+		return err
+	}
+	defer h.Close()
+	c, addr, err := h.Certificate(mod, uint8(count))
+	if err != nil {
+		return err
+	}
+	b, err := c.MarshalBinary()
+	if err != nil {
+		return err
+	}
+	if out == "" {
+		fmt.Fprintf(stdout, "address %s\ncertificate %s\n", addr, hex.EncodeToString(b))
+		return nil
+	}
+	if err := os.WriteFile(out, b, 0o644); err != nil { //nolint:gosec // a certificate is public
+		return err
+	}
+	fmt.Fprintf(stdout, "address %s\ncertificate %s (%d bytes)\n", addr, out, len(b))
+	return nil
 }
 
 func chainMint(ctx context.Context, args []string, stdout, stderr io.Writer) error {

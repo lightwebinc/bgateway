@@ -115,9 +115,13 @@ const treeLinger = 3 * time.Second
 func main() {
 	log.SetFlags(0)
 	log.SetPrefix("bgw-pub: ")
-	if len(os.Args) > 1 && os.Args[1] == "chain" {
+	if len(os.Args) > 1 && (os.Args[1] == "chain" || os.Args[1] == "register") {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-		code := chainMain(ctx, os.Args[2:], os.Stdout, os.Stderr)
+		sub := chainMain
+		if os.Args[1] == "register" {
+			sub = registerMain
+		}
+		code := sub(ctx, os.Args[2:], os.Stdout, os.Stderr)
 		stop()
 		os.Exit(code)
 	}
@@ -149,7 +153,7 @@ func main() {
 	flag.BoolVar(&c.trace, "trace", false, "write one line per published carrier to stderr: its txid, the tree output it spends, and each inner packet")
 	flag.StringVar(&c.src, "src", "", `the synthetic packets' IPv6 source: an address, or "certified" (the certified address of the tree each batch spends; needs -chain-home, where it is the default)`)
 	flag.Usage = func() {
-		fmt.Fprintf(flag.CommandLine.Output(), "usage: bgw-pub [flags]\n       bgw-pub chain COMMAND [flags]   (real-chain trees: init, fund, mint, prove, status, headers)\n\nFlags:\n")
+		fmt.Fprintf(flag.CommandLine.Output(), "usage: bgw-pub [flags]\n       bgw-pub chain COMMAND [flags]   (lab chain trees: init, fund, register, cert, mint, prove, status, headers)\n       bgw-pub register [flags]        (a station's certified-address registration, paid by a BRC-100 wallet)\n\nFlags:\n")
 		flag.PrintDefaults()
 	}
 	flag.Parse()

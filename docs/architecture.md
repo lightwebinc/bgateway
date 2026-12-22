@@ -352,6 +352,19 @@ chains. Construction, work rules, measurements and the patent caveat:
 [internal/bca/README.md](../internal/bca/README.md). The mainnet rule on a
 difficulty-1 lab chain: [measurements.md](measurements.md) section 12.
 
+**The station's registration (record version 2).** With version 2 sheets
+the registration leaves the funding tree: a station registers once, in a
+transaction of its own, under a registration key of its own (bcommon `bca`:
+the `certified address` protocol, key id `registration`, counterparty
+anyone), and every sheet after it carries stamps only, so its addresses
+stay put while sheets come and go. Spending the registration output
+withdraws its addresses. In the lab, `bgw-pub chain register` pays it from
+the home's pool and `chain cert` writes a certificate; on a real chain,
+`bgw-pub register` has a BRC-100 wallet sign and pay it, and `-finish`
+writes the certificates once it is mined, each verified under the paper's
+rule ([configuration.md](configuration.md#bgw-pub-register)). The version 1
+funding tree still carries its own registration output, as above.
+
 ## Real-chain trees (regtest)
 
 Every other tree in this repository is mined on the synthetic lab chain.
