@@ -1540,7 +1540,7 @@ The same run again, same host, same script, exclusive lock, three passes,
 tagged; raw lines in `bench/results/fabric-v2-keys/`). Two changes lie
 between the tables: a held sheet keeps the keys a passed carrier derived,
 and a reader parses a lock's public key once in place of three times.
-Version 1's code did not change; its rates moved by 0 to 7%, which is the
+Version 1's code did not change; its one-core rates moved by 0 to 7%, the
 noise between the two runs. No refusals, nothing left in the stamps
 directory.
 
