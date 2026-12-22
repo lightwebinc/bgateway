@@ -1615,3 +1615,48 @@ back to every sheet the home may spend.
 directly, one to one. No rate (section 15). No batch sent twice and no
 restart on the stamp record, which no command can stage; the unit tests
 cover both.
+
+## 17. The fabric path on record version 2, through the plane (2026-12-22)
+
+The same sheet, registration, certificate and policy as section 16, now
+through the lab edge: `bgw-pub -v2` on one host submits to the edge's
+ingress proxy, the plane carries the batches under the topic
+`tm_bgw_fabric`, the edge's listener hands them to two consumer lanes, and
+a `bgw-router -v2` on each of two other hosts reads its lane. Each router
+host announced the topic to the edge (signed topic interest) before the
+run. Binaries at commit `1d9d915` (bcommon v0.68.0). Batches of 8 synthetic
+packets at 1,000 packets a second; a UDP counter stood behind each router.
+
+| Case | Sent | Router A | Router B |
+|---|---|---|---|
+| Source = the certified address | 200 batches, 1,600 packets | `v2_accepted` 201, emitted 1,608 | `v2_accepted` 200, emitted 1,600 |
+| Source = an address nobody certified | 8 batches, 64 packets | `v2_accepted` 8, `not_certified` 64, emitted 0 | the same |
+| Router A restarted on its stamp record, then the certified source | 8 batches, 64 packets | `v2_accepted` 8, emitted 64, `v2_stamps_recorded` 217; 1 old batch parked, `sheet_miss` | `v2_accepted` 8, emitted 64 |
+| Router A withdraws the topic, then the certified source | 8 batches, 64 packets | nothing arrives | `v2_accepted` 8, emitted 64 |
+
+The publisher reported no build failure and no dropped packet in any case.
+Between the edge's metric snapshots the listener dispatched 12 repair
+requests on the BEEF flow; no router missed a batch.
+
+**One batch arrived twice at router A, and was taken twice.** Router A had
+run alone a few minutes earlier and taken 200 batches. The last of those
+(stamp 512) was delivered to its lane again when the lane came back for
+this run. Router A took it because its stamp record from the earlier pass
+had been deleted with its directory (the host removes a user's files in
+shared memory when the last session ends). With the record in place the
+stamp is refused; that is the reason `-v2` with `-listen` will not start
+without `-stamps-log`, and the record must sit on a disk that outlasts the
+session.
+
+**A restarted router forgets its sheets.** After the restart the same old
+batch arrived a third time. It carries no sheet, the restarted router no
+longer held one, so it parked, the fetch found nobody serving
+(`-tree-fetch-url` pointed nowhere in this run) and it expired as
+`sheet_miss`. Harmless here, but a router that restarts in the middle of a
+publisher's sheet waits for the next batch that carries the sheet
+(`-tree-every`) unless it can fetch it. Sheets it has checked are not kept
+across a restart.
+
+**What it does not show.** No rate through the plane (section 15 is one
+host). One publisher. One edge. Router B's host was lent by another
+consumer for about a minute.
