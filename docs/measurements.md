@@ -1355,6 +1355,30 @@ was delivered once, with no refusal, until the sender's last stamp was
 spent; the sender then stopped with exit code 1, as it does when stamps run
 out. This run proves the link between hosts and says nothing about rate.
 
-**What it does not.** The measured runs are one host and loopback: nothing
-in them is about a network. The synthetic packets are small. The rate past the reservation
+**Across two hosts, measured (2026-12-22).** The same two hosts with no
+rate limit (`-rate 0`), batches of 8, nothing else running on the lab:
+7,000 batches (56,000 packets) were sent and each was delivered once in
+15.4 s. The median busy second carried 519 batches (peak 650), against 631
+on one host.
+
+| Resource | Utilization | Saturation | Errors |
+|---|---|---|---|
+| Sender CPU, busiest core | peak 38%, mean 19% | run queue 11 of 32 | - |
+| Sender disk | peak 74% busy, 26 MB/s written | queue peak 1.7, I/O pressure 14% | - |
+| Sender 10 Gb/s port | 7 MB/s (1%) | no drops on the port (2 on the bond above it) | 0 |
+| Sender TCP pipe | - | send queue peak 10.7 kB, limited by the receiver's window 16% of its busy time | `ss` retrans 0/6 (none outstanding, 6 in all) |
+| Switch | - | no port dropped | - |
+| Receiver CPU, busiest core | peak 21%, mean 6% | run queue 2 of 16 | - |
+| Receiver disk | peak 4% busy, 25 MB/s written | queue peak 0.2 | - |
+| Receiver 10 Gb/s port | 7 MB/s (1%) | no drops | 0 |
+| Receiver TCP pipe | - | receive queue peak 321 kB | 0 retransmitted |
+
+Nothing on the network is near a limit. The busiest resource is the
+sender's disk, which fits the reservation write found on one host; the
+receiver's queue shows it fell behind for moments but never held the sender
+for long. One run, so the drop from 631 to 519 is not attributed.
+
+**What it does not.** All but the last measured run are one host and
+loopback, and the two-host run is one run on a quiet 10 Gb/s network with
+no distance. The synthetic packets are small. The rate past the reservation
 limit (signing a carrier for each batch, one at a time) was not profiled.
