@@ -59,6 +59,10 @@ const (
 	nReasons
 )
 
+// NReasons is the number of reasons, OK included: the size of an array
+// indexed by Reason.
+const NReasons = int(nReasons)
+
 var reasonNames = [nReasons]string{"ok", "oversize", "malformed", "shape", "sheet_miss", "bad_sheet", "not_allowed",
 	"duplicate", "double_use", "stale", "refused", "wrong_network", "type", "sealed", "bad_body", "unavailable"}
 

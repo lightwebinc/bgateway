@@ -409,6 +409,20 @@ func (m *meter) accepted(pub [33]byte, weight uint64, t *batchTally) {
 	}
 }
 
+// refusedAs commits a batch refused before policy for reason, against pub
+// when the refusal is tied to a verified publisher (nil otherwise).
+func (m *meter) refusedAs(reason string, pub *[33]byte, bytes int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s := m.unknown
+	if pub != nil {
+		s = m.statsLocked(*pub)
+	}
+	k := refKey{stageVerify, reason}
+	s.refB[k]++
+	s.refBB[k] += uint64(bytes)
+}
+
 // refused commits a batch the verifier refused.
 func (m *meter) refused(r *verify.Refusal, bytes int) {
 	m.mu.Lock()

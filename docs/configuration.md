@@ -137,6 +137,38 @@ not flags.
 The contract behind these flags, the leaf and feed formats, and the
 failure behavior are in [bflow-seam.md](bflow-seam.md).
 
+### Record version 2
+
+| Flag | Default | Notes |
+| --- | --- | --- |
+| `-v2` | off | read record version 2: each object is checked as a batch on a stamp of a sheet, by the checker every version 2 station shares (`internal/fabric`). A router reads one version: with `-v2` a version 1 record is refused |
+| `-stamps-log` | none | the file that records the stamps used, so a restart does not take a batch twice. Required with `-v2 -listen`; without it (`-in` only) the record lives in memory. One router holds the file at a time (a lock file sits beside it) |
+| `-stamps-sync` | `1s` | how often the record of stamps used is written through to disk. A stop that is not a clean exit forgets the stamps used since the last write: those batches could be taken once more after the restart |
+
+Under `-v2`:
+
+- The park flags (`-park-*`) bound batches that wait for a sheet, and
+  `-tree-fetch-url`, `-tree-fetch-timeout` and `-tree-fetch-attempts` fetch
+  sheets (`GET <url>/tree/<txid>`, which `bgw-pub -v2 -tree-listen` serves).
+  At most 8 sheets are fetched at once; `-tree-fetch-queue` does not apply:
+  with every slot busy, the next batch that parks for the sheet asks again.
+- A batch that parks is checked again when its sheet arrives, by a fetch or
+  inside a later batch, and is refused as `sheet_miss` at `-park-max-age`.
+  A refused batch's stamp is not used up. Batches of one sheet may be
+  emitted out of arrival order across a park.
+- A record names its network by TopicID. It is served when the policy's
+  `topic` list holds a name with that TopicID; `mode` rules do not apply to
+  a version 2 record, which the policy treats as a publisher that takes
+  either mode.
+- A policy with a certified `inner_src` rule and `-flows` are refused at
+  start: certificates by publisher are not read yet.
+- `-sig-path`, `-max-trees*` and `-max-pending*` do not apply. A sheet needs
+  one confirmation and a face value of at least 1 satoshi a stamp.
+- The counters are `bgw_router_v2_*`: accepted, refused per reason (the
+  checker's reasons, plus `delivery` and `park_full`), sheets held and
+  evicted, the park, sheet fetches, and the record of stamps used. The
+  policy, emit, per-publisher and usage counters are the same as version 1.
+
 ## The policy document
 
 A JSON object, at most 1 MiB. Unknown fields and trailing data are refused,
