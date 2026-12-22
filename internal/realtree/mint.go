@@ -119,7 +119,9 @@ type trackedSettler struct {
 
 func (t *trackedSettler) Submit(ctx context.Context, tx *transaction.Transaction) error {
 	err := t.Settler.Submit(ctx, tx)
-	if err == nil {
+	// An unresolved submission was taken and may yet mine: it counts as
+	// submitted, so its record is kept pending, never forgotten.
+	if err == nil || errors.Is(err, publish.ErrUnresolved) {
 		t.submitted = true
 	}
 	return err
@@ -289,24 +291,6 @@ func (h *Home) Prove(ctx context.Context, n Node, p MintParams) ([]TreeRecord, e
 		return nil, errors.New("realtree: prove needs the node's asset API")
 	}
 	var out []TreeRecord
-	if r := h.st.Registration; r != nil && r.Pending {
-		tx, err := hex.DecodeString(r.Tx)
-		if err != nil {
-			return out, err
-		}
-		reg, err := transaction.NewTransactionFromBytes(tx)
-		if err != nil {
-			return out, err
-		}
-		payer := h.payer(n, 0, &p, nil)
-		mp, height, err := payer.Await(ctx, "registration", reg)
-		if err != nil {
-			return out, err
-		}
-		if _, err := h.finishRegistration(ctx, n, reg, mp, height, &p); err != nil {
-			return out, err
-		}
-	}
 	for _, t := range h.Trees() {
 		if !t.Pending {
 			continue
@@ -325,6 +309,26 @@ func (h *Home) Prove(ctx context.Context, n Node, p MintParams) ([]TreeRecord, e
 			out = append(out, *r)
 		}
 		if err != nil {
+			return out, err
+		}
+	}
+	// The registration after the trees: a slow or stuck one holds no tree
+	// back (chain register -forget ends one that will never mine).
+	if r := h.st.Registration; r != nil && r.Pending {
+		tx, err := hex.DecodeString(r.Tx)
+		if err != nil {
+			return out, err
+		}
+		reg, err := transaction.NewTransactionFromBytes(tx)
+		if err != nil {
+			return out, err
+		}
+		payer := h.payer(n, 0, &p, nil)
+		mp, height, err := payer.Await(ctx, "registration", reg)
+		if err != nil {
+			return out, err
+		}
+		if _, err := h.finishRegistration(ctx, n, reg, mp, height, &p); err != nil {
 			return out, err
 		}
 	}

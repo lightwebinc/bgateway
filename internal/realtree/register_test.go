@@ -6,11 +6,13 @@ import (
 	"net/netip"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/bsv-blockchain/go-sdk/block"
 	"github.com/bsv-blockchain/go-sdk/transaction"
 	"github.com/lightwebinc/bcommon/bca"
 	"github.com/lightwebinc/bcommon/headerwork"
+	"github.com/lightwebinc/bcommon/publish"
 )
 
 // TestRegister: the station registers once, in a transaction of its own
@@ -109,5 +111,69 @@ func TestRegister(t *testing.T) {
 	stx, _ := rec.Transaction()
 	if _, _, err := bca.FindRegistration(stx); !errors.Is(err, bca.ErrRegistration) {
 		t.Fatalf("a sheet with a registration: %v", err)
+	}
+}
+
+// refusingSettler refuses every submission: nothing reaches the network.
+type refusingSettler struct{ publish.Settler }
+
+func (refusingSettler) Submit(context.Context, *transaction.Transaction) error {
+	return errors.New("refused: no")
+}
+
+// unresolvedSettler submits, then answers that no verdict came: the
+// transaction may yet mine.
+type unresolvedSettler struct{ publish.Settler }
+
+func (u unresolvedSettler) Submit(ctx context.Context, tx *transaction.Transaction) error {
+	if err := u.Settler.Submit(ctx, tx); err != nil {
+		return err
+	}
+	return &publish.UnresolvedError{TxID: tx.TxID().String()}
+}
+
+// TestRegisterSettlement: a registration that never reached the network is
+// forgotten and its coin returned; one whose settlement is unresolved is
+// kept pending, cannot be forgotten while the node holds it or once it is
+// mined, and is finished by Prove.
+func TestRegisterSettlement(t *testing.T) {
+	ctx := context.Background()
+	h, f, n := fundedHome(t)
+	p := RegisterParams{Prefix: netip.MustParsePrefix("2001:db8:0:7::/64"), Modifiers: 2, LabBits: 1, Timeout: 300 * time.Millisecond, Poll: 10 * time.Millisecond}
+	coins := len(h.wallet.Pool.Outputs())
+
+	refused := n
+	refused.Settler = refusingSettler{n.Settler}
+	if _, err := h.Register(ctx, refused, p); err == nil {
+		t.Fatal("a refused registration")
+	}
+	if _, ok := h.Registration(); ok || len(h.wallet.Pool.Outputs()) != coins {
+		t.Fatalf("after a refusal: registration kept %v, %d coins (want %d)", ok, len(h.wallet.Pool.Outputs()), coins)
+	}
+	if _, err := h.ForgetRegistration(ctx, n); err == nil {
+		t.Fatal("forgot a registration that is not there")
+	}
+
+	unresolved := n
+	unresolved.Settler = unresolvedSettler{n.Settler}
+	if _, err := h.Register(ctx, unresolved, p); err == nil {
+		t.Fatal("an unresolved registration that never mined finished")
+	}
+	r, ok := h.Registration()
+	if !ok || !r.Pending {
+		t.Fatalf("an unresolved registration was not kept pending: %+v %v", r, ok)
+	}
+	if _, err := h.ForgetRegistration(ctx, n); err == nil || !strings.Contains(err.Error(), "unmined") {
+		t.Fatalf("forgot a registration the node holds: %v", err)
+	}
+	f.Mine(1)
+	if _, err := h.ForgetRegistration(ctx, n); !errors.Is(err, ErrMined) {
+		t.Fatalf("forgot a mined registration: %v", err)
+	}
+	if _, err := h.Prove(ctx, n, MintParams{Timeout: time.Second, Poll: 10 * time.Millisecond, LabBits: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if r, _ := h.Registration(); !r.Proven() {
+		t.Fatalf("prove did not finish the registration: %+v", r)
 	}
 }

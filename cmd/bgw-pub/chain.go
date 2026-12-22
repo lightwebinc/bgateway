@@ -46,14 +46,15 @@ the header source must both hold the node's own block).
   register mint the station's one registration (bcommon bca): its
            certified addresses, under a key of its own, apart from any sheet;
            pay its fee from the pool, settle it, wait for its proof and verify
-           the first address against the real header
+           the first address against the real header; -forget ends one that
+           will never mine
   cert     write the station's certificate for one of its addresses
   mint     mint one funding tree with its certified-address registration,
            pay its fee from the pool, settle it, wait for its proof, derive
            and verify the certified address against the real header, and
            write the flow descriptor; with -v2, a sheet of stamps only
   prove    wait again for the proof of a tree or registration whose mint
-           stopped after it was settled, and finish it
+           stopped after it was settled, and finish it (trees first)
   status   the home's identity, coin and trees
   headers  export whole headers for a height range as a router's -headers file
 
@@ -550,8 +551,27 @@ func chainRegister(ctx context.Context, args []string, stdout, stderr io.Writer)
 	fs.IntVar(&labBits, "lab-bits", 1, "LAB ONLY: verify the first address under the lab work rule with this many leading zero header bits")
 	fs.DurationVar(&timeout, "timeout", defaultChainTimeout, "how long to wait for the registration's proof")
 	fs.DurationVar(&poll, "poll", 5*time.Second, "how often to ask the node whether it mined")
+	forget := fs.Bool("forget", false, "end a pending registration that will never mine (dropped, double-spent, or the chain reset); refused while the node shows it mined or holds it; needs only -home and -asset")
 	if err := parseChainFlags(fs, args); err != nil {
 		return err
+	}
+	if *forget {
+		n, err := nf.node(false, true, false)
+		if err != nil {
+			return err
+		}
+		h, err := realtree.Open(nf.home)
+		if err != nil {
+			return err
+		}
+		defer h.Close()
+		r, _ := h.Registration()
+		returned, err := h.ForgetRegistration(ctx, n)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(stdout, "registration %s is forgotten; its fee coin %s\n", r.Txid, map[bool]string{true: "is back in the pool", false: "was spent elsewhere and is not returned"}[returned])
+		return nil
 	}
 	pfx, err := netip.ParsePrefix(prefix)
 	if err != nil {

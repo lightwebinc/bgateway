@@ -32,6 +32,10 @@ type payWallet struct {
 	coin  *transaction.Transaction
 	paid  *transaction.Transaction
 	spent bool
+	// changeFirst puts the change at output 0, as a wallet that ignores
+	// RandomizeOutputs might; failAfterSend pays and broadcasts, then
+	// answers an error, as a call that timed out after the wallet acted.
+	changeFirst, failAfterSend bool
 }
 
 func newPayWallet(t *testing.T, c *testchain.Chain, seed byte) *payWallet {
@@ -75,8 +79,13 @@ func (w *payWallet) CreateAction(_ context.Context, args wallet.CreateActionArgs
 	tx := transaction.NewTransaction()
 	tx.AddInputFromTx(w.coin, 0, unlock)
 	lock := script.Script(args.Outputs[0].LockingScript)
-	tx.AddOutput(&transaction.TransactionOutput{Satoshis: args.Outputs[0].Satoshis, LockingScript: &lock})
-	tx.AddOutput(&transaction.TransactionOutput{Satoshis: w.coin.Outputs[0].Satoshis - 1 - 200, LockingScript: change})
+	reg := &transaction.TransactionOutput{Satoshis: args.Outputs[0].Satoshis, LockingScript: &lock}
+	chg := &transaction.TransactionOutput{Satoshis: w.coin.Outputs[0].Satoshis - 1 - 200, LockingScript: change}
+	if w.changeFirst {
+		reg, chg = chg, reg
+	}
+	tx.AddOutput(reg)
+	tx.AddOutput(chg)
 	if err := tx.Sign(); err != nil {
 		return nil, err
 	}
@@ -88,6 +97,9 @@ func (w *payWallet) CreateAction(_ context.Context, args wallet.CreateActionArgs
 		return nil, err
 	}
 	w.paid = tx
+	if w.failAfterSend {
+		return nil, errors.New("context deadline exceeded")
+	}
 	return &wallet.CreateActionResult{Txid: *tx.TxID(), Tx: beef}, nil
 }
 
@@ -104,8 +116,12 @@ func (w *payWallet) ListOutputs(_ context.Context, args wallet.ListOutputsArgs, 
 	if err != nil {
 		return nil, err
 	}
+	vout := uint32(0)
+	if w.changeFirst {
+		vout = 1
+	}
 	return &wallet.ListOutputsResult{TotalOutputs: 1, BEEF: b, Outputs: []wallet.Output{{
-		Satoshis: 1, Spendable: true, Outpoint: transaction.Outpoint{Txid: *tx.TxID(), Index: 0},
+		Satoshis: 1, Spendable: true, Outpoint: transaction.Outpoint{Txid: *tx.TxID(), Index: vout},
 	}}}, nil
 }
 
@@ -121,6 +137,7 @@ func TestRegisterFromWallet(t *testing.T) {
 	srv := httptest.NewServer(c)
 	defer srv.Close()
 	src := "chaintracks:" + srv.URL + "/chaintracks/v2"
+	spends := "asset:" + srv.URL
 	w := newPayWallet(t, c, 0x41)
 	stranger := newPayWallet(t, c, 0x42)
 	realWallet := openWallet
@@ -143,6 +160,7 @@ func TestRegisterFromWallet(t *testing.T) {
 	must(1, "not an IPv6 /64", "-wallet", url, "-dir", dir, "-prefix", "2001:db8::/48")
 	must(1, "this host only", "-wallet", "auth+https://wallet.example", "-dir", dir, "-prefix", "2001:db8:0:5::/64")
 	must(1, "go with -finish", "-wallet", url, "-dir", dir, "-prefix", "2001:db8:0:5::/64", "-header-source", src)
+	must(1, "go with -finish", "-wallet", url, "-dir", dir, "-prefix", "2001:db8:0:5::/64", "-spends", spends)
 	must(1, "no registration in", "-wallet", url, "-dir", t.TempDir(), "-finish", "-header-source", src)
 	out := must(0, "registration ", "-wallet", url, "-dir", dir, "-prefix", "2001:db8:0:5::/64", "-modifiers", "3")
 	if !strings.Contains(out, w.paid.TxID().String()) {
@@ -154,14 +172,16 @@ func TestRegisterFromWallet(t *testing.T) {
 	must(1, "public chain", "-wallet", url, "-dir", dir, "-finish", "-header-source", "woc:main", "-lab-bits", "1")
 	// The paper's rule: a regtest header is under mainnet's floor, so the
 	// header source itself refuses it.
-	must(1, "the header at height", "-wallet", url, "-dir", dir, "-finish", "-header-source", src)
+	must(1, "-spends is required", "-wallet", url, "-dir", dir, "-finish", "-header-source", src)
+	must(1, "the header at height", "-wallet", url, "-dir", dir, "-finish", "-header-source", src, "-spends", spends)
+	must(1, "asset:URL needs", "-wallet", url, "-dir", dir, "-finish", "-header-source", src, "-spends", "asset:nowhere", "-lab-bits", "1")
 	use(stranger)
-	must(1, "is not the registration's", "-wallet", url, "-dir", dir, "-finish", "-header-source", src, "-lab-bits", "1")
+	must(1, "is not the registration's", "-wallet", url, "-dir", dir, "-finish", "-header-source", src, "-spends", spends, "-lab-bits", "1")
 	use(w)
 	w.spent = true
-	must(1, "withdrawn", "-wallet", url, "-dir", dir, "-finish", "-header-source", src, "-lab-bits", "1")
+	must(1, "withdrawn", "-wallet", url, "-dir", dir, "-finish", "-header-source", src, "-spends", spends, "-lab-bits", "1")
 	w.spent = false
-	out = must(0, "2001:db8:0:5:", "-wallet", url, "-dir", dir, "-finish", "-header-source", src, "-lab-bits", "1")
+	out = must(0, "2001:db8:0:5:", "-wallet", url, "-dir", dir, "-finish", "-header-source", src, "-spends", spends, "-lab-bits", "1")
 	if n := strings.Count(out, "cert-"); n != 3 {
 		t.Fatalf("finish: %d certificates:\n%s", n, out)
 	}
@@ -190,10 +210,51 @@ func TestRegisterFromWallet(t *testing.T) {
 		}
 	}
 
+	// The chain, not the wallet, says whether the output is unspent: spent
+	// on the chain while the wallet still lists it, it is refused.
+	c.SpendElsewhere(w.paid.TxID().String(), 0, strings.Repeat("cd", 32))
+	must(1, "withdrawn", "-wallet", url, "-dir", dir, "-finish", "-header-source", src, "-spends", spends, "-lab-bits", "1")
+
+	// A wallet that answers an error after it has paid, with the change
+	// first: the file is kept, and -finish finds the payment in the basket
+	// by its modifiers, at output 1.
+	odd := newPayWallet(t, c, 0x44)
+	odd.changeFirst, odd.failAfterSend = true, true
+	use(odd)
+	lost := filepath.Join(t.TempDir(), "lost")
+	must(1, "may have paid anyway", "-wallet", url, "-dir", lost, "-prefix", "2001:db8:0:7::/64", "-modifiers", "2")
+	if rec, err := readRegistration(filepath.Join(lost, registrationFile)); err != nil || rec.Txid != "" || !rec.Asked || len(rec.Modifiers) != 2 {
+		t.Fatalf("after the error: %+v %v", rec, err)
+	}
+	must(1, "registers once", "-wallet", url, "-dir", lost, "-prefix", "2001:db8:0:7::/64")
+	must(0, "found the registration in the wallet's basket", "-wallet", url, "-dir", lost, "-finish", "-header-source", src, "-spends", spends, "-lab-bits", "1")
+	if rec, _ := readRegistration(filepath.Join(lost, registrationFile)); rec.Txid != odd.paid.TxID().String() || rec.Vout != 1 || len(rec.Addresses) != 2 {
+		t.Fatalf("found: %+v", rec)
+	}
+	// The change first, and an answer: the txid and the registration's
+	// output are both kept.
+	first := newPayWallet(t, c, 0x46)
+	first.changeFirst = true
+	use(first)
+	second := filepath.Join(t.TempDir(), "second")
+	must(0, "registration ", "-wallet", url, "-dir", second, "-prefix", "2001:db8:0:a::/64", "-modifiers", "1")
+	if rec, _ := readRegistration(filepath.Join(second, registrationFile)); rec.Txid != first.paid.TxID().String() || rec.Vout != 1 || rec.Tx == "" {
+		t.Fatalf("change first: %+v", rec)
+	}
+	must(0, "2001:db8:0:a:", "-wallet", url, "-dir", second, "-finish", "-header-source", src, "-spends", spends, "-lab-bits", "1")
+	// One that paid nothing: no output in the basket carries it.
+	none := newPayWallet(t, c, 0x45)
+	none.failAfterSend = true
+	use(none)
+	nothing := filepath.Join(t.TempDir(), "nothing")
+	must(1, "may have paid anyway", "-wallet", url, "-dir", nothing, "-prefix", "2001:db8:0:8::/64", "-modifiers", "1")
+	none.paid = nil
+	must(1, "holds no output carrying this registration", "-wallet", url, "-dir", nothing, "-finish", "-header-source", src, "-spends", spends, "-lab-bits", "1")
+
 	// A payment not mined yet: the wallet holds no proof.
 	use(newPayWallet(t, c, 0x43))
 	c.SetHold(true)
 	held := filepath.Join(t.TempDir(), "held")
 	must(0, "registration ", "-wallet", url, "-dir", held, "-prefix", "2001:db8:0:6::/64", "-modifiers", "1")
-	must(1, "no proof", "-wallet", url, "-dir", held, "-finish", "-header-source", src, "-lab-bits", "1")
+	must(1, "no proof", "-wallet", url, "-dir", held, "-finish", "-header-source", src, "-spends", spends, "-lab-bits", "1")
 }

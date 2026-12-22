@@ -283,7 +283,7 @@ only through `fund`, which mines it or has a wallet on the chain pay it.
 | --- | --- |
 | `init` | creates the home: a new lab identity key and an empty coin pool. The directory must not exist, or be empty and 0700; it must not be inside a repository. Prints the identity key and the funding address |
 | `fund` | With `-from-wallet`: a BRC-100 wallet on the lab's chain pays `-sats` to the home's funding key and broadcasts; the payment is taken into the pool once it mines, its proof checked against `-header-source`. Nothing is mined and no node credentials are needed. Before the wallet is asked, three things must be on one chain: the node's tip and the block below it must carry the regtest target (`207fffff`), the header source must hold that block, and the wallet must say it is on a test network and answer that block's header byte for byte. A payment is written down in the home before its block is waited for; one not taken when the wait ends is named by its txid, is not paid again (a second `-from-wallet` is refused while one waits; `status` lists it), and is taken once mined with `-take TXID`. `-take` takes any mined payment to the home's funding key on that chain, once. A payment that never reached a block (the wallet's transaction was dropped, or the chain was reset) would block `-from-wallet` for good: `-forget TXID` ends the wait, and is refused while the node shows the payment mined. While a payment waits the home's state file carries version 3, which a build from before this refuses to open. The four ways (`-from-wallet`, `-take`, `-forget`, `-blocks`) do not mix: a flag of another way is an error. Without them: coinbase: only on a regtest chain you run (development and tests). Mines `-blocks` blocks through the node's `generatetoaddress`, paying the home's funding key (a testnet and regtest address, version 0x6f; a mainnet form is refused), and adds their coinbase to the pool. A coinbase is spendable once 100 blocks bury it |
-| `register` | mints the station's one registration (bcommon `bca`): a transaction of its own whose output commits to `-modifiers` random modifiers for `-prefix`, locked and signed under the station's registration key. Fee from the pool, settled, its proof awaited, the block's header read from the node, the first address verified under the lab rule. A second `register` is refused; one stopped after it was settled is finished by `prove`. Every version 2 sheet minted after it carries stamps only. While the home holds it, its state file carries version 5 |
+| `register` | mints the station's one registration (bcommon `bca`): a transaction of its own whose output commits to `-modifiers` random modifiers for `-prefix`, locked and signed under the station's registration key. Fee from the pool, settled, its proof awaited, the block's header read from the node, the first address verified under the lab rule. A second `register` is refused. One that was settled, or whose settlement had no verdict (it may yet mine), is kept pending and finished by `prove`, which proves pending trees first so a stuck registration holds none back; `register -forget` ends one that will never mine (dropped, double-spent, or the chain reset), refused while the node shows it mined or still holds it, and returns its fee coin to the pool when the node shows that coin unspent. Every version 2 sheet minted after it carries stamps only. While the home holds it, its state file carries version 5 |
 | `cert` | writes the station's certificate (bcommon `bca` encoding, magic `cac` 0x01) for modifier `-modifier` at collision count `-count`, to `-out` or as hex to stdout, and prints the address it certifies |
 | `mint` | mints one funding tree: fee from the pool, settled, its proof awaited, the certified address derived from the real header and verified under the lab rule, the flow descriptor written. Prints the tree's txid, height, block, the header's leading zero bits, the certified address and the descriptor's path |
 | `prove` | waits again for a tree whose mint ended after it was settled but before its proof arrived, and finishes it |
@@ -310,6 +310,7 @@ only through `fund`, which mines it or has a wallet on the chain pay it.
 | `-prefix` | `mint`, `register` | `2001:db8:0:1::/64` | the /64 the registration names: the certified address's subnet |
 | `-modifiers` | `mint`, `register` | `8` | modifiers the registration commits to, 1 to 32 |
 | `-lab-bits` | `mint`, `register`, `prove` | `1` | LAB ONLY: the lab work rule the certified address is verified under against the real header. A tree whose header has fewer leading zero bits is still kept (it is mined), and the command says so and exits non-zero. A router's `-bca-lab-bits` must not ask for more than the header carries |
+| `-forget` | `register` | off | end a pending registration that will never mine; needs only `-home` and `-asset` |
 | `-modifier`, `-count` | `cert` | `0`, `0` | the modifier (by its place in the registration) and the collision count (0 to 2) |
 | `-out` | `cert` | stdout, as hex | the certificate file, written 0600 |
 | `-timeout` | `mint`, `register`, `prove` | `10m0s` | the wait for the tree's proof |
@@ -331,7 +332,7 @@ and `rpc-auth` when the operator puts it there. None of it belongs in a reposito
 
 ```text
 bgw-pub register -wallet URL -dir DIR -prefix P/64 [-modifiers N]
-bgw-pub register -wallet URL -dir DIR -finish -header-source SPEC [-lab-bits N]
+bgw-pub register -wallet URL -dir DIR -finish -header-source SPEC [-spends SPEC] [-lab-bits N]
 ```
 
 A station's certified-address registration (bcommon `bca`) paid by a
@@ -344,16 +345,21 @@ is the lab's.
 
 The first form draws the modifiers, has the wallet sign the registration
 and writes `DIR/registration.json` (the identity key, prefix and modifiers)
-before the wallet is asked to pay; the txid and transaction are added once
-it has. A second registration in the same `-dir` is refused. Once the
-payment is mined, `-finish` checks that the wallet is the registration's,
-that the output is still in the wallet's basket (a spent one has withdrawn
-its addresses), reads the transaction and its proof from the wallet and the
-block's header from `-header-source`, checks the proof against the header,
-and writes a certificate for every modifier at collision count 0
-(`DIR/cert-N.bin`, 0600), each verified under the paper's rule first. It
-prints one line per address: its place, the address and the certificate
-file.
+before the wallet is asked to pay. The txid is written the moment the
+wallet names it, before anything else is read; then the transaction and the
+registration's output. A wallet error does not prove nothing was paid (a
+call that timed out may have been signed and broadcast): the file is kept,
+and `-finish` looks for the registration in the wallet's basket by its
+modifiers, prefix and identity. Only when the wallet shows no such payment
+once it has settled may the file be removed. A second registration in the
+same `-dir` is refused. Once the payment is mined, `-finish` checks that the
+wallet is the registration's, reads the transaction and its proof from the
+wallet and the block's header from `-header-source`, checks the proof
+against the header, asks the chain (`-spends`, not the wallet) that the
+output is unspent (a spent one has withdrawn its addresses), and writes a
+certificate for every modifier at collision count 0 (`DIR/cert-N.bin`,
+0600), each verified under the paper's rule first. It prints one line per
+address: its place, the address and the certificate file.
 
 | Flag | Default | Notes |
 | --- | --- | --- |
@@ -363,6 +369,7 @@ file.
 | `-modifiers` | `8` | modifiers committed to, one address each, 1 to 32 |
 | `-finish` | off | finish a mined registration |
 | `-header-source` | none, required with `-finish` | where the block's header is read, in bcommon's header source form; one that serves header fields (`woc:main`, `chaintracks:URL`), not a native source |
+| `-spends` | WhatsOnChain of the header source's network, when that is `woc:main` or `woc:test`; otherwise required | with `-finish`: where the chain is asked whether the registration output is unspent: `woc:main`, `woc:test` or `asset:URL` (a node's asset API) |
 | `-lab-bits` | `0` (the paper's rule) | with `-finish`: check under the lab rule of this many zero bits against a regtest chain instead (tests and the lab) |
 
 ## bgw-link

@@ -17,6 +17,7 @@ import (
 	"github.com/lightwebinc/bcommon/bwallet"
 	"github.com/lightwebinc/bcommon/headerwork"
 	"github.com/lightwebinc/bcommon/mint"
+	"github.com/lightwebinc/bcommon/nodeapi"
 )
 
 // stateVersionRegistration is the version of a state file that holds the
@@ -200,6 +201,45 @@ func (p *RegisterParams) note(format string, args ...any) {
 	if p.Note != nil {
 		p.Note(format, args...)
 	}
+}
+
+// ForgetRegistration ends a pending registration that will never mine (it
+// was dropped, double-spent, or the lab's chain was reset), so the station
+// can register again. It is refused while the node shows it mined (prove
+// finishes it) or cannot say, and while the node still holds it unmined
+// (its fee coin spent by it). The fee coin goes back to the pool only when
+// the node shows it unspent; it reports whether it did.
+func (h *Home) ForgetRegistration(ctx context.Context, n Node) (bool, error) {
+	r := h.st.Registration
+	if r == nil || !r.Pending {
+		return false, errors.New("realtree: no pending registration")
+	}
+	if n.Asset == nil {
+		return false, errors.New("realtree: forgetting a registration needs the node's asset API")
+	}
+	switch _, _, err := n.Asset.Proof(ctx, r.Txid); {
+	case err == nil:
+		return false, fmt.Errorf("%w: registration %s; prove it", ErrMined, r.Txid)
+	case !errors.Is(err, nodeapi.ErrNotMined) && !nodeapi.IsNotFound(err):
+		return false, fmt.Errorf("realtree: the node could not say whether registration %s is mined, so it is kept: %w", r.Txid, err)
+	}
+	returned := false
+	if fi := r.FeeInput; fi != nil {
+		by, err := n.Asset.Spender(ctx, fi.TxID, fi.Vout)
+		switch {
+		case err != nil:
+			return false, fmt.Errorf("realtree: the node could not say whether the registration's fee coin is spent, so it is kept: %w", err)
+		case by == r.Txid:
+			return false, fmt.Errorf("realtree: the node holds registration %s unmined; wait for it (chain prove)", r.Txid)
+		case by == "":
+			if _, err := h.wallet.Pool.Add(*fi); err != nil {
+				return false, err
+			}
+			returned = true
+		}
+	}
+	h.st.Registration = nil
+	return returned, h.save()
 }
 
 // buildRegistration is the registration transaction: the coin in, output 0
