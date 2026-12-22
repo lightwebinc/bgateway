@@ -212,7 +212,7 @@ func TestRegisterFromWallet(t *testing.T) {
 	hc.Network = headers.Regtest
 	for i, a := range rec.Addresses {
 		b, err := os.ReadFile(filepath.Join(dir, "cert-"+string(rune('0'+i))+".bin"))
-		if err != nil || !bytes.HasPrefix(b, []byte("cac\x01")) {
+		if err != nil || !bytes.HasPrefix(b, []byte("cac\x02")) {
 			t.Fatalf("cert %d: %v", i, err)
 		}
 		cert, err := bca.ParseCert(b, 0)

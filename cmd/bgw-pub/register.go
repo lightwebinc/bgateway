@@ -41,8 +41,10 @@ the only way to the addresses. Once the payment is mined, -finish reads it
 and its proof from the wallet (finding it in the wallet's basket by its
 modifiers when the wallet named no transaction), the block's header from
 -header-source, checks on the chain that the output is unspent (-spends),
-and writes a certificate for every modifier (DIR/cert-N.bin), each checked
-under the paper's rule against that header.
+has the wallet sign once for the registration's outpoint (which every
+certificate carries, so a copy of the lock in someone else's transaction
+certifies nothing), and writes a certificate for every modifier
+(DIR/cert-N.bin), each checked under the paper's rule against that header.
 
 Flags:
 `
@@ -62,14 +64,17 @@ type walletRegistration struct {
 	Modifiers []string `json:"modifiers"`
 	// Asked is set once the wallet has been asked to pay: from then on the
 	// file is kept whatever the wallet answered.
-	Asked     bool     `json:"asked,omitempty"`
-	Txid      string   `json:"txid,omitempty"`
-	Vout      uint32   `json:"vout,omitempty"`
-	Tx        string   `json:"tx,omitempty"`
-	BUMP      string   `json:"bump,omitempty"`
-	Height    uint32   `json:"height,omitempty"`
-	Header    string   `json:"header,omitempty"`
-	Addresses []string `json:"addresses,omitempty"`
+	Asked bool   `json:"asked,omitempty"`
+	Txid  string `json:"txid,omitempty"`
+	Vout  uint32 `json:"vout,omitempty"`
+	Tx    string `json:"tx,omitempty"`
+	// Acceptance is the registration key's signature over Txid:Vout, hex:
+	// the wallet's word that this output is its registration.
+	Acceptance string   `json:"acceptance,omitempty"`
+	BUMP       string   `json:"bump,omitempty"`
+	Height     uint32   `json:"height,omitempty"`
+	Header     string   `json:"header,omitempty"`
+	Addresses  []string `json:"addresses,omitempty"`
 }
 
 func registerMain(ctx context.Context, args []string, stdout, stderr io.Writer) int {
@@ -318,10 +323,28 @@ func registerFinish(ctx context.Context, url, dir, source, spends string, labBit
 	}
 	header := [bca.HeaderSize]byte(hdr.Bytes())
 	raw := tx.Bytes()
+	// The acceptance, once: the wallet signs for the outpoint it paid, which
+	// was matched above against the record's own modifiers, prefix and
+	// identity, and for no other.
+	if rec.Acceptance == "" {
+		fmt.Fprintln(stderr, "bgw-pub: asking the wallet to sign for the registration's outpoint; it may ask you to approve")
+		acc, err := bca.SignOutpoint(ctx, w, realtree.Originator, *tx.TxID(), vout)
+		if err != nil {
+			return fmt.Errorf("the wallet's signature for %s:%d: %w", rec.Txid, vout, err)
+		}
+		rec.Acceptance = hex.EncodeToString(acc)
+		if err := writeRegistration(path, &rec); err != nil {
+			return err
+		}
+	}
+	acc, err := hex.DecodeString(rec.Acceptance)
+	if err != nil {
+		return fmt.Errorf("%s: acceptance: %w", path, err)
+	}
 	var addrs []string
 	certs := make([][]byte, len(rec.Modifiers))
 	for i := range rec.Modifiers {
-		c, addr, err := realtree.NewCertificate(raw, proof, header, pfx, rec.Modifiers, key, i, 0)
+		c, addr, err := realtree.NewCertificate(raw, proof, header, pfx, rec.Modifiers, key, acc, i, 0)
 		if err != nil {
 			return err
 		}
