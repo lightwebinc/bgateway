@@ -1,0 +1,67 @@
+USE table, window 1000000000000 s; read S! and E! first, then U!
+== aax (1719 s)
+  CPU (all)                  U mean   27% peak   60%              S runq max 36/32 cpus, PSI cpu  35%            E -                               S!   
+  CPU (busiest core)         U peak  100%, mean   67%             S softirq peak   2%                            E -                            U!      
+  CPU thermal/frequency      U temp max 90 C, freq min 2928/4982 MHz S hot                                          E -                               S!   
+  Memory                     U used peak   50% (30.6 GiB avail min) S PSI mem   0%, scans 0, swap 69888 pg         E oom kills 0                     S!   
+  NIC cibr0                  U rx peak    13 tx peak     7 MB/s (  1% of 10G) S missed 0, dropped 0                          E errors 0                             
+  NIC enp4s0                 U rx peak     7 tx peak    14 MB/s (  1% of 10G) S missed 0, dropped 0                          E errors 0                             
+  Softnet (rx backlog)       U -                                  S dropped 0, time_squeeze 409                  E -                               S!   
+  UDP sockets                U in peak 266 dgram/s                S RcvbufErrors 0, SndbufErrors 0               E InErrors 0                           
+  TCP                        U -                                  S backlog drops 0, rcvq drops 0                E retrans 10873, RSTs 1809           E!
+  Disk nvme0n1               U util peak  54%, wr peak    29 MB/s S queue peak 2.1, PSI io   4%                  E -                                    
+  Disk sda                   U util peak 134%, wr peak   134 MB/s S queue peak 4.6, PSI io   4%                  E -                            U! S!   
+  Disk sdb                   U util peak 127%, wr peak   130 MB/s S queue peak 4.6, PSI io   4%                  E -                            U! S!   
+  TCP [fd00:59:0:3::a]:40566 U rate ? cwnd 10 rtt 0.764/0.382     S Recv-Q max 0, Send-Q max 0;                  E retrans 0                            
+  TCP [fd00:59:0:3::a]:8725> U rate ? cwnd 10 rtt 0.208/0.104     S Recv-Q max 0, Send-Q max 0;                  E retrans 0                            
+  TCP [fd2c:7ada:58bb:10::24 U rate ? cwnd 10 rtt 0.029/0.006     S Recv-Q max 0, Send-Q max 0; busy 5ms         E retrans 0                            
+  TCP [fd2c:7ada:58bb:10::24 U rate ? cwnd 10 rtt 0.017/0.008     S Recv-Q max 0, Send-Q max 0;                  E retrans 0                            
+== lab-2 (1719 s)
+  CPU (all)                  U mean    0% peak    4%              S runq max 3/12 cpus, PSI cpu   0%             E -                                    
+  CPU (busiest core)         U peak   11%, mean    2%             S softirq peak   1%                            E -                                    
+  CPU thermal/frequency      U temp max 59 C, freq min 3649/4309 MHz S ok                                           E -                                    
+  Memory bandwidth (DRAM)    U peak   2.1 GB/s (  4% of 51), mean   0.5 S -                                            E -                                    
+  Memory                     U used peak   27% (10.9 GiB avail min) S PSI mem   0%, scans 0, swap 0 pg             E oom kills 0                          
+  NIC eno1                   U rx peak     9 tx peak     0 MB/s (  7% of 1G) S missed 0, dropped 0                          E errors 0                             
+  Softnet (rx backlog)       U -                                  S dropped 0, time_squeeze 0                    E -                                    
+  UDP sockets                U in peak 22 dgram/s                 S RcvbufErrors 0, SndbufErrors 0               E InErrors 0                           
+  TCP                        U -                                  S backlog drops 0, rcvq drops 0                E retrans 0, RSTs 1198                 
+  Disk nvme0n1               U util peak   3%, wr peak     9 MB/s S queue peak 0.4, PSI io   9%                  E -                                    
+== lab-3 (1719 s)
+  CPU (all)                  U mean    1% peak    6%              S runq max 13/16 cpus, PSI cpu   0%            E -                                    
+  CPU (busiest core)         U peak   49%, mean    2%             S softirq peak   1%                            E -                                    
+  CPU thermal/frequency      U temp max 58 C, freq min 3567/4456 MHz S ok                                           E -                                    
+  Memory bandwidth (DRAM)    U peak   3.7 GB/s (  7% of 51), mean   0.5 S -                                            E -                                    
+  Memory                     U used peak   36% (9.5 GiB avail min) S PSI mem   0%, scans 0, swap 16 pg            E oom kills 0                     S!   
+  NIC eno1                   U rx peak     9 tx peak     1 MB/s (  7% of 1G) S missed 0, dropped 0                          E errors 0                             
+  Softnet (rx backlog)       U -                                  S dropped 0, time_squeeze 0                    E -                                    
+  UDP sockets                U in peak 12 dgram/s                 S RcvbufErrors 0, SndbufErrors 0               E InErrors 0                           
+  TCP                        U -                                  S backlog drops 0, rcvq drops 0                E retrans 67, RSTs 677               E!
+  Disk nvme0n1               U util peak  20%, wr peak     7 MB/s S queue peak 0.4, PSI io  22%                  E -                               S!   
+  TCP [fd00:59:0:3::1]:50270 U rate ? cwnd 10 rtt 0.327/0.13      S Recv-Q max 0, Send-Q max 0; busy 4ms         E retrans 0                            
+  TCP [fd00:59:0:3::1]:9171> U rate ? cwnd 10 rtt 0.662/0.331     S Recv-Q max 0, Send-Q max 0;                  E retrans 0                            
+lab-4: no samples in the window
+== lab-5 (1719 s)
+  CPU (all)                  U mean    0% peak    5%              S runq max 4/16 cpus, PSI cpu   0%             E -                                    
+  CPU (busiest core)         U peak   22%, mean    1%             S softirq peak   0%                            E -                                    
+  CPU thermal/frequency      U temp max 53 C, freq min 3653/4456 MHz S ok                                           E -                                    
+  Memory bandwidth (DRAM)    U peak   3.3 GB/s (  6% of 51), mean   0.3 S -                                            E -                                    
+  Memory                     U used peak   23% (11.5 GiB avail min) S PSI mem   0%, scans 0, swap 0 pg             E oom kills 0                          
+  NIC eno1                   U rx peak     9 tx peak     1 MB/s (  7% of 1G) S missed 0, dropped 0                          E errors 0                             
+  Softnet (rx backlog)       U -                                  S dropped 0, time_squeeze 0                    E -                                    
+  UDP sockets                U in peak 1 dgram/s                  S RcvbufErrors 0, SndbufErrors 0               E InErrors 0                           
+  TCP                        U -                                  S backlog drops 0, rcvq drops 0                E retrans 0, RSTs 1010                 
+  Disk nvme0n1               U util peak   4%, wr peak     8 MB/s S queue peak 0.4, PSI io   9%                  E -                                    
+== lab-6 (1719 s)
+  CPU (all)                  U mean    0% peak    2%              S runq max 5/16 cpus, PSI cpu   0%             E -                                    
+  CPU (busiest core)         U peak   12%, mean    2%             S softirq peak   0%                            E -                                    
+  CPU thermal/frequency      U temp max 48 C, freq min 3605/4456 MHz S ok                                           E -                                    
+  Memory bandwidth (DRAM)    U peak   1.3 GB/s (  3% of 51), mean   0.3 S -                                            E -                                    
+  Memory                     U used peak   22% (11.7 GiB avail min) S PSI mem   0%, scans 0, swap 0 pg             E oom kills 0                          
+  NIC eno1                   U rx peak     9 tx peak     0 MB/s (  8% of 1G) S missed 0, dropped 0                          E errors 0                             
+  Softnet (rx backlog)       U -                                  S dropped 0, time_squeeze 0                    E -                                    
+  UDP sockets                U in peak 1 dgram/s                  S RcvbufErrors 0, SndbufErrors 0               E InErrors 0                           
+  TCP                        U -                                  S backlog drops 0, rcvq drops 0                E retrans 0, RSTs 784                  
+  Disk nvme0n1               U util peak   4%, wr peak     7 MB/s S queue peak 0.3, PSI io   7%                  E -                                    
+== lab-sw1 (egress queue drops over the run; a port that drops is saturated: S!)
+  no port dropped

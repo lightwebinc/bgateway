@@ -1,0 +1,18 @@
+bgw-bench: go1.27.5, GOMAXPROCS max 32, NumCPU 32, record version 2, sig path direct, tree 256, warmup 2s, duration 8s, runs 1, publisher separate process
+RESULT run=1 record=2 backend=default path=n/a shape=1x1280 cores=1 batches_per_s=1987 pkts_per_s=1987 pkts_per_s_per_core=1987 cpu_util=0.98 host_cpus=3.2 router_cpus=0.98 pub_cpus=0.00 other_cpus=2.2 load=10.16
+RESULT run=1 record=2 backend=default path=n/a shape=1x1280 cores=8 batches_per_s=13245 pkts_per_s=13245 pkts_per_s_per_core=1656 cpu_util=0.92 host_cpus=9.7 router_cpus=7.32 pub_cpus=0.00 other_cpus=2.4 load=10.35
+RESULT run=1 record=2 backend=default path=n/a shape=64x1280 cores=1 batches_per_s=1062 pkts_per_s=67974 pkts_per_s_per_core=67974 cpu_util=0.99 host_cpus=3.0 router_cpus=0.99 pub_cpus=0.01 other_cpus=2.0 load=8.99
+RESULT run=1 record=2 backend=default path=n/a shape=64x1280 cores=8 batches_per_s=5161 pkts_per_s=330309 pkts_per_s_per_core=41289 cpu_util=0.85 host_cpus=9.5 router_cpus=6.76 pub_cpus=0.08 other_cpus=2.7 load=9.09
+RESULT run=1 record=2 backend=bdk path=n/a shape=1x1280 cores=1 batches_per_s=3872 pkts_per_s=3872 pkts_per_s_per_core=3872 cpu_util=0.95 host_cpus=3.3 router_cpus=0.95 pub_cpus=0.00 other_cpus=2.4 load=8.15
+RESULT run=1 record=2 backend=bdk path=n/a shape=1x1280 cores=8 batches_per_s=26696 pkts_per_s=26696 pkts_per_s_per_core=3337 cpu_util=0.93 host_cpus=9.7 router_cpus=7.45 pub_cpus=0.01 other_cpus=2.3 load=8.52
+RESULT run=1 record=2 backend=bdk path=n/a shape=64x1280 cores=1 batches_per_s=1582 pkts_per_s=101254 pkts_per_s_per_core=101254 cpu_util=1.00 host_cpus=2.8 router_cpus=1.00 pub_cpus=0.02 other_cpus=1.8 load=7.67
+RESULT run=1 record=2 backend=bdk path=n/a shape=64x1280 cores=8 batches_per_s=5938 pkts_per_s=380027 pkts_per_s_per_core=47503 cpu_util=0.81 host_cpus=9.4 router_cpus=6.48 pub_cpus=0.11 other_cpus=2.8 load=7.32
+  backend    shape  cores  runs  packets/s min  median     max    efficiency
+  default   1x1280      1     1           1987    1987    1987             -
+  default   1x1280      8     1          13245   13245   13245  0.83 to 0.83
+  default  64x1280      1     1          67974   67974   67974             -
+  default  64x1280      8     1         330309  330309  330309  0.61 to 0.61
+      bdk   1x1280      1     1           3872    3872    3872             -
+      bdk   1x1280      8     1          26696   26696   26696  0.86 to 0.86
+      bdk  64x1280      1     1         101254  101254  101254             -
+      bdk  64x1280      8     1         380027  380027  380027  0.47 to 0.47
