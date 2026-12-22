@@ -539,17 +539,6 @@ func (p *Policy) TopicName(id [32]byte) (string, bool) {
 	return t, ok
 }
 
-// CertifiedRules reports whether any inner_src rule asks for a certified
-// source.
-func (p *Policy) CertifiedRules() bool {
-	for _, r := range p.src {
-		if r.certified {
-			return true
-		}
-	}
-	return false
-}
-
 // AdmitPublisher is the cheap publisher rule, run before any signature
 // (verify.Options.Admit): a blocked key is refused, then any funded
 // publisher passes when the policy says so, else only the allow list.
