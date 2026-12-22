@@ -1533,6 +1533,56 @@ and the stamp's spend checked directly in place of the script engine. Each
 is in bcommon `postage`, and each gets this section's table again under
 the exclusive lock.
 
+### 15.6 After two changes in bcommon (2026-12-22)
+
+The same run again, same host, same script, exclusive lock, three passes,
+1,719 s, with the bench built against bcommon at `bd1f713` (merged, not
+tagged; raw lines in `bench/results/fabric-v2-keys/`). Two changes lie
+between the tables: a held sheet keeps the keys a passed carrier derived,
+and a reader parses a lock's public key once in place of three times.
+Version 1's code did not change; its rates moved by 0 to 7%, which is the
+noise between the two runs. No refusals, nothing left in the stamps
+directory.
+
+Batches a second, median of 3, one core:
+
+| Backend | Shape | Version 1 | Version 2 before | Version 2 after | Ratio before | Ratio after |
+|---|---|---|---|---|---|---|
+| default | 1x1280 | 6,157 | 1,329 | 2,009 | 4.5 | 3.1 |
+| bdk | 1x1280 | 22,499 | 1,919 | 3,902 | 11.4 | 5.8 |
+| default | 16x1280 | 4,811 | 1,167 | 1,658 | 4.1 | 2.9 |
+| bdk | 16x1280 | 11,260 | 1,607 | 2,805 | 6.8 | 4.0 |
+| default | 64x1280 | 2,855 | 823 | 1,064 | 3.5 | 2.7 |
+| bdk | 64x1280 | 4,245 | 1,018 | 1,503 | 4.2 | 2.8 |
+| default | 64x64 | 5,313 | 1,247 | 1,845 | 4.2 | 2.9 |
+| bdk | 64x64 | 14,657 | 1,809 | 3,384 | 7.6 | 4.3 |
+
+Across every row (1, 8 and 16 cores) the ratio is now 2.6 to 5.8, from 2.7
+to 11.4. What version 2 adds to a batch at one core fell from 475 to 869 us
+to 211 to 589 us. The rows that gained least are 64x1280 at 8 and 16
+cores, where the packets, not the check, are most of the work.
+
+The host was as loaded as in the first run (same other jobs):
+
+| Resource | Utilization | Saturation | Errors |
+|---|---|---|---|
+| CPU, all 32 | mean 27%, peak 60% | run queue up to 36, CPU pressure 35% | - |
+| CPU, busiest core | peak 100%, mean 67% | - | - |
+| Temperature and clock | 90 C, clock down to 2,928 MHz | hot | - |
+| Memory | 50% used at peak | no pressure | 0 |
+| Network ports | 1% | no drops | 0 |
+| Two data disks (another job) | busy, about 130 MB/s written each | queue 4.6 | - |
+| TCP, host-wide | - | - | 10,873 retransmits, 1,809 resets, not attributed |
+
+The ratios stand; the absolute rates are this host on this day.
+
+**What is left in a version 2 check** is two signature checks, the script
+engine, one parse of each key, and decoding. The script engine stays the
+judge of every stamp spend (ruled 2026-12-22), so no further large step is
+known. Whether 2.6 to 5.8 times version 1 is low enough to retire version
+1 is the owner's decision; the gateway also needs a bcommon tag that
+carries the two changes first.
+
 ## 16. The fabric path on record version 2, on the lab chain (2026-12-22)
 
 `bgw-pub -v2` writing straight to `bgw-router -v2` (`-deliver`, no plane)
