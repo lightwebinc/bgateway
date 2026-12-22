@@ -139,6 +139,8 @@ type state struct {
 	// StampFile says the sheets' reservations are kept in stampFile: a
 	// sheet's reserved count is the larger of the two files'.
 	StampFile bool `json:"stamp_file,omitempty"`
+	// Registration is the station's one registration (Register).
+	Registration *RegistrationRecord `json:"registration,omitempty"`
 }
 
 // Home is an open lab home: the embedded wallet (identity and coin pool),
@@ -304,8 +306,8 @@ func (h *Home) load() error {
 	if err := json.Unmarshal(raw, &st); err != nil {
 		return fmt.Errorf("realtree: %s: %w", stateFile, err)
 	}
-	if st.Version < stateVersion || st.Version > stateVersionStampFile {
-		return fmt.Errorf("realtree: %s: version %d, want %d to %d", stateFile, st.Version, stateVersion, stateVersionStampFile)
+	if st.Version < stateVersion || st.Version > stateVersionRegistration {
+		return fmt.Errorf("realtree: %s: version %d, want %d to %d", stateFile, st.Version, stateVersion, stateVersionRegistration)
 	}
 	if st.StampFile {
 		if err := loadStamps(filepath.Join(h.dir, stampFile), st.Trees); err != nil {
@@ -401,6 +403,9 @@ func (h *Home) save() error {
 	}
 	if h.st.StampFile {
 		h.st.Version = stateVersionStampFile
+	}
+	if h.st.Registration != nil {
+		h.st.Version = stateVersionRegistration
 	}
 	raw, err := json.MarshalIndent(&h.st, "", "  ")
 	if err != nil {

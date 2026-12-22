@@ -89,8 +89,13 @@ func TestSheetV2(t *testing.T) {
 		return rec
 	}
 	recA, recB := mintV2(h, 0xa1, 40), mintV2(h2, 0xb2, 8)
-	if recA.SheetKey == "" || recA.Address == "" {
+	// A sheet carries stamps and change only: the station registers once,
+	// apart from its sheets.
+	if recA.SheetKey == "" || recA.Address != "" || recA.Prefix != "" || len(recA.Modifiers) != 0 {
 		t.Fatalf("the record of a version 2 sheet: %+v", recA)
+	}
+	if tx, _ := recA.Transaction(); len(tx.Outputs) != recA.Outputs+1 {
+		t.Fatalf("a sheet of %d stamps has %d outputs, want the stamps and change", recA.Outputs, len(tx.Outputs))
 	}
 
 	// The shared verifier takes the sheet and counts its stamps.
