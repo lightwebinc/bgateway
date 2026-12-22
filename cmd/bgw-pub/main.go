@@ -50,6 +50,10 @@
 //	-deliver        LAB ONLY: write each submission as the BRC-149 delivery record
 //	                the plane would hand a consumer (pubsink.Relay's framing), straight
 //	                to a router's -listen, with no plane in between
+//	-v2             publish record version 2 on the home's version 2 sheets
+//	                (bgw-pub chain mint -v2); needs -chain-home. -mode is
+//	                ignored, -src certified is refused, and an empty -src is
+//	                2001:db8::1
 //	-chain-home     LAB ONLY: spend funding trees minted on a regtest chain you run
 //	                and kept in this home directory (bgw-pub chain init, fund,
 //	                mint; fund is coinbase: only on a regtest chain you run
@@ -89,6 +93,7 @@ import (
 	"github.com/lightwebinc/bgateway/internal/carrier"
 	"github.com/lightwebinc/bgateway/internal/emit"
 	"github.com/lightwebinc/bgateway/internal/lab"
+	"github.com/lightwebinc/bgateway/internal/link"
 	"github.com/lightwebinc/bgateway/internal/pktinfo"
 	"github.com/lightwebinc/bgateway/internal/pubsink"
 	"github.com/lightwebinc/bgateway/internal/realtree"
@@ -101,6 +106,7 @@ type config struct {
 	phases                                                 []int
 	batchBytes, packetSize, count, labDepth, treeOuts      int
 	treeEvery                                              int
+	v2                                                     bool
 	batchWait, phaseGap                                    time.Duration
 	rate                                                   float64
 	seqStart, seed                                         uint64
@@ -150,8 +156,9 @@ func main() {
 	flag.StringVar(&c.treeListen, "tree-listen", "", "serve this publisher's own trees at GET /tree/<txid> (Atomic BEEF) on this address (empty = off)")
 	flag.BoolVar(&c.deliver, "deliver", false, "LAB ONLY: write delivery records straight to a router's -listen (no plane)")
 	flag.StringVar(&c.chainHome, "chain-home", "", "LAB ONLY: spend the funding trees minted on a regtest chain you run and kept in this home (bgw-pub chain mint) instead of lab trees; never mines or mints")
+	flag.BoolVar(&c.v2, "v2", false, "publish record version 2: each batch on a stamp of the home's version 2 sheets (bgw-pub chain mint -v2); needs -chain-home. -tree-every and -tree-listen then carry and serve sheets; -mode is ignored and -src certified is refused")
 	flag.BoolVar(&c.trace, "trace", false, "write one line per published carrier to stderr: its txid, the tree output it spends, and each inner packet")
-	flag.StringVar(&c.src, "src", "", `the synthetic packets' IPv6 source: an address, or "certified" (the certified address of the tree each batch spends; needs -chain-home, where it is the default)`)
+	flag.StringVar(&c.src, "src", "", `the synthetic packets' IPv6 source: an address, or "certified" (the certified address of the tree each batch spends; needs -chain-home, where it is the default unless -v2)`)
 	flag.Usage = func() {
 		fmt.Fprintf(flag.CommandLine.Output(), "usage: bgw-pub [flags]\n       bgw-pub chain COMMAND [flags]   (lab chain trees: init, fund, register, cert, mint, prove, status, headers)\n       bgw-pub register [flags]        (a station's certified-address registration, paid by a BRC-100 wallet)\n\nFlags:\n")
 		flag.PrintDefaults()
@@ -234,8 +241,12 @@ func run(c config) error {
 	if file == "" {
 		file = c.tun
 	}
-	certified := c.src == "certified" || (c.src == "" && c.chainHome != "" && file == "")
+	certified := c.src == "certified" || (c.src == "" && c.chainHome != "" && file == "" && !c.v2)
 	switch {
+	case c.v2 && c.chainHome == "":
+		return errors.New("-v2 needs -chain-home: version 2 batches are sent on the home's sheets")
+	case c.v2 && certified:
+		return errors.New(`-v2: a sheet carries no address; give -src the station's certified address (bgw-pub chain cert prints it)`)
 	case certified && c.chainHome == "":
 		return errors.New(`-src certified needs -chain-home: only a real-chain tree carries a certified address`)
 	case certified && file != "":
@@ -294,6 +305,67 @@ func run(c config) error {
 			stopTrees()
 		}()
 	}
+	var pub publisher
+	if c.v2 {
+		h, err := realtree.Open(c.chainHome)
+		if err != nil {
+			return err
+		}
+		defer h.Close()
+		stamps := h.Stamps()
+		if stamps.Left() == 0 {
+			return fmt.Errorf("%w in %s: no version 2 sheet with stamps left (bgw-pub chain mint -v2 mints one)", realtree.ErrNoTree, c.chainHome)
+		}
+		// A clean end gives back what was reserved and not used.
+		defer func() {
+			if err := stamps.Release(); err != nil {
+				log.Printf("give back unused stamps: %v", err)
+			}
+		}()
+		var id [33]byte
+		copy(id[:], h.Signer().Identity.Compressed())
+		p2, err := pubsink.NewPublisher2(pubsink.Publisher2Config{
+			Wallet: h.Wallet(), Originator: realtree.Originator, Identity: id, Topic: c.topic, Stamps: stamps,
+			Limit: limit, SeqStart: c.seqStart, SheetEvery: c.treeEvery, Sheets: trees, Log: logw,
+		})
+		if err != nil {
+			return err
+		}
+		pub = p2
+		log.Printf("record version 2 on sheets from %s, publisher %x, %d stamps", h.Dir(), id, stamps.Left())
+	} else {
+		p1, err := newPublisher1(ctx, c, mode, limit, logw, trees, certified)
+		if err != nil {
+			return err
+		}
+		defer p1.close()
+		pub = p1
+	}
+	return runPhases(ctx, c, policies, pub)
+}
+
+// publisher is what a run needs of a publisher, of either record version.
+type publisher interface {
+	Fits(pubsink.Policy) error
+	Build(ctx context.Context, b *pubsink.Batch) (*pubsink.Sent, error)
+	Commit(ctx context.Context, w io.Writer, s *pubsink.Sent) error
+	LogPhase(pubsink.PhaseEntry) error
+	Trees() int
+	// Hint says what to change when an object does not fit.
+	Hint() string
+}
+
+// publisher1 is a version 1 publisher and what must be closed after it.
+type publisher1 struct {
+	*pubsink.Publisher
+	close func()
+}
+
+// Hint says what to change when an object does not fit.
+func (*publisher1) Hint() string { return "lower -batch-bytes or -tree-outputs" }
+
+func newPublisher1(ctx context.Context, c config, mode record.Mode, limit int, logw io.Writer, trees *pubsink.TreeStore, certified bool) (*publisher1, error) {
+	out := &publisher1{close: func() {}}
 	pc := pubsink.PublisherConfig{
 		Topic:       c.topic,
 		Mode:        mode,
@@ -308,9 +380,9 @@ func run(c config) error {
 	if c.chainHome != "" {
 		h, err := realtree.Open(c.chainHome)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		defer h.Close()
+		out.close = h.Close
 		// The home's wallet signs: the lab key never leaves it.
 		pc.Signer, pc.Source, pc.CertifiedSource = h.Wallet(), h.Source(), certified
 		pc.TreeOutputs = 0
@@ -318,13 +390,20 @@ func run(c config) error {
 	} else {
 		pc.Identity, pc.Chain = lab.Key(c.identity), lab.NewChain(c.seed, c.labDepth)
 	}
-	pub, err := pubsink.NewPublisher(ctx, pc)
+	p, err := pubsink.NewPublisher(ctx, pc)
 	if err != nil {
-		return err
+		out.close()
+		return nil, err
 	}
+	out.Publisher = p
+	return out, nil
+}
+
+// runPhases runs the phases.
+func runPhases(ctx context.Context, c config, policies []pubsink.Policy, pub publisher) error {
 	for _, pol := range policies {
 		if err := pub.Fits(pol); err != nil {
-			return fmt.Errorf("%w (lower -batch-bytes or -tree-outputs)", err)
+			return fmt.Errorf("%w (%s)", err, pub.Hint())
 		}
 	}
 	log.Printf("run seed %d, seq start %d", c.seed, c.seqStart)
@@ -356,7 +435,7 @@ func run(c config) error {
 	return nil
 }
 
-func logDone(tot *totals, pub *pubsink.Publisher, w *writer) {
+func logDone(tot *totals, pub publisher, w *writer) {
 	log.Printf("done: batches %d, packets %d, packet bytes %d, submission bytes %d, trees %d, build failures %d, dropped packets %d, rewrites %d",
 		tot.batches, tot.packets, tot.packetBytes, tot.wireBytes, pub.Trees(), tot.buildFail, tot.dropped, w.retries)
 }
@@ -389,7 +468,7 @@ type totals struct {
 	packetBytes, wireBytes               int64
 }
 
-func phase(parent context.Context, c config, pol pubsink.Policy, pub *pubsink.Publisher, w *writer, tot *totals) error {
+func phase(parent context.Context, c config, pol pubsink.Policy, pub publisher, w *writer, tot *totals) error {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	next, closeSrc, err := source(ctx, c)
@@ -413,10 +492,11 @@ func phase(parent context.Context, c config, pol pubsink.Policy, pub *pubsink.Pu
 			tot.buildFail++
 			log.Printf("build batch of %d packets: %v", len(bt.Packets), err)
 			if errors.Is(err, pubsink.ErrObject) {
-				return fmt.Errorf("%w (lower -batch-bytes or -tree-outputs)", err)
+				return fmt.Errorf("%w (%s)", err, pub.Hint())
 			}
-			if errors.Is(err, realtree.ErrNoTree) {
-				// A real-chain run never mints: it stops here.
+			if errors.Is(err, realtree.ErrNoTree) || errors.Is(err, link.ErrStamps) {
+				// A real-chain run never mints, and a home that cannot
+				// reserve stamps hands out no more: it stops here.
 				return err
 			}
 			continue
@@ -605,7 +685,7 @@ func (d deliveryWriter) Write(p []byte) (int, error) {
 
 const maxAttempts = 5
 
-func (w *writer) commit(ctx context.Context, pub *pubsink.Publisher, s *pubsink.Sent) error {
+func (w *writer) commit(ctx context.Context, pub publisher, s *pubsink.Sent) error {
 	backoff := 100 * time.Millisecond
 	for attempt := 1; ; attempt++ {
 		if w.conn == nil {

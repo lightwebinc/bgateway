@@ -242,15 +242,16 @@ bgw-pub [flags]
 | `-limit` | `open` | object bound: `open` (1 MiB) or `authenticated` (8 MiB) |
 | `-lab-depth` | `20` | synthetic BUMP depth of the lab funding trees, 1 to 32 |
 | `-tree-outputs` | `256` | funding outputs per lab tree (M), 1 to 4096 |
-| `-tree-every` | `0` | also carry the tree (Atomic BEEF) in every Nth batch of a tree (`0` = the first batch only) |
-| `-tree-listen` | none (off) | serve this publisher's own trees at `GET /tree/<txid>` (Atomic BEEF) on this address, for a router's `-tree-fetch-url`. It serves the 64 most recent trees, and keeps serving 3 s after the run |
+| `-tree-every` | `0` | also carry the tree (Atomic BEEF) in every Nth batch of a tree (`0` = the first batch only). Under `-v2`, the sheet, by stamp number |
+| `-tree-listen` | none (off) | serve this publisher's own trees at `GET /tree/<txid>` (Atomic BEEF) on this address, for a router's `-tree-fetch-url`. It serves the 64 most recent trees, and keeps serving 3 s after the run. Under `-v2` it serves the sheets |
 | `-identity` | `bgw-pub lab publisher` | label the lab identity key is derived from |
 | `-seed` | `0` | run seed for the lab chain and funder key (`0` = random per run; the send log header records it). Two runs with the same seed and `-identity` spend the same outpoints, which a router refuses as double spends |
 | `-seq-start` | `0` | first batch seq (`0` = the current unix microseconds, unique across runs) |
 | `-deliver` | `false` | LAB ONLY: write each submission as the BRC-149 delivery record the plane would hand a consumer, straight to a router's `-listen` or a sink's `-addr`, with no plane in between |
 | `-chain-home` | none | LAB ONLY: spend the funding trees minted on a regtest chain you run and kept in this home (`bgw-pub chain mint`) instead of minting lab trees. It never mines and never mints; with no tree left it stops. `-lab-depth`, `-tree-outputs`, `-seed` and `-identity` shape lab trees and are refused with it |
+| `-v2` | off | publish record version 2: each batch on a stamp of the home's version 2 sheets (`bgw-pub chain mint -v2`), as a BEEF object a version 2 checker takes (`internal/fabric`). Needs `-chain-home`. The sheet rides in the first object of a run on it and, with `-tree-every N`, on every stamp whose number is a multiple of N; `-tree-listen` serves the sheets. `-mode` is ignored and `-src certified` is refused: a sheet carries no address, so give `-src` the station's certified address (`bgw-pub chain cert` prints it). An empty `-src` is `2001:db8::1`. The router does not take version 2 yet |
 | `-trace` | `false` | one line per published carrier to stderr: its txid, the tree output it spends, its encoding and size, and a summary of each inner packet |
-| `-src` | none | the synthetic packets' IPv6 source: an address, or `certified`, the certified address of the tree each batch spends (needs `-chain-home`, where it is the default; each packet's UDP checksum is recomputed). Empty in lab mode is `2001:db8::1`. Not with `-pcap` or `-tun` |
+| `-src` | none | the synthetic packets' IPv6 source: an address, or `certified`, the certified address of the tree each batch spends (needs `-chain-home`, where it is the default unless `-v2`; each packet's UDP checksum is recomputed). Empty in lab mode or under `-v2` is `2001:db8::1`. Not with `-pcap` or `-tun` |
 
 The identity key for the default `-identity` is
 `037c915e4692113478b55052e5c0fefdc705af5c89396b7e2ee53ce4159f5c3b35`, a lab

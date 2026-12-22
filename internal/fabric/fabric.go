@@ -410,6 +410,9 @@ func (c *Checker) Check(ctx context.Context, obj []byte, network [32]byte) (*Bat
 		Sheet: pk.Sheet, Vout: pk.Vout, Packets: pkts}, nil
 }
 
+// ErrSize is an object Mint built that is larger than a router takes.
+var ErrSize = errors.New("fabric: the object is too large")
+
 // Stamp is one unused stamp of a publisher's: the mined sheet, the 16 bytes
 // its stamp key is derived from, and the output.
 type Stamp struct {
@@ -421,34 +424,38 @@ type Stamp struct {
 // Mint makes one object: packets as a batch of network, numbered seq, made
 // at created (microseconds since 1970), on the stamp. With withSheet the
 // object carries the sheet and its Merkle path, for a router that has not
-// seen it; without, it names the sheet by txid only.
+// seen it; without, it names the sheet by txid only. It returns the object
+// and the carrier's txid.
 func Mint(ctx context.Context, w wallet.Interface, originator string, identity [33]byte, st Stamp,
-	network [32]byte, seq, created uint64, packets [][]byte, withSheet bool) ([]byte, error) {
+	network [32]byte, seq, created uint64, packets [][]byte, withSheet bool) ([]byte, chainhash.Hash, error) {
+	var none chainhash.Hash
 	body, err := record.EncodePackets(packets, 0)
 	if err != nil {
-		return nil, err
+		return nil, none, err
 	}
 	rec := &record.Batch{Publisher: identity, Network: network, Seq: seq, SheetKey: st.Key,
 		Type: record.TypeIPPackets, Suite: record.SuiteNone, Body: body, Created: created}
 	payload, err := rec.Encode()
 	if err != nil {
-		return nil, err
+		return nil, none, err
 	}
 	car, err := bcarrier.Mint(ctx, w, originator, stamp.Params(st.Key), payload, st.Sheet, st.Vout)
 	if err != nil {
-		return nil, fmt.Errorf("fabric: mint: %w", err)
+		return nil, none, fmt.Errorf("fabric: mint: %w", err)
 	}
+	id := *car.TxID()
 	if withSheet {
 		if st.Sheet.MerklePath == nil {
-			return nil, errors.New("fabric: the sheet has no Merkle path")
+			return nil, none, errors.New("fabric: the sheet has no Merkle path")
 		}
 		car.Inputs[0].SourceTransaction = st.Sheet
 		obj, err := car.AtomicBEEF(false)
 		if err == nil && len(obj) > stamp.MaxProof {
-			err = fmt.Errorf("fabric: the object with its sheet is %d bytes, over the %d a router takes", len(obj), stamp.MaxProof)
+			err = fmt.Errorf("%w: with its sheet it is %d bytes, over the %d a router takes", ErrSize, len(obj), stamp.MaxProof)
 		}
-		return obj, err
+		return obj, id, err
 	}
 	car.Inputs[0].SourceTransaction = nil
-	return carrier.BEEFTxidOnly(car)
+	obj, err := carrier.BEEFTxidOnly(car)
+	return obj, id, err
 }
