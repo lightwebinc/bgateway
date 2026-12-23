@@ -10,6 +10,11 @@ loopback:
 - **the funded-state feed**: bflow's gate, read by the router's `funded`
   policy rule.
 
+Two site gateways on a link pay each other for what the link carries,
+both ways and netted (two stations on a link, BEEF over IP design section
+12). Each meters both directions of every link with
+[the link meter](#the-link-meter-flow5-v1), in bflow's `flow5-v1` leaves.
+
 bgateway does not import bflow. `go.mod` is unchanged, and the documents
 below are the whole contract. Both sides are proof of concept: every
 throttle rate, window and period here is a labeled example, not a
@@ -96,6 +101,137 @@ Metrics: `bgw_router_usage_records_total`,
 `bgw_router_usage_records_dropped_total`, `bgw_router_usage_overflow_total`
 (batches shed because their keys did not fit the key bound),
 `bgw_router_usage_keys`, `bgw_router_usage_ring_records`.
+
+## The link meter (`flow5-v1`)
+
+```text
+bgw-site -config site.json      with  "meter": {"listen": "127.0.0.1:9751", "period": "60s"}
+```
+
+Each site gateway counts what each of its sealed links carried, in each
+direction, for each network, and serves the counts on a loopback listener
+as bflow `flow5-v1` leaves. Both gateways of a link run it, so each
+direction is metered twice: by the gateway that sent and by the gateway
+that received. A bflow station on each side reads its own gateway's meter,
+and bflow's reconciliation settles the lower of the two.
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `meter.listen` | off | loopback IP literal and port of the meter's own listener |
+| `meter.period` | `60s` | period, whole seconds from 1s to 24h, aligned to the unix epoch; set it to the contract's `interval_sec` |
+| `meter.ring` | 256 | period records held (at most 65,536); they hold at most 16 MiB, and the newest record is always kept |
+
+**What is a link.** A link here has a direction: (network, sending
+gateway, receiving gateway). Its id is the leaf's `link`, the subject a
+contract names:
+
+```text
+link id = "bgw-" + hex(first 16 bytes of SHA-256("bgateway site link v1" || TopicID || sender key || receiver key))
+```
+
+Both ends compute it from what both hold, so the two meters of one
+direction write the same leaf key. Two networks over the same pair of
+gateways are different links. `bgw-site -check` names both ids of each
+link (`meter: out <id>, in <id>`), and so does the gateway's log at start.
+
+**What is counted.** The inner packets of each batch, their bytes and
+their count. The sender counts a batch when the link's send succeeds: the
+sealed frame is written to the stream. A batch the sender could not send
+(no offer, the link down) is counted by neither side. The receiver counts,
+packet by packet, only what passes its checks: a well-formed IPv6 packet
+within the inner size limit, not source routed, from a source the signing
+gateway holds a grant for, and to a group or an address this gateway holds
+a grant for. It counts such a packet whether or not its device then takes
+it. Topic traffic is not counted: it is the plane's carriage, not a
+link's.
+
+Some of what the sender counts is counted only by the sender:
+
+- packets the receiver refuses (`in_malformed`, `in_not_ipv6`,
+  `in_oversize`, `in_source_routed`, `in_source`, `in_not_ours`);
+- batches lost after the send succeeded: the stream drops, the receiver
+  has no room to hold a batch while it asks for the batch's sheet
+  (`link_park_full`), the sheet never comes (`link_park_aged`), or the
+  receiver's check refuses the batch (a stale stamp, for one).
+
+The lower of the two meters settles, so a sender cannot bill for junk and
+the payer never pays for what did not arrive, but bflow sees the gap as
+divergence between the two meters. Two ends that hold different grant
+tables (one has a newer static file) refuse different packets, and that
+shows as divergence too.
+
+A gateway that stops cleanly closes its open period first, so its last
+record and its exit line hold everything it counted. A gateway that
+crashes loses the open period: that side counts less than the other for
+it, and the lower settles.
+
+**The leaf.** One leaf stands for the whole directed link, not for one
+flow: `src` and `dst` are `::`, ports and protocol 0, meaning every inner
+packet. `a` is always the sender, so `bytes_ab` and `packets_ab` carry the
+link's volume and `bytes_ba` and `packets_ba` are 0. The other direction is
+a link of its own. bflow's sovereign station is two prepay half-channels,
+one for the carriage each station receives, and each half names the link
+ids of the direction it pays for. A contract that names both ids of a
+link pays for both directions.
+
+```json
+{"bytes_ab":1000,"bytes_ab_cumulative":1000,"bytes_ba":0,"bytes_ba_cumulative":0,
+ "dport":0,"dst":"::","first_seen":1797984005,"last_seen":1797984005,
+ "link":"bgw-7ebe7cbf613f6549f0e4c611ec9938fa","packets_ab":10,
+ "packets_ab_cumulative":10,"packets_ba":0,"packets_ba_cumulative":0,
+ "proto":0,"schema":"flow5-v1","sport":0,"src":"::"}
+```
+
+(values are examples; a real leaf is one line). Deltas are the period's.
+Cumulatives run from the gateway's start, its epoch: an opaque number
+(unix nanoseconds at the start, never the same for two starts) that a
+reader only compares; a restart is a new epoch. `first_seen` and `last_seen` are the unix seconds of the first and
+last batch in the epoch. The encoding is canonical JSON as for `bgw-v1`,
+and `internal/flowtap` checks it against bflow's own golden leaf
+(`internal/leaf/testdata/flow5-v1.json`, copied into
+`internal/flowtap/testdata/bflow-flow5-v1.json`).
+
+**Records.** A period's record is made when the period closes: on the
+first count or read after its end, or on the gateway's own timer (a
+quarter of the period), so closing a period is off the packet path. A
+period starts at a unix second that is a multiple of its length. A period
+in which no link carried anything makes no record. A record holds a leaf
+for every link that has carried anything in the epoch, with a zero delta
+when it was quiet, so both sides report the same keys. The meter holds at
+most 2,048 links (bflow reads at most 2,048 leaves a record); a gateway
+whose networks' links would pass that does not start, and `bgw-site
+-check` refuses it. Periods only move forward, as
+in the router's tap.
+
+The same two endpoints as the router's tap serve the ring:
+
+```text
+GET /v1/bflow/usage?since=<seq>&limit=<1..256>    bflow's tap document v 1, flow5-v1 leaves
+GET /v1/usage?since=<seq>&limit=<1..256>          JSON lines; headers Bgw-Usage-Epoch, Bgw-Usage-Cursor
+```
+
+The JSON lines carry no period bounds: a reader that needs them reads the
+tap document.
+
+**The bflow side.** bflow's tap reader (`meter.BgwTap`, `-meter
+bgw-tap:<url>`) takes only a `bgw-v1` contract, and checks that each leaf
+carries its record's period, which a `flow5-v1` leaf does not. Reading this
+meter needs bflow to take the same document under a `flow5-v1` contract.
+Until then the meter is read by hand or recorded.
+
+**Agreement.** `internal/site` `TestMetersAgree` runs three gateways
+(site b has two) with a meter each: under every link id, the sender's leaf
+equals the receiver's, and both equal the gateways' own counters
+(`out_unicast`, `in_packets`). `cmd/bgw-site` `TestMeter` runs two
+gateway commands and reads both meters over HTTP. The namespace test runs
+the meter on every gateway and checks, from the lines each writes on exit,
+that the two meters of each direction of one link agree.
+
+On exit the gateway writes one more JSON line per link the meter holds:
+`{"meter_link":"<id>","on":"<network>","from":"<key>","to":"<key>","bytes":n,"packets":n,"epoch":n}`.
+
+Metrics (no label): `bgw_site_meter_links`, `bgw_site_meter_ring_records`,
+`bgw_site_meter_records_total`, `bgw_site_meter_records_dropped_total`.
 
 ## The funded-state feed and the `funded` rule
 
@@ -276,4 +412,8 @@ leaves account for every forwarded byte.
   that bflow's meter honors), rather than holding them to the key bound and
   shedding past it;
 - a tap reader that is not on the router's host (the tap is loopback only
-  here).
+  here);
+- per-flow detail on a link (one `flow5-v1` leaf per inner 5-tuple), which
+  needs a bound on flows per epoch that both meters of a link apply alike;
+- the session between the two stations of a link (BRC-103 and BRC-104),
+  and one net transaction per period in place of the two half-channels.

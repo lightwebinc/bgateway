@@ -32,6 +32,7 @@ import (
 	"github.com/lightwebinc/shard-common/objfmt"
 
 	"github.com/lightwebinc/bgateway/internal/fabric"
+	"github.com/lightwebinc/bgateway/internal/flowtap"
 	"github.com/lightwebinc/bgateway/internal/fwd"
 	"github.com/lightwebinc/bgateway/internal/link"
 	"github.com/lightwebinc/bgateway/internal/policy/packet"
@@ -182,6 +183,12 @@ type Config struct {
 	// routing table, at start and every RoutesEvery after.
 	Routes      func(ctx context.Context, want []netip.Prefix) error
 	RoutesEvery time.Duration
+	// Meter, when set, counts what each link carries, both ways
+	// (package flowtap): the inner packets of every batch a link took to
+	// the peer, and those of every checked batch from the peer that pass
+	// the shape, source and destination checks.
+	// Several networks of a gateway share one.
+	Meter *flowtap.Tap
 	// Now is the clock; nil is time.Now.
 	Now func() time.Time
 	// Logf, when set, is told what an operator would want to read.
@@ -243,7 +250,8 @@ type peer struct {
 	key      [33]byte
 	locators []netip.AddrPort
 	g        *link.Gateway
-	answer   bool // this gateway waits for the peer to open the link
+	out, in  *flowtap.Link // the link's two directions at the meter; nil without one
+	answer   bool          // this gateway waits for the peer to open the link
 	q        chan []byte
 	take     sync.Mutex              // held while a stream takes the link from another
 	cur      atomic.Pointer[session] // the stream the link runs on
@@ -385,6 +393,15 @@ func New(cfg Config) (*Network, error) {
 			// One end opens the link and the other answers: the lower key
 			// opens. Both ends compute it alone.
 			answer: bytes.Compare(cfg.Identity[:], tp.Key[:]) > 0}
+		if cfg.Meter != nil {
+			var err error
+			if p.out, err = cfg.Meter.Link(n.network, cfg.Identity, tp.Key); err != nil {
+				return nil, err
+			}
+			if p.in, err = cfg.Meter.Link(n.network, tp.Key, cfg.Identity); err != nil {
+				return nil, err
+			}
+		}
 		g, err := link.New(link.Config{
 			Wallet: cfg.Wallet, Originator: cfg.Originator, Identity: cfg.Identity, Peer: tp.Key, Network: n.network,
 			Verifier: cfg.Verifier, Stamps: cfg.Stamps, Answer: p.answer, Period: cfg.Period, Seq: &n.seq, Now: cfg.Now,
@@ -392,7 +409,7 @@ func New(cfg Config) (*Network, error) {
 			// taken, so both ends hold proof; a write the peer does not
 			// take in time ends the stream, and the link is then down.
 			Confirm: !p.answer, WriteTimeout: writeTimeout,
-			Deliver: func(pkts [][]byte) { n.deliver(tp.Key, pkts) },
+			Deliver: func(pkts [][]byte) { n.deliver(tp.Key, pkts, p.in) },
 		})
 		if err != nil {
 			return nil, err
@@ -1050,6 +1067,7 @@ func (n *Network) sendLoop(ctx context.Context, p *peer) {
 		switch {
 		case err == nil:
 			n.Counters.OutUnicast.Add(uint64(len(batch)))
+			n.cfg.Meter.Add(p.out, size(batch), uint64(len(batch)))
 		case errors.Is(err, link.ErrNoOffer), errors.Is(err, link.ErrNotRunning):
 			n.Counters.OutNoOffer.Add(uint64(len(batch)))
 		default:
@@ -1189,7 +1207,16 @@ func (n *Network) Delivery(ctx context.Context, rec []byte) {
 	if rf != nil {
 		return // counted by the checker, by reason
 	}
-	n.deliver(b.Publisher, b.Packets)
+	n.deliver(b.Publisher, b.Packets, nil)
+}
+
+// size is the bytes of a batch's inner packets.
+func size(pkts [][]byte) uint64 {
+	var k uint64
+	for _, p := range pkts {
+		k += uint64(len(p))
+	}
+	return k
 }
 
 // carried reports whether an address is one the network carries: nothing
@@ -1204,11 +1231,14 @@ func carried(a netip.Addr) bool {
 // deliver writes the packets of a checked batch to the device: each that
 // is IPv6, within the inner size limit, from a source inside a prefix the
 // signing gateway holds a grant for, and for a group or for an address
-// inside a prefix this gateway holds a grant for.
-func (n *Network) deliver(signer [33]byte, pkts [][]byte) {
+// inside a prefix this gateway holds a grant for. When from is set, the meter
+// counts on it the packets that pass those checks, written or not: a peer
+// is never billed by this end for a packet this end refuses.
+func (n *Network) deliver(signer [33]byte, pkts [][]byte, from *flowtap.Link) {
 	now := n.cfg.Now()
 	c := &n.Counters
 	c.InPackets.Add(uint64(len(pkts)))
+	var took, sz uint64
 	for _, p := range pkts {
 		in, err := packet.Parse(p)
 		switch {
@@ -1225,6 +1255,8 @@ func (n *Network) deliver(signer [33]byte, pkts [][]byte) {
 		case !carried(in.Dst) || (!in.Dst.IsMulticast() && !n.cfg.Table.Granted(n.cfg.Identity, in.Dst, now)):
 			c.InNotOurs.Add(1)
 		default:
+			took++
+			sz += uint64(len(p))
 			if err := n.cfg.Device.Emit(p); err != nil {
 				c.InEmitErrors.Add(1)
 			} else {
@@ -1232,6 +1264,7 @@ func (n *Network) deliver(signer [33]byte, pkts [][]byte) {
 			}
 		}
 	}
+	n.cfg.Meter.Add(from, sz, took)
 }
 
 // egress reads the device until it closes or ctx ends.
