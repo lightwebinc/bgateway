@@ -361,17 +361,11 @@ func loadStamps(path string, trees []TreeRecord) error {
 // the home's first use of it says so in the state file, after the stamp
 // file is on disk.
 func (h *Home) saveStamps() error {
-	ss := stampState{Version: stampFileVersion, Reserved: map[string]int{}}
-	for i := range h.st.Trees {
-		if r := &h.st.Trees[i]; r.SheetKey != "" && r.Reserved > 0 {
-			ss.Reserved[r.Txid] = r.Reserved
-		}
-	}
-	raw, err := json.Marshal(&ss)
+	raw, err := h.stampBytes(-1, 0)
 	if err != nil {
 		return err
 	}
-	if err := writeAtomic(filepath.Join(h.dir, stampFile), append(raw, '\n'), 0o600); err != nil {
+	if err := h.writeStamps(raw); err != nil {
 		return err
 	}
 	if h.st.StampFile {
@@ -383,6 +377,32 @@ func (h *Home) saveStamps() error {
 		return err
 	}
 	return nil
+}
+
+// stampBytes is the stamp file's content: the sheets' reserved counts, with
+// sheet i's taken as reserved when i is not negative.
+func (h *Home) stampBytes(i, reserved int) ([]byte, error) {
+	ss := stampState{Version: stampFileVersion, Reserved: map[string]int{}}
+	for j := range h.st.Trees {
+		r := &h.st.Trees[j]
+		n := r.Reserved
+		if j == i {
+			n = reserved
+		}
+		if r.SheetKey != "" && n > 0 {
+			ss.Reserved[r.Txid] = n
+		}
+	}
+	raw, err := json.Marshal(&ss)
+	if err != nil {
+		return nil, err
+	}
+	return append(raw, '\n'), nil
+}
+
+// writeStamps writes the stamp file and makes it durable.
+func (h *Home) writeStamps(raw []byte) error {
+	return writeAtomic(filepath.Join(h.dir, stampFile), raw, 0o600)
 }
 
 func (h *Home) save() error {

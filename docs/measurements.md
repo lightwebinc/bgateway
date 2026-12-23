@@ -2232,3 +2232,105 @@ resource.
   test, bflow `internal/seam`, does that on the synthetic chain).
 - A leg roll without the gap; nor the refund path of a payee that vanishes.
 - Any rate: the publisher offered 32 KB a second.
+
+## 22. The site gateway's memory and send path, on loopback (2026-12-23)
+
+`bgw-site` on one host, in network namespaces: two gateways of one network
+and a host behind each, joined by veth pairs and bridges, with `iperf3`
+between the hosts (`TestPerf` in `cmd/bgw-site`, run with `BGW_PERF=1`).
+The chain is the tests' in-memory one; each home holds 40 to 110 sheets
+of 1,023 stamps; `max_age` 0, as in section 20. It is loopback: no wire,
+and the host is a 32-thread workstation shared with other work (two
+virtual machines used about 1.6 cores, and its NVMe disk, the gateways'
+writes included, was 28 to 60 % busy during the runs). Rates here are for comparing one change with the
+last, not with section 20's lab hosts.
+
+Each run is one TCP stream for 30 s. During it: a CPU profile of each
+gateway for 10 s and an execution trace for 3 s (`-pprof`, a new
+loopback-only flag); after it: a heap profile of each, and the resident
+memory. "ga" sends the stream, "gb" receives it and sends the ACKs.
+
+### 22.1 Why the resident memory grew
+
+| Run of 30 s | 1 | 2 | 3 | 4 |
+|---|---|---|---|---|
+| ga resident memory, MiB, before the change | 39 to 59 | 71 | 78 | 92 |
+| ga live heap at the last collection, before | 23.7 MiB | 30.2 | 33.8 | 42.1 |
+| ga resident memory, MiB, after the change | 39 to 56 | 62 | 67 | 76 |
+| ga live heap, after | 23.3 MiB | 26.9 | 27.4 | 31.7 |
+| gb live heap, after | 26.5 MiB | 33.9 | 36.4 | 42.1 |
+
+What grew in the heap from run 1 to run 4 (`go tool pprof -base`):
+
+| Structure | Grows with | Bounded |
+|---|---|---|
+| The record of stamps used (`postage.Log`, a map in memory beside its file) | every stamp received: about 150 bytes each in memory (72 on disk); gb: 10 MB for 65,000 stamps | only by age: `max_age` 0 keeps every stamp. With a limit, stamps older than it are now forgotten at start (below); the headers file is read once, so within a run the tip and the window do not move |
+| The sender's parsed sheets (`realtree.Stamps`) | every sheet the run spent: about 80 KB each, never let go | fixed: a sheet's parse is let go when its last stamp is handed out, so one is held |
+| The link's sheets: the peer's, parsed, and its own, as proofs | each new sheet | already: 64 of each (`link.MaxSheets`) |
+| The home's state file, read whole (each sheet's transaction as text) | the home's size | constant for a run |
+
+- The resident memory is about twice the live heap: Go collects when the
+  heap reaches twice what was live (GOGC 100), and freed pages go back
+  to the system slowly. So a live heap that grows by 20 MB shows as about
+  40 to 50 MiB of resident memory. There is no leak beyond the two rows
+  above.
+- Section 20's figures fit this, though they were not profiled: B1
+  received about 150,000 stamps over the four runs (about 22 MB of record,
+  about 45 MiB resident), spent about 100 sheets (about 8 MB of parses),
+  and started at 57 MiB with section 18's record already read in.
+- At 64 packets a batch (22.2) a megabyte takes an eighth of the stamps,
+  so the record grows eight times slower.
+
+### 22.2 The send path, one change at a time
+
+| | Batch | Rate sent, Mbit/s | ga CPU, cores | ga send loop on CPU | ga send loop in `fsync` | gb read loop on CPU | gb CPU | Disk busy, writes a second | `out_queue_full` a run |
+|---|---|---|---|---|---|---|---|---|---|
+| Before (4 runs) | 8 | 41.0 to 44.9 | 0.83 to 0.90 | 0.51 to 0.53 | 44 to 48 % | 0.47 to 0.50 | 0.89 to 0.97 | 55 to 60 %, 373 to 474 | 66 to 89 |
+| Change 1: `batch_packets` 64 (3 runs) | 64 | 276.9 to 290.2 | 1.05 to 1.11 | 0.54 to 0.57 | 35 to 40 % | 0.78 to 0.86 | 1.49 to 1.60 | 50 to 55 %, 336 to 400 | 72 to 210 |
+| Change 2: the reservation written ahead (3 runs) | 64 | 311.0 to 321.1 | 1.20 to 1.23 | 0.61 to 0.64 | 1 to 2 % | 0.93 to 0.95 | 1.68 to 1.73 | 28 to 37 %, 187 to 285 | 403 to 1,569 |
+| Change 2 alone (3 runs) | 8 | 79.4 to 81.4 | 1.53 to 1.56 | 0.92 to 0.94 | 1 to 2 % | 0.82 to 0.85 | 1.68 to 1.73 | 50 to 54 %, 335 to 365 | 179 to 509 |
+
+USE, every run: no drop or error on any device of the four namespaces,
+no softnet drop, run queue 5 to 13 of 32 threads, memory pressure 0.
+CPU pressure (some, avg10) was 0.2 to 10.6 before, 0.7 to 4.5 during and
+1.0 to 6.5 after; I/O pressure 0.7 to 12.8, 0.7 to 6.1 and 0.8 to 8.2:
+the host's other work, larger before and after the runs than during
+them. The only drops were the sending gateway's queue (`out_queue_full`):
+equal to the stream's retransmissions in every run but the first of each
+set, which had 15 retransmissions more.
+
+- Before: the send loop was busy all the time, as in section 20.5: 0.52
+  of a core on CPU and 46 % of its time in the reservation's `fsync`
+  (this host's disk is slower than the lab's, where it was 11 to 14 %).
+- Change 1 (configuration only): a stamp, a mint and a seal cost the same
+  for 64 packets as for 8, so the rate rose 6.5 times with the send loop
+  still busy. Every batch was full (63.6 packets a stamp).
+- Change 2: `realtree.Stamps` writes the next reservation of 32 stamps in
+  the background once 32 or fewer reserved ones are left, and hands out a
+  stamp only once the reservation holding it is on disk; a caller waits
+  for the disk only if it outruns the write. The `fsync` left the send
+  loop (1 to 2 %). At 64 packets the rate rose 10 %, and the send loop
+  then waited for packets a third of the time: the receiving gateway's
+  read loop, at 0.93 to 0.95 of a core, is the limit. At 8 packets the
+  rate nearly doubled, and the send loop is on CPU all the time, nearly
+  nine tenths of it in the mint.
+- A crash now loses up to 63 stamps where it lost up to 15 (a clean end
+  gives them back); a stamp is still never used twice (`TestStampsAhead`
+  checks the file on disk at every stamp handed out).
+
+### 22.3 What was not changed, and why
+
+| Option | Finding |
+|---|---|
+| Minting carriers ahead | not possible as such: a carrier signs its record, which holds the sealed packets, so it cannot exist before its batch. What does not depend on the batch is the key derivation: three of them a stamp (`DeriveChild`, 0.63 of the mint's 0.83 core at 8 packets), the same for every stamp of a sheet. Deriving once a sheet would cut the mint by about three quarters; it is a change to how the wallet signs, not tried here |
+| More than one send loop for a peer | the records carry a sequence; minting in parallel needs the writes put back in order. At 64 packets the sender is no longer the limit |
+| The receiving read loop | the next limit: one goroutine a link checks each stamp (`CheckOn`, 0.44 to 0.65 of a core after the changes; two signature checks by the script engine) and delivers the packets |
+| The default `batch_packets` | left at 8: a larger default changes the stamps a megabyte and the packets one lost batch takes with it, which is a choice for the operator's table in site.md |
+
+### 22.4 What it does not show
+
+- A wire: the gateways and hosts share one kernel; nothing here was
+  delayed or lost but by the sending gateway's own queue.
+- More than one stream, or both directions at once.
+- The lab hosts' figures after these changes: section 20 is the lab's,
+  before them.

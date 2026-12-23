@@ -228,7 +228,7 @@ from the file's own directory.
 |---|---|---|
 | `headers` | required | the blocks this gateway trusts (the headers file of [configuration.md](configuration.md#the-headers-file)) |
 | `min_value` | `1` | least face value of a stamp, in satoshis |
-| `max_age` | `144` | how many blocks below the tip a sheet may lie; 0 is any |
+| `max_age` | `144` | how many blocks below the tip a sheet may lie; 0 is any. At start the record of stamps used forgets stamps older than this, so it stays bounded; with 0 it is never pruned |
 | `networks` | required | 1 to 64 networks |
 | `plane.deliver` | none | one delivery listener for the whole gateway: each record goes to the network whose `plane.topic` (or `topic`) it names. For a plane that brings every topic down one connection |
 | `plane.max_connections` | `256` | connections held at the gateway's `plane.deliver`, 1 to 4096, with the same share for one source as a network's own |
@@ -258,7 +258,7 @@ Each network:
 | `plane.deliver` | none | accept delivery records here |
 | `plane.max_connections` | `256` | connections held at `plane.deliver`, 1 to 4096; one source holds at most a quarter of them, and at least 4 |
 | `plane.copies` | none | other gateways' `plane.deliver` addresses: each topic batch is also written to each (a lab without a plane) |
-| `batch_packets`, `batch_wait` | `8`, `5ms` | packets in a batch, and the longest one waits |
+| `batch_packets`, `batch_wait` | `8`, `5ms` | packets in a batch (1 to 64), and the longest one waits. A batch takes one stamp, so 64 cuts stamps and the record of stamps used by 8 and raised the rate 6.5 times on loopback ([measurements.md](measurements.md) section 22). The setting serves links and the topic alike, and on the topic a larger batch is lost whole more often under loss (sections 11 and 11.4), so 64 suits a site whose traffic is mostly to known gateways |
 | `sheet_every` | `16` | every this many topic batches carry the sheet's proof |
 
 `-check` reads and checks everything and opens nothing. `-stats 10s` writes
@@ -273,6 +273,10 @@ of [the table below](#what-is-refused-and-the-counters) is
 gateway) and `bgw_site_network_up` (1 for a network that runs, 0 for one
 that was skipped at start or has stopped). A network that is not up has no
 other series.
+
+`-pprof ADDR` serves Go's runtime profiles (heap, CPU, goroutines, trace) at
+`/debug/pprof/`, for measurement. It takes a loopback address only (a bare
+port is that port on 127.0.0.1) and is off by default.
 
 ## When the static file ends
 

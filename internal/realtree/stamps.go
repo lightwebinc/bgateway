@@ -12,10 +12,14 @@ import (
 	"github.com/lightwebinc/bgateway/internal/link"
 )
 
-// DefaultReserve is how many stamps are reserved in the home at a time: a
-// crash wastes at most this many of a sheet's stamps, and the reservation
-// is written once per this many batches.
-const DefaultReserve = 16
+// DefaultReserve is how many stamps are reserved in the home at a time.
+// The next reservation is written ahead, off the caller's path, once no
+// more than this many reserved stamps are left to hand out, so the caller
+// waits for the disk only when it outruns the write; a stamp is handed out
+// only once the reservation that holds it is on disk. A crash wastes at most
+// twice this many of a sheet's stamps (a clean end gives them back), and the
+// reservation is written once per this many batches.
+const DefaultReserve = 32
 
 // ErrReserve is a reservation of stamps that could not be written to the
 // home.
@@ -32,7 +36,8 @@ type Stamps struct {
 	h  *Home
 	mu sync.Mutex
 	// next is the next output of each sheet this run hands out; a sheet is
-	// parsed once.
+	// parsed once, and its parse is let go when its last stamp is handed
+	// out, so a long run holds one sheet's, not every sheet's it spent.
 	next map[string]int
 	txs  map[string]*transaction.Transaction
 	// oldest, when set, is the lowest block height a sheet may lie at to be
@@ -41,13 +46,19 @@ type Stamps struct {
 	// failed is the reservation that could not be written: after it this
 	// source hands out nothing.
 	failed error
+	// saving is a reservation being written; done is signalled when it has
+	// been, under mu.
+	saving bool
+	done   *sync.Cond
 }
 
 var _ link.Stamps = (*Stamps)(nil)
 
 // Stamps returns the home's stamps.
 func (h *Home) Stamps() *Stamps {
-	return &Stamps{h: h, next: map[string]int{}, txs: map[string]*transaction.Transaction{}}
+	s := &Stamps{h: h, next: map[string]int{}, txs: map[string]*transaction.Transaction{}}
+	s.done = sync.NewCond(&s.mu)
+	return s
 }
 
 // Since makes the source pass over every sheet mined below height: one a
@@ -73,6 +84,9 @@ func (s *Stamps) Since(height uint32) int {
 func (s *Stamps) Release() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	for s.saving {
+		s.done.Wait()
+	}
 	if s.failed != nil {
 		return s.failed
 	}
@@ -94,6 +108,26 @@ func (s *Stamps) Release() error {
 		return err
 	}
 	return s.h.saveStamps()
+}
+
+// Settle waits for a reservation being written and then refuses every
+// later stamp, so no write can start after the home is closed and land
+// over another process's reservation: call it last, after Release, before
+// the home is closed.
+func (s *Stamps) Settle() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.waitLocked()
+	if s.failed == nil {
+		s.failed = errors.New("realtree: the stamp source was settled")
+	}
+}
+
+// waitLocked waits for a reservation being written (s.mu held).
+func (s *Stamps) waitLocked() {
+	for s.saving {
+		s.done.Wait()
+	}
 }
 
 // Left is how many stamps no run has taken, in the sheets this source hands
@@ -122,19 +156,24 @@ func (s *Stamps) Left() int {
 func (s *Stamps) Next(context.Context) (link.Stamp, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.failed != nil {
-		return link.Stamp{}, s.failed
-	}
-	for i := range s.h.st.Trees {
-		r := &s.h.st.Trees[i]
-		if r.SheetKey == "" || r.Interest || !r.Proven() || r.Height < s.oldest {
-			continue
+	for {
+		if s.failed != nil {
+			return link.Stamp{}, s.failed
 		}
+		i := s.sheet()
+		if i < 0 {
+			return link.Stamp{}, fmt.Errorf("%w: %w in %s: no sheet with stamps left (bgw-pub chain mint mints one)", link.ErrStamps, ErrNoTree, s.h.dir)
+		}
+		r := &s.h.st.Trees[i]
 		at, had := s.next[r.Txid]
 		if !had {
 			at = r.Reserved // outputs below it were taken by an earlier run
+			s.next[r.Txid] = at
 		}
-		if at >= r.Outputs {
+		if at >= r.Reserved {
+			// Nothing reserved is left: write the reservation, or wait for
+			// the one being written, and look again.
+			s.reserve(i, at+DefaultReserve)
 			continue
 		}
 		var st link.Stamp
@@ -150,18 +189,86 @@ func (s *Stamps) Next(context.Context) (link.Stamp, error) {
 			}
 			s.txs[r.Txid] = tx
 		}
-		if at >= r.Reserved {
-			was := r.Reserved
-			r.Reserved = min(r.Outputs, at+DefaultReserve)
-			if err := s.h.saveStamps(); err != nil {
-				r.Reserved = was
-				s.failed = fmt.Errorf("%w: %w in %s: %w", link.ErrStamps, ErrReserve, s.h.dir, err)
-				return st, s.failed
-			}
-		}
 		s.next[r.Txid] = at + 1
+		if at+1 >= r.Outputs {
+			delete(s.txs, r.Txid) // spent: the stamp keeps its own reference
+		} else if !s.saving && r.Reserved < r.Outputs && r.Reserved-(at+1) <= DefaultReserve {
+			s.ahead(i, r.Reserved+DefaultReserve)
+		}
 		st.Sheet, st.Vout = tx, uint32(at) //nolint:gosec // below the sheet's output count
 		return st, nil
 	}
-	return link.Stamp{}, fmt.Errorf("%w: %w in %s: no sheet with stamps left (bgw-pub chain mint mints one)", link.ErrStamps, ErrNoTree, s.h.dir)
+}
+
+// sheet is the index of the sheet stamps are handed out from: the first
+// with a stamp no run has taken. The caller holds mu.
+func (s *Stamps) sheet() int {
+	for i := range s.h.st.Trees {
+		r := &s.h.st.Trees[i]
+		if r.SheetKey == "" || r.Interest || !r.Proven() || r.Height < s.oldest {
+			continue
+		}
+		at, had := s.next[r.Txid]
+		if !had {
+			at = r.Reserved
+		}
+		if at < r.Outputs {
+			return i
+		}
+	}
+	return -1
+}
+
+// reserve makes sheet i's reservation reach upto, and returns once it is
+// on disk, or has failed, or another reservation being written has
+// finished (the caller looks again). The caller holds mu.
+func (s *Stamps) reserve(i, upto int) {
+	if !s.saving {
+		s.ahead(i, upto)
+	}
+	for s.saving {
+		s.done.Wait()
+	}
+}
+
+// ahead starts writing sheet i's reservation up to upto and returns: the
+// reservation counts once it is on disk. The home's first reservation,
+// which also marks the state file, is written before it returns. The
+// caller holds mu, and no reservation is being written.
+func (s *Stamps) ahead(i, upto int) {
+	r := &s.h.st.Trees[i]
+	upto = min(upto, r.Outputs)
+	if upto <= r.Reserved {
+		return
+	}
+	fail := func(err error) {
+		s.failed = fmt.Errorf("%w: %w in %s: %w", link.ErrStamps, ErrReserve, s.h.dir, err)
+	}
+	if !s.h.st.StampFile {
+		was := r.Reserved
+		r.Reserved = upto
+		if err := s.h.saveStamps(); err != nil {
+			r.Reserved = was
+			fail(err)
+		}
+		return
+	}
+	raw, err := s.h.stampBytes(i, upto)
+	if err != nil {
+		fail(err)
+		return
+	}
+	s.saving = true
+	go func() {
+		err := s.h.writeStamps(raw)
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.saving = false
+		if err != nil {
+			fail(err)
+		} else if r := &s.h.st.Trees[i]; r.Reserved < upto {
+			r.Reserved = upto
+		}
+		s.done.Broadcast()
+	}()
 }
