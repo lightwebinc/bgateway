@@ -118,6 +118,9 @@ type Plane struct {
 	// Copies are the Deliver addresses of other gateways: each batch for
 	// the topic is also written to each, as a delivery record.
 	Copies []string
+	// Shared says a Lane brings this network's delivery records: the
+	// network checks them with no listener of its own.
+	Shared bool
 	// MaxConnections bounds the connections accepted on Deliver; one more
 	// closes the one that has been silent longest. Zero is
 	// DefaultDeliverConns.
@@ -296,8 +299,15 @@ type Network struct {
 	// neither listener's load can close or refuse the other's.
 	pendMu  sync.Mutex
 	pending []waiter
-	feedMu  sync.Mutex
-	feeds   map[net.Conn]*feed // the delivery connections
+	feeds   feeds // the delivery connections
+
+	// life is held shared by a delivery handed in from outside Run (a
+	// shared listener's), so that Run does not return under it.
+	life  sync.RWMutex
+	ended bool
+
+	routeMu  sync.Mutex
+	unrouted bool // the routes were taken back: none is installed again
 
 	checks chan struct{} // one token for each opening being verified
 	queued atomic.Int64  // openings waiting for a token
@@ -365,10 +375,11 @@ func New(cfg Config) (*Network, error) {
 		return nil, fmt.Errorf("%w: the gateway's address %v is outside every prefix it holds a grant for", ErrConfig, cfg.Address)
 	}
 	n := &Network{cfg: cfg, network: objfmt.TopicID(cfg.Topic), profile: stamp.Profile(), peers: map[[33]byte]*peer{},
-		icmpTokens: tooBigPerSecond, icmpAt: now, feeds: map[net.Conn]*feed{}, checks: make(chan struct{}, MaxChecks)}
+		icmpTokens: tooBigPerSecond, icmpAt: now, checks: make(chan struct{}, MaxChecks)}
 	if n.cfg.Plane.MaxConnections <= 0 {
 		n.cfg.Plane.MaxConnections = DefaultDeliverConns
 	}
+	n.feeds = feeds{m: map[net.Conn]*feed{}, max: n.cfg.Plane.MaxConnections, evicted: &n.Counters.TopicEvicted}
 	for _, tp := range cfg.Table.Peers() {
 		p := &peer{key: tp.Key, locators: tp.Locators, q: make(chan []byte, queue),
 			// One end opens the link and the other answers: the lower key
@@ -400,7 +411,7 @@ func New(cfg Config) (*Network, error) {
 		return nil, fmt.Errorf("site: the plane's topic name %q is longer than %d bytes: set a shorter one", carry, objfmt.BEEFMaxTopicLen)
 	}
 	n.carry = objfmt.TopicID(carry)
-	if cfg.Plane.Deliver != "" || cfg.DeliverListener != nil {
+	if cfg.Plane.Deliver != "" || cfg.DeliverListener != nil || cfg.Plane.Shared {
 		chk, err := fabric.New(fabric.Config{Verifier: cfg.Verifier, Now: cfg.Now,
 			// A batch on the topic is taken from a member only, and never
 			// from this gateway: its own batches come back from the fabric.
@@ -478,7 +489,9 @@ func (n *Network) Run(ctx context.Context) error {
 			}
 			return err
 		}
-		lns = append(lns, dl)
+		if dl != nil { // none of its own: a shared listener brings its records
+			lns = append(lns, dl)
+		}
 	}
 	context.AfterFunc(ctx, func() {
 		for _, l := range lns {
@@ -488,10 +501,10 @@ func (n *Network) Run(ctx context.Context) error {
 	n.routes(ctx)
 	start(func() { n.keep(ctx) })
 	if ll != nil {
-		start(func() { n.accept(ctx, ll, n.admitLink, func(c net.Conn, settled func()) { n.answer(ctx, c, settled) }) })
+		start(func() { accept(ctx, ll, n.admitLink, func(c net.Conn, settled func()) { n.answer(ctx, c, settled) }) })
 	}
 	if dl != nil {
-		start(func() { n.accept(ctx, dl, n.admitFeed, func(c net.Conn, _ func()) { n.deliveries(ctx, c) }) })
+		start(func() { accept(ctx, dl, n.feeds.admit, func(c net.Conn, _ func()) { n.deliveries(ctx, c) }) })
 	}
 	for _, p := range n.peers {
 		start(func() { n.sendLoop(ctx, p) })
@@ -505,6 +518,10 @@ func (n *Network) Run(ctx context.Context) error {
 	start(func() { n.egress(ctx) })
 	<-ctx.Done()
 	wg.Wait()
+	n.unroute()
+	n.life.Lock()
+	n.ended = true
+	n.life.Unlock()
 	if n.chk != nil {
 		_ = n.chk.Sync()
 	}
@@ -514,9 +531,33 @@ func (n *Network) Run(ctx context.Context) error {
 	return nil
 }
 
+// unroute takes the network's routes back, once, for good.
+func (n *Network) unroute() {
+	if n.cfg.Routes == nil {
+		return
+	}
+	n.routeMu.Lock()
+	defer n.routeMu.Unlock()
+	if n.unrouted {
+		return
+	}
+	n.unrouted = true
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := n.cfg.Routes(ctx, nil); err != nil {
+		n.Counters.RouteErrors.Add(1)
+		n.cfg.Logf("routes: %v", err)
+	}
+}
+
 // routes tells the kernel side which prefixes to hold.
 func (n *Network) routes(ctx context.Context) {
 	if n.cfg.Routes == nil {
+		return
+	}
+	n.routeMu.Lock()
+	defer n.routeMu.Unlock()
+	if n.unrouted {
 		return
 	}
 	if err := n.cfg.Routes(ctx, n.cfg.Table.Prefixes(n.cfg.Now())); err != nil {
@@ -577,7 +618,7 @@ func (n *Network) Expires() time.Time { return n.cfg.Table.End() }
 // accept hands each connection of ln that admit lets in to serve. admit
 // returns what to call when the connection is no longer counted (serve is
 // handed it too, to call early), or nil to refuse the connection.
-func (n *Network) accept(ctx context.Context, ln net.Listener, admit func(net.Conn) func(), serve func(c net.Conn, settled func())) {
+func accept(ctx context.Context, ln net.Listener, admit func(net.Conn) func(), serve func(c net.Conn, settled func())) {
 	var wg sync.WaitGroup
 	defer wg.Wait()
 	backoff := 5 * time.Millisecond
@@ -654,58 +695,6 @@ func (n *Network) admitLink(c net.Conn) func() {
 				}
 			}
 			n.pendMu.Unlock()
-		})
-	}
-}
-
-// feed is one delivery connection: where it came from and when it last
-// brought a record, in unix nanoseconds.
-type feed struct {
-	src  netip.Prefix
-	last atomic.Int64
-}
-
-// feedShare is how many delivery connections one source may hold: a
-// quarter of them all, and at least 4.
-func (n *Network) feedShare() int { return max(n.cfg.Plane.MaxConnections/4, 4) }
-
-// admitFeed counts a connection at the delivery listener: at most
-// feedShare from one source and Plane.MaxConnections in all. One more
-// closes the one that has been silent longest, of its own source's when
-// that is what is full.
-func (n *Network) admitFeed(c net.Conn) func() {
-	f := &feed{src: sourceOf(c)}
-	f.last.Store(time.Now().UnixNano())
-	n.feedMu.Lock()
-	same := 0
-	for _, o := range n.feeds {
-		if o.src == f.src {
-			same++
-		}
-	}
-	if own := same >= n.feedShare(); own || len(n.feeds) >= n.cfg.Plane.MaxConnections {
-		var idle net.Conn
-		var since int64
-		for k, o := range n.feeds {
-			if own && o.src != f.src {
-				continue
-			}
-			if t := o.last.Load(); idle == nil || t < since {
-				idle, since = k, t
-			}
-		}
-		_ = idle.Close()
-		delete(n.feeds, idle)
-		n.Counters.TopicEvicted.Add(1)
-	}
-	n.feeds[c] = f
-	n.feedMu.Unlock()
-	var once sync.Once
-	return func() {
-		once.Do(func() {
-			n.feedMu.Lock()
-			delete(n.feeds, c)
-			n.feedMu.Unlock()
 		})
 	}
 }
@@ -1135,9 +1124,16 @@ func (o *outlet) write(ctx context.Context, b []byte) error {
 // record's declared length is bounded before anything is read for it, and
 // its buffer grows only as its bytes arrive.
 func (n *Network) deliveries(ctx context.Context, conn net.Conn) {
-	n.feedMu.Lock()
-	last := n.feeds[conn]
-	n.feedMu.Unlock()
+	readRecords(ctx, conn, n.feeds.of(conn), &n.Counters.TopicFraming, func(rec []byte) {
+		n.Counters.TopicRecords.Add(1)
+		n.Delivery(ctx, rec)
+	})
+}
+
+// readRecords reads delivery records from conn and hands each, whole, to
+// take. Nothing is taken from a connection that sends no whole record: a
+// record's buffer grows only as its bytes arrive.
+func readRecords(ctx context.Context, conn net.Conn, last *feed, framing *atomic.Uint64, take func(rec []byte)) {
 	const maxPayload = objfmt.BEEFRecordMaxEnvelope + stamp.MaxProof
 	br := bufio.NewReaderSize(conn, 64<<10)
 	var hdr [objfmt.BEEFDeliveryHeaderSize]byte
@@ -1149,21 +1145,20 @@ func (n *Network) deliveries(ctx context.Context, conn net.Conn) {
 		}
 		size := binary.BigEndian.Uint32(hdr[32:36])
 		if size == 0 || size > maxPayload {
-			n.Counters.TopicFraming.Add(1)
+			framing.Add(1)
 			return
 		}
 		_ = conn.SetReadDeadline(time.Now().Add(recordTimeout))
 		var rec bytes.Buffer
 		rec.Write(hdr[:])
 		if _, err := io.CopyN(&rec, br, int64(size)); err != nil {
-			n.Counters.TopicFraming.Add(1)
+			framing.Add(1)
 			return
 		}
-		n.Counters.TopicRecords.Add(1)
 		if last != nil {
 			last.last.Store(time.Now().UnixNano())
 		}
-		n.Delivery(ctx, rec.Bytes())
+		take(rec.Bytes())
 	}
 }
 
@@ -1240,7 +1235,8 @@ func (n *Network) deliver(signer [33]byte, pkts [][]byte) {
 // egress reads the device until it closes or ctx ends.
 func (n *Network) egress(ctx context.Context) {
 	if c, ok := n.cfg.Device.(io.Closer); ok {
-		stop := context.AfterFunc(ctx, func() { _ = c.Close() })
+		// The routes point at the device: they go first, while it is there.
+		stop := context.AfterFunc(ctx, func() { n.unroute(); _ = c.Close() })
 		defer stop()
 	}
 	buf := make([]byte, 1<<16)

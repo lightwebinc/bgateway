@@ -140,6 +140,12 @@ type config struct {
 	MinValue *uint64   `json:"min_value"`
 	MaxAge   *uint32   `json:"max_age"`
 	Networks []network `json:"networks"`
+	// Plane is what the gateway's networks share: one delivery listener
+	// for every network that takes batches from its topic.
+	Plane struct {
+		Deliver        string `json:"deliver"`
+		MaxConnections int    `json:"max_connections"`
+	} `json:"plane"`
 }
 
 func readBounded(path string, limit int64) ([]byte, error) {
@@ -188,7 +194,12 @@ func loadConfig(path string) (*config, error) {
 		return nil, fmt.Errorf("%d networks: 1 to %d", len(c.Networks), maxNetworks)
 	case c.MaxAge != nil && *c.MaxAge > 1<<31:
 		return nil, errors.New(`"max_age" is out of range`)
+	case c.Plane.MaxConnections < 0 || c.Plane.MaxConnections > maxDeliverConns:
+		return nil, fmt.Errorf(`"plane.max_connections" is 1 to %d (0 is %d)`, maxDeliverConns, site.DefaultDeliverConns)
+	case c.Plane.Deliver == "" && c.Plane.MaxConnections != 0:
+		return nil, errors.New(`"plane.max_connections" is set without "plane.deliver"`)
 	}
+	shared := 0
 	once := map[string]string{}
 	var kernel []attach.Network
 	for i := range c.Networks {
@@ -235,7 +246,13 @@ func loadConfig(path string) (*config, error) {
 			}
 			once[k] = who
 		}
+		if n.AllowClearTopic {
+			shared++
+		}
 		kernel = append(kernel, kernelOf(n))
+	}
+	if c.Plane.Deliver != "" && shared == 0 {
+		return nil, errors.New(`"plane.deliver" is set and no network has "allow_clear_topic": nothing would take what it brings`)
 	}
 	if err := attach.Validate(kernel); err != nil {
 		return nil, err
@@ -473,7 +490,11 @@ func describe(w io.Writer, r *ready, now time.Time) {
 		fmt.Fprintf(w, "  route %s\n", p)
 	}
 	for _, p := range r.fwd.Peers() {
-		fmt.Fprintf(w, "  link with %x at %v\n", p.Key, p.Locators)
+		at := make([]string, len(p.Locators))
+		for i, l := range p.Locators {
+			at[i] = l.String()
+		}
+		fmt.Fprintf(w, "  link with %x at %s\n", p.Key, strings.Join(at, ", "))
 	}
 }
 
@@ -663,7 +684,7 @@ func serve(ctx context.Context, path string, check bool, stats time.Duration, me
 				Policy: postage.Policy{MinValue: minValue(c), MaxAge: maxAge(c), MinConf: 1, Seen: r.seen}},
 			Stamps: r.stamps, Device: r.dev, MTU: n.MTU, Address: n.Address, Listen: n.Link.Listen,
 			Plane: site.Plane{Topic: n.Plane.Topic, Submit: n.Plane.Submit, Deliver: n.Plane.Deliver, Copies: n.Plane.Copies,
-				MaxConnections: n.Plane.MaxConnections},
+				MaxConnections: n.Plane.MaxConnections, Shared: c.Plane.Deliver != "" && n.AllowClearTopic},
 			ClearTopic: n.AllowClearTopic, Period: time.Duration(n.Link.Period), Retry: time.Duration(n.Link.Retry),
 			Batch: n.BatchPackets, BatchWait: time.Duration(n.BatchWait), SheetEvery: n.SheetEvery,
 			Routes: binding.Sync,
@@ -675,15 +696,42 @@ func serve(ctx context.Context, path string, check bool, stats time.Duration, me
 		fmt.Fprintf(stderr, "bgw-site: network %s: gateway %x, %d stamps, %d links, static file sequence %d\n",
 			n.Name, r.id, r.stamps.Left(), len(r.fwd.Peers()), r.table.Sequence)
 	}
+	// The shared delivery listener serves every network that takes batches
+	// from its topic.
+	var lane *site.Lane
+	if c.Plane.Deliver != "" {
+		var nets []*site.Network
+		for _, r := range up {
+			if r.cfg.AllowClearTopic {
+				nets = append(nets, r.net)
+			}
+		}
+		if len(nets) == 0 {
+			fmt.Fprintln(stderr, `bgw-site: "plane.deliver" is not opened: no network that takes batches from its topic has started`)
+		} else if lane, err = site.NewLane(c.Plane.MaxConnections, nets...); err != nil {
+			return fmt.Errorf("plane.deliver: %w", err)
+		}
+	}
 	if metrics != "" {
 		ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", metricsAddr(metrics))
 		if err != nil {
 			return fmt.Errorf("metrics: %w", err)
 		}
-		srv := metricsServer(up, skipped)
+		srv := metricsServer(up, skipped, lane)
 		go func() { _ = srv.Serve(ln) }()
 		defer srv.Close()
 		fmt.Fprintf(stderr, "bgw-site: metrics at http://%s/metrics\n", ln.Addr())
+	}
+	if lane != nil {
+		ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", c.Plane.Deliver)
+		if err != nil {
+			return fmt.Errorf("plane.deliver: %w", err)
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			lane.Serve(ctx, ln)
+		}()
 	}
 	// A network that cannot go on (its static file or its grant has ended,
 	// its stamps are spent, its device failed) stops alone: the others run
@@ -715,6 +763,13 @@ func serve(ctx context.Context, path string, check bool, stats time.Duration, me
 			r.mu.Lock()
 			line := r.line()
 			r.mu.Unlock()
+			_ = json.NewEncoder(w).Encode(line)
+		}
+		if lane != nil {
+			line := map[string]any{"plane": c.Plane.Deliver}
+			for k, v := range lane.Snapshot() {
+				line[k] = v
+			}
 			_ = json.NewEncoder(w).Encode(line)
 		}
 	}

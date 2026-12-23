@@ -504,7 +504,7 @@ checks every batch in the router stage, and then each other command's
 `-h`. It does not run `bgw-pub` into `bgw-router`: that needs a node,
 which the image does not carry. It ends with `docker-smoke: ok`.
 
-The image has no entrypoint, because it carries five commands: name the
+The image has no entrypoint, because it carries six commands: name the
 command first. Its default command prints the router's usage. The working
 directory is the nonroot user's home, so a mounted file there is read by
 its bare name (it must be readable by uid 65532, and the record of stamps

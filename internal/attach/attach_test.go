@@ -73,10 +73,10 @@ func TestBindSyncClose(t *testing.T) {
 		t.Fatal(err)
 	}
 	want = []string{
-		"-6 route replace 2001:db8:b::/64 dev bgwblue table 1001 proto 197",
-		"-6 route replace 2001:db8:c::/64 dev bgwblue table 1001 proto 197",
-		"-6 route del 2001:db8:b::/64 dev bgwblue table 1001 proto 197",
-		"-6 route replace 2001:db8:d::/64 dev bgwblue table 1001 proto 197",
+		"-6 route replace 2001:db8:b::/64 dev bgwblue table 1001 proto 201",
+		"-6 route replace 2001:db8:c::/64 dev bgwblue table 1001 proto 201",
+		"-6 route del 2001:db8:b::/64 dev bgwblue table 1001 proto 201",
+		"-6 route replace 2001:db8:d::/64 dev bgwblue table 1001 proto 201",
 	}
 	if strings.Join(f.calls, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("sync:\n%s", strings.Join(f.calls, "\n"))
@@ -86,8 +86,8 @@ func TestBindSyncClose(t *testing.T) {
 		t.Fatal(err)
 	}
 	want = []string{
-		"-6 route del 2001:db8:c::/64 dev bgwblue table 1001 proto 197",
-		"-6 route del 2001:db8:d::/64 dev bgwblue table 1001 proto 197",
+		"-6 route del 2001:db8:c::/64 dev bgwblue table 1001 proto 201",
+		"-6 route del 2001:db8:d::/64 dev bgwblue table 1001 proto 201",
 		"link del dev eth1.100",
 		"-4 route del unreachable default metric 4278198272 table 1001",
 		"-6 route del unreachable default metric 4278198272 table 1001",
@@ -203,9 +203,32 @@ func TestValidate(t *testing.T) {
 		},
 		"an MTU below IPv6's":    func(a, b *Network) { a.MTU = 1279 },
 		"a kernel's route proto": func(a, b *Network) { a.Proto = 2 },
+		"a daemon's route proto": func(a, b *Network) { a.Proto = 197 },
+		"another daemon's proto": func(a, b *Network) { a.Proto = 12 },
 	} {
 		if err := two(edit); !errors.Is(err, ErrConfig) {
 			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// The default mark is nobody's, and a number that is nobody's is taken.
+func TestProto(t *testing.T) {
+	if who := Taken[DefaultProto]; who != "" || DefaultProto < 5 || DefaultProto > 255 {
+		t.Fatalf("the default route protocol %d is %s's", DefaultProto, who)
+	}
+	n := Network{VRF: "blue", Table: 1001, Device: "bgwblue", MTU: 1500, Address: netip.MustParseAddr("2001:db8:a::2"),
+		Attachments: []Attachment{{Kind: KindTUN}}, Proto: 202}
+	if err := Validate([]Network{n}); err != nil {
+		t.Fatal(err)
+	}
+	for p := range Taken {
+		if p == 0 {
+			continue // the default
+		}
+		n.Proto = p
+		if err := Validate([]Network{n}); !errors.Is(err, ErrConfig) {
+			t.Errorf("route protocol %d: %v", p, err)
 		}
 	}
 }
