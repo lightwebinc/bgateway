@@ -12,7 +12,8 @@ BSV Layered Multicast test fabric (section 11), a certified address under
 the paper's mainnet work rule on a synthetic chain (section 12), and
 bgateway's own funding trees on a regtest-difficulty chain (section 13).
 Sections 14 to 17 are the unicast link and the fabric path on the lab
-chain, and section 18 the site gateway between three lab hosts.
+chain, section 18 the site gateway between three lab hosts, and section 21
+a channel sender on the lab chain.
 
 
 Measured: 2026-09-28. The first pass ran from 17:10 to 18:19 UTC. After
@@ -1897,3 +1898,157 @@ terms and were not measured against postage here.
 - The fee rate other miners take, and how it moves.
 - Whether the face value comes back to anyone: it is counted here as a cost.
 - A site gateway with batches larger than 8 packets: not built or run.
+
+## 21. A channel sender on the lab chain (2026-12-23)
+
+The acceptance of program 39 step S4: a sender prepays a router through a
+channel funded on the lab's chain, and the router slows, then stops, the
+sender when it does not pay and forwards it again when it pays. Everything
+ran on one lab host over loopback from 06:46:18 to 06:55:06 UTC, with
+bgateway at `44f5e6a` and bflow at `26b276b` (the run's build was the bflow
+branch of the seam test, which changes no daemon). Every transaction named
+here is on the lab chain only. What is kept of it is in
+`bench/results/s4-live/`: the scripts, the policy and proposal, the
+sampled timeline, the router's last counters, the bflow event lines, the
+SPV check and the USE table, with lab addresses and paths replaced.
+
+### 21.1 Setup
+
+| Item | Value |
+|---|---|
+| Publisher | `bgw-pub -deliver` from its own home: 32 packets a second of 1,024 bytes in batches of 32, one stamp a batch; two sheets of 1,023 stamps of 1 sat minted for it from the lab wallet |
+| Channel | `bgw-v1`, bound mode, 10 s periods, `max_unsettled_periods` 2, `lapse_action` throttle, `delinquency_action` suspend, prepay cap 2,000 sat, deposit 15,000 sat a leg (labeled examples) |
+| Payer | `bflow-payer` with the home's identity key, so the channel's payer key is the key of every batch; each leg funded from a BRC-100 lab wallet within a budget of three legs (48,300 sat); metered by the router's usage tap |
+| Payee | `bflow-payee` (a lab key) on the same tap; settles through the lab's broadcaster, reads the chain view, checks proofs against the host's header daemon (bheaderd) |
+| Agent | `bflow-agent`, verify-only, following the payee's tee; its feed is the router's `-funded-feed` (polled every second, credit window 10 s) |
+| Router | `bgw-router` with `-headers` back past both sheets, `-stamps-log`, `-usage-period 10s` and a policy that registers the publisher's channel in `funded.channels` ([bflow-seam.md](bflow-seam.md#channel-senders-the-door)) |
+| Not paying | the payer process was interrupted, then started again on its state file, which closed the channel 150 s later |
+
+### 21.2 The decision timeline
+
+From the one-second sample of the agent's entry for the channel and the
+router's counters (`timeline.tsv`, condensed in `timeline-condensed.md`):
+
+| Span (UTC) | Agent feed | Door decisions (batches) | Packets forwarded | Refused `unfunded_throttle` | Refused `unfunded` |
+|---|---|---|---|---|---|
+| 06:46:53 to 06:47:16 | absent (leg 1 not yet funded) | none (no batch sent) | 0 | 0 | 0 |
+| 06:47:16 to 06:48:32 | funded | funded 75 | 2,400 | 0 | 0 |
+| 06:48:32 to 06:48:52 | lapsed: throttled | slow 20 | 160 | 480 | 0 |
+| 06:48:52 to 06:49:37 | delinquent: dropped | stopped 44, slow 1 | 8 | 24 | 1,408 |
+| 06:49:37 to 06:50:32 | funded | funded 54, stopped 1 | 1,728 | 0 | 32 |
+| 06:50:17 | the payer is interrupted | | | | |
+| 06:50:32 to 06:50:53 | lapsed: throttled | slow 20, funded 1 | 192 | 480 | 0 |
+| 06:50:53 to 06:51:43 | delinquent: dropped | stopped 49, slow 1 | 8 | 24 | 1,568 |
+| 06:51:40 | the payer starts again on its state file | | | | |
+| 06:51:43 to 06:54:11 | funded | funded 147, stopped 1 | 4,704 | 0 | 32 |
+| 06:54:11 to 06:54:32 | closed: dropped | stopped 20, funded 1 | 32 | 0 | 640 |
+
+Over the run the router took 435 batches (`stamps_recorded` 435): the door
+decided 278 funded, 42 slow and 115 stopped, and none stale. Of 13,920
+packets, 9,232 were forwarded, 1,008 refused `unfunded_throttle` and 3,680
+refused `unfunded`, which is every packet the publisher sent. A slowed batch
+of 32 passed 8 packets, the feed's bucket of 8,333 bytes a second. The one
+batch of the other kind in each span is the one that arrived inside the
+second between the feed's change and the router's next poll.
+
+The payer was restarted 3 s before the feed showed the channel funded, and
+the router forwarded the publisher's next batch. The close moved the
+channel to `closed`, which the feed lists as dropped, and the router stopped
+the sender at once.
+
+**The first slow and stop came while the payer was paying.** At 06:47:36
+the payee's elapsed trigger asked to settle leg 1, and the payer funded leg
+2. The payee settled leg 1 at 06:48:15 and froze it; the payer went on
+signing its commitments on leg 1, which the payee refused (`leg_frozen`),
+until it had seen the settlement mined and moved to leg 2 at 06:49:35. In
+those 80 seconds its prepaid credit ran out, and the router slowed, then
+stopped, a sender that was paying. The same freeze came again at 06:50:15,
+two seconds before the payer was interrupted, so the second episode has
+both causes. Only the third leg ran to the close: the budget held three
+legs, so the payee's request at 06:52:05 to settle leg 3 was refused by the
+payer's wallet budget and the channel stayed on it. The router did what the
+feed said each time; the gap is bflow's, and a paying sender should not see
+it.
+
+### 21.3 On the chain
+
+Every transaction below was checked from the chain view, the raw bytes
+hashed to the txid and the proof's Merkle root found in the header daemon's
+header at that height (`spvcheck.txt`); the payer also SPV-verified each
+funding and settlement itself.
+
+| What | txid | Height |
+|---|---|---|
+| Wallet payment for leg 1 | `9afc8bc4481be67330534457c546f6746b1c2c153d6bc8ff52c93a6d629c4805` | 27476 |
+| Leg 1 funding | `824d80d1a7d771a5f084d596006127f84f8204b7d01704c655eca0e3bccd21e0` | 27476 |
+| Wallet payment for leg 2 | `a8ab5ba1edc63e9c5b8a441e7ec01cfe20e9709a3f977253a3baebc8237f935a` | 27477 |
+| Leg 2 funding | `00d7cdc4d47a1000f92cf6f219646dc4b75d18e6f2d722a0c34af0d68c5a4702` | 27477 |
+| Leg 1 settlement (1,977 sat to the payee) | `fbb9478c63f4807cf56ca507b3aa19f8696d6d3fe19470edbee8415d9328ad21` | 27478 |
+| Wallet payment for leg 3 | `409282a50dd39f60576831ce1dbdb6e2f78a1562aa074c0f733a26fa3eadd960` | 27479 |
+| Leg 3 funding | `d3b58b603d71a3a481abde192dd47d75a96d5ca5cddbf1c0f29eaa3c8236d839` | 27479 |
+| Leg 2 settlement (1,961 sat) | `ac5e09f042ebd3d0703374de0091a4a4571d1d497ff4cb825d5e3d7648265f21` | 27480 |
+| Close, leg 3 (5,767 sat to the close key) | `f9a4665693b1b17febb028f10871a90f41c916d1b9b0d48ef6dbbf5ed04ef995` | 27483 |
+| The home's funding | `37cea9b60c59a90cce9e1ada20276526bc783c6b159bba7e0ad0ab0bced1834c` | 27467 |
+| Sheet 1 | `e0b91d29b4be7092817e77c587c6720b15ca8f288baa43d79ed27a4d476a4db4` | 27468 |
+| Sheet 2 | `0ac15f0f636a977c65fc7ec261919da9a9853e9bda33b60e96aa32d16f132829` | 27469 |
+
+The lab wallet paid 153,000 sat: 104,700 to the home and 16,100 for each
+leg. The two sheets' fees were 100,645 sat; the payee was paid 9,705 sat
+for the 9,232 packets (9.5 MB) the router forwarded; the rest of the legs stays at keys
+derived from the payer's key, and the home kept 2,009 sat and 852 unused
+stamps.
+
+### 21.4 USE
+
+The host's own readings, 5 s intervals, before, during and after the run
+(`USE-table.md`). The host was shared: another lane's test suite and stamp
+mints ran during it, so the host figures are mostly theirs.
+
+| Phase | All cores busy, average % | Busiest core, highest % | Run queue, highest | Free memory, lowest MiB | Disk busy, highest % |
+|---|---|---|---|---|---|
+| Before (06:46:18 to 06:46:48) | 24.0 | 69 | 49 | 6,707 | 46.5 |
+| Funded (06:47:16 to 06:48:32) | 9.2 | 56 | 12 | 7,917 | 34.6 |
+| Slowed, leg 1 roll | 9.3 | 47 | 4 | 7,957 | 15.2 |
+| Stopped, leg 1 roll | 10.0 | 50 | 13 | 7,349 | 27.4 |
+| Funded | 9.9 | 76 | 7 | 7,285 | 22.6 |
+| Slowed, payer down | 9.5 | 50 | 4 | 7,322 | 16.1 |
+| Stopped, payer down | 8.7 | 51 | 4 | 7,283 | 41.3 |
+| Funded, resumed (06:51:43 to 06:54:11) | 7.5 | 82 | 10 | 7,068 | 19.6 |
+| Closed | 5.5 | 15 | 5 | 7,099 | 10.9 |
+| After (06:54:36 to 06:55:06) | 5.1 | 17 | 4 | 7,224 | 2.7 |
+
+| Process | CPU, highest 5 s (100 = one core) | CPU, average | Resident memory, highest |
+|---|---|---|---|
+| `bgw-router` | 1.0 | 0.3 | 19.2 MiB |
+| `bgw-pub` | 0.6 | 0.4 | 19.6 MiB |
+| `bflow-payee` | 3.4 | 0.4 | 25.6 MiB |
+| `bflow-agent` | 0.6 | 0.2 | 19.2 MiB |
+| `bflow-payer` (both runs) | 1.6 | 0.3 | 22.0 MiB |
+
+Errors and saturation: the loopback device counted no errors or drops;
+CPU pressure (some, avg10) was at most 1.39 and memory pressure 0.00 at
+every snapshot; the host swapped in (up to 14,110 pages a second once,
+none out) from its own load. The host's bonded uplink counted 0.40
+received drops a second in every phase, before and after included, and
+carried none of this run. The run's own processes used at most 3.4 % of
+one core: nothing on its path was near saturation, and the decision times
+above are set by the one-second feed poll and the 10 s periods, not by any
+resource.
+
+### 21.5 Deviations
+
+| Deviation | Why, and what it means |
+|---|---|
+| Not paying = the payer process stopped | bflow-payer has no switch to withhold its commitments. Interrupting it stops them, and starting it on its state file resumes the channel; the seam test withholds in process instead |
+| A paying sender was slowed and stopped | the leg roll gap (21.2), a bflow fault. The second, intended episode overlaps the next leg's freeze |
+| One host, loopback | `bgw-pub -deliver` wrote straight to the router: no plane; one publisher, one router |
+| A shared host | another lane's tests and stamp mints ran at the same time (21.4) |
+| The lab's note of the run | kept on its own line, `L97-S4`, so that the line of the step running beside it stayed |
+
+### 21.6 What it does not show
+
+- A sender over the plane, or a router on another host from the payer.
+- A payer that withholds while it stays connected (the in-process seam
+  test, bflow `internal/seam`, does that on the synthetic chain).
+- A leg roll without the gap; nor the refund path of a payee that vanishes.
+- Any rate: the publisher offered 32 KB a second.

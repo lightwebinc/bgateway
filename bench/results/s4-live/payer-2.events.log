@@ -1,0 +1,26 @@
+2026-12-23T06:51:40Z payer 9409bb7f wallet_budget        the wallet budget of 48300 sat has 48300 sat asked already: what is left does not cover another leg (16100 sat); the channel runs on the legs it has
+2026-12-23T06:51:40Z payer 9409bb7f restore              resumed from 68 journal entries, reconciled through period 16
+bflow-payer: channel 9409bb7f2c5717ddd414dd20fdf382ca6b7495ab7e40edabc9d06e274557ec70, payee lane 127.0.0.1:19600, signature backend go
+2026-12-23T06:51:41Z payer 9409bb7f settlement_verified  leg 2 settled by seq 10, txid ac5e09f042ebd3d0703374de0091a4a4571d1d497ff4cb825d5e3d7648265f21: SPV verified to depth 1
+2026-12-23T06:51:41Z payer 9409bb7f commitment           signed seq 12 leg 3 cumulative 4599 (floor 3580 + headroom 1019, period 17, reconciled)
+2026-12-23T06:51:41Z payer 9409bb7f commitment_refused   seq 12 refused: summary_mismatch
+2026-12-23T06:51:42Z payer 9409bb7f commitment           signed seq 13 leg 3 cumulative 5719 (floor 4178 + headroom 1541, period 24, step)
+2026-12-23T06:52:05Z payer 9409bb7f commitment           signed seq 14 leg 3 cumulative 5734 (floor 4703 + headroom 1031, period 27, reconciled)
+2026-12-23T06:52:05Z payer 9409bb7f settle_intent        payee asks to settle leg 3
+2026-12-23T06:52:05Z payer 9409bb7f error                wallet: realchain: wallet budget reached: 16100 sat asked, 48300 of 48300 already taken
+2026-12-23T06:52:15Z payer 9409bb7f commitment           signed seq 15 leg 3 cumulative 6064 (floor 5030 + headroom 1034, period 28, reconciled)
+2026-12-23T06:52:25Z payer 9409bb7f commitment           signed seq 16 leg 3 cumulative 6395 (floor 5358 + headroom 1037, period 29, reconciled)
+2026-12-23T06:52:35Z payer 9409bb7f commitment           signed seq 17 leg 3 cumulative 6726 (floor 5686 + headroom 1040, period 30, reconciled)
+2026-12-23T06:52:45Z payer 9409bb7f commitment           signed seq 18 leg 3 cumulative 7057 (floor 6013 + headroom 1044, period 31, reconciled)
+2026-12-23T06:52:55Z payer 9409bb7f commitment           signed seq 19 leg 3 cumulative 7388 (floor 6341 + headroom 1047, period 32, reconciled)
+2026-12-23T06:53:05Z payer 9409bb7f commitment           signed seq 20 leg 3 cumulative 7719 (floor 6669 + headroom 1050, period 33, reconciled)
+2026-12-23T06:53:15Z payer 9409bb7f commitment           signed seq 21 leg 3 cumulative 8049 (floor 6996 + headroom 1053, period 34, reconciled)
+2026-12-23T06:53:25Z payer 9409bb7f commitment           signed seq 22 leg 3 cumulative 8381 (floor 7324 + headroom 1057, period 35, reconciled)
+2026-12-23T06:53:35Z payer 9409bb7f commitment           signed seq 23 leg 3 cumulative 8712 (floor 7652 + headroom 1060, period 36, reconciled)
+2026-12-23T06:53:45Z payer 9409bb7f commitment           signed seq 24 leg 3 cumulative 9043 (floor 7980 + headroom 1063, period 37, reconciled)
+2026-12-23T06:53:55Z payer 9409bb7f commitment           signed seq 25 leg 3 cumulative 9374 (floor 8307 + headroom 1067, period 38, reconciled)
+2026-12-23T06:54:05Z payer 9409bb7f commitment           signed seq 26 leg 3 cumulative 9705 (floor 8635 + headroom 1070, period 39, reconciled)
+2026-12-23T06:54:10Z payer 9409bb7f close                close commitment signed: cumulative 9705 over period 39 (payer_close)
+2026-12-23T06:54:15Z payer 9409bb7f settlement_verified  leg 3 settled by seq 4294967295, txid f9a4665693b1b17febb028f10871a90f41c916d1b9b0d48ef6dbbf5ed04ef995: SPV verified to depth 1
+2026-12-23T06:54:15Z payer 9409bb7f close                channel closed on-chain
+bflow-payer: channel closed
