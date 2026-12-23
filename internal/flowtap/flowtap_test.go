@@ -193,7 +193,7 @@ func TestPeriods(t *testing.T) {
 	tap.Add(ab, 1000, 10)
 	tap.Add(ab, 500, 5)
 	tap.Add(ba, 100, 1)
-	if d := read(t, tap, 0); len(d.Records) != 0 || d.Epoch != uint64(t0.Unix()+5) {
+	if d := read(t, tap, 0); len(d.Records) != 0 || d.Epoch < uint64(t0.Add(5*time.Second).UnixNano()) {
 		t.Fatalf("an open period was served: %+v", d)
 	}
 	c.set(t0.Add(12 * time.Second)) // period 2
@@ -234,6 +234,13 @@ func TestPeriods(t *testing.T) {
 	d = read(t, tap, 2)
 	if len(d.Records) != 1 || d.Records[0].PeriodStart != "2026-12-23T00:00:50Z" {
 		t.Fatalf("stepped back: %+v", d)
+	}
+	// A later count never moves first_seen, and a clock stepped back never
+	// moves last_seen back.
+	for _, raw := range d.Records[0].Leaves {
+		if l := decodeLeaf(t, raw); l.Link == ab.ID && (l.FirstSeen != uint64(t0.Unix()+5) || l.LastSeen != uint64(t0.Unix()+50)) {
+			t.Fatalf("ab after more counts: %+v", l)
+		}
 	}
 	// The lines endpoint serves the same leaves.
 	rr, b := get(t, tap.Handler(), LinesPath+"?since=2")
@@ -329,4 +336,123 @@ func TestConcurrent(t *testing.T) {
 	}
 	var nilTap *Tap
 	nilTap.Add(l, 1, 1) // a gateway without a meter
+}
+
+// A clock stepped back past the end of the last closed period counts in a
+// period that starts no earlier than that end: periods never overlap.
+func TestClockBackClamped(t *testing.T) {
+	c := &clock{t: t0.Add(25 * time.Second)}
+	tap, _ := New(Config{Period: 10 * time.Second, Now: c.now})
+	var net [32]byte
+	l, _ := tap.Link(net, key(1), key(2))
+	tap.Add(l, 1, 1)
+	c.set(t0.Add(31 * time.Second))
+	tap.Roll() // closes 20s to 30s
+	c.set(t0.Add(2 * time.Second))
+	tap.Add(l, 1, 1)
+	c.set(t0.Add(45 * time.Second))
+	d := read(t, tap, 0)
+	if len(d.Records) != 2 || d.Records[0].PeriodEnd != "2026-12-23T00:00:30Z" || d.Records[1].PeriodStart != "2026-12-23T00:00:30Z" {
+		t.Fatalf("stepped back: %+v", d)
+	}
+	if l := decodeLeaf(t, d.Records[1].Leaves[0]); l.FirstSeen != uint64(t0.Unix()+25) || l.LastSeen != uint64(t0.Unix()+30) {
+		t.Fatalf("seen after the step back: %+v", l)
+	}
+}
+
+// Periods start on a unix second that is a multiple of the period, also
+// for periods that do not divide a day.
+func TestUnixAligned(t *testing.T) {
+	for _, p := range []int64{7, 59} {
+		at := time.Unix(1797984000+1000, 0).UTC() // a unix second, not a multiple of either
+		c := &clock{t: at}
+		tap, _ := New(Config{Period: time.Duration(p) * time.Second, Now: c.now})
+		var net [32]byte
+		l, _ := tap.Link(net, key(1), key(2))
+		tap.Add(l, 1, 1)
+		c.set(at.Add(time.Duration(p) * time.Second))
+		d := read(t, tap, 0)
+		sec := at.Unix()
+		want := time.Unix(sec-sec%p, 0).UTC()
+		if len(d.Records) != 1 || d.Records[0].PeriodStart != want.Format(timeLayout) ||
+			d.Records[0].PeriodEnd != want.Add(time.Duration(p)*time.Second).Format(timeLayout) {
+			t.Fatalf("period %ds: %+v, want start %s", p, d.Records, want.Format(timeLayout))
+		}
+		if at.Truncate(time.Duration(p) * time.Second).Equal(want) {
+			t.Fatalf("period %ds: the test does not tell unix alignment from Truncate", p)
+		}
+	}
+}
+
+// Two taps made in the same instant have different epochs, so a restart
+// within one second is still a new epoch.
+func TestEpochUnique(t *testing.T) {
+	c := &clock{t: t0}
+	a, _ := New(Config{Now: c.now})
+	b, _ := New(Config{Now: c.now})
+	if a.Epoch() == b.Epoch() || a.Epoch() < uint64(t0.UnixNano()) {
+		t.Fatalf("epochs %d and %d", a.Epoch(), b.Epoch())
+	}
+}
+
+// Flush closes the open period before its end; a later count opens the
+// next one.
+func TestFlush(t *testing.T) {
+	c := &clock{t: t0.Add(3 * time.Second)}
+	tap, _ := New(Config{Period: 10 * time.Second, Now: c.now})
+	tap.Flush() // nothing open: no record
+	var net [32]byte
+	l, _ := tap.Link(net, key(1), key(2))
+	tap.Add(l, 7, 1)
+	tap.Flush()
+	if st := tap.Stats(); st.Records != 1 || st.RingRecords != 1 {
+		t.Fatalf("after flush: %+v", st)
+	}
+	tap.Add(l, 5, 1)
+	c.set(t0.Add(25 * time.Second))
+	d := read(t, tap, 0)
+	if len(d.Records) != 2 || d.Records[0].PeriodEnd != "2026-12-23T00:00:10Z" || d.Records[1].PeriodStart != "2026-12-23T00:00:10Z" {
+		t.Fatalf("records: %+v", d)
+	}
+	if l := decodeLeaf(t, d.Records[0].Leaves[0]); l.BytesAB != 7 {
+		t.Fatalf("flushed leaf %+v", l)
+	}
+}
+
+// The cursor with nothing due is the lower of since and the tap's own
+// last seq: a reader past a restart's records learns the new position, and
+// one behind is never moved ahead.
+func TestCursorOf(t *testing.T) {
+	if c := cursorOf(nil, 9, 5); c != 5 {
+		t.Fatalf("since past seq: %d", c)
+	}
+	if c := cursorOf(nil, 2, 5); c != 2 {
+		t.Fatalf("since behind seq: %d", c)
+	}
+	if c := cursorOf([]*record{{seq: 3}, {seq: 4}}, 2, 5); c != 4 {
+		t.Fatalf("records: %d", c)
+	}
+	// Over HTTP: a reader asking past the tap's records gets its seq.
+	tap, _ := New(Config{})
+	if d := read(t, tap, 100); d.Cursor != 0 {
+		t.Fatalf("empty tap: cursor %d", d.Cursor)
+	}
+}
+
+// A ring whose byte bound one record already passes still keeps the
+// newest record.
+func TestRingKeepsNewest(t *testing.T) {
+	c := &clock{t: t0}
+	tap, _ := New(Config{Period: time.Second, RingBytes: 1, Now: c.now})
+	var net [32]byte
+	l, _ := tap.Link(net, key(1), key(2))
+	for i := range 3 {
+		c.set(t0.Add(time.Duration(i) * time.Second))
+		tap.Add(l, 10, 1)
+	}
+	c.set(t0.Add(10 * time.Second))
+	d := read(t, tap, 0)
+	if len(d.Records) != 1 || d.Records[0].Seq != 3 || tap.Stats().RingDropped != 2 {
+		t.Fatalf("ring: %+v, %+v", d, tap.Stats())
+	}
 }

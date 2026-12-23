@@ -25,14 +25,26 @@
 //	GET /v1/usage?since=<seq>&limit=<n>   the same leaves as JSON lines,
 //	                                      headers Bgw-Usage-Epoch and Bgw-Usage-Cursor
 //
-// Periods are whole seconds aligned to the unix epoch, and only move
-// forward. A period's record is made when it closes (the first add, read or
-// tick after its end); a period in which no link carried anything makes no
-// record. A record holds one leaf for every link that has carried anything
-// in the epoch, its delta zero when it was quiet, so both sides report the
-// same keys. Cumulatives run from the tap's start, its epoch (unix
-// seconds); a restart is a new epoch, which bflow's meter reads as a
-// counter reset.
+// The /v1/usage lines carry no period bounds: a reader that needs them
+// reads the tap document.
+//
+// bflow does not read flow5-v1 taps yet: its bgw tap reader takes bgw-v1
+// leaves, and a flow5-v1 reader is coming in bflow. Until then the tap is
+// evidence a station can fetch, not one it settles from.
+//
+// Periods are whole seconds aligned to the unix epoch (a period starts at
+// a unix second that is a multiple of its length), and only move forward.
+// A period's record is made when it closes: on the first add or read after
+// its end, or on Roll, which the gateway calls on a timer so a period
+// closes off the packet path. Flush closes the open period early, at a
+// clean stop; a crash loses the open period, and that side then counts
+// less than the other (the lower settles). A period in which no link
+// carried anything makes no record. A record holds one leaf for every link
+// that has carried anything in the epoch, its delta zero when it was quiet,
+// so both sides report the same keys. Cumulatives run from the tap's
+// start; its epoch, an opaque integer (unix nanoseconds at the start,
+// never the same twice in one process), names the start, and a restart is
+// a new epoch, which bflow's meter reads as a counter reset.
 package flowtap
 
 import (
@@ -224,7 +236,27 @@ type Tap struct {
 	dropped atomic.Uint64 // records the ring dropped
 }
 
-// New makes a tap. Its epoch is the clock's now, in unix seconds.
+// lastEpoch is the last epoch made in this process: each new one is
+// later, so two taps never share one.
+var lastEpoch atomic.Uint64
+
+// newEpoch is the clock's now in unix nanoseconds, or one past the last
+// epoch made when that is later.
+func newEpoch(now time.Time) uint64 {
+	e := uint64(max(now.UnixNano(), 0)) //nolint:gosec // not negative
+	for {
+		last := lastEpoch.Load()
+		if e <= last {
+			e = last + 1
+		}
+		if lastEpoch.CompareAndSwap(last, e) {
+			return e
+		}
+	}
+}
+
+// New makes a tap. Its epoch is the clock's now in unix nanoseconds, made
+// later when needed so it is never one an earlier tap had.
 func New(cfg Config) (*Tap, error) {
 	if cfg.Period == 0 {
 		cfg.Period = DefaultPeriod
@@ -245,7 +277,7 @@ func New(cfg Config) (*Tap, error) {
 		cfg.Now = time.Now
 	}
 	return &Tap{period: cfg.Period, ringMax: cfg.Ring, ringBytes: cfg.RingBytes, now: cfg.Now,
-		epoch: uint64(max(cfg.Now().Unix(), 0)), byID: map[string]*Link{}}, nil //nolint:gosec // not negative
+		epoch: newEpoch(cfg.Now()), byID: map[string]*Link{}}, nil
 }
 
 // Epoch is the tap's epoch.
@@ -307,15 +339,16 @@ func (t *Tap) Add(l *Link, bytes, packets uint64) {
 	defer t.mu.Unlock()
 	now := t.nowLocked()
 	t.rollLocked(now)
+	sec := max(now.Unix(), 0)
 	if t.cur.IsZero() {
-		t.cur = now.UTC().Truncate(t.period)
+		p := int64(t.period / time.Second)
+		t.cur = time.Unix(sec-sec%p, 0).UTC()
 	}
 	s := t.links[l.idx]
-	sec := uint64(max(now.Unix(), 0)) //nolint:gosec // not negative
 	if s.cum.packets == 0 {
-		s.first = sec
+		s.first = uint64(sec) //nolint:gosec // not negative
 	}
-	s.last = sec
+	s.last = max(s.last, uint64(sec)) //nolint:gosec // not negative
 	s.delta.bytes += bytes
 	s.delta.packets += packets
 	s.cum.bytes += bytes
@@ -335,6 +368,17 @@ func (t *Tap) nowLocked() time.Time {
 func (t *Tap) Roll() {
 	t.mu.Lock()
 	t.rollLocked(t.nowLocked())
+	t.mu.Unlock()
+}
+
+// Flush closes the open period now, its record made before its end: at a
+// clean stop, so the ring and the last report hold what was counted in it.
+// A count after it opens the next period.
+func (t *Tap) Flush() {
+	t.mu.Lock()
+	if !t.cur.IsZero() {
+		t.rollLocked(t.cur.Add(t.period))
+	}
 	t.mu.Unlock()
 }
 

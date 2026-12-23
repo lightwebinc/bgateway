@@ -730,6 +730,17 @@ func serve(ctx context.Context, path string, check bool, stats time.Duration, me
 			describe(stdout, r, now, c.Meter.Listen != "")
 		}
 	}
+	if c.Meter.Listen != "" {
+		// Each link is two directed links at the meter, and the meter holds
+		// at most flowtap.MaxLinks.
+		links := 0
+		for _, r := range up {
+			links += 2 * len(r.fwd.Peers())
+		}
+		if links > flowtap.MaxLinks {
+			return fmt.Errorf("meter: the networks have %d directed links and the meter holds at most %d", links, flowtap.MaxLinks)
+		}
+	}
 	if check {
 		if len(skipped) > 0 {
 			return fmt.Errorf("%d of %d networks do not check: %s", len(skipped), len(c.Networks), strings.Join(skipped, ", "))
@@ -810,6 +821,22 @@ func serve(ctx context.Context, path string, check bool, stats time.Duration, me
 		go func() { _ = srv.Serve(ln) }()
 		defer srv.Close()
 		fmt.Fprintf(stderr, "bgw-site: meter at http://%s%s, period %v, epoch %d\n", ln.Addr(), flowtap.TapPath, tap.Period(), tap.Epoch())
+		// A period closes on this timer, off the packet path, when no
+		// packet or read comes after its end.
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			t := time.NewTicker(tap.Period() / 4)
+			defer t.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-t.C:
+					tap.Roll()
+				}
+			}
+		}()
 	}
 	// The shared delivery listener serves every network that takes batches
 	// from its topic.
@@ -920,6 +947,10 @@ func serve(ctx context.Context, path string, check bool, stats time.Duration, me
 		}
 		// A clean end: stamps reserved and not used go back.
 		r.close(stderr, true)
+	}
+	if tap != nil {
+		// The open period closes before the end; a crash loses it.
+		tap.Flush()
 	}
 	report(stdout)
 	if stopped == len(up) {

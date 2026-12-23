@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	ec "github.com/bsv-blockchain/go-sdk/primitives/ec"
 	"github.com/lightwebinc/shard-common/objfmt"
 
 	"github.com/lightwebinc/bgateway/internal/flowtap"
@@ -196,5 +198,49 @@ func TestMeterConfigRefused(t *testing.T) {
 		if err := load(meter); err == nil {
 			t.Errorf("%s: loaded", name)
 		}
+	}
+}
+
+// -check refuses networks whose links would pass the meter's bound: each
+// link is two directed links, and the meter holds at most 2,048. Two
+// networks of 513 peers each are 2,052.
+func TestMeterLinkCap(t *testing.T) {
+	x := newFixture(t)
+	homeA, idA := x.home("a", 64, 1)
+	homeC, idC := x.home("c", 64, 1)
+	blue, blueProof := x.topic(homeA, 0)
+	red, redProof := x.topic(homeC, 0)
+	headers := x.headersFile()
+	var peers []member
+	for i := range 513 {
+		k, err := ec.NewPrivateKey()
+		if err != nil {
+			t.Fatal(err)
+		}
+		pre := fmt.Sprintf("2001:db8:%x::", 0x100+i)
+		peers = append(peers, member{hex.EncodeToString(k.PubKey().Compressed()), fmt.Sprintf("p%d", i), pre + "/48", pre + "/64",
+			fmt.Sprintf("127.0.0.1:%d", 20000+i)})
+	}
+	file := func(owner, topic, out, id string, peers []member) string {
+		return x.sign(owner, topic, out, table(1, append([]member{{id, "a", "2001:db8:a::/48", "2001:db8:a::/64", "127.0.0.1:19999"}}, peers...)...))
+	}
+	network := func(name, topic, proof, grants, home string, tab int) m {
+		return m{"name": name, "topic": topic, "topic_proof": proof, "grants": grants, "home": home, "state": filepath.Join(x.dir, name+"-state"),
+			"vrf": name, "table": tab, "device": "bgw" + name, "address": "2001:db8:a::2",
+			"attachments": []m{{"kind": "tun"}}, "link": m{"listen": "127.0.0.1:19999", "retry": "1s"}}
+	}
+	blueFile, redFile := file(homeA, blue, "blue.grants", idA, peers), file(homeC, red, "red.grants", idC, peers)
+	check := func(nets ...m) (int, string) {
+		cfg := x.write("cap.json", m{"headers": headers, "max_age": 0, "meter": m{"listen": "127.0.0.1:9751"}, "networks": nets})
+		var so, se bytes.Buffer
+		code := run(context.Background(), []string{"-config", cfg, "-check"}, &so, &se, env{})
+		return code, se.String()
+	}
+	if code, out := check(network("blue", blue, blueProof, blueFile, homeA, 1001)); code != 0 {
+		t.Fatalf("one network of 1,026 directed links: exit %d: %s", code, out)
+	}
+	if code, out := check(network("blue", blue, blueProof, blueFile, homeA, 1001), network("red", red, redProof, redFile, homeC, 1002)); code == 0 ||
+		!strings.Contains(out, "2052 directed links") {
+		t.Fatalf("two networks of 2,052 directed links: exit %d: %s", code, out)
 	}
 }

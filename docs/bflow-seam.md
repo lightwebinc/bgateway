@@ -135,12 +135,35 @@ gateways are different links. `bgw-site -check` names both ids of each
 link (`meter: out <id>, in <id>`), and so does the gateway's log at start.
 
 **What is counted.** The inner packets of each batch, their bytes and
-their count: by the sender when the link took the batch, and by the
-receiver when the link delivered it, checked. A batch the sender could not
-send (no offer, the link down) is counted by neither side. A batch that
-reached the receiver and was then refused at its device (`in_not_ours`,
-`in_source`) is counted by both: the link carried it. Topic traffic is not
-counted: it is the plane's carriage, not a link's.
+their count. The sender counts a batch when the link's send succeeds: the
+sealed frame is written to the stream. A batch the sender could not send
+(no offer, the link down) is counted by neither side. The receiver counts,
+packet by packet, only what passes its checks: a well-formed IPv6 packet
+within the inner size limit, not source routed, from a source the signing
+gateway holds a grant for, and to a group or an address this gateway holds
+a grant for. It counts such a packet whether or not its device then takes
+it. Topic traffic is not counted: it is the plane's carriage, not a
+link's.
+
+Some of what the sender counts is counted only by the sender:
+
+- packets the receiver refuses (`in_malformed`, `in_not_ipv6`,
+  `in_oversize`, `in_source_routed`, `in_source`, `in_not_ours`);
+- batches lost after the send succeeded: the stream drops, the receiver
+  has no room to hold a batch while it asks for the batch's sheet
+  (`link_park_full`), the sheet never comes (`link_park_aged`), or the
+  receiver's check refuses the batch (a stale stamp, for one).
+
+The lower of the two meters settles, so a sender cannot bill for junk and
+the payer never pays for what did not arrive, but bflow sees the gap as
+divergence between the two meters. Two ends that hold different grant
+tables (one has a newer static file) refuse different packets, and that
+shows as divergence too.
+
+A gateway that stops cleanly closes its open period first, so its last
+record and its exit line hold everything it counted. A gateway that
+crashes loses the open period: that side counts less than the other for
+it, and the lower settles.
 
 **The leaf.** One leaf stands for the whole directed link, not for one
 flow: `src` and `dst` are `::`, ports and protocol 0, meaning every inner
@@ -160,19 +183,24 @@ link pays for both directions.
 ```
 
 (values are examples; a real leaf is one line). Deltas are the period's.
-Cumulatives run from the gateway's start, its epoch; a restart is a new
-epoch. `first_seen` and `last_seen` are the unix seconds of the first and
+Cumulatives run from the gateway's start, its epoch: an opaque number
+(unix nanoseconds at the start, never the same for two starts) that a
+reader only compares; a restart is a new epoch. `first_seen` and `last_seen` are the unix seconds of the first and
 last batch in the epoch. The encoding is canonical JSON as for `bgw-v1`,
 and `internal/flowtap` checks it against bflow's own golden leaf
 (`internal/leaf/testdata/flow5-v1.json`, copied into
 `internal/flowtap/testdata/bflow-flow5-v1.json`).
 
-**Records.** A period's record is made when the period closes. A period
+**Records.** A period's record is made when the period closes: on the
+first count or read after its end, or on the gateway's own timer (a
+quarter of the period), so closing a period is off the packet path. A
+period starts at a unix second that is a multiple of its length. A period
 in which no link carried anything makes no record. A record holds a leaf
 for every link that has carried anything in the epoch, with a zero delta
 when it was quiet, so both sides report the same keys. The meter holds at
 most 2,048 links (bflow reads at most 2,048 leaves a record); a gateway
-whose networks' links would pass that does not start. Periods only move forward, as
+whose networks' links would pass that does not start, and `bgw-site
+-check` refuses it. Periods only move forward, as
 in the router's tap.
 
 The same two endpoints as the router's tap serve the ring:
@@ -181,6 +209,9 @@ The same two endpoints as the router's tap serve the ring:
 GET /v1/bflow/usage?since=<seq>&limit=<1..256>    bflow's tap document v 1, flow5-v1 leaves
 GET /v1/usage?since=<seq>&limit=<1..256>          JSON lines; headers Bgw-Usage-Epoch, Bgw-Usage-Cursor
 ```
+
+The JSON lines carry no period bounds: a reader that needs them reads the
+tap document.
 
 **The bflow side.** bflow's tap reader (`meter.BgwTap`, `-meter
 bgw-tap:<url>`) takes only a `bgw-v1` contract, and checks that each leaf
