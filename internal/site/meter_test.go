@@ -2,6 +2,7 @@ package site
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -176,5 +177,94 @@ func TestMeterCountsOnlyWhatCrossed(t *testing.T) {
 	}
 	if a.n.Counters.OutNoPath.Load() != 10 {
 		t.Fatalf("the packets after the stop: %d with no path", a.n.Counters.OutNoPath.Load())
+	}
+}
+
+// totals is a tap's cumulative count of the link id, zero when it has none.
+func totals(tap *flowtap.Tap, id string) flowtap.Totals {
+	for _, l := range tap.Links() {
+		if l.ID == id {
+			return tap.Totals(&l)
+		}
+	}
+	return flowtap.Totals{}
+}
+
+// The receiver's meter counts only the packets it takes: a peer that sends
+// packets from a source it holds no grant for, or to an address the
+// receiver holds no grant for, is billed nothing for them by the receiver.
+// The sender counts them (the link carried them); the lower settles. What
+// both took, both count.
+func TestMeterReceiverRefused(t *testing.T) {
+	w, a, b1, _, tab := three(t, "tm_site_meter_refused", false, 0x80)
+	for _, g := range []*gw{a, b1} {
+		tap, err := flowtap.New(flowtap.Config{Period: time.Minute})
+		if err != nil {
+			t.Fatal(err)
+		}
+		g.tap = tap
+		w.start(g, tab, false)
+	}
+	wait(t, "the link", func() bool { return a.n.peers[b1.id].up() && b1.n.peers[a.id].up() })
+	// Straight onto the link, past a's own checks at its device.
+	junk := [][]byte{
+		udp("2001:db8:c::10", "2001:db8:b::10", 1, 500), // a source a holds no grant for
+		udp("2001:db8:a::10", "2001:db8:a::20", 2, 700), // to an address b1 holds no grant for
+	}
+	for _, p := range junk {
+		a.n.peers[b1.id].q <- p
+	}
+	c := &b1.n.Counters
+	wait(t, "the refusals", func() bool { return c.InSource.Load() == 1 && c.InNotOurs.Load() == 1 })
+	var honest uint64
+	for i := range 10 {
+		p := udp("2001:db8:a::10", "2001:db8:b::10", uint16(i), 200+i)
+		honest += uint64(len(p))
+		a.n.Out(p)
+	}
+	wait(t, "delivery", func() bool { return c.InDelivered.Load() == 10 })
+	id := flowtap.LinkID(a.n.network, a.id, b1.id)
+	sent, recv := totals(a.tap, id), totals(b1.tap, id)
+	junkBytes := uint64(len(junk[0]) + len(junk[1]))
+	if recv.Packets != 10 || recv.Bytes != honest {
+		t.Fatalf("the receiver billed refused packets: received %+v, want 10 packets, %d bytes", recv, honest)
+	}
+	if sent.Packets != 12 || sent.Bytes != honest+junkBytes {
+		t.Fatalf("sent %+v, want 12 packets, %d bytes", sent, honest+junkBytes)
+	}
+	// Honest traffic alone: both meters agree on what follows.
+	for i := range 5 {
+		a.n.Out(udp("2001:db8:a::10", "2001:db8:b::10", uint16(i), 300))
+	}
+	wait(t, "delivery", func() bool { return c.InDelivered.Load() == 15 })
+	s2, r2 := totals(a.tap, id), totals(b1.tap, id)
+	if s2.Packets-sent.Packets != 5 || s2.Packets-sent.Packets != r2.Packets-recv.Packets || s2.Bytes-sent.Bytes != r2.Bytes-recv.Bytes {
+		t.Fatalf("honest traffic: sent %+v then %+v, received %+v then %+v", sent, s2, recv, r2)
+	}
+}
+
+// A batch the link would not send (no stream) is not counted by the
+// sender: it counts only on a send that succeeded.
+func TestMeterSendFailed(t *testing.T) {
+	w, a, b1, _, tab := three(t, "tm_site_meter_nosend", false, 0x90)
+	tap, err := flowtap.New(flowtap.Config{Period: time.Minute})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.tap = tap
+	n := w.network(a, tab, false)
+	t.Cleanup(n.Close)
+	p := n.peers[b1.id]
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { n.sendLoop(ctx, p); close(done) }()
+	defer func() { cancel(); <-done }()
+	p.q <- udp("2001:db8:a::10", "2001:db8:b::10", 1, 200)
+	wait(t, "the refused send", func() bool { return n.Counters.OutNoOffer.Load() == 1 })
+	if got := totals(tap, flowtap.LinkID(n.network, a.id, b1.id)); got != (flowtap.Totals{}) {
+		t.Fatalf("a batch that was not sent was counted: %+v", got)
+	}
+	if n.Counters.OutUnicast.Load() != 0 {
+		t.Fatal("a batch that was not sent was counted as sent")
 	}
 }

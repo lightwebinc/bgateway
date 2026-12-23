@@ -176,6 +176,16 @@ func routeOf(net [32]byte, g *gw, site, prefix string) grants.Route {
 // start runs g on the table t, with copies of topic batches to others.
 func (w *world) start(g *gw, t *grants.Table, clearTopic bool, copies ...string) {
 	w.t.Helper()
+	n := w.network(g, t, clearTopic, copies...)
+	ctx, cancel := context.WithCancel(context.Background())
+	g.n, g.cancel, g.done = n, cancel, make(chan error, 1)
+	go func() { g.done <- n.Run(ctx) }()
+	w.t.Cleanup(func() { g.stop(); n.Close() })
+}
+
+// network makes g's network on the table t, not yet run.
+func (w *world) network(g *gw, t *grants.Table, clearTopic bool, copies ...string) *Network {
+	w.t.Helper()
 	tab, err := fwd.New(t, g.id, 7, time.Now())
 	if err != nil {
 		w.t.Fatal(err)
@@ -195,10 +205,7 @@ func (w *world) start(g *gw, t *grants.Table, clearTopic bool, copies ...string)
 	if err != nil {
 		w.t.Fatal(err)
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	g.n, g.cancel, g.done = n, cancel, make(chan error, 1)
-	go func() { g.done <- n.Run(ctx) }()
-	w.t.Cleanup(func() { g.stop(); n.Close() })
+	return n
 }
 
 func (g *gw) stop() {
@@ -925,7 +932,7 @@ func TestShapeRefusals(t *testing.T) {
 	c := &b1.n.Counters
 	good := udp("2001:db8:a::10", "2001:db8:b::10", 1, 10)
 	b1.n.deliver(a.id, [][]byte{routed("2001:db8:a::10", "2001:db8:b::10"), udp("2001:db8:a::10", "2001:db8:b::10", 1, 1280-48+1), good,
-		udp("2001:db8:a::10", "2001:db8:b::10", 1, 1280-48)})
+		udp("2001:db8:a::10", "2001:db8:b::10", 1, 1280-48)}, nil)
 	if c.InSourceRouted.Load() != 1 || c.InOversize.Load() != 1 || c.InDelivered.Load() != 2 || c.InPackets.Load() != 4 {
 		t.Fatalf("from the network: %d source routed, %d oversize, %d delivered of %d", c.InSourceRouted.Load(), c.InOversize.Load(),
 			c.InDelivered.Load(), c.InPackets.Load())
