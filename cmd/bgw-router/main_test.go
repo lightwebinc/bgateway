@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/hex"
 	"fmt"
 	"io"
 	"net"
@@ -15,16 +14,9 @@ import (
 	"testing"
 	"time"
 
-	ec "github.com/bsv-blockchain/go-sdk/primitives/ec"
-	"github.com/bsv-blockchain/go-sdk/transaction"
-	"github.com/lightwebinc/shard-common/objfmt"
-
-	"github.com/lightwebinc/bgateway/internal/carrier"
 	"github.com/lightwebinc/bgateway/internal/emit"
-	"github.com/lightwebinc/bgateway/internal/lab"
+	"github.com/lightwebinc/bgateway/internal/park"
 	"github.com/lightwebinc/bgateway/internal/policy/packet"
-	"github.com/lightwebinc/bgateway/internal/record"
-	"github.com/lightwebinc/bgateway/internal/verify"
 )
 
 const topic = "tm_bgw_lab"
@@ -34,103 +26,6 @@ func with(set func(*config)) config {
 	c := defaults()
 	set(&c)
 	return c
-}
-
-type pub struct {
-	chain *lab.Chain
-	id    *ec.PrivateKey
-	s     *carrier.FlowSigner
-	tree  *transaction.Transaction
-}
-
-func newPub(t *testing.T) *pub {
-	t.Helper()
-	c := lab.NewChain(5, 16)
-	c.GrindBits = 1
-	id := lab.Key("router e2e publisher")
-	s, err := carrier.NewFlowSigner(id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	src, unlock, err := c.Fund(lab.Key("router e2e funder"), 100_000)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tree, err := carrier.BuildTree(context.Background(), s, carrier.TreeParams{Outputs: 8, Satoshis: 1, Change: src.Outputs[0].LockingScript},
-		carrier.Funding{Source: src, Vout: 0, Unlocker: unlock})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := c.Mine(tree); err != nil {
-		t.Fatal(err)
-	}
-	return &pub{chain: c, id: id, s: s, tree: tree}
-}
-
-// delivery mints the carrier for packets on output vout and wraps it as the
-// plane would deliver it: a submission record inside a delivery record.
-func (p *pub) delivery(t *testing.T, vout uint32, seq uint64, atomic bool, pkts ...[]byte) []byte {
-	t.Helper()
-	r := &record.Record{Topic: topic, Seq: seq, Mode: record.ModeStripEmit, Created: uint64(time.Now().UnixMicro()), Salt: [8]byte{byte(seq)}}
-	copy(r.Publisher[:], p.id.PubKey().Compressed())
-	for _, k := range pkts {
-		r.Packets = append(r.Packets, append([]byte{}, k...))
-	}
-	rec, err := r.Encode()
-	if err != nil {
-		t.Fatal(err)
-	}
-	k, err := carrier.BuildCarrier(context.Background(), p.s, p.tree, vout, rec)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var obj []byte
-	if atomic {
-		obj, err = carrier.AtomicBEEF(k)
-	} else {
-		obj, err = carrier.BEEFTxidOnly(k)
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	sub, err := carrier.Submission(topic, obj, carrier.MaxObjectOpen)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return objfmt.EncodeBEEFDelivery(objfmt.TopicID(topic), sub)
-}
-
-func (p *pub) policyFile(t *testing.T) string {
-	t.Helper()
-	doc := fmt.Sprintf(`{
-  "publisher": {"allow": [%q]},
-  "topic": [%q],
-  "inner_src": [{"prefix": "2001:db8:1::/48"}],
-  "inner_dst": {"prefixes": ["2001:db8:2::/48"], "groups": ["ff3e::/16"]},
-  "proto_port": {"default": "allow", "rules": [{"proto": 17, "dst_ports": "22", "action": "deny"}]},
-  "rewrite": {"nptv6": [{"inside": "2001:db8:1::/48", "outside": "2001:db8:99::/48", "field": "src"}]},
-  "mtu": 1500
-}`, hex.EncodeToString(p.id.PubKey().Compressed()), topic)
-	path := filepath.Join(t.TempDir(), "router.json")
-	if err := os.WriteFile(path, []byte(doc), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	return path
-}
-
-func (p *pub) headersFile(t *testing.T) string {
-	t.Helper()
-	h := p.tree.MerklePath.BlockHeight
-	hdr, ok := p.chain.Store.Header(h)
-	if !ok {
-		t.Fatal("no header")
-	}
-	path := filepath.Join(t.TempDir(), "headers.txt")
-	body := fmt.Sprintf("# lab chain\n%d %s\n", h, hdr.MerkleRoot.String())
-	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	return path
 }
 
 func udp6(src, dst string, hop uint8, payload string) []byte {
@@ -184,9 +79,9 @@ func receive(t *testing.T, c *net.UDPConn, n int) [][]byte {
 	return got
 }
 
-// scenario is the stream both end-to-end tests feed: an Atomic BEEF first
-// batch, a V2 txid-only batch with one packet policy drops, a replay (double
-// spend), and a hop-limit-1 packet the rewriter drops, sent two sequence
+// scenario is the stream both end-to-end tests feed: a first batch that
+// carries its sheet, a txid-only batch with one packet policy drops, its
+// replay, and a hop-limit-1 packet the rewriter drops, sent two sequence
 // numbers late (a gap of 2).
 func scenario(t *testing.T, p *pub) (stream []byte, want [][]byte) {
 	a1 := udp6("[2001:db8:1::10]:4000", "[2001:db8:2::20]:5000", 64, "first")
@@ -205,13 +100,12 @@ func scenario(t *testing.T, p *pub) (stream []byte, want [][]byte) {
 
 func checkMetrics(t *testing.T, text string, p *pub) {
 	t.Helper()
-	label := hex.EncodeToString(p.id.PubKey().Compressed())[:pubLabelLen]
+	label := p.label()
 	for _, line := range []string{
 		"bgw_router_records_total 4",
 		"bgw_router_accepted_total 3",
-		`bgw_router_refused_total{reason="double_spend"} 1`,
-		"bgw_router_signatures_total 3",
-		"bgw_router_trees_verified_total 1",
+		`bgw_router_refused_total{reason="duplicate"} 1`,
+		"bgw_router_sheets_total 1",
 		`bgw_router_policy_dropped_packets_total{reason="proto_port"} 1`,
 		`bgw_router_rewrite_dropped_packets_total{reason="hop_expired"} 1`,
 		"bgw_router_emitted_packets_total 3",
@@ -231,69 +125,69 @@ func checkMetrics(t *testing.T, text string, p *pub) {
 	}
 }
 
-// TestEndToEndTCP builds a tree and carriers with the foundation, feeds the
-// router over TCP on 127.0.0.1, receives the emitted inner packets on a UDP
-// socket and compares bytes, then reads the counters over HTTP.
+// TestEndToEndTCP feeds the router over TCP on 127.0.0.1, receives the
+// emitted inner packets on a UDP socket and compares bytes, then reads the
+// counters over HTTP.
 func TestEndToEndTCP(t *testing.T) {
-	for _, sigPath := range []string{"direct", "interpreter"} {
-		t.Run(sigPath, func(t *testing.T) {
-			p := newPub(t)
-			sink := listenUDP(t)
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			r, err := build(with(func(c *config) {
-				c.policy, c.headers, c.emit = p.policyFile(t), p.headersFile(t), "udp:"+sink.LocalAddr().String()
-				c.sigPath, c.maxTrees = sigPath, 16
-			}), io.Discard)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer r.out.Close()
-			ln, err := net.Listen("tcp", "127.0.0.1:0")
-			if err != nil {
-				t.Fatal(err)
-			}
-			done := make(chan error, 1)
-			go func() { done <- r.Serve(ctx, ln) }()
-			mln, err := net.Listen("tcp", "127.0.0.1:0")
-			if err != nil {
-				t.Fatal(err)
-			}
-			srv := metricsServer(r)
-			go func() { _ = srv.Serve(mln) }()
-			defer srv.Close()
+	p := newPub(t)
+	sink := listenUDP(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	c := with(func(c *config) {
+		c.policy, c.headers, c.emit = p.policyFile(t), p.headersFile(t), "udp:"+sink.LocalAddr().String()
+		c.listen, c.stampsLog = "127.0.0.1:0", filepath.Join(t.TempDir(), "stamps.log")
+	})
+	r, err := build(c, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.out.Close()
+	defer closeIntake(r, c)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- r.Serve(ctx, ln) }()
+	mln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := metricsServer(r, r.v2.writeMetrics)
+	go func() { _ = srv.Serve(mln) }()
+	defer srv.Close()
 
-			stream, want := scenario(t, p)
-			conn, err := net.Dial("tcp", ln.Addr().String())
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := conn.Write(stream); err != nil {
-				t.Fatal(err)
-			}
-			conn.Close()
+	stream, want := scenario(t, p)
+	conn, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Write(stream); err != nil {
+		t.Fatal(err)
+	}
+	conn.Close()
 
-			got := receive(t, sink, len(want))
-			for i := range want {
-				if !bytes.Equal(got[i], want[i]) {
-					t.Fatalf("packet %d:\n got %x\nwant %x", i, got[i], want[i])
-				}
-				if ok, err := packet.L4ChecksumValid(got[i]); !ok || err != nil {
-					t.Fatalf("packet %d checksum invalid after NPTv6", i)
-				}
-			}
-			resp, err := http.Get("http://" + mln.Addr().String() + "/metrics")
-			if err != nil {
-				t.Fatal(err)
-			}
-			body, _ := io.ReadAll(resp.Body)
-			resp.Body.Close()
-			checkMetrics(t, string(body), p)
-			cancel()
-			if err := <-done; err != nil {
-				t.Fatal(err)
-			}
-		})
+	got := receive(t, sink, len(want))
+	for i := range want {
+		if !bytes.Equal(got[i], want[i]) {
+			t.Fatalf("packet %d:\n got %x\nwant %x", i, got[i], want[i])
+		}
+		if ok, err := packet.L4ChecksumValid(got[i]); !ok || err != nil {
+			t.Fatalf("packet %d checksum invalid after NPTv6", i)
+		}
+	}
+	waitFor(t, "every record handled", func() bool { return r.records.Load() == 4 && r.inFlight.Load() == 0 })
+	resp, err := http.Get("http://" + mln.Addr().String() + "/metrics")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	checkMetrics(t, string(body), p)
+	checkExposition(t, string(body))
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -332,58 +226,57 @@ func TestRunRefusesBadInvocations(t *testing.T) {
 		"no trust":      {"-in", "-", "-policy", pol},
 		"both inputs":   {"-in", "-", "-listen", "127.0.0.1:0", "-policy", pol, "-headers", hdr},
 		"bad emit":      {"-in", "-", "-policy", pol, "-headers", hdr, "-emit", "carrier-pigeon"},
-		"bad path":      {"-in", "-", "-policy", pol, "-headers", hdr, "-sig-path", "psychic"},
 		"bad limit":     {"-in", "-", "-policy", pol, "-headers", hdr, "-limit", "huge"},
 		"trust and hdr": {"-in", "-", "-policy", pol, "-headers", hdr, "-trust-any-root"},
 		"unknown flag":  {"-frobnicate"},
 		"meter < 0":     {"-in", "-", "-policy", pol, "-headers", hdr, "-meter-publishers", "-1"},
 		"meter > max":   {"-in", "-", "-policy", pol, "-headers", hdr, "-meter-publishers", "1025"},
-		"pending < 0":   {"-in", "-", "-policy", pol, "-headers", hdr, "-max-pending", "-1"},
-		"pbytes < 0":    {"-in", "-", "-policy", pol, "-headers", hdr, "-max-pending-bytes", "-1"},
-		"pquota < 0":    {"-in", "-", "-policy", pol, "-headers", hdr, "-max-pending-per-publisher", "-1"},
-		"trees > cap":   {"-in", "-", "-policy", pol, "-headers", hdr, "-max-trees", "1048577"},
-		"pending > cap": {"-in", "-", "-policy", pol, "-headers", hdr, "-max-pending", "2000000000"},
-		"pbytes > cap":  {"-in", "-", "-policy", pol, "-headers", hdr, "-max-pending-bytes", "9223372036854775807"},
+		"listen no log": {"-listen", "127.0.0.1:0", "-policy", pol, "-headers", hdr},
+		"retired -v2":   {"-in", "-", "-policy", pol, "-headers", hdr, "-v2"},
+		"retired flows": {"-in", "-", "-policy", pol, "-headers", hdr, "-flows", hdr},
+		"retired path":  {"-in", "-", "-policy", pol, "-headers", hdr, "-sig-path", "direct"},
+		"retired trees": {"-in", "-", "-policy", pol, "-headers", hdr, "-max-trees", "4"},
 	} {
 		if code := run(context.Background(), args, strings.NewReader(""), io.Discard); code == 0 {
 			t.Fatalf("%s: exit 0", name)
-		}
-	}
-	// Regression: the cache bounds once had no upper cap, so these ran with
-	// the caches unbounded in practice.
-	for _, f := range [][2]string{{"-max-trees", "1048577"}, {"-max-pending", "2000000000"}, {"-max-pending-bytes", "9223372036854775807"}} {
-		var stderr bytes.Buffer
-		args := []string{"-in", "-", "-policy", pol, "-headers", hdr, f[0], f[1]}
-		if code := run(context.Background(), args, strings.NewReader(""), &stderr); code == 0 || !strings.Contains(stderr.String(), f[0]+" "+f[1]+" is above") {
-			t.Fatalf("%s %s: exit %d, %q", f[0], f[1], code, stderr.String())
 		}
 	}
 	var help bytes.Buffer
 	if code := run(context.Background(), []string{"-h"}, nil, &help); code != 0 || !strings.Contains(help.String(), "-trust-any-root") {
 		t.Fatalf("-h: %d %s", code, help.String())
 	}
-	for _, f := range []string{"-meter-publishers", "-max-pending ", "-max-pending-bytes", "-max-pending-per-publisher"} {
+	for _, f := range []string{"-meter-publishers", "-stamps-log", "-cert", "-park-max-age"} {
 		if !strings.Contains(help.String(), f) {
 			t.Fatalf("-h lacks %s", f)
 		}
 	}
+	for _, f := range []string{"-v2", "-flows", "-sig-path", "-max-trees", "-max-pending", "-tree-fetch-queue"} {
+		if strings.Contains(help.String(), "  "+f+" ") || strings.Contains(help.String(), "  "+f+"\n") {
+			t.Fatalf("-h still lists %s", f)
+		}
+	}
 }
 
-// TestBoundFlags: the metering and pending-cache flags reach the router, and
+// TestBoundFlags: the metering, park and fetch flags reach the router, and
 // without them the router runs with the package defaults.
 func TestBoundFlags(t *testing.T) {
 	p := newPub(t)
 	base := []string{"-in", "-", "-policy", p.policyFile(t), "-headers", p.headersFile(t)}
+	defaultPark := park.Options{MaxAge: park.DefaultMaxAge, MaxEntries: park.DefaultMaxEntries, MaxBytes: park.DefaultMaxBytes,
+		MaxPerPublisher: park.DefaultMaxPerPublisher, MaxPerTree: park.DefaultMaxPerTree,
+		MaxUnknownEntries: park.DefaultMaxEntries / park.DefaultUnknownShareDiv, MaxUnknownBytes: park.DefaultMaxBytes / park.DefaultUnknownShareDiv}
 	for _, c := range []struct {
-		args              []string
-		meter, trees, per int
-		bytes             int64
+		args            []string
+		meter, attempts int
+		park            park.Options
 	}{
-		{nil, DefaultMeterPublishers, verify.DefaultMaxPending, verify.DefaultMaxPendingPerPublisher, verify.DefaultMaxPendingBytes},
-		{[]string{"-meter-publishers", "3", "-max-pending", "5", "-max-pending-bytes", "4096", "-max-pending-per-publisher", "2"}, 3, 5, 2, 4096},
-		{[]string{"-meter-publishers", "0"}, 0, verify.DefaultMaxPending, verify.DefaultMaxPendingPerPublisher, verify.DefaultMaxPendingBytes},
-		{[]string{"-meter-publishers", "1024", "-max-pending", "4", "-max-pending-per-publisher", "9"}, 1024, 4, 4, verify.DefaultMaxPendingBytes},
-		{[]string{"-max-pending", "1048576", "-max-pending-bytes", "1073741824"}, DefaultMeterPublishers, 1 << 20, verify.DefaultMaxPendingPerPublisher, 1 << 30},
+		{nil, DefaultMeterPublishers, DefaultFetchAttempts, defaultPark},
+		{[]string{"-meter-publishers", "3", "-tree-fetch-attempts", "5"}, 3, 5, defaultPark},
+		{[]string{"-meter-publishers", "0", "-tree-fetch-attempts", "0"}, 0, DefaultFetchAttempts, defaultPark},
+		{[]string{"-meter-publishers", "1024", "-park-max-age", "500ms", "-park-max", "10", "-park-max-bytes", "4096", "-park-max-per-publisher", "20", "-park-max-per-tree", "3"},
+			1024, DefaultFetchAttempts, park.Options{MaxAge: 500 * time.Millisecond, MaxEntries: 10, MaxBytes: 4096, MaxPerPublisher: 10, MaxPerTree: 3,
+				MaxUnknownEntries: 10 / park.DefaultUnknownShareDiv, MaxUnknownBytes: 4096 / park.DefaultUnknownShareDiv}},
+		{[]string{"-park-max-age", "0", "-park-max", "0"}, DefaultMeterPublishers, DefaultFetchAttempts, defaultPark},
 	} {
 		cfg, err := parseArgs(append(append([]string{}, base...), c.args...), io.Discard)
 		if err != nil {
@@ -401,11 +294,32 @@ func TestBoundFlags(t *testing.T) {
 		if !strings.Contains(m.String(), fmt.Sprintf("bgw_router_meter_publisher_slots %d\n", c.meter)) {
 			t.Fatalf("%v: slots gauge", c.args)
 		}
-		gt, gp, gb := r.v.Pending().Bounds()
-		if gt != c.trees || gp != c.per || gb != c.bytes {
-			t.Fatalf("%v: pending bounds %d, %d, %d", c.args, gt, gp, gb)
+		if got := r.v2.park.Options(); got != c.park {
+			t.Fatalf("%v: park options %+v, want %+v", c.args, got, c.park)
 		}
+		if r.v2.attempts != c.attempts {
+			t.Fatalf("%v: %d fetch attempts, want %d", c.args, r.v2.attempts, c.attempts)
+		}
+		closeIntake(r, cfg)
 		r.out.Close()
+	}
+	for name, args := range map[string][]string{
+		"age < 0":        {"-park-max-age", "-1s"},
+		"age > cap":      {"-park-max-age", "2m"},
+		"park < 0":       {"-park-max", "-1"},
+		"park > cap":     {"-park-max", "1048577"},
+		"bytes > cap":    {"-park-max-bytes", "1073741825"},
+		"per pub < 0":    {"-park-max-per-publisher", "-1"},
+		"per tree < 0":   {"-park-max-per-tree", "-1"},
+		"fetch timeout":  {"-tree-fetch-timeout", "-1s"},
+		"fetch url":      {"-tree-fetch-url", "ftp://example.invalid/"},
+		"fetch url path": {"-tree-fetch-url", "http://"},
+		"attempts < 0":   {"-tree-fetch-attempts", "-1"},
+		"attempts > cap": {"-tree-fetch-attempts", "17"},
+	} {
+		if code := run(context.Background(), append(append([]string{}, base...), args...), strings.NewReader(""), io.Discard); code == 0 {
+			t.Fatalf("%s: exit 0", name)
+		}
 	}
 }
 
@@ -413,7 +327,7 @@ func TestBoundFlags(t *testing.T) {
 // stream before any allocation, and a truncated record is a framing error.
 func TestStreamFramingGuard(t *testing.T) {
 	p := newPub(t)
-	r, err := build(with(func(c *config) { c.policy, c.headers, c.maxTrees = p.policyFile(t), p.headersFile(t), 4 }), io.Discard)
+	r, err := build(with(func(c *config) { c.policy, c.headers = p.policyFile(t), p.headersFile(t) }), io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}

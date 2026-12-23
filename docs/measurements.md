@@ -1,5 +1,11 @@
 # bgateway measurements
 
+> **Note, 2026-12-22.** Record version 1 was retired after section 17.
+> Sections that name version 1 commands, flags, packages or counters
+> (`bgw-sink`, `bgw-bca-mainnet`, funding trees, flow descriptors,
+> `-sig-path`, `bench/router-driver.sh`, `bench/trusted-driver.sh` and the
+> like) describe code that is gone. Their figures stand as measured.
+
 Measurements of the research prototype: the router's costs on one host
 (sections 1 to 10), the BEEF object plane under a bgateway load on a private
 BSV Layered Multicast test fabric (section 11), a certified address under

@@ -1,7 +1,7 @@
 #
 # Multi-stage Dockerfile for bgateway. Produces every command (bgw-router,
-# bgw-pub, bgw-link, bgw-sink, bgw-dissect, bgw-bench, bgw-bca-mainnet) as a static,
-# pure-Go binary under /usr/local/bin on a distroless nonroot base.
+# bgw-pub, bgw-link, bgw-dissect, bgw-bench) as a static, pure-Go binary
+# under /usr/local/bin on a distroless nonroot base.
 #
 # The image is CGO_ENABLED=0, so it carries the default and decred ECDSA
 # backends only. The native BSV node backend (-backend bdk) needs cgo and
@@ -12,7 +12,7 @@
 #
 # No ENV defaults are baked in: every command is configured by flags, so pass
 # the command and its flags as the container command. There is no ENTRYPOINT,
-# because the image carries six commands; the default command prints the
+# because the image carries five commands; the default command prints the
 # router's usage. See docs/configuration.md and docs/examples.md.
 
 # The builder runs on the build machine's own platform and cross-compiles to
@@ -66,8 +66,6 @@ COPY --from=builder /out/ /usr/local/bin/
 # recipient of a binary.
 COPY LICENSE NOTICE LICENSE-THIRD-PARTY /usr/share/doc/bgateway/
 
-# bgw-sink's default BEEF lane (9171), and the plane ingress port bgw-pub
-# dials and `bgw-sink relay` listens on (8725). bgw-router has no default
-# listener: -listen, -metrics and -usage-listen are all given explicitly.
-EXPOSE 8725 9171
+# No port is exposed: bgw-router has no default listener (-listen, -metrics
+# and -usage-listen are all given explicitly), and bgw-pub only dials.
 CMD ["/usr/local/bin/bgw-router", "-h"]

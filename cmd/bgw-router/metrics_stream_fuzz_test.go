@@ -9,6 +9,7 @@ import (
 
 	"github.com/lightwebinc/shard-common/objfmt"
 
+	"github.com/lightwebinc/bgateway/internal/fabric"
 	"github.com/lightwebinc/bgateway/internal/lab"
 )
 
@@ -20,15 +21,17 @@ import (
 // Invariants: nothing panics; the stream's bytes held in flight are all
 // released when ReadStream returns; no more records are handled than whole
 // minimal records fit; a stream that is exactly a sequence of whole records
-// ends cleanly; the verifier recovers no panic; every packet the router
+// ends cleanly; the intake recovers no panic; every packet the router
 // emitted is metered as forwarded under exactly one publisher label; and the
 // metrics exposition stays well formed with no series written twice.
 func FuzzReadStream(f *testing.F) {
-	c := lab.NewChain(79, 12)
-	c.GrindBits = 1
-	a := newMPub(f, c, "stream fuzz a", 8)
-	b := newMPub(f, c, "stream fuzz b", 4)
+	a := newPubWith(f, nil, 0x75, 8)
+	b := newPubWith(f, a, 0x76, 4)
 	pol := meterPolicy(f, a, b)
+	hs, err := lab.LoadHeaders(a.headersFile(f))
+	if err != nil {
+		f.Fatal(err)
+	}
 	pkt := udp6("[2001:db8:1::10]:4000", "[2001:db8:2::20]:5000", 64, "fuzz")
 	grp := udp6("[2001:db8:1::11]:4001", "[ff3e::1]:5000", 64, "group")
 	ssh := udp6("[2001:db8:1::12]:4002", "[2001:db8:2::21]:22", 64, "ssh")
@@ -51,7 +54,7 @@ func FuzzReadStream(f *testing.F) {
 	f.Add(append(bytes.Repeat(one, 3), r1...))
 
 	f.Fuzz(func(t *testing.T, data []byte) {
-		r := meterRouterWith(t, c, pol, 1)
+		r := meterRouterWith(t, hs, pol, 1)
 		err := r.ReadStream(context.Background(), bytes.NewReader(data))
 		if got := r.inFlight.Load(); got != 0 {
 			t.Fatalf("%d bytes still held in flight", got)
@@ -59,7 +62,7 @@ func FuzzReadStream(f *testing.F) {
 		if n := r.records.Load(); n > uint64(len(data)/(objfmt.BEEFDeliveryHeaderSize+1)) {
 			t.Fatalf("%d records handled from %d bytes", n, len(data))
 		}
-		if r.v.Counters().Refused(0) != 0 {
+		if r.v2.refused[fabric.OK].Load() != 0 {
 			t.Fatal("refusal counted with no reason")
 		}
 		if isWholeRecords(data) && err != nil {
@@ -77,7 +80,7 @@ func FuzzReadStream(f *testing.F) {
 		}
 		text := metricsText(r)
 		if strings.Contains(text, `reason="panic"} 1`) {
-			t.Fatal("panic recovered in the verifier")
+			t.Fatal("panic recovered in the intake")
 		}
 		checkExposition(t, text)
 	})

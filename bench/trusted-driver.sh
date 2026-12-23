@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+# This driver measured record version 1 code that is no longer in the
+# repository, so it does not run here. It is kept as the record of how
+# bench/results/router/trusted.txt was produced.
+#
 # The record.DecodeTrusted before-and-after run (docs/measurements.md section
 # 10, steady held-tree path): BenchmarkBatch direct bdk 1x1280 and 64x1280,
 # -benchtime 2s -count 5, from two test binaries built with -tags bdk:

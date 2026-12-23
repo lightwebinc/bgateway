@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+# This driver measured record version 1 code that is no longer in the
+# repository, so it does not run here. It is kept as the record of how
+# bench/results/router/ was produced.
+#
 # The driver of the router-change re-run (docs/measurements.md section 9).
 # Its recorded output is kept, tracked, in bench/results/router/. It was
 # saved beside that output while bench/out/ was the only copy; since moving

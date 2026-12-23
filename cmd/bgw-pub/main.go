@@ -1,22 +1,22 @@
 // Command bgw-pub is the measurement publisher. It makes IPv6/UDP packets
-// (synthetic, or read from a classic pcap), batches them under the batch
-// window, mints one carrier per batch from a lab funding tree,
-// and writes each as a BRC-149 submission record under one topic to the
-// plane's TCP ingress (the open port 8725, or the BEEF lane 8728). It writes
-// one send log line per batch; bgw-sink writes the matching receive log and
-// "bgw-sink report" joins them.
+// (synthetic, or read from a classic pcap or a TUN device), batches them
+// under the batch window, mints one carrier per batch on a stamp of a sheet
+// kept in a chain home, and writes each as a BRC-149 submission record under
+// one topic to the plane's TCP ingress (the open port 8725, or the BEEF lane
+// 8728). It writes one send log line per batch.
 //
-// The funding trees live on a synthetic lab chain (internal/lab): their
-// BUMPs are real Merkle paths of -lab-depth levels to ground headers that no
-// node knows, so a receiver can measure SPV cost but cannot anchor trust.
+// The sheets are minted beforehand by "bgw-pub chain mint" on a chain you
+// run; a publishing run never mines and never mints.
 //
 // Usage:
 //
-//	bgw-pub -addr '[::1]:8725' -topic tm_bgw_lab -batch-packets 1,8,16,64 \
-//	        -packet-size 1280 -rate 2000 -count 20000 -log send.log
+//	bgw-pub -chain-home ./home -addr '[::1]:8725' -topic tm_bgw_lab \
+//	        -batch-packets 1,8,16,64 -packet-size 1280 -rate 2000 -count 20000 -log send.log
 //
 // Flags:
 //
+//	-chain-home     the home directory that holds the key and the sheets
+//	                (bgw-pub chain init, fund, mint); required
 //	-addr           ingress TCP address: the open port (8725) or the BEEF lane (8728)
 //	-topic          the one topic every submission names (1 to 64 bytes)
 //	-batch-packets  batch size in packets (maxPackets); a comma list runs one phase per size
@@ -31,48 +31,29 @@
 //	-rate           packets per second offered to the batcher (0 = as fast as possible)
 //	-count          packets per phase (0 = until interrupted; one phase only)
 //	-log            send log path ("-" = stdout)
-//	-lab-depth      synthetic BUMP depth (Merkle path levels) of the lab trees
-//	-tree-outputs   funding outputs per lab tree (M)
-//	-mode           batch record mode: strip, beef or either
 //	-limit          object bound: open (1 MiB) or authenticated (8 MiB)
 //	-seq-start      first batch seq (0 = the current unix microseconds, unique across runs)
-//	-identity       label the lab identity key is derived from
-//	-seed           run seed for the lab chain and funder key (0 = random per run; the send
-//	                log header records it). Two runs with the same seed and -identity mint
-//	                the same trees and spend the same outpoints, which a router refuses
-//	                as double spends: never reuse a seed across runs a router will see.
 //	-phase-gap      pause between phases
-//	-tree-every     also carry the tree (Atomic BEEF) in every Nth batch of a tree,
+//	-tree-every     also carry the sheet (Atomic BEEF) in every Nth batch of a sheet,
 //	                not only its first (0 = the first batch only)
-//	-tree-listen    serve this publisher's own trees at GET /tree/<txid> as Atomic
+//	-tree-listen    serve this publisher's own sheets at GET /tree/<txid> as Atomic
 //	                BEEF on this address (empty = off), for a router's
 //	                -tree-fetch-url; it keeps serving treeLinger after the run
 //	-deliver        LAB ONLY: write each submission as the BRC-149 delivery record
-//	                the plane would hand a consumer (pubsink.Relay's framing), straight
-//	                to a router's -listen, with no plane in between
-//	-v2             publish record version 2 on the home's version 2 sheets
-//	                (bgw-pub chain mint -v2); needs -chain-home. -mode is
-//	                ignored, -src certified is refused, and an empty -src is
-//	                2001:db8::1
-//	-chain-home     LAB ONLY: spend funding trees minted on a regtest chain you run
-//	                and kept in this home directory (bgw-pub chain init, fund,
-//	                mint; fund is coinbase: only on a regtest chain you run
-//	                (development and tests)) instead of minting lab trees;
-//	                never mines and never mints
+//	                the plane would hand a consumer, straight to a router's
+//	                -listen, with no plane in between
 //	-trace          write one line per published carrier to stderr: its txid,
-//	                the tree output it spends, and each inner packet
-//	-src            the synthetic packets' IPv6 source: an address, or "certified"
-//	                (with -chain-home, the default): the certified address of the
-//	                tree each batch spends
+//	                the stamp it spends, and each inner packet
+//	-src            the synthetic packets' IPv6 source address (empty =
+//	                2001:db8::1); for a certified inner_src rule, the station's
+//	                certified address (bgw-pub chain cert prints it)
 //
-// "bgw-pub chain COMMAND" makes and keeps the real-chain trees: init, fund,
-// mint, prove, status and headers (chain.go).
+// "bgw-pub chain COMMAND" makes and keeps the sheets: init, fund, register,
+// cert, mint, prove, status and headers (chain.go).
 package main
 
 import (
 	"context"
-	crand "crypto/rand"
-	"encoding/binary"
 	"errors"
 	"flag"
 	"fmt"
@@ -92,29 +73,26 @@ import (
 
 	"github.com/lightwebinc/bgateway/internal/carrier"
 	"github.com/lightwebinc/bgateway/internal/emit"
-	"github.com/lightwebinc/bgateway/internal/lab"
 	"github.com/lightwebinc/bgateway/internal/link"
 	"github.com/lightwebinc/bgateway/internal/pktinfo"
 	"github.com/lightwebinc/bgateway/internal/pubsink"
 	"github.com/lightwebinc/bgateway/internal/realtree"
-	"github.com/lightwebinc/bgateway/internal/record"
 )
 
 type config struct {
-	addr, topic, pcap, tun, logPath, mode, limit, identity string
-	treeListen, chainHome, src                             string
-	phases                                                 []int
-	batchBytes, packetSize, count, labDepth, treeOuts      int
-	treeEvery                                              int
-	v2                                                     bool
-	batchWait, phaseGap                                    time.Duration
-	rate                                                   float64
-	seqStart, seed                                         uint64
-	deliver, trace                                         bool
+	addr, topic, pcap, tun, logPath, limit string
+	treeListen, chainHome, src             string
+	phases                                 []int
+	batchBytes, packetSize, count          int
+	treeEvery                              int
+	batchWait, phaseGap                    time.Duration
+	rate                                   float64
+	seqStart                               uint64
+	deliver, trace                         bool
 }
 
 // treeLinger is how long -tree-listen keeps serving after the last batch:
-// longer than a router's default park age, so a fetch for the last trees
+// longer than a router's default park age, so a fetch for the last sheets
 // is still answered.
 const treeLinger = 3 * time.Second
 
@@ -144,39 +122,20 @@ func main() {
 	flag.Float64Var(&c.rate, "rate", 1000, "packets per second offered to the batcher (0 = as fast as possible)")
 	flag.IntVar(&c.count, "count", 1000, "packets per phase (0 = until interrupted, one phase only)")
 	flag.StringVar(&c.logPath, "log", "bgw-send.log", `send log path ("-" = stdout)`)
-	flag.IntVar(&c.labDepth, "lab-depth", lab.DefaultDepth, "synthetic BUMP depth of the lab funding trees")
-	flag.IntVar(&c.treeOuts, "tree-outputs", pubsink.DefaultTreeOutputs, "funding outputs per lab tree (M)")
-	flag.StringVar(&c.mode, "mode", "strip", "batch record mode: strip, beef or either")
 	flag.StringVar(&c.limit, "limit", "open", "object bound: open (1 MiB) or authenticated (8 MiB)")
 	flag.Uint64Var(&c.seqStart, "seq-start", 0, "first batch seq (0 = current unix microseconds)")
-	flag.StringVar(&c.identity, "identity", "bgw-pub lab publisher", "label the lab identity key is derived from")
-	flag.Uint64Var(&c.seed, "seed", 0, "run seed for the lab chain and funder key (0 = random per run)")
 	flag.DurationVar(&c.phaseGap, "phase-gap", 2*time.Second, "pause between phases")
-	flag.IntVar(&c.treeEvery, "tree-every", 0, "also carry the tree (Atomic BEEF) in every Nth batch of a tree (0 = the first batch only)")
-	flag.StringVar(&c.treeListen, "tree-listen", "", "serve this publisher's own trees at GET /tree/<txid> (Atomic BEEF) on this address (empty = off)")
+	flag.IntVar(&c.treeEvery, "tree-every", 0, "also carry the sheet (Atomic BEEF) in every Nth batch of a sheet (0 = the first batch only)")
+	flag.StringVar(&c.treeListen, "tree-listen", "", "serve this publisher's own sheets at GET /tree/<txid> (Atomic BEEF) on this address (empty = off)")
 	flag.BoolVar(&c.deliver, "deliver", false, "LAB ONLY: write delivery records straight to a router's -listen (no plane)")
-	flag.StringVar(&c.chainHome, "chain-home", "", "LAB ONLY: spend the funding trees minted on a regtest chain you run and kept in this home (bgw-pub chain mint) instead of lab trees; never mines or mints")
-	flag.BoolVar(&c.v2, "v2", false, "publish record version 2: each batch on a stamp of the home's version 2 sheets (bgw-pub chain mint -v2); needs -chain-home. -tree-every and -tree-listen then carry and serve sheets; -mode is ignored and -src certified is refused")
-	flag.BoolVar(&c.trace, "trace", false, "write one line per published carrier to stderr: its txid, the tree output it spends, and each inner packet")
-	flag.StringVar(&c.src, "src", "", `the synthetic packets' IPv6 source: an address, or "certified" (the certified address of the tree each batch spends; needs -chain-home, where it is the default unless -v2)`)
+	flag.StringVar(&c.chainHome, "chain-home", "", "the home directory that holds the key and the sheets (bgw-pub chain init, fund, mint); required. A run spends the sheets' stamps; it never mines or mints")
+	flag.BoolVar(&c.trace, "trace", false, "write one line per published carrier to stderr: its txid, the stamp it spends, and each inner packet")
+	flag.StringVar(&c.src, "src", "", `the synthetic packets' IPv6 source address (empty = 2001:db8::1); for a certified inner_src rule, the station's certified address (bgw-pub chain cert prints it)`)
 	flag.Usage = func() {
-		fmt.Fprintf(flag.CommandLine.Output(), "usage: bgw-pub [flags]\n       bgw-pub chain COMMAND [flags]   (lab chain trees: init, fund, register, cert, mint, prove, status, headers)\n       bgw-pub register [flags]        (a station's certified-address registration, paid by a BRC-100 wallet)\n\nFlags:\n")
+		fmt.Fprintf(flag.CommandLine.Output(), "usage: bgw-pub [flags]\n       bgw-pub chain COMMAND [flags]   (the sheets: init, fund, register, cert, mint, prove, status, headers)\n       bgw-pub register [flags]        (a station's certified-address registration, paid by a BRC-100 wallet)\n\nFlags:\n")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
-	if c.chainHome != "" {
-		var labOnly []string
-		flag.Visit(func(f *flag.Flag) {
-			switch f.Name {
-			case "lab-depth", "tree-outputs", "seed", "identity":
-				labOnly = append(labOnly, "-"+f.Name)
-			}
-		})
-		if len(labOnly) > 0 {
-			log.Fatalf("%s shape lab trees and do not apply with -chain-home (its trees are minted by bgw-pub chain mint)", strings.Join(labOnly, ", "))
-		}
-	}
-
 	if c.tun != "" {
 		// A live source: take packets as they come, until interrupted.
 		c.rate = 0
@@ -202,18 +161,11 @@ func run(c config) error {
 	if len(c.phases) > 1 && c.count == 0 {
 		return errors.New("-count 0 (until interrupted) needs a single -batch-packets value")
 	}
-	if c.labDepth < 1 || c.labDepth > lab.MaxDepth {
-		return fmt.Errorf("-lab-depth %d outside 1 to %d", c.labDepth, lab.MaxDepth)
-	}
 	if c.rate < 0 {
 		return errors.New("-rate must not be negative")
 	}
 	if c.treeEvery < 0 {
 		return errors.New("-tree-every must not be negative")
-	}
-	mode, err := parseMode(c.mode)
-	if err != nil {
-		return err
 	}
 	limit, err := parseLimit(c.limit)
 	if err != nil {
@@ -241,34 +193,22 @@ func run(c config) error {
 	if file == "" {
 		file = c.tun
 	}
-	certified := c.src == "certified" || (c.src == "" && c.chainHome != "" && file == "" && !c.v2)
 	switch {
-	case c.v2 && c.chainHome == "":
-		return errors.New("-v2 needs -chain-home: version 2 batches are sent on the home's sheets")
-	case c.v2 && certified:
-		return errors.New(`-v2: a sheet carries no address; give -src the station's certified address (bgw-pub chain cert prints it)`)
-	case certified && c.chainHome == "":
-		return errors.New(`-src certified needs -chain-home: only a real-chain tree carries a certified address`)
-	case certified && file != "":
-		return errors.New(`-pcap and -tun cannot take the certified source address; give -src an address or leave it empty`)
-	case !certified && c.src != "":
+	case c.chainHome == "":
+		return errors.New("-chain-home is required: batches are sent on the home's sheets (bgw-pub chain init, fund, mint)")
+	case c.src == "certified":
+		return errors.New(`-src certified: a sheet carries no address; give -src the station's certified address (bgw-pub chain cert prints it)`)
+	case c.src != "":
 		if file != "" {
 			return errors.New("-src sets the synthetic packets' source; it does not apply to -pcap or -tun")
 		}
 		a, err := netip.ParseAddr(c.src)
 		if err != nil || !a.Is6() || a.Is4In6() {
-			return fmt.Errorf("-src %q: want an IPv6 address or certified", c.src)
+			return fmt.Errorf("-src %q: want an IPv6 address", c.src)
 		}
 	}
 	if c.seqStart == 0 {
 		c.seqStart = uint64(time.Now().UnixMicro())
-	}
-	for c.seed == 0 {
-		var b [8]byte
-		if _, err := crand.Read(b[:]); err != nil {
-			return err
-		}
-		c.seed = binary.BigEndian.Uint64(b[:])
 	}
 	for _, pol := range policies {
 		if w := fillTime(pol.MaxPackets, c.rate); w > 0 && pol.MaxWait < w*6/5 {
@@ -297,7 +237,7 @@ func run(c config) error {
 			return err
 		}
 		defer func() {
-			log.Printf("serving trees %v more for late fetches", treeLinger)
+			log.Printf("serving sheets %v more for late fetches", treeLinger)
 			select {
 			case <-ctx.Done():
 			case <-time.After(treeLinger):
@@ -305,108 +245,42 @@ func run(c config) error {
 			stopTrees()
 		}()
 	}
-	var pub publisher
-	if c.v2 {
-		h, err := realtree.Open(c.chainHome)
-		if err != nil {
-			return err
-		}
-		defer h.Close()
-		stamps := h.Stamps()
-		if stamps.Left() == 0 {
-			return fmt.Errorf("%w in %s: no version 2 sheet with stamps left (bgw-pub chain mint -v2 mints one)", realtree.ErrNoTree, c.chainHome)
-		}
-		// A clean end gives back what was reserved and not used.
-		defer func() {
-			if err := stamps.Release(); err != nil {
-				log.Printf("give back unused stamps: %v", err)
-			}
-		}()
-		var id [33]byte
-		copy(id[:], h.Signer().Identity.Compressed())
-		p2, err := pubsink.NewPublisher2(pubsink.Publisher2Config{
-			Wallet: h.Wallet(), Originator: realtree.Originator, Identity: id, Topic: c.topic, Stamps: stamps,
-			Limit: limit, SeqStart: c.seqStart, SheetEvery: c.treeEvery, Sheets: trees, Log: logw,
-		})
-		if err != nil {
-			return err
-		}
-		pub = p2
-		log.Printf("record version 2 on sheets from %s, publisher %x, %d stamps", h.Dir(), id, stamps.Left())
-	} else {
-		p1, err := newPublisher1(ctx, c, mode, limit, logw, trees, certified)
-		if err != nil {
-			return err
-		}
-		defer p1.close()
-		pub = p1
+	h, err := realtree.Open(c.chainHome)
+	if err != nil {
+		return err
 	}
+	defer h.Close()
+	stamps := h.Stamps()
+	if stamps.Left() == 0 {
+		return fmt.Errorf("%w in %s: no sheet with stamps left (bgw-pub chain mint mints one)", realtree.ErrNoTree, c.chainHome)
+	}
+	// A clean end gives back what was reserved and not used.
+	defer func() {
+		if err := stamps.Release(); err != nil {
+			log.Printf("give back unused stamps: %v", err)
+		}
+	}()
+	var id [33]byte
+	copy(id[:], h.Signer().Identity.Compressed())
+	pub, err := pubsink.NewPublisher(pubsink.PublisherConfig{
+		Wallet: h.Wallet(), Originator: realtree.Originator, Identity: id, Topic: c.topic, Stamps: stamps,
+		Limit: limit, SeqStart: c.seqStart, SheetEvery: c.treeEvery, Sheets: trees, Log: logw,
+	})
+	if err != nil {
+		return err
+	}
+	log.Printf("sheets from %s, publisher %x, %d stamps", h.Dir(), id, stamps.Left())
 	return runPhases(ctx, c, policies, pub)
 }
 
-// publisher is what a run needs of a publisher, of either record version.
-type publisher interface {
-	Fits(pubsink.Policy) error
-	Build(ctx context.Context, b *pubsink.Batch) (*pubsink.Sent, error)
-	Commit(ctx context.Context, w io.Writer, s *pubsink.Sent) error
-	LogPhase(pubsink.PhaseEntry) error
-	Trees() int
-	// Hint says what to change when an object does not fit.
-	Hint() string
-}
-
-// publisher1 is a version 1 publisher and what must be closed after it.
-type publisher1 struct {
-	*pubsink.Publisher
-	close func()
-}
-
-// Hint says what to change when an object does not fit.
-func (*publisher1) Hint() string { return "lower -batch-bytes or -tree-outputs" }
-
-func newPublisher1(ctx context.Context, c config, mode record.Mode, limit int, logw io.Writer, trees *pubsink.TreeStore, certified bool) (*publisher1, error) {
-	out := &publisher1{close: func() {}}
-	pc := pubsink.PublisherConfig{
-		Topic:       c.topic,
-		Mode:        mode,
-		TreeOutputs: c.treeOuts,
-		Limit:       limit,
-		SeqStart:    c.seqStart,
-		Log:         logw,
-		Seed:        c.seed,
-		TreeEvery:   c.treeEvery,
-		Trees:       trees,
-	}
-	if c.chainHome != "" {
-		h, err := realtree.Open(c.chainHome)
-		if err != nil {
-			return nil, err
-		}
-		out.close = h.Close
-		// The home's wallet signs: the lab key never leaves it.
-		pc.Signer, pc.Source, pc.CertifiedSource = h.Wallet(), h.Source(), certified
-		pc.TreeOutputs = 0
-		log.Printf("real-chain trees from %s, publisher %x", h.Dir(), h.Wallet().IdentityKey().Compressed())
-	} else {
-		pc.Identity, pc.Chain = lab.Key(c.identity), lab.NewChain(c.seed, c.labDepth)
-	}
-	p, err := pubsink.NewPublisher(ctx, pc)
-	if err != nil {
-		out.close()
-		return nil, err
-	}
-	out.Publisher = p
-	return out, nil
-}
-
 // runPhases runs the phases.
-func runPhases(ctx context.Context, c config, policies []pubsink.Policy, pub publisher) error {
+func runPhases(ctx context.Context, c config, policies []pubsink.Policy, pub *pubsink.Publisher) error {
 	for _, pol := range policies {
 		if err := pub.Fits(pol); err != nil {
 			return fmt.Errorf("%w (%s)", err, pub.Hint())
 		}
 	}
-	log.Printf("run seed %d, seq start %d", c.seed, c.seqStart)
+	log.Printf("seq start %d", c.seqStart)
 	w := &writer{addr: c.addr}
 	if c.deliver {
 		w.deliverTopic = c.topic
@@ -435,14 +309,14 @@ func runPhases(ctx context.Context, c config, policies []pubsink.Policy, pub pub
 	return nil
 }
 
-func logDone(tot *totals, pub publisher, w *writer) {
-	log.Printf("done: batches %d, packets %d, packet bytes %d, submission bytes %d, trees %d, build failures %d, dropped packets %d, rewrites %d",
+func logDone(tot *totals, pub *pubsink.Publisher, w *writer) {
+	log.Printf("done: batches %d, packets %d, packet bytes %d, submission bytes %d, sheets %d, build failures %d, dropped packets %d, rewrites %d",
 		tot.batches, tot.packets, tot.packetBytes, tot.wireBytes, pub.Trees(), tot.buildFail, tot.dropped, w.retries)
 }
 
 // serveTrees serves store at addr until the returned stop is called, and
-// returns the address it listens on. Only trees this publisher built are in
-// the store.
+// returns the address it listens on. Only sheets this publisher spent from
+// are in the store.
 func serveTrees(addr string, store *pubsink.TreeStore) (net.Addr, func(), error) {
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
@@ -459,7 +333,7 @@ func serveTrees(addr string, store *pubsink.TreeStore) (net.Addr, func(), error)
 		MaxHeaderBytes:    8 << 10,
 	}
 	go func() { _ = srv.Serve(ln) }()
-	log.Printf("serving trees at http://%s%s<txid>", ln.Addr(), pubsink.TreePath)
+	log.Printf("serving sheets at http://%s%s<txid>", ln.Addr(), pubsink.TreePath)
 	return ln.Addr(), func() { _ = srv.Close() }, nil
 }
 
@@ -468,7 +342,7 @@ type totals struct {
 	packetBytes, wireBytes               int64
 }
 
-func phase(parent context.Context, c config, pol pubsink.Policy, pub publisher, w *writer, tot *totals) error {
+func phase(parent context.Context, c config, pol pubsink.Policy, pub *pubsink.Publisher, w *writer, tot *totals) error {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	next, closeSrc, err := source(ctx, c)
@@ -495,8 +369,8 @@ func phase(parent context.Context, c config, pol pubsink.Policy, pub publisher, 
 				return fmt.Errorf("%w (%s)", err, pub.Hint())
 			}
 			if errors.Is(err, realtree.ErrNoTree) || errors.Is(err, link.ErrStamps) {
-				// A real-chain run never mints, and a home that cannot
-				// reserve stamps hands out no more: it stops here.
+				// A run never mints, and a home that cannot reserve stamps
+				// hands out no more: it stops here.
 				return err
 			}
 			continue
@@ -532,7 +406,7 @@ func phase(parent context.Context, c config, pol pubsink.Policy, pub publisher, 
 func traceSent(s *pubsink.Sent, bt *pubsink.Batch) {
 	e := s.Entry
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s publish carrier %s spends tree %s:%d, %s %d bytes, seq %d",
+	fmt.Fprintf(&b, "%s publish carrier %s spends stamp %s:%d, %s %d bytes, seq %d",
 		time.Now().UTC().Format("15:04:05.000"), s.Carrier, e.Tree, e.Vout, e.Encoding, e.RecordBytes, e.Seq)
 	for _, p := range bt.Packets {
 		b.WriteString("\n    ")
@@ -685,7 +559,7 @@ func (d deliveryWriter) Write(p []byte) (int, error) {
 
 const maxAttempts = 5
 
-func (w *writer) commit(ctx context.Context, pub publisher, s *pubsink.Sent) error {
+func (w *writer) commit(ctx context.Context, pub *pubsink.Publisher, s *pubsink.Sent) error {
 	backoff := 100 * time.Millisecond
 	for attempt := 1; ; attempt++ {
 		if w.conn == nil {
@@ -739,18 +613,6 @@ func sleep(ctx context.Context, d time.Duration) bool {
 	case <-time.After(d):
 		return true
 	}
-}
-
-func parseMode(s string) (record.Mode, error) {
-	switch s {
-	case "strip":
-		return record.ModeStripEmit, nil
-	case "beef":
-		return record.ModeBEEFThrough, nil
-	case "either":
-		return record.ModeEither, nil
-	}
-	return 0, fmt.Errorf("-mode %q: want strip, beef or either", s)
 }
 
 func parseLimit(s string) (int, error) {

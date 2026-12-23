@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
-	"net/netip"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -15,19 +14,13 @@ import (
 	"time"
 
 	"github.com/bsv-blockchain/go-sdk/block"
-	"github.com/bsv-blockchain/go-sdk/chainhash"
 	"github.com/lightwebinc/bcommon/nodeapi"
 	"github.com/lightwebinc/bcommon/publish"
 
-	"github.com/lightwebinc/bgateway/internal/bca"
 	"github.com/lightwebinc/bgateway/internal/carrier"
 	"github.com/lightwebinc/bgateway/internal/fakenode"
-	"github.com/lightwebinc/bgateway/internal/flowdesc"
 	"github.com/lightwebinc/bgateway/internal/lab"
 )
-
-// labPrefix is the /64 the test trees register.
-var labPrefix = netip.MustParsePrefix("2001:db8:0:7::/64")
 
 // homeDir is a fresh directory for a home, outside any repository (the
 // test's temporary directory).
@@ -48,7 +41,7 @@ func testNode(f *fakenode.Node, auth string) Node {
 
 func mintParams(outputs int) MintParams {
 	return MintParams{
-		Outputs: outputs, Satoshis: 1, Topic: "tm_bgw_lab", Prefix: labPrefix, Modifiers: 4, LabBits: 1,
+		Outputs: outputs, Satoshis: 1, Topic: "tm_bgw_lab", SheetKey: &[16]byte{0x5e, byte(outputs)},
 		Timeout: 2 * time.Second, Poll: 10 * time.Millisecond,
 	}
 }
@@ -213,10 +206,9 @@ func TestReadRPCAuth(t *testing.T) {
 }
 
 // TestFundMintExport is the whole real-chain path against the fake node:
-// fund by mining a coinbase to the home's key, mint a tree paying the fee
+// fund by mining a coinbase to the home's key, mint a sheet paying the fee
 // from the pool, settle it through arcade, take its proof and header, and
-// export the headers; the address then verifies under the lab rule with
-// the exported headers as the chain, exactly as a router checks it.
+// export the headers, which hold the sheet's block.
 func TestFundMintExport(t *testing.T) {
 	ctx := context.Background()
 	f := fakenode.New(t, 1000, 3)
@@ -274,36 +266,20 @@ func TestFundMintExport(t *testing.T) {
 	if rec.Fee < uint64(tx.Size()) || rec.Fee > uint64(tx.Size())+4 {
 		t.Fatalf("fee %d for %d bytes", rec.Fee, tx.Size())
 	}
-	sh, err := carrier.ReadTree(tx)
-	if err != nil || sh.M != 8 || !sh.Change {
-		t.Fatalf("tree shape %+v %v", sh, err)
+	m, _, err := carrier.SheetOutputs(tx)
+	if err != nil || m != 8 || len(tx.Outputs) != 9 {
+		t.Fatalf("sheet of %d stamps and %d outputs: %v", m, len(tx.Outputs), err)
 	}
 	change := tx.Outputs[len(tx.Outputs)-1].Satoshis
-	if change != 500_000-8-1-rec.Fee {
+	if change != 500_000-8-rec.Fee {
 		t.Fatalf("change %d", change)
 	}
 	if ps := h.Pool(f.Tip()); ps.Outputs != 1 || ps.Spendable != change {
 		t.Fatalf("pool after mint %+v", ps)
 	}
 
-	// The address: the one the registration and the real header make, and
-	// the descriptor names it.
-	addr := netip.MustParseAddr(rec.Address)
-	if !labPrefix.Contains(addr) {
-		t.Fatalf("address %v outside %v", addr, labPrefix)
-	}
-	st, err := flowdesc.Load(filepath.Join(h.Dir(), FlowsDir))
-	if err != nil {
-		t.Fatal(err)
-	}
-	d := st.Descriptors()[0]
-	if st.Len() != 1 || d.Topic != "tm_bgw_lab" || len(d.Registrations) != 1 || len(d.Addresses) != 1 || d.Addresses[0].Addr != addr ||
-		!bytes.Equal(d.Registrations[0].Header, b.Header.Bytes()) || d.Publisher != [33]byte(h.Wallet().IdentityKey().Compressed()) {
-		t.Fatalf("descriptor %+v", d)
-	}
-
-	// Export the headers around the tree and check the address against them
-	// as a router would: the exported chain binds the header.
+	// Export the headers around the sheet: the exported chain holds the
+	// header of its block, whose root the sheet's proof reaches.
 	var buf bytes.Buffer
 	sum, err := ExportHeaders(ctx, n, rec.Height-2, f.Tip(), &buf)
 	if err != nil {
@@ -313,40 +289,18 @@ func TestFundMintExport(t *testing.T) {
 		t.Fatalf("summary %+v", sum)
 	}
 	store := parseHeaders(t, buf.String())
-	adapter, err := bca.NewAdapter(st, bca.NewCertChecker(labParams(rec.ZeroBits, store), 0))
-	if err != nil {
-		t.Fatal(err)
+	hdr, ok := store.Header(rec.Height)
+	if !ok || hdr.Hash().String() != rec.Block {
+		t.Fatal("the exported headers do not hold the sheet's block")
 	}
-	txid, _ := chainhash.NewHashFromHex(rec.Txid)
-	if !adapter.Certified(d.Publisher, *txid, sh.Registration, addr) {
-		t.Fatal("the minted address is not certified under the exported headers")
-	}
-	// One bit more than the header carries is refused for its work.
-	strict, err := bca.NewAdapter(st, bca.NewCertChecker(labParams(rec.ZeroBits+1, store), 0))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strict.Certified(d.Publisher, *txid, sh.Registration, addr) || strict.Refused(bca.RefusedWork) != 1 {
-		t.Fatal("an address certified past its header's work")
-	}
-	// A spoofed source in the same /64 is not certified.
-	spoof := addr.As16()
-	spoof[15] ^= 0x5a
-	if adapter.Certified(d.Publisher, *txid, sh.Registration, netip.AddrFrom16(spoof)) || adapter.Refused(bca.RefusedUnregistered) != 1 {
-		t.Fatal("a spoofed source was certified")
+	root, err := tx.MerklePath.ComputeRoot(tx.TxID())
+	if err != nil || *root != hdr.MerkleRoot {
+		t.Fatalf("the sheet's proof does not reach the exported header: %v", err)
 	}
 
-	// A second tree registers under the same descriptor.
-	rec2, err := h.Mint(ctx, n, mintParams(4))
-	if err != nil {
+	// A second sheet.
+	if _, err := h.Mint(ctx, n, mintParams(4)); err != nil {
 		t.Fatal(err)
-	}
-	st, err = flowdesc.Load(filepath.Join(h.Dir(), FlowsDir))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if d := st.Descriptors()[0]; len(d.Trees) != 2 || len(d.Registrations) != 2 || d.Addresses[1].Addr.String() != rec2.Address || rec2.Address == rec.Address {
-		t.Fatalf("descriptor after the second tree %+v", d)
 	}
 	if got := len(h.Trees()); got != 2 {
 		t.Fatalf("%d trees", got)
@@ -355,12 +309,6 @@ func TestFundMintExport(t *testing.T) {
 	if f.RPCCalls["generatetoaddress"] != 1 || f.Mined != 1 {
 		t.Fatalf("rpc calls %v, mined %d", f.RPCCalls, f.Mined)
 	}
-}
-
-func labParams(bits int, store *lab.HeaderStore) bca.Params {
-	p := bca.Lab(bits)
-	p.Chain = store
-	return p
 }
 
 // parseHeaders reads an exported headers file into a header store, as the
@@ -440,83 +388,19 @@ func TestMintPendingThenProve(t *testing.T) {
 	if _, err := h.Mint(ctx, n, p); err == nil || !strings.Contains(err.Error(), "pending") {
 		t.Fatalf("mint while pending: %v", err)
 	}
-	if _, err := h.Source().NextTree(ctx); !errors.Is(err, ErrNoTree) {
-		t.Fatalf("a pending tree was handed out: %v", err)
+	if _, err := h.Stamps().Next(ctx); !errors.Is(err, ErrNoTree) {
+		t.Fatalf("a pending sheet was handed out: %v", err)
 	}
 	f.Mine(1)
 	done, err := h.Prove(ctx, n, MintParams{Timeout: time.Second, Poll: 10 * time.Millisecond})
-	if err != nil || len(done) != 1 || !done[0].Proven() || done[0].Address == "" {
+	if err != nil || len(done) != 1 || !done[0].Proven() {
 		t.Fatalf("prove: %+v %v", done, err)
 	}
 	if ps := h.Pool(f.Tip()); ps.Outputs != 1 {
 		t.Fatalf("change not taken back: %+v", ps)
 	}
-	if _, err := os.Stat(h.DescriptorPath("tm_bgw_lab")); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// TestSourceReserves: the source hands out each proven tree once per run,
-// from its first untaken output, and reserves outputs in the state file
-// before they are spent, so the next run never repeats one.
-func TestSourceReserves(t *testing.T) {
-	ctx := context.Background()
-	h, f, n := fundedHome(t)
-	f.AutoMine = true
-	rec, err := h.Mint(ctx, n, mintParams(40))
-	if err != nil {
-		t.Fatal(err)
-	}
-	s := h.Source()
-	st, err := s.NextTree(ctx)
-	if err != nil || st.M != 40 || st.Next != 0 || st.Tx.MerklePath == nil || st.Certified.String() != rec.Address || st.Height != rec.Height {
-		t.Fatalf("tree %+v %v", st, err)
-	}
-	if _, err := s.NextTree(ctx); !errors.Is(err, ErrNoTree) {
-		t.Fatalf("the same tree twice in one run: %v", err)
-	}
-	id := *st.Tx.TxID()
-	for v := 0; v < 3; v++ {
-		if err := s.Use(id, v); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if got := h.Trees()[0].Reserved; got != DefaultReserve {
-		t.Fatalf("reserved %d", got)
-	}
-	if err := s.Use(id, 40); err == nil {
-		t.Fatal("output past M")
-	}
-	if err := s.Use(chainhash.Hash{1}, 0); err == nil {
-		t.Fatal("a tree the source never handed out")
-	}
-	h.Close()
-
-	// The next run starts past the reservation, and refuses what the last
-	// one took.
-	h2, err := Open(h.Dir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer h2.Close()
-	s2 := h2.Source()
-	st2, err := s2.NextTree(ctx)
-	if err != nil || st2.Next != DefaultReserve {
-		t.Fatalf("second run %+v %v", st2, err)
-	}
-	if err := s2.Use(id, 2); err == nil {
-		t.Fatal("an output the last run took")
-	}
-	for v := DefaultReserve; v < 40; v++ {
-		if err := s2.Use(id, v); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if got := h2.Trees()[0].Reserved; got != 40 {
-		t.Fatalf("reserved %d", got)
-	}
-	if _, err := h2.Source().NextTree(ctx); !errors.Is(err, ErrNoTree) {
-		t.Fatalf("an exhausted tree: %v", err)
+	if st, err := h.Stamps().Next(ctx); err != nil || st.Sheet.TxID().String() != done[0].Txid {
+		t.Fatalf("the proven sheet's stamp: %v", err)
 	}
 }
 
@@ -577,7 +461,7 @@ func TestExportHeadersChecks(t *testing.T) {
 // The work check holds a header to its own nBits.
 func TestCheckWork(t *testing.T) {
 	h := &block.Header{Version: 0x20000000, Bits: 0x207fffff}
-	target, _ := bca.CompactTarget(h.Bits)
+	target, _ := lab.TargetFromBits(h.Bits)
 	for lab.MeetsTarget(h.Hash(), target) {
 		h.Nonce++
 	}
@@ -597,14 +481,10 @@ func TestMintParams(t *testing.T) {
 	h, f, n := fundedHome(t)
 	for name, mod := range map[string]func(*MintParams){
 		"no outputs":   func(p *MintParams) { p.Outputs = 0 },
-		"too many":     func(p *MintParams) { p.Outputs = MaxOutputs + 1 },
+		"too many":     func(p *MintParams) { p.Outputs = MaxSheetOutputs + 1 },
 		"zero sats":    func(p *MintParams) { p.Satoshis = 0 },
 		"no topic":     func(p *MintParams) { p.Topic = "" },
-		"a /48":        func(p *MintParams) { p.Prefix = netip.MustParsePrefix("2001:db8::/48") },
-		"ipv4":         func(p *MintParams) { p.Prefix = netip.MustParsePrefix("10.0.0.0/8") },
-		"unmasked":     func(p *MintParams) { p.Prefix = netip.MustParsePrefix("2001:db8:0:7::1/64") },
-		"no modifiers": func(p *MintParams) { p.Modifiers = 0 },
-		"lab bits 0":   func(p *MintParams) { p.LabBits = 0 },
+		"no sheet key": func(p *MintParams) { p.SheetKey = nil },
 	} {
 		p := mintParams(4)
 		mod(&p)

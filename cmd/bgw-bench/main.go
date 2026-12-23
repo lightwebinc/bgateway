@@ -1,10 +1,10 @@
 // Command bgw-bench measures bgateway's router end to end on one host: a
 // publisher writes BRC-149 delivery records over loopback TCP, and a router
-// stage verifies each batch (tree check once per tree, spent set, one input
-// signature), applies policy B, rewrites and emits every inner packet to a
-// discarding emitter. It runs a fixed-duration phase per (backend, batch
-// shape, core count) and prints batches and packets per second, in total and
-// per core.
+// stage checks each batch (the shared checker, internal/fabric: the sheet
+// once, then one stamp spend per batch), applies policy B, rewrites and
+// emits every inner packet to a discarding emitter. It runs a
+// fixed-duration phase per (backend, batch shape, core count) and prints
+// batches and packets per second, in total and per core.
 //
 // What it isolates: the router's per-batch CPU. The publisher's carriers are
 // built and signed before the timed phases (signing is the publisher's cost,
@@ -15,13 +15,21 @@
 // inproc runs it as goroutines in the router's process instead. Each phase
 // runs the router with GOMAXPROCS set to the core count and one TCP stream
 // per core (cores keyed by publisher). Each stream replays one cycle of
-// -tree records: the first is Atomic BEEF carrying a -tree-output funding
-// tree and its BUMP (the tree's first batch, verified cold in line), the rest
-// are BEEF V2 with the tree as a txid-only parent. Each stream's router side
-// has its own Verifier, replaced at every cycle boundary, so each cycle
-// verifies its tree cold once and spends each output once, as a publisher
-// moving to a fresh tree would. The streams share the header store, the
-// policy (and its counters) and the emitter.
+// -tree records: the first is Atomic BEEF carrying a sheet of -tree stamps
+// and its BUMP (the sheet's first batch, checked cold in line), the rest
+// are BEEF V2 with the sheet as a txid-only parent. Each stream's router
+// side has its own checker and its own record of stamps used, both replaced
+// at every cycle boundary, so each cycle checks its sheet cold once and
+// spends each stamp once, as a publisher moving to a fresh sheet would. The
+// streams share the header store, the policy (and its counters) and the
+// emitter.
+//
+// What this does not measure: a router has one checker and one record of
+// stamps used for every connection, so the locks streams would share there
+// are not contended here (the efficiency column is not the router's scaling
+// on a shared record). With -stamps-dir the log's Add path is measured, on
+// at most -tree entries, not the router's write-through every -stamps-sync
+// or a log grown large.
 //
 // -runs repeats the whole sweep (every backend, shape and core count) that
 // many times, so each phase has several samples taken at different moments
@@ -34,12 +42,7 @@
 //
 //	GOWORK=off go run ./cmd/bgw-bench -duration 10s -cpus 1,2,4,8,16
 //	GOWORK=off go run -tags bdk ./cmd/bgw-bench -backends bdk
-//	GOWORK=off go run ./cmd/bgw-bench -record 2 -stamps-dir /dev/shm
-//
-// -record 2 runs the same loop on record version 2 (v2.go): the shared
-// checker (internal/fabric) in place of the version 1 verifier, one sheet
-// per cycle, and with -stamps-dir the router's durable record of stamps
-// used. Run both versions in one session to compare them.
+//	GOWORK=off go run ./cmd/bgw-bench -stamps-dir /dev/shm
 //
 // Loopback only. Every result line starting with "RESULT" is key=value for
 // scripts.
@@ -77,7 +80,6 @@ import (
 	"github.com/lightwebinc/bgateway/internal/policy/packet"
 	"github.com/lightwebinc/bgateway/internal/realtree"
 	"github.com/lightwebinc/bgateway/internal/record"
-	"github.com/lightwebinc/bgateway/internal/verify"
 )
 
 const topic = "tm_bgw_lab"
@@ -102,12 +104,10 @@ type config struct {
 	cpus             []int
 	shapes           []shape
 	backends         []backends.Name
-	path             verify.Path
 	tree             int
 	runs             int
 	inproc           bool
-	record           int    // 1 or 2
-	stampsDir        string // version 2: durable stamp record under this directory
+	stampsDir        string // durable stamp record under this directory
 }
 
 type shape struct {
@@ -129,18 +129,16 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("bgw-bench", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	var c config
-	var cpus, shapes, bes, path, pub, pubTo, pubFile string
+	var cpus, shapes, bes, pub, pubTo, pubFile string
 	var streams int
 	fs.DurationVar(&c.duration, "duration", 10*time.Second, "measured time per phase")
 	fs.DurationVar(&c.warmup, "warmup", 2*time.Second, "unmeasured time before each phase's measurement")
 	fs.StringVar(&cpus, "cpus", "1,2,4,8,16", "comma-separated core counts (GOMAXPROCS, and one stream per core)")
 	fs.StringVar(&shapes, "shapes", "1x1280,16x1280,64x1280,64x64", "comma-separated batch shapes COUNTxSIZE")
 	fs.StringVar(&bes, "backends", "all", "comma-separated ECDSA backends, or all compiled in")
-	fs.StringVar(&path, "sig-path", "direct", "signature path: direct or interpreter")
-	fs.IntVar(&c.tree, "tree", 256, "funding tree outputs (records per replayed cycle)")
+	fs.IntVar(&c.tree, "tree", 256, "stamps in the sheet (records per replayed cycle)")
 	fs.IntVar(&c.runs, "runs", 3, "times the whole sweep is repeated")
-	fs.IntVar(&c.record, "record", 1, "record version on the fabric: 1 or 2")
-	fs.StringVar(&c.stampsDir, "stamps-dir", "", "with -record 2: keep each cycle's record of stamps used in the router's durable log, in a fresh file under this directory (use a memory backed one); empty keeps it in memory")
+	fs.StringVar(&c.stampsDir, "stamps-dir", "", "keep each cycle's record of stamps used in the router's durable log, in a fresh file under this directory (use a memory backed one); empty keeps it in memory")
 	fs.StringVar(&pub, "publisher", "proc", "publisher placement: proc (separate process) or inproc (goroutines in the router's process)")
 	fs.StringVar(&pubTo, "publish-to", "", "internal: run as the publisher process, writing to this loopback address")
 	fs.StringVar(&pubFile, "publish-file", "", "internal: the cycle file the publisher process replays")
@@ -195,28 +193,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 		backends.InstallDefault()
 	}
-	p, err := verify.ParsePath(path)
-	if err != nil {
-		fmt.Fprintln(stderr, "bgw-bench:", err)
-		return 2
-	}
-	c.path = p
-	switch {
-	case c.record != 1 && c.record != 2:
-		fmt.Fprintln(stderr, "bgw-bench: -record must be 1 or 2")
-		return 2
-	case c.record == 2 && path != "direct":
-		fmt.Fprintln(stderr, "bgw-bench: -sig-path does not apply to -record 2: the shared checker has one path")
-		return 2
-	case c.record == 1 && c.stampsDir != "":
-		fmt.Fprintln(stderr, "bgw-bench: -stamps-dir needs -record 2")
-		return 2
-	case c.record == 2 && c.tree > realtree.MaxSheetOutputs:
-		fmt.Fprintf(stderr, "bgw-bench: -tree is at most %d with -record 2\n", realtree.MaxSheetOutputs)
-		return 2
-	}
-	if c.tree < 2 || c.tree > carrier.MaxTreeOutputs || c.duration <= 0 || c.warmup < 0 || c.runs < 1 {
-		fmt.Fprintln(stderr, "bgw-bench: -tree must be 2 to 65536, -duration positive and -runs at least 1")
+	if c.tree < 2 || c.tree > realtree.MaxSheetOutputs || c.duration <= 0 || c.warmup < 0 || c.runs < 1 {
+		fmt.Fprintf(stderr, "bgw-bench: -tree must be 2 to %d, -duration positive and -runs at least 1\n", realtree.MaxSheetOutputs)
 		return 2
 	}
 	if err := bench(c, stdout, stderr); err != nil {
@@ -230,11 +208,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 type workload struct {
 	shape   shape
 	store   *lab.HeaderStore
-	cycle   []byte // tree delivery records back to back
+	cycle   []byte // one sheet's delivery records back to back
 	file    string // the cycle written out, for the publisher process
 	records int
 	objV2   int // BEEF V2 object bytes of one batch
-	objCold int // Atomic BEEF object bytes of a tree's first batch
+	objCold int // Atomic BEEF object bytes of a sheet's first batch
 }
 
 func buildPacket(i, size int) []byte {
@@ -243,74 +221,12 @@ func buildPacket(i, size int) []byte {
 	return packet.BuildUDP(src, dst, 64, make([]byte, size-48))
 }
 
-func build(ctx context.Context, sh shape, m int, seed uint64) (*workload, error) {
-	chain := lab.NewChain(seed, lab.DefaultDepth)
-	id := lab.Key("bgw-bench publisher " + sh.name)
-	signer, err := carrier.NewFlowSigner(id)
-	if err != nil {
-		return nil, err
-	}
-	src, unlock, err := chain.Fund(lab.Key("bgw-bench funder "+sh.name), uint64(m)*10)
-	if err != nil {
-		return nil, err
-	}
-	tree, err := carrier.BuildTree(ctx, signer, carrier.TreeParams{
-		Outputs:      m,
-		Satoshis:     1,
-		Registration: carrier.Registration{ModifierRoot: [32]byte{7}, SubnetPrefix: [8]byte{0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 1}},
-		Change:       src.Outputs[0].LockingScript,
-	}, carrier.Funding{Source: src, Unlocker: unlock})
-	if err != nil {
-		return nil, err
-	}
-	if _, _, err := chain.Mine(tree); err != nil {
-		return nil, err
-	}
-	w := &workload{shape: sh, store: chain.Store, records: m}
-	tid := objfmt.TopicID(topic)
-	for vout := range m {
-		rec := &record.Record{Topic: topic, Seq: uint64(vout + 1), Mode: record.ModeStripEmit, Created: uint64(time.Now().UnixMicro())}
-		copy(rec.Publisher[:], id.PubKey().Compressed())
-		binary.BigEndian.PutUint64(rec.Salt[:], uint64(vout)^seed<<32)
-		for i := range sh.count {
-			rec.Packets = append(rec.Packets, buildPacket(vout*sh.count+i, sh.size))
-		}
-		rb, err := rec.Encode()
-		if err != nil {
-			return nil, err
-		}
-		k, err := carrier.BuildCarrier(ctx, signer, tree, uint32(vout), rb)
-		if err != nil {
-			return nil, err
-		}
-		var obj []byte
-		if vout == 0 {
-			obj, err = carrier.AtomicBEEF(k)
-			w.objCold = len(obj)
-		} else {
-			obj, err = carrier.BEEFTxidOnly(k)
-			w.objV2 = len(obj)
-		}
-		if err != nil {
-			return nil, err
-		}
-		sub, err := carrier.Submission(topic, obj, carrier.MaxObjectOpen)
-		if err != nil {
-			return nil, err
-		}
-		w.cycle = append(w.cycle, objfmt.EncodeBEEFDelivery(tid, sub)...)
-	}
-	return w, nil
-}
-
 // stage is the router side shared by every stream of one phase.
 type stage struct {
 	w         *workload
-	path      verify.Path
 	pol       *policy.Policy
 	rw        *emit.Rewriter
 	out       *emit.Discard
-	record    int
 	stampsDir string
 	batches   atomic.Uint64
 	packets   atomic.Uint64
@@ -328,18 +244,13 @@ func (s *stage) fail(err error) {
 	s.firstMu.Unlock()
 }
 
-func (s *stage) newVerifier() (*verify.Verifier, error) {
-	return verify.New(verify.Options{Tracker: s.w.store, Path: s.path, Admit: s.pol.AdmitPublisher})
-}
-
 // serveConn reads back-to-back delivery records (bounded before allocating,
-// as bgw-router does) and runs each through verify, policy, rewrite and emit.
+// as bgw-router does) and runs each through the check, policy, rewrite and emit.
 func (s *stage) serveConn(ctx context.Context, c net.Conn) {
 	defer c.Close()
 	br := bufio.NewReaderSize(c, 256<<10)
 	maxRec := objfmt.BEEFDeliveryHeaderSize + objfmt.BEEFRecordMaxEnvelope + carrier.MaxObjectOpen
 	var hdr [objfmt.BEEFDeliveryHeaderSize]byte
-	var v *verify.Verifier
 	var c2 *cycle2
 	defer func() { c2.close() }()
 	n := 0
@@ -359,25 +270,15 @@ func (s *stage) serveConn(ctx context.Context, c net.Conn) {
 		}
 		if n%s.w.records == 0 {
 			var err error
-			if s.record == 2 {
-				c2.close()
-				c2, err = s.newCycle2()
-			} else {
-				v, err = s.newVerifier()
-			}
+			c2.close()
+			c2, err = s.newCycle2()
 			if err != nil {
 				s.fail(err)
 				return
 			}
 		}
 		n++
-		var b *verify.Batch
-		var err error
-		if s.record == 2 {
-			b, err = s.check2(ctx, c2, rec)
-		} else {
-			b, err = v.VerifyDelivery(ctx, rec)
-		}
+		b, err := s.check2(ctx, c2, rec)
 		if err != nil {
 			if ctx.Err() != nil {
 				return // the phase ended under this check: not a refusal
@@ -536,7 +437,7 @@ func phase(c config, w *workload, be backends.Name, cores int) (result, error) {
 	if err != nil {
 		return result{}, err
 	}
-	s := &stage{w: w, path: c.path, pol: pol, rw: rw, out: &emit.Discard{}, record: c.record, stampsDir: c.stampsDir}
+	s := &stage{w: w, pol: pol, rw: rw, out: &emit.Discard{}, stampsDir: c.stampsDir}
 	backends.Install(be)
 	defer backends.InstallDefault()
 	prev := runtime.GOMAXPROCS(cores)
@@ -646,7 +547,7 @@ func phase(c config, w *workload, be backends.Name, cores int) (result, error) {
 		r.otherCPUs = max(0, r.hostCPUs-r.routerCPUs-r.pubCPUs)
 	}
 	if r.batches == 0 {
-		return result{}, errors.New("no batch verified in the measured window")
+		return result{}, errors.New("no batch checked in the measured window")
 	}
 	return r, nil
 }
@@ -657,8 +558,8 @@ func bench(c config, stdout, stderr io.Writer) error {
 	if c.inproc {
 		pubMode = "in process"
 	}
-	fmt.Fprintf(stdout, "bgw-bench: %s, GOMAXPROCS max %d, NumCPU %d, record version %d, sig path %s, tree %d, warmup %s, duration %s, runs %d, publisher %s\n",
-		runtime.Version(), runtime.GOMAXPROCS(0), runtime.NumCPU(), c.record, c.path, c.tree, c.warmup, c.duration, c.runs, pubMode)
+	fmt.Fprintf(stdout, "bgw-bench: %s, GOMAXPROCS max %d, NumCPU %d, record version 2, sheet %d, warmup %s, duration %s, runs %d, publisher %s\n",
+		runtime.Version(), runtime.GOMAXPROCS(0), runtime.NumCPU(), c.tree, c.warmup, c.duration, c.runs, pubMode)
 	dir, err := os.MkdirTemp("", "bgw-bench-")
 	if err != nil {
 		return err
@@ -667,11 +568,7 @@ func bench(c config, stdout, stderr io.Writer) error {
 	loads := make(map[string]*workload)
 	for i, sh := range c.shapes {
 		t := time.Now()
-		mk := build
-		if c.record == 2 {
-			mk = build2
-		}
-		w, err := mk(ctx, sh, c.tree, uint64(i)+11)
+		w, err := build2(ctx, sh, c.tree, uint64(i)+11)
 		if err != nil {
 			return fmt.Errorf("build %s: %w", sh.name, err)
 		}
@@ -682,11 +579,6 @@ func bench(c config, stdout, stderr io.Writer) error {
 		loads[sh.name] = w
 		fmt.Fprintf(stderr, "built %s: %d records, %d bytes per cycle, V2 object %d B, cold object %d B, in %s\n",
 			sh.name, w.records, len(w.cycle), w.objV2, w.objCold, time.Since(t).Round(time.Millisecond))
-	}
-	// The signature path is version 1's choice; version 2 has one.
-	pathName := c.path.String()
-	if c.record == 2 {
-		pathName = "n/a"
 	}
 	var results []result
 	for run := 1; run <= c.runs; run++ {
@@ -699,8 +591,8 @@ func bench(c config, stdout, stderr io.Writer) error {
 					}
 					r.run = run
 					results = append(results, r)
-					fmt.Fprintf(stdout, "RESULT run=%d record=%d backend=%s path=%s shape=%s cores=%d batches_per_s=%.0f pkts_per_s=%.0f pkts_per_s_per_core=%.0f cpu_util=%.2f host_cpus=%.1f router_cpus=%.2f pub_cpus=%.2f other_cpus=%.1f load=%s\n",
-						run, c.record, be, pathName, sh.name, n, r.batches, r.pkts, r.pkts/float64(n), r.cpuUtil, r.hostCPUs, r.routerCPUs, r.pubCPUs, r.otherCPUs, loadAvg())
+					fmt.Fprintf(stdout, "RESULT run=%d record=2 backend=%s shape=%s cores=%d batches_per_s=%.0f pkts_per_s=%.0f pkts_per_s_per_core=%.0f cpu_util=%.2f host_cpus=%.1f router_cpus=%.2f pub_cpus=%.2f other_cpus=%.1f load=%s\n",
+						run, be, sh.name, n, r.batches, r.pkts, r.pkts/float64(n), r.cpuUtil, r.hostCPUs, r.routerCPUs, r.pubCPUs, r.otherCPUs, loadAvg())
 				}
 			}
 		}

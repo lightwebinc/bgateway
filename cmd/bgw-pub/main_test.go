@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -12,11 +13,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bsv-blockchain/go-sdk/transaction"
 	"github.com/bsv-blockchain/go-sdk/wallet"
-	"github.com/lightwebinc/bgateway/internal/carrier"
 	"github.com/lightwebinc/bgateway/internal/fakenode"
 	"github.com/lightwebinc/bgateway/internal/lab"
 	"github.com/lightwebinc/bgateway/internal/pubsink"
+	"github.com/lightwebinc/bgateway/internal/realtree"
 )
 
 // TestFillTime covers the startup warning for the plane run's
@@ -59,19 +61,25 @@ func TestFeedRecordsShortfall(t *testing.T) {
 	}
 }
 
-// TestServeTrees: -tree-listen serves the publisher's own trees by txid and
+// TestServeTrees: -tree-listen serves the publisher's own sheets by txid and
 // nothing else.
 func TestServeTrees(t *testing.T) {
-	ctx := context.Background()
 	store := pubsink.NewTreeStore(0)
 	chain := lab.NewChain(3, 8)
-	p, err := pubsink.NewPublisher(ctx, pubsink.PublisherConfig{Identity: lab.Key("serve trees"), Topic: "tm_bgw_lab", Chain: chain, TreeOutputs: 4, Trees: store, Host: "h"})
+	src, unlock, err := chain.Fund(lab.Key("serve trees"), 1000)
 	if err != nil {
 		t.Fatal(err)
 	}
-	src, _ := pubsink.NewSyntheticSource(64)
-	s, err := p.Publish(ctx, io.Discard, &pubsink.Batch{Packets: [][]byte{src.Next()}, MaxPackets: 1})
-	if err != nil {
+	tx := transaction.NewTransaction()
+	tx.AddInputFromTx(src, 0, unlock)
+	tx.AddOutput(&transaction.TransactionOutput{Satoshis: 1, LockingScript: src.Outputs[0].LockingScript})
+	if err := tx.Sign(); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := chain.Mine(tx); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Add(tx); err != nil {
 		t.Fatal(err)
 	}
 	addr, stop, err := serveTrees("127.0.0.1:0", store)
@@ -79,14 +87,12 @@ func TestServeTrees(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer stop()
-	k, _, err := carrier.DecodeBEEF(s.Object, carrier.MaxObjectOpen)
-	if err != nil {
-		t.Fatal(err)
-	}
+	id := tx.TxID().String()
 	for path, want := range map[string]int{
-		pubsink.TreePath + k.Inputs[0].SourceTXID.String(): http.StatusOK,
-		pubsink.TreePath + s.Entry.Tree:                    http.StatusBadRequest, // a prefix is not a txid
-		pubsink.TreePath + "00" + s.Entry.Tree[2:] + "00":  http.StatusBadRequest,
+		pubsink.TreePath + id:                       http.StatusOK,
+		pubsink.TreePath + id[:16]:                  http.StatusBadRequest, // a prefix is not a txid
+		pubsink.TreePath + "00" + id + "00":         http.StatusBadRequest,
+		pubsink.TreePath + strings.Repeat("ab", 32): http.StatusNotFound,
 		"/": http.StatusNotFound,
 	} {
 		resp, err := http.Get("http://" + addr.String() + path)
@@ -99,7 +105,7 @@ func TestServeTrees(t *testing.T) {
 		}
 	}
 	if store.Len() != 1 {
-		t.Fatalf("store holds %d trees", store.Len())
+		t.Fatalf("store holds %d sheets", store.Len())
 	}
 }
 
@@ -183,11 +189,15 @@ func TestChainCommands(t *testing.T) {
 	f.AutoMine = true
 	must(1, "mint", "-home", home, "-asset", f.AssetURL(), "-settle", "somewhere")
 	out = must(0, "mint", "-home", home, "-asset", f.AssetURL(), "-settle", "arcade:"+f.ArcadeURL(), "-outputs", "8", "-poll", "10ms")
-	if !strings.Contains(out, "certified address 2001:db8:0:1:") || !strings.Contains(out, "flow descriptor ") {
+	if !strings.HasPrefix(out, "sheet ") || !strings.Contains(out, "stamps 8 x 1 sat") || !strings.Contains(out, "stamp key id ") {
 		t.Fatalf("mint:\n%s", out)
 	}
+	// The retired mint flags are refused, not ignored.
+	for _, flag := range [][]string{{"-v2"}, {"-prefix", "2001:db8:0:1::/64"}, {"-modifiers", "8"}, {"-lab-bits", "1"}, {"-outputs", "1024"}} {
+		must(1, append([]string{"mint", "-home", home, "-asset", f.AssetURL(), "-settle", "arcade:" + f.ArcadeURL(), "-poll", "10ms"}, flag...)...)
+	}
 	out = must(0, "status", "-home", home, "-asset", f.AssetURL())
-	if !strings.Contains(out, " proven height ") || !strings.Contains(out, "reserved 0") {
+	if !strings.Contains(out, "\nsheet ") || !strings.Contains(out, " proven height ") || !strings.Contains(out, "reserved 0") {
 		t.Fatalf("status:\n%s", out)
 	}
 	// The station's one registration, and its certificates.
@@ -236,8 +246,8 @@ func TestChainCommands(t *testing.T) {
 		got <- len(b)
 	}()
 	logPath := filepath.Join(t.TempDir(), "send.log")
-	c := config{addr: ln.Addr().String(), topic: "tm_bgw_lab", logPath: logPath, mode: "strip", limit: "open", phases: []int{8},
-		batchBytes: pubsink.MaxBatchBytes, batchWait: time.Second, packetSize: 256, count: 16, labDepth: 20, treeOuts: 256,
+	c := config{addr: ln.Addr().String(), topic: "tm_bgw_lab", logPath: logPath, limit: "open", phases: []int{8},
+		batchBytes: pubsink.MaxBatchBytes, batchWait: time.Second, packetSize: 256, count: 16,
 		chainHome: home, deliver: true}
 	if err := run(c); err != nil {
 		t.Fatal(err)
@@ -246,48 +256,60 @@ func TestChainCommands(t *testing.T) {
 		t.Fatalf("listener got %d bytes", n)
 	}
 	sent, _ := os.ReadFile(logPath)
-	if !strings.Contains(string(sent), "chain=real") || strings.Count(string(sent), "\nsend ") != 2 {
+	if !strings.Contains(string(sent), "record=2") || strings.Count(string(sent), "\nsend ") != 2 {
 		t.Fatalf("send log:\n%s", sent)
 	}
-	// With every output taken the next run cannot start; a run that
-	// exhausts the home's last tree stops there (it never mints).
-	c.count = 16
-	if err := run(c); err == nil || !strings.Contains(err.Error(), "no minted tree") {
-		t.Fatalf("run with no tree left: %v", err)
+	// Two stamps used of eight, and what was reserved beyond them given
+	// back. A run that needs more than the six left stops at the last one:
+	// it never mints.
+	if out = must(0, "status", "-home", home); !strings.Contains(out, "reserved 2,") {
+		t.Fatalf("status after publishing:\n%s", out)
 	}
-	must(0, "mint", "-home", home, "-asset", f.AssetURL(), "-settle", "arcade:"+f.ArcadeURL(), "-outputs", "3", "-poll", "10ms")
-	ln2, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	go func() {
-		if conn, err := ln2.Accept(); err == nil {
-			_, _ = io.Copy(io.Discard, conn)
+	sinkTo := func() string {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
 		}
-	}()
-	c.addr, c.count = ln2.Addr().String(), 48
-	if err := run(c); err == nil || !strings.Contains(err.Error(), "no minted tree") {
-		t.Fatalf("run past the last tree: %v", err)
+		go func() {
+			if conn, err := ln.Accept(); err == nil {
+				_, _ = io.Copy(io.Discard, conn)
+			}
+		}()
+		return ln.Addr().String()
 	}
-	if sent, _ := os.ReadFile(logPath); strings.Count(string(sent), "\nsend ") != 2+3 {
+	c.addr, c.count = sinkTo(), 80
+	if err := run(c); !errors.Is(err, realtree.ErrNoTree) {
+		t.Fatalf("run past the last stamp: %v", err)
+	}
+	if sent, _ := os.ReadFile(logPath); strings.Count(string(sent), "\nsend ") != 8 {
 		t.Fatalf("send log after the short run:\n%s", sent)
 	}
-	out = must(0, "status", "-home", home)
-	if !strings.Contains(out, "reserved 8") { // M = 8: the first reservation takes them all
-		t.Fatalf("status after publishing:\n%s", out)
+	// With every stamp used the next run cannot start.
+	c.addr, c.count = sinkTo(), 16
+	if err := run(c); !errors.Is(err, realtree.ErrNoTree) {
+		t.Fatalf("run with no stamp left: %v", err)
+	}
+	must(0, "mint", "-home", home, "-asset", f.AssetURL(), "-settle", "arcade:"+f.ArcadeURL(), "-outputs", "3", "-poll", "10ms")
+	c.addr, c.count = sinkTo(), 48
+	if err := run(c); !errors.Is(err, realtree.ErrNoTree) {
+		t.Fatalf("run past the last sheet: %v", err)
+	}
+	if sent, _ := os.ReadFile(logPath); strings.Count(string(sent), "\nsend ") != 8+3 {
+		t.Fatalf("send log after the second short run:\n%s", sent)
 	}
 	if strings.Contains(all.String(), "not-to-be-printed") {
 		t.Fatal("a credential was printed")
 	}
 
-	// Flags that do not fit the mode.
+	// Flags that do not fit.
 	for name, c := range map[string]config{
-		"certified, lab trees": {src: "certified"},
-		"certified pcap":       {src: "certified", chainHome: home, pcap: "x.pcap"},
-		"src with pcap":        {src: "2001:db8::9", pcap: "x.pcap"},
-		"src not ipv6":         {src: "192.0.2.1"},
+		"no home":        {},
+		"certified":      {src: "certified", chainHome: home},
+		"certified pcap": {src: "certified", chainHome: home, pcap: "x.pcap"},
+		"src with pcap":  {src: "2001:db8::9", chainHome: home, pcap: "x.pcap"},
+		"src not ipv6":   {src: "192.0.2.1", chainHome: home},
 	} {
-		c.phases, c.labDepth, c.batchBytes, c.batchWait, c.packetSize, c.mode, c.limit = []int{8}, 20, pubsink.MaxBatchBytes, time.Millisecond, 256, "strip", "open"
+		c.phases, c.batchBytes, c.batchWait, c.packetSize, c.limit = []int{8}, pubsink.MaxBatchBytes, time.Millisecond, 256, "open"
 		if err := run(c); err == nil {
 			t.Fatalf("%s accepted", name)
 		}

@@ -6,7 +6,7 @@
 //	bgw-link -home DIR -peer HEX -headers FILE -seen FILE -listen ADDR   (one end)
 //	bgw-link -home DIR -peer HEX -headers FILE -seen FILE -dial ADDR     (the other)
 //
-// Each end needs version 2 sheets in its home (bgw-pub chain mint -v2) and
+// Each end needs sheets in its home (bgw-pub chain mint) and
 // the headers of the blocks that mined both ends' sheets (bgw-pub chain
 // headers). What arrives is trusted for nothing: a batch is delivered only
 // when its stamp checks, once, and its body opens.
@@ -116,7 +116,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	var c config
 	fs := flag.NewFlagSet("bgw-link", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	fs.StringVar(&c.home, "home", "", "the lab home directory holding this gateway's identity and version 2 sheets (required)")
+	fs.StringVar(&c.home, "home", "", "the lab home directory holding this gateway's identity and sheets (required)")
 	fs.StringVar(&c.peer, "peer", "", "the other gateway's identity key, 66 hex characters: the one publisher allowed (required)")
 	fs.StringVar(&c.topic, "topic", "tm_bgw_link", "the network's topic name; the network is its TopicID. A provable name (tm_pt_...) needs -topic-proof, and turns on the network's prefix: a packet is delivered only from a source inside it")
 	fs.StringVar(&c.topicProof, "topic-proof", "", "the ownership proof of a provable topic (bgw-pub chain topic): checked once, at start, against -headers")
@@ -247,7 +247,7 @@ func serve(ctx context.Context, c config, stdout, stderr io.Writer) error {
 		}
 	}
 	if stamps.Left() == 0 {
-		return fmt.Errorf("%w in %s: no version 2 sheet with stamps left that is young enough (bgw-pub chain mint -v2 mints one)", realtree.ErrNoTree, c.home)
+		return fmt.Errorf("%w in %s: no sheet with stamps left that is young enough (bgw-pub chain mint mints one)", realtree.ErrNoTree, c.home)
 	}
 	network := sha256.Sum256([]byte(c.topic))
 	var prefix netip.Prefix

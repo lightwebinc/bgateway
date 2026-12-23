@@ -21,12 +21,10 @@ import (
 	"github.com/lightwebinc/bgateway/internal/pktinfo"
 	"github.com/lightwebinc/bgateway/internal/policy"
 	"github.com/lightwebinc/bgateway/internal/treesource"
-	"github.com/lightwebinc/bgateway/internal/verify"
 )
 
-// Router runs each delivery record through Verify, Policy and Emit.
+// Router runs each delivery record through the check, Policy and Emit.
 type Router struct {
-	v   *verify.Verifier
 	p   *policy.Policy
 	rw  *emit.Rewriter
 	out emit.Emitter
@@ -58,20 +56,19 @@ type Router struct {
 	// trace, when set, gets one line per record (SetTrace).
 	trace *log.Logger
 
-	// noPark makes Handle use the synchronous verifier: a txid-only batch
-	// whose tree is unknown is refused at once (the behavior without parking).
-	noPark bool
-	// httpSrc is the HTTP tree source, for its metrics (nil without
+	// httpSrc is the HTTP sheet source, for its metrics (nil without
 	// -tree-fetch-url).
 	httpSrc *treesource.HTTPTreeSource
 	// usage is the bflow usage tap (nil when off); feed polls the
 	// funded-state feed into the policy's funded rule (nil when off).
 	usage *usageTap
 	feed  *fundedFeed
-	// v2 is the version 2 intake (-v2); nil reads version 1.
+	// v2 is the intake: it frames each record and checks its batch.
 	v2 *intake2
-	// certs is the version 2 certificate checker (nil without -cert).
+	// certs is the certificate checker (nil without -cert).
 	certs *certs2
+	// maxObj bounds one object.
+	maxObj int
 }
 
 type seqKey struct {
@@ -112,13 +109,13 @@ func DefaultLimits() Limits {
 	return Limits{MaxConns: DefaultMaxConns, IdleTimeout: DefaultIdleTimeout, RecordTimeout: DefaultRecordTimeout, MaxInFlight: DefaultMaxInFlight}
 }
 
-// NewRouter wires the stages with DefaultLimits. fwd may be nil (BEEF-through
-// not built).
-func NewRouter(v *verify.Verifier, p *policy.Policy, rw *emit.Rewriter, out emit.Emitter, fwd emit.Forwarder) *Router {
+// NewRouter wires the stages with DefaultLimits; the intake is set by build.
+// fwd may be nil (BEEF-through not built). maxObject bounds one object.
+func NewRouter(p *policy.Policy, rw *emit.Rewriter, out emit.Emitter, fwd emit.Forwarder, maxObject int) *Router {
 	if fwd == nil {
 		fwd = emit.NotBuilt{}
 	}
-	r := &Router{v: v, p: p, rw: rw, out: out, fwd: fwd, seq: map[seqKey]uint64{}}
+	r := &Router{p: p, rw: rw, out: out, fwd: fwd, seq: map[seqKey]uint64{}, maxObj: maxObject}
 	r.SetLimits(DefaultLimits())
 	var dst policy.DstRule
 	if p != nil {
@@ -152,50 +149,25 @@ func (r *Router) SetLimits(l Limits) {
 }
 
 // SetTrace writes one line per record to w: each refusal's reason, and each
-// verified batch's carrier, age and inner packets with what became of them.
+// checked batch's carrier, age and inner packets with what became of them.
 // Call it before Serve or ReadStream.
 func (r *Router) SetTrace(w io.Writer) { r.trace = log.New(w, "", 0) }
 
 // Limits returns the effective limits.
 func (r *Router) Limits() Limits { return r.lim }
 
-// SetParking turns parking on (the default) or off. With it off, a txid-only
-// batch whose tree is unknown is refused at once as tree_miss. Call it
-// before Serve or ReadStream.
-func (r *Router) SetParking(on bool) { r.noPark = !on }
-
 // Handle processes one whole delivery record, metering its outcome per
-// publisher and destination prefix class. A txid-only batch whose tree is
-// not known yet parks in the verifier (verify.Park) and is finished later,
-// from the goroutine that makes its tree known or expires it; rec is
-// retained until then (ReadStream allocates each record afresh).
+// publisher and destination prefix class. A batch whose sheet is not held
+// parks in the intake and is finished later, from the goroutine that brings
+// its sheet or expires it; rec is retained until then (ReadStream allocates
+// each record afresh).
 func (r *Router) Handle(ctx context.Context, rec []byte) {
 	r.records.Add(1)
-	if r.v2 != nil {
-		r.v2.handle(ctx, rec)
-		return
-	}
-	if r.noPark {
-		b, err := r.v.VerifyDelivery(ctx, rec)
-		r.finish(rec, b, err)
-		return
-	}
-	r.v.VerifyDeliveryAsync(ctx, rec, func(b *verify.Batch, err error) { r.finish(rec, b, err) })
+	r.v2.handle(ctx, rec)
 }
 
-// finish applies policy B to a verified batch and emits it, or meters its
-// refusal.
-func (r *Router) finish(rec []byte, b *verify.Batch, err error) {
-	if err != nil {
-		// Counted by the verifier per reason, and here per publisher.
-		var rf *verify.Refusal
-		errors.As(err, &rf)
-		r.meter.refused(rf, len(rec))
-		if r.trace != nil {
-			r.trace.Printf("%s refuse %s, %d bytes", traceNow(), err, len(rec))
-		}
-		return
-	}
+// finish applies policy B to a checked batch and emits it.
+func (r *Router) finish(b *policy.Batch) {
 	r.trackSeq(b)
 	d := r.p.Decide(b)
 	var sums []string
@@ -296,14 +268,14 @@ func (r *Router) finish(rec []byte, b *verify.Batch, err error) {
 
 func traceNow() string { return time.Now().UTC().Format("15:04:05.000") }
 
-// traceBatch writes the -trace line of one verified batch. age is the
+// traceBatch writes the -trace line of one checked batch. age is the
 // router's clock minus the publisher's created stamp, so it is a latency
 // only when the two clocks agree.
-func (r *Router) traceBatch(b *verify.Batch, d policy.Decision, sums, outcome []string) {
+func (r *Router) traceBatch(b *policy.Batch, d policy.Decision, sums, outcome []string) {
 	var sb strings.Builder
 	age := time.Duration(time.Now().UnixMicro()-int64(b.Created)) * time.Microsecond
-	fmt.Fprintf(&sb, "%s verified carrier %s from publisher %x, tree %s:%d, seq %d, age %v, %s",
-		traceNow(), b.Carrier, b.Publisher[:8], b.Tree.String()[:16], b.Output, b.Seq, age.Round(100*time.Microsecond), d.Action)
+	fmt.Fprintf(&sb, "%s checked carrier %s from publisher %x, stamp %s:%d, seq %d, age %v, %s",
+		traceNow(), b.Carrier, b.Publisher[:8], b.Sheet.String()[:16], b.Output, b.Seq, age.Round(100*time.Microsecond), d.Action)
 	for i, s := range sums {
 		o := outcome[i]
 		if o == "" {
@@ -317,7 +289,7 @@ func (r *Router) traceBatch(b *verify.Batch, d policy.Decision, sums, outcome []
 // reserveUsage reserves the usage keys of every destination class the
 // decision would forward to (every packet for BEEF-through, the allowed
 // ones for strip-and-emit).
-func (r *Router) reserveUsage(b *verify.Batch, d policy.Decision) bool {
+func (r *Router) reserveUsage(b *policy.Batch, d policy.Decision) bool {
 	var cls []int
 	for i, pkt := range b.Packets {
 		if d.Action == policy.ActionStripEmit && !d.Packets[i].Allow {
@@ -332,9 +304,9 @@ func (r *Router) reserveUsage(b *verify.Batch, d policy.Decision) bool {
 }
 
 // trackSeq meters sequence gaps (loss visible to the router) and regressions
-// (reordering). Neither refuses a batch: the spent set already refuses a
-// replay, and lateness is the policy's age rule.
-func (r *Router) trackSeq(b *verify.Batch) {
+// (reordering). Neither refuses a batch: the record of stamps used already
+// refuses a replay, and lateness is the policy's age rule.
+func (r *Router) trackSeq(b *policy.Batch) {
 	k := seqKey{b.Publisher, b.Topic}
 	r.seqMu.Lock()
 	defer r.seqMu.Unlock()
@@ -355,7 +327,7 @@ func (r *Router) trackSeq(b *verify.Batch) {
 
 // maxRecord bounds one delivery record read from a stream.
 func (r *Router) maxRecord() int {
-	return objfmt.BEEFDeliveryHeaderSize + objfmt.BEEFRecordMaxEnvelope + r.v.MaxObject()
+	return objfmt.BEEFDeliveryHeaderSize + objfmt.BEEFRecordMaxEnvelope + r.maxObj
 }
 
 // readChunk is the most a stream reads into a record before growing it.
@@ -542,7 +514,6 @@ func (r *Router) WriteMetrics(w io.Writer) {
 	counter := func(name, help string, v uint64) {
 		fmt.Fprintf(bw, "# HELP %s %s\n# TYPE %s counter\n%s %d\n", name, help, name, name, v)
 	}
-	vc := r.v.Counters()
 	counter("bgw_router_records_total", "Delivery records read.", r.records.Load())
 	counter("bgw_router_framing_errors_total", "Delivery streams ended by a framing error.", r.framingErrors.Load())
 	counter("bgw_router_stream_timeouts_total", "Delivery streams ended by the idle or record read deadline.", r.timeouts.Load())
@@ -551,48 +522,6 @@ func (r *Router) WriteMetrics(w io.Writer) {
 	counter("bgw_router_accept_errors_total", "Accept errors retried with backoff.", r.acceptErrors.Load())
 	fmt.Fprintf(bw, "# HELP bgw_router_connections Delivery connections open.\n# TYPE bgw_router_connections gauge\nbgw_router_connections %d\n", r.active.Load())
 	fmt.Fprintf(bw, "# HELP bgw_router_inflight_bytes Bytes held by records being read or handled.\n# TYPE bgw_router_inflight_bytes gauge\nbgw_router_inflight_bytes %d\n", r.inFlight.Load())
-	counter("bgw_router_accepted_total", "Batches that passed verification.", vc.Accepted.Load())
-	fmt.Fprintf(bw, "# HELP bgw_router_refused_total Batches refused by verification, per reason.\n# TYPE bgw_router_refused_total counter\n")
-	for _, rs := range verify.Reasons() {
-		fmt.Fprintf(bw, "bgw_router_refused_total{reason=%q} %d\n", rs.String(), vc.Refused(rs))
-	}
-	counter("bgw_router_signatures_total", "ECDSA verifications made: one per batch reaching the signature step, before it parks or as it verifies.", vc.Signatures.Load())
-	counter("bgw_router_signatures_carried_total", "Batches released from the park whose signature, checked before they parked, stood for their tree's output (no second verification).", vc.SignaturesCarried.Load())
-	counter("bgw_router_claim_key_derivations_total", "Claimed publishers' flow keys derived for the check before parking (no held tree or remembered key had one).", vc.ClaimKeyDerivations.Load())
-	counter("bgw_router_claim_keys_limited_total", "Unknown claims' batches refused as park_full because the unknown claims' derivation budget was spent.", vc.ClaimKeysLimited.Load())
-	counter("bgw_router_trees_verified_total", "Funding trees verified and newly held (inserted once a carrier spending them verifies).", vc.TreesVerified.Load())
-	counter("bgw_router_tree_checks_total", "Tree verifications run (BUMP and derivation), concurrent misses coalesced; includes trees whose carrier then failed.", vc.TreeChecks.Load())
-	counter("bgw_router_tree_cache_hits_total", "Batches whose tree was already held.", vc.CacheHits.Load())
-	counter("bgw_router_trees_evicted_total", "Trees evicted from the cache (then retired).", r.v.Cache().Evicted())
-	fmt.Fprintf(bw, "# HELP bgw_router_trees Trees held.\n# TYPE bgw_router_trees gauge\nbgw_router_trees %d\n", r.v.Cache().Len())
-	pc := r.v.Pending()
-	counter("bgw_router_tree_pending_hits_total", "Batches whose tree was pending (verified on an earlier miss whose carrier did not verify), so no tree check ran.", vc.PendingHits.Load())
-	counter("bgw_router_tree_refuted_hits_total", "Batches whose publisher claim an earlier tree check on the same tree already refuted, so no tree check ran.", vc.RefutedHits.Load())
-	counter("bgw_router_trees_pending_evicted_total", "Pending trees evicted to make room (safe: none of their outputs was spent).", pc.Evicted())
-	fmt.Fprintf(bw, "# HELP bgw_router_trees_pending Trees verified but not yet spent by a signed carrier.\n# TYPE bgw_router_trees_pending gauge\nbgw_router_trees_pending %d\n", pc.Len())
-	fmt.Fprintf(bw, "# HELP bgw_router_trees_pending_bytes Estimated bytes held by pending trees.\n# TYPE bgw_router_trees_pending_bytes gauge\nbgw_router_trees_pending_bytes %d\n", pc.Bytes())
-	ps := r.v.ParkStats()
-	counter("bgw_router_parked_total", "Batches parked: txid-only batches whose tree was not known yet, and batches queued behind them to keep arrival order.", ps.Parked)
-	fmt.Fprintf(bw, "# HELP bgw_router_park_released_total Parked batches released when their tree arrived, by the outcome of their verification.\n# TYPE bgw_router_park_released_total counter\n")
-	fmt.Fprintf(bw, "bgw_router_park_released_total{outcome=\"verified\"} %d\n", ps.ReleasedVerified)
-	fmt.Fprintf(bw, "bgw_router_park_released_total{outcome=\"refused\"} %d\n", ps.ReleasedRefused)
-	counter("bgw_router_park_expired_total", "Parked batches whose tree did not arrive within the park's age (refused as tree_miss).", ps.Expired)
-	counter("bgw_router_park_full_total", "Parked batches evicted by a park bound (refused as park_full).", ps.Full)
-	counter("bgw_router_park_refused_total", "Batches not parked: too large, or an unknown claim's batch with no room in its share (refused as park_full).", ps.Refused)
-	fmt.Fprintf(bw, "# HELP bgw_router_parked Batches parked now.\n# TYPE bgw_router_parked gauge\nbgw_router_parked %d\n", ps.Len)
-	fmt.Fprintf(bw, "# HELP bgw_router_parked_bytes Bytes the parked batches hold.\n# TYPE bgw_router_parked_bytes gauge\nbgw_router_parked_bytes %d\n", ps.Bytes)
-	fmt.Fprintf(bw, "# HELP bgw_router_parked_unknown Batches parked now under claims the router cannot tie to a verified tree, the allow list or a flow descriptor.\n# TYPE bgw_router_parked_unknown gauge\nbgw_router_parked_unknown %d\n", ps.Unknown)
-	counter("bgw_router_tree_fetches_total", "Tree fetches started on a miss (a tree source).", vc.TreeFetches.Load())
-	counter("bgw_router_tree_fetch_failures_total", "Tree fetches that found no tree, or one that failed its tree check.", vc.TreeFetchFailures.Load())
-	counter("bgw_router_trees_fetched_total", "Fetched trees that passed the tree check and released their parked batches.", vc.TreesFetched.Load())
-	fmt.Fprintf(bw, "# HELP bgw_router_tree_fetch_queue Trees waiting for a fetch slot.\n# TYPE bgw_router_tree_fetch_queue gauge\nbgw_router_tree_fetch_queue %d\n", r.v.FetchQueueLen())
-	counter("bgw_router_tree_fetch_enqueued_total", "Tree fetches queued because every fetch slot was busy.", vc.TreeFetchEnqueued.Load())
-	counter("bgw_router_tree_fetch_dropped_full_total", "Tree fetches neither started nor queued because every slot was busy and the queue was full.", vc.TreeFetchDroppedFull.Load())
-	counter("bgw_router_tree_fetch_retries_total", "Tree fetches started again after a failed one while batches still waited.", vc.TreeFetchRetries.Load())
-	fmt.Fprintf(bw, "# HELP bgw_router_tree_fetch_abandoned_total Queued or retrying tree fetches given up, by reason: every batch parked on the tree was released or expired first, or the tree's attempts were spent.\n# TYPE bgw_router_tree_fetch_abandoned_total counter\n")
-	fmt.Fprintf(bw, "bgw_router_tree_fetch_abandoned_total{reason=\"nothing_waits\"} %d\n", vc.TreeFetchAbandonedIdle.Load())
-	fmt.Fprintf(bw, "bgw_router_tree_fetch_abandoned_total{reason=\"attempts_spent\"} %d\n", vc.TreeFetchAbandonedAttempts.Load())
-	counter("bgw_router_callback_panics_total", "Panics recovered while finishing a batch released from the park.", vc.CallbackPanics.Load())
 	counter("bgw_router_policy_allowed_packets_total", "Inner packets policy B allowed.", r.p.AllowedPackets())
 	fmt.Fprintf(bw, "# HELP bgw_router_policy_dropped_packets_total Inner packets policy B dropped, per reason.\n# TYPE bgw_router_policy_dropped_packets_total counter\n")
 	for _, rs := range policy.Reasons() {

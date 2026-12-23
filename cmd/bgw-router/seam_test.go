@@ -16,35 +16,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lightwebinc/bgateway/internal/carrier"
-	"github.com/lightwebinc/bgateway/internal/lab"
 	"github.com/lightwebinc/bgateway/internal/policy"
 )
-
-// newPubOutputs is newPub with a funding tree of n outputs.
-func newPubOutputs(t *testing.T, n int) *pub {
-	t.Helper()
-	c := lab.NewChain(7, 16)
-	c.GrindBits = 1
-	id := lab.Key("router seam publisher")
-	s, err := carrier.NewFlowSigner(id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	src, unlock, err := c.Fund(lab.Key("router seam funder"), 100_000)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tree, err := carrier.BuildTree(context.Background(), s, carrier.TreeParams{Outputs: n, Satoshis: 1, Change: src.Outputs[0].LockingScript},
-		carrier.Funding{Source: src, Vout: 0, Unlocker: unlock})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := c.Mine(tree); err != nil {
-		t.Fatal(err)
-	}
-	return &pub{chain: c, id: id, s: s, tree: tree}
-}
 
 // fakeFeed stands in for bflow's funded-state feed (a payee or bflow-agent,
 // GET /v1/funded): the document shape of bflow's feed v1 golden.
@@ -82,7 +55,7 @@ func (f *fakeFeed) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // forwarded byte.
 func TestBflowSeamLoopback(t *testing.T) {
 	p := newPubOutputs(t, 32)
-	pubHex := hex.EncodeToString(p.id.PubKey().Compressed())
+	pubHex := hex.EncodeToString(p.id[:])
 	feed := &fakeFeed{state: "funded", up: true, bps: 100_000, pps: 1, pub: pubHex}
 	fsrv := httptest.NewServer(feed) // 127.0.0.1
 	defer fsrv.Close()
@@ -135,8 +108,7 @@ func TestBflowSeamLoopback(t *testing.T) {
 	}
 	defer conn.Close()
 
-	var pk [33]byte
-	copy(pk[:], p.id.PubKey().Compressed())
+	pk := p.id
 	waitState := func(want policy.FeedState) {
 		t.Helper()
 		deadline := time.Now().Add(5 * time.Second)
@@ -156,7 +128,7 @@ func TestBflowSeamLoopback(t *testing.T) {
 			pkts = append(pkts, udp6("[2001:db8:1::10]:4000", "[2001:db8:2::20]:5000", 64, strings.Repeat("x", 100)))
 		}
 		seq++
-		rec := p.delivery(t, vout, seq, true, pkts...) // Atomic BEEF: every batch carries its tree
+		rec := p.delivery(t, vout, seq, true, pkts...) // every batch carries its sheet
 		vout++
 		before, recs := r.emitted.Load(), r.records.Load()
 		if _, err := conn.Write(rec); err != nil {

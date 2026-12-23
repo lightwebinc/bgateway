@@ -17,7 +17,6 @@ import (
 	"github.com/bsv-blockchain/go-sdk/transaction"
 
 	"github.com/lightwebinc/bgateway/internal/carrier"
-	"github.com/lightwebinc/bgateway/internal/verify"
 )
 
 // HTTPTreeSource defaults.
@@ -56,12 +55,12 @@ const (
 // with the txid in the usual reversed hex.
 const TreePath = "/tree/"
 
-// HTTPTreeSource errors. A miss wraps verify.ErrTreeNotFound.
+// HTTPTreeSource errors. A miss wraps ErrTreeNotFound.
 var (
-	ErrNegative    = fmt.Errorf("treesource: remembered miss: %w", verify.ErrTreeNotFound)
+	ErrNegative    = fmt.Errorf("treesource: remembered miss: %w", ErrTreeNotFound)
 	ErrRateLimited = errors.New("treesource: the publisher's fetch rate is spent")
 	ErrGlobalLimit = errors.New("treesource: the source's fetch rate is spent")
-	ErrOversize    = fmt.Errorf("treesource: response exceeds the bound: %w", verify.ErrTreeNotFound)
+	ErrOversize    = fmt.Errorf("treesource: response exceeds the bound: %w", ErrTreeNotFound)
 )
 
 // HTTPOptions configure an HTTPTreeSource. Zero fields take the defaults.
@@ -85,8 +84,7 @@ type HTTPOptions struct {
 	GlobalRate  float64
 	GlobalBurst int
 	// Known reports whether a claimed publisher is known (for a router,
-	// verify.Verifier.KnownClaim: it holds a verified tree of the claim,
-	// or the allow list or a flow descriptor names it). A known claim gets
+	// the policy's allow list names it). A known claim gets
 	// its own bucket; every other claim shares the unknown bucket. Nil
 	// means every claim is unknown.
 	Known func(pub [33]byte) bool
@@ -249,7 +247,7 @@ func (s *HTTPTreeSource) Stats() HTTPStats {
 	}
 }
 
-// FetchTree implements verify.TreeSource. A call for a txid already being
+// FetchTree implements TreeSource. A call for a txid already being
 // fetched waits for that request instead of sending another; a remembered
 // miss, a claim past its rate and a source past its global rate are
 // answered at once, and only a request actually sent spends a token.
@@ -273,7 +271,7 @@ func (s *HTTPTreeSource) FetchTree(ctx context.Context, txid chainhash.Hash, pub
 		if c.err != nil {
 			return nil, c.err
 		}
-		return verify.DecodeTreeBEEF(c.body, txid, int(s.o.MaxResponse))
+		return DecodeTreeBEEF(c.body, txid, int(s.o.MaxResponse))
 	}
 	if err := s.allowLocked(publisher, known, now); err != nil {
 		s.mu.Unlock()
@@ -291,8 +289,8 @@ func (s *HTTPTreeSource) FetchTree(ctx context.Context, txid chainhash.Hash, pub
 	var tx *transaction.Transaction
 	c.body, c.err = s.get(ctx, txid)
 	if c.err == nil {
-		if tx, c.err = verify.DecodeTreeBEEF(c.body, txid, int(s.o.MaxResponse)); c.err != nil {
-			c.err = missError{fmt.Errorf("treesource: tree %s: %w: %w", txid, verify.ErrTreeNotFound, c.err)}
+		if tx, c.err = DecodeTreeBEEF(c.body, txid, int(s.o.MaxResponse)); c.err != nil {
+			c.err = missError{fmt.Errorf("treesource: tree %s: %w: %w", txid, ErrTreeNotFound, c.err)}
 		}
 	}
 	var miss missError
@@ -335,7 +333,7 @@ func (s *HTTPTreeSource) get(ctx context.Context, txid chainhash.Hash) ([]byte, 
 	switch resp.StatusCode {
 	case http.StatusOK:
 	case http.StatusNotFound:
-		return nil, missError{fmt.Errorf("treesource: tree %s: %w", txid, verify.ErrTreeNotFound)}
+		return nil, missError{fmt.Errorf("treesource: tree %s: %w", txid, ErrTreeNotFound)}
 	default:
 		return nil, fmt.Errorf("treesource: tree %s: status %d", txid, resp.StatusCode)
 	}

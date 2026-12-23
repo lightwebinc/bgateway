@@ -9,22 +9,16 @@
 #   bench/run.sh -quick     quick mode: -benchtime 1s -count 3, e2e 4 s x 1 run
 #                           at 1 and 8 workers, into bench/out/quick so a full
 #                           run's files are never overwritten
-#   STAGES="bca planeb" bench/run.sh -quick   only the named stages
+#   STAGES="fabric policy" bench/run.sh -quick   only the named stages
 #
-# Stages: host primitives ecdsa carrier coldtree record policy bca verify
-# batchcpu parallel e2e (the default set), plus planeb, the steady direct-path
-# BenchmarkBatch rows alone (their obj-B and plane-B metrics, a quick check of
-# the plane bytes; the verify stage already records the same rows). coldtree
-# is the tree check (BenchmarkColdTree in internal/verify) with the tree
-# layout read and the steady carrier parse it is compared with
-# (BenchmarkReadTree and BenchmarkParseCarrierUnder in internal/carrier), in
-# one file. record is the batch record decode pair (BenchmarkDecode8x1280,
-# the strict decode that parses the publisher key, and
-# BenchmarkDecodeTrusted8x1280, which compares it with a held key).
-# gobdkraw (not in the default set; needs cgo and GoBDK's library) is GoBDK's
-# raw secp256k1.VerifySignature against go-sdk's entry point with the bdk
+# Stages: host primitives ecdsa policy fabric e2e (the default set). fabric
+# is the shared checker (BenchmarkCheck in internal/fabric): one batch on a
+# stamp of a sheet already held. e2e is cmd/bgw-bench. gobdkraw (not in the
+# default set; needs cgo and GoBDK's library) is GoBDK's raw
+# secp256k1.VerifySignature against go-sdk's entry point with the bdk
 # backend, from the nested module bench/gobdkraw (its own go.mod, so the
-# root module never requires GoBDK directly). Every setting below can be overridden from the environment.
+# root module never requires GoBDK directly). Every setting below can be
+# overridden from the environment.
 #
 # Built with -tags bdk so the native backend is measured; without cgo or the
 # GoBDK library the bdk rows are simply absent (backends.Available()).
@@ -54,7 +48,7 @@ CPUS=${CPUS:-1,2,4,8,16,32}
 E2E_DURATION=${E2E_DURATION:-8s}
 E2E_CPUS=${E2E_CPUS:-1,2,4,8,16,32}
 E2E_RUNS=${E2E_RUNS:-3}
-STAGES=${STAGES:-host primitives ecdsa carrier coldtree record policy bca verify batchcpu parallel e2e}
+STAGES=${STAGES:-host primitives ecdsa policy fabric e2e}
 TAGS=${TAGS:-bdk}
 OUT=${OUT:-bench/out}
 mkdir -p "$OUT"
@@ -109,18 +103,8 @@ bench() { # name, packages (space separated), pattern, extra args...
 
 bench primitives ./internal/lab/ 'SHA256|MerkleTreeParent|BUMP'
 bench ecdsa ./internal/backends/ 'ECDSAVerify|DecredVerifyRaw'
-# ParseCarrier also matches ParseCarrierUnder; ReadTree is the tree layout read.
-bench carrier ./internal/carrier/ 'KeyParse|DecodeFunding|ParseCarrier|TreeOutputs|ReadTree|ExpectedFlowKey'
-bench coldtree './internal/verify/ ./internal/carrier/' '^(BenchmarkColdTree|BenchmarkReadTree|BenchmarkParseCarrierUnder)$'
-bench record ./internal/record/ '^BenchmarkDecode(Trusted)?8x1280$'
 bench policy ./internal/policy/ 'Decide|Rewrite'
-# Every BCA benchmark: the BCA* rows measurements.md section 5 cites and the
-# VerifyCold*, CheckCached, CheckMiss* and CheckLimited rows internal/bca/README.md cites.
-bench bca ./internal/bca/ '.'
-bench verify ./internal/verify/ '^(BenchmarkBatch|BenchmarkInputSignature|BenchmarkSighash|BenchmarkDecode|BenchmarkColdForged)$'
-bench planeb ./internal/verify/ '^BenchmarkBatch$/^direct$/.*/.*/^steady$'
-bench batchcpu ./internal/verify/ '^BenchmarkBatchCPU$'
-bench parallel ./internal/verify/ '^(BenchmarkBatchParallel|BenchmarkCacheShared)$' -cpu "$CPUS"
+bench fabric ./internal/fabric/ '^BenchmarkCheck$'
 
 if on gobdkraw; then
   echo ">> gobdkraw"

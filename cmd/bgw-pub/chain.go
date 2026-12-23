@@ -31,11 +31,11 @@ import (
 
 const chainUsage = `usage: bgw-pub chain COMMAND [flags]
 
-LAB ONLY: bgateway funding trees minted on a regtest chain you run (a
-Teranode regtest node), kept in a home directory outside any repository.
-There is no mainnet or testnet path: the pool is funded by mining, or by a
-wallet on that chain (the node must be a regtest chain, and the wallet and
-the header source must both hold the node's own block).
+LAB ONLY: bgateway sheets minted on a regtest chain you run (a Teranode
+regtest node), kept in a home directory outside any repository. There is no
+mainnet or testnet path: the pool is funded by mining, or by a wallet on
+that chain (the node must be a regtest chain, and the wallet and the header
+source must both hold the node's own block).
 
   init     create the home: a lab identity key and an empty coin pool (0700)
   fund     -from-wallet: a BRC-100 wallet on the lab's chain pays the home's
@@ -51,19 +51,17 @@ the header source must both hold the node's own block).
            the first address against the real header; -forget ends one that
            will never mine
   cert     write the station's certificate for one of its addresses
-  mint     mint one funding tree with its certified-address registration,
-           pay its fee from the pool, settle it, wait for its proof, derive
-           and verify the certified address against the real header, and
-           write the flow descriptor; with -v2, a sheet of stamps only;
-           with -topic-sheet, a sheet whose stamps prove topics
+  mint     mint one sheet of stamps under a key of its own, pay its fee
+           from the pool, settle it and wait for its proof; with
+           -topic-sheet, a sheet whose stamps prove topics
   topic    prove a topic of the home's topic sheet to the home's identity:
            print its name (tm_pt_...) and write its ownership proof
-  prove    wait again for the proof of a tree or registration whose mint
-           stopped after it was settled, and finish it (trees first)
-  status   the home's identity, coin and trees
+  prove    wait again for the proof of a sheet or registration whose mint
+           stopped after it was settled, and finish it (sheets first)
+  status   the home's identity, coin and sheets
   headers  export whole headers for a height range as a router's -headers file
 
-Publishing from the home's trees: bgw-pub -chain-home DIR [flags].
+Publishing from the home's sheets: bgw-pub -chain-home DIR [flags].
 "bgw-pub chain COMMAND -h" lists a command's flags.
 `
 
@@ -117,7 +115,7 @@ func (nf *nodeFlags) register(fs *flag.FlagSet, rpc, asset, settle bool) {
 		fs.StringVar(&nf.asset, "asset", "", "the node's asset API base URL")
 	}
 	if settle {
-		fs.StringVar(&nf.settle, "settle", "", "where a tree is settled: arcade:URL (an ARC-compatible arcade: POST /tx, GET /tx/{id}) or rpc (the node's sendrawtransaction at -rpc)")
+		fs.StringVar(&nf.settle, "settle", "", "where a sheet is settled: arcade:URL (an ARC-compatible arcade: POST /tx, GET /tx/{id}) or rpc (the node's sendrawtransaction at -rpc)")
 	}
 }
 
@@ -469,8 +467,15 @@ func chainStatus(ctx context.Context, args []string, stdout, stderr io.Writer) e
 		if !t.Proven() {
 			state = "PENDING (bgw-pub chain prove)"
 		}
-		fmt.Fprintf(stdout, "tree %s %s height %d block %s outputs %d x %d sat, fee %d, reserved %d, topic %s, zero bits %d, address %s\n",
-			t.Txid, state, t.Height, t.Block, t.Outputs, t.Satoshis, t.Fee, t.Reserved, t.Topic, t.ZeroBits, t.Address)
+		kind := "sheet"
+		switch {
+		case t.Interest:
+			kind = "topic sheet"
+		case t.SheetKey == "":
+			kind = "retired tree (never spent)"
+		}
+		fmt.Fprintf(stdout, "%s %s %s height %d block %s stamps %d x %d sat, fee %d, reserved %d, topic %s, zero bits %d\n",
+			kind, t.Txid, state, t.Height, t.Block, t.Outputs, t.Satoshis, t.Fee, t.Reserved, t.Topic, t.ZeroBits)
 	}
 	return nil
 }
@@ -478,55 +483,41 @@ func chainStatus(ctx context.Context, args []string, stdout, stderr io.Writer) e
 // defaultChainTimeout bounds a mint's wait for its proof.
 const defaultChainTimeout = 10 * time.Minute
 
-// DefaultPrefix is the /64 a minted tree registers when -prefix is not
-// given: documentation space (RFC 3849), inside the 2001:db8::/48 the
+// DefaultPrefix is the /64 a registration names when -prefix is not given: documentation space (RFC 3849), inside the 2001:db8::/48 the
 // synthetic packets' destination sits in.
 var DefaultPrefix = netip.MustParsePrefix("2001:db8:0:1::/64")
 
 // mintFlags are mint's and prove's shared flags.
 type mintFlags struct {
-	outputs, modifiers, labBits int
-	sats                        uint64
-	topic, prefix               string
-	timeout, poll               time.Duration
-	v2, topicSheet              bool
+	outputs, labBits int
+	sats             uint64
+	topic            string
+	timeout, poll    time.Duration
+	topicSheet       bool
 }
 
 func (mf *mintFlags) register(fs *flag.FlagSet, all bool) {
 	if all {
-		fs.IntVar(&mf.outputs, "outputs", 64, fmt.Sprintf("funding outputs in the tree (M, 1 to %d)", realtree.MaxOutputs))
-		fs.Uint64Var(&mf.sats, "sats", 1, "satoshis in each funding output")
-		fs.StringVar(&mf.topic, "topic", "tm_bgw_lab", "the topic whose flow descriptor names the tree")
-		fs.StringVar(&mf.prefix, "prefix", DefaultPrefix.String(), "the /64 the tree's registration names: the certified address's subnet")
-		fs.BoolVar(&mf.v2, "v2", false, "mint a version 2 sheet: its stamps under a key of its own, for record version 2 and bgw-link (at most 1023 outputs; a version 1 router does not take it)")
-		fs.BoolVar(&mf.topicSheet, "topic-sheet", false, "mint a topic sheet: topic interest stamps (bcommon postage) that prove this home's topics (chain topic), one a proof; never spent by the link")
-		fs.IntVar(&mf.modifiers, "modifiers", 8, "modifiers the registration commits to (1 to 32)")
+		fs.IntVar(&mf.outputs, "outputs", 64, fmt.Sprintf("stamps in the sheet (1 to %d)", realtree.MaxSheetOutputs))
+		fs.Uint64Var(&mf.sats, "sats", 1, "satoshis in each stamp")
+		fs.StringVar(&mf.topic, "topic", "tm_bgw_lab", "the topic the sheet is kept under")
+		fs.BoolVar(&mf.topicSheet, "topic-sheet", false, "mint a topic sheet: topic interest stamps (bcommon postage) that prove this home's topics (chain topic), one a proof; never spent by a publishing run or the link")
+	} else {
+		fs.IntVar(&mf.labBits, "lab-bits", 1, "LAB ONLY: verify a pending registration's first address under the lab work rule with this many leading zero header bits (a router's -bca-lab-bits must not ask for more)")
 	}
-	fs.IntVar(&mf.labBits, "lab-bits", 1, "LAB ONLY: verify the certified address under the lab work rule with this many leading zero header bits (a router's -bca-lab-bits must not ask for more)")
-	fs.DurationVar(&mf.timeout, "timeout", defaultChainTimeout, "how long to wait for the tree's proof")
-	fs.DurationVar(&mf.poll, "poll", 5*time.Second, "how often to ask the node whether the tree mined")
+	fs.DurationVar(&mf.timeout, "timeout", defaultChainTimeout, "how long to wait for the proof")
+	fs.DurationVar(&mf.poll, "poll", 5*time.Second, "how often to ask the node whether it mined")
 }
 
-func (mf *mintFlags) params(stderr io.Writer) (realtree.MintParams, error) {
+func (mf *mintFlags) params(stderr io.Writer, mint bool) (realtree.MintParams, error) {
 	p := realtree.MintParams{
-		Outputs: mf.outputs, Satoshis: mf.sats, Topic: mf.topic, Modifiers: mf.modifiers,
-		LabBits: mf.labBits, Timeout: mf.timeout, Poll: mf.poll,
+		Outputs: mf.outputs, Satoshis: mf.sats, Topic: mf.topic,
+		LabBits: mf.labBits, Timeout: mf.timeout, Poll: mf.poll, Interest: mf.topicSheet,
 		Note: func(format string, args ...any) { fmt.Fprintf(stderr, "bgw-pub: "+format+"\n", args...) },
 	}
-	if mf.prefix != "" {
-		pfx, err := netip.ParsePrefix(mf.prefix)
-		if err != nil {
-			return p, fmt.Errorf("-prefix: %w", err)
-		}
-		p.Prefix = pfx
-	}
-	if mf.v2 && mf.topicSheet {
-		return p, errors.New("-v2 and -topic-sheet are two kinds of sheet: give one")
-	}
-	p.Interest = mf.topicSheet
-	if mf.v2 || mf.topicSheet {
-		if mf.outputs > 1023 {
-			return p, errors.New("a sheet holds at most 1023 stamps")
+	if mint {
+		if mf.outputs > realtree.MaxSheetOutputs {
+			return p, fmt.Errorf("a sheet holds at most %d stamps", realtree.MaxSheetOutputs)
 		}
 		var k [16]byte
 		if _, err := rand.Read(k[:]); err != nil {
@@ -537,21 +528,14 @@ func (mf *mintFlags) params(stderr io.Writer) (realtree.MintParams, error) {
 	return p, nil
 }
 
-func printTree(w io.Writer, h *realtree.Home, t *realtree.TreeRecord) {
+func printTree(w io.Writer, t *realtree.TreeRecord) {
 	if t.Interest {
 		fmt.Fprintf(w, "topic sheet %s\n  height %d, block %s\n  stamps %d x %d sat, fee %d sat: one proves a topic (chain topic)\n",
 			t.Txid, t.Height, t.Block, t.Outputs, t.Satoshis, t.Fee)
 		return
 	}
-	if t.SheetKey != "" { // a sheet: stamps only, in no flow descriptor
-		fmt.Fprintf(w, "sheet %s\n  height %d, block %s\n  stamps %d x %d sat, fee %d sat, topic %s\n",
-			t.Txid, t.Height, t.Block, t.Outputs, t.Satoshis, t.Fee, t.Topic)
-		fmt.Fprint(w, sheetLine(t))
-		return
-	}
-	fmt.Fprintf(w, "tree %s\n  height %d, block %s\n  header hash leading zero bits %d\n  outputs %d x %d sat, fee %d sat\n  certified address %s (prefix %s, topic %s)\n",
-		t.Txid, t.Height, t.Block, t.ZeroBits, t.Outputs, t.Satoshis, t.Fee, t.Address, t.Prefix, t.Topic)
-	fmt.Fprintf(w, "  flow descriptor %s\n", h.DescriptorPath(t.Topic))
+	fmt.Fprintf(w, "sheet %s\n  height %d, block %s\n  stamps %d x %d sat, fee %d sat, topic %s\n",
+		t.Txid, t.Height, t.Block, t.Outputs, t.Satoshis, t.Fee, t.Topic)
 	fmt.Fprint(w, sheetLine(t))
 }
 
@@ -700,7 +684,7 @@ func chainMint(ctx context.Context, args []string, stdout, stderr io.Writer) err
 	if err := parseChainFlags(fs, args); err != nil {
 		return err
 	}
-	p, err := mf.params(stderr)
+	p, err := mf.params(stderr, true)
 	if err != nil {
 		return err
 	}
@@ -715,7 +699,7 @@ func chainMint(ctx context.Context, args []string, stdout, stderr io.Writer) err
 	defer h.Close()
 	t, err := h.Mint(ctx, n, p)
 	if t != nil {
-		printTree(stdout, h, t)
+		printTree(stdout, t)
 	}
 	return err
 }
@@ -729,7 +713,7 @@ func chainProve(ctx context.Context, args []string, stdout, stderr io.Writer) er
 	if err := parseChainFlags(fs, args); err != nil {
 		return err
 	}
-	p, err := mf.params(stderr)
+	p, err := mf.params(stderr, false)
 	if err != nil {
 		return err
 	}
@@ -744,10 +728,10 @@ func chainProve(ctx context.Context, args []string, stdout, stderr io.Writer) er
 	defer h.Close()
 	done, err := h.Prove(ctx, n, p)
 	for i := range done {
-		printTree(stdout, h, &done[i])
+		printTree(stdout, &done[i])
 	}
 	if err == nil && len(done) == 0 {
-		fmt.Fprintln(stdout, "no pending tree")
+		fmt.Fprintln(stdout, "no pending sheet or registration")
 	}
 	return err
 }
@@ -806,7 +790,7 @@ func chainHeaders(ctx context.Context, args []string, stdout, stderr io.Writer) 
 	return nil
 }
 
-// sheetLine says a tree is a version 2 sheet.
+// sheetLine names a sheet's stamp key.
 func sheetLine(t *realtree.TreeRecord) string {
 	if t.SheetKey == "" {
 		return ""
@@ -814,5 +798,5 @@ func sheetLine(t *realtree.TreeRecord) string {
 	if t.Interest {
 		return "  topic sheet, stamp key id " + t.SheetKey + "\n"
 	}
-	return "  version 2 sheet, stamp key id " + t.SheetKey + "\n"
+	return "  stamp key id " + t.SheetKey + "\n"
 }

@@ -52,9 +52,9 @@ fuzz:
 docker-build:
 	docker build --build-arg VERSION=$(VERSION) -t $(IMAGE):$(VERSION) -t $(IMAGE):latest .
 
-# bgw-sink, the relay and bgw-pub in three containers on a private Docker
-# network: a publisher's batches delivered, verified (spv-anyroot) and joined
-# into a report. Local only.
+# bgw-bench for a short phase in one container (a publisher's batches
+# checked, policed and emitted over loopback), then every command's usage.
+# Local only.
 docker-smoke:
 	scripts/docker-smoke.sh $(IMAGE):latest
 
