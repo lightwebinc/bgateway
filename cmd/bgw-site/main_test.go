@@ -456,6 +456,8 @@ func TestConfigRefused(t *testing.T) {
 		"a name that proves nothing": {with(base(), "topic", "tm_bgw_link")},
 		"two networks under one plane name": {with(with(base(), "allow_clear_topic", true), "plane", m{"topic": "lane"}),
 			with(with(second(), "allow_clear_topic", true), "plane", m{"topic": "lane"})},
+		"a carry name over 64 bytes":       {with(with(base(), "allow_clear_topic", true), "plane", m{"topic": strings.Repeat("c", 65)})},
+		"the topic with no carry name":     {with(base(), "allow_clear_topic", true)},
 		"no attachment":                    {with(base(), "attachments", []m{})},
 		"an attachment kind not built":     {with(base(), "attachments", []m{{"kind": "vxlan"}})},
 		"a limit under IPv6's":             {with(base(), "mtu", 1000)},
