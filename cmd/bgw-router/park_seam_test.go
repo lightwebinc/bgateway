@@ -6,14 +6,66 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 )
 
+// parkLab is three publishers' sheets of 8 stamps and one batch on each
+// stamp, the first carrying its sheet.
+type parkLab struct {
+	pubs    []*pub
+	headers string
+	batches [][][]byte // publisher -> delivery records by stamp
+	pkt     []byte
+	dir     string
+}
+
+func newParkLab(t *testing.T) *parkLab {
+	t.Helper()
+	l := &parkLab{dir: t.TempDir()}
+	l.pkt = udp6("[2001:db8:1::10]:4000", "[2001:db8:2::20]:5000", 64, "parked")
+	for i := range 3 {
+		var first *pub
+		if i > 0 {
+			first = l.pubs[0]
+		}
+		p := newPubWith(t, first, byte(0x61+i), 8)
+		l.pubs = append(l.pubs, p)
+		var recs [][]byte
+		for vout := uint32(0); vout < 8; vout++ {
+			recs = append(recs, p.delivery(t, vout, uint64(vout)+1, vout == 0, l.pkt))
+		}
+		l.batches = append(l.batches, recs)
+	}
+	l.headers = l.pubs[0].headersFile(t)
+	return l
+}
+
+// reordered is the stream the measured plane reordering describes: sheet
+// a's batch repaired late (three txid-only batches ahead of it), sheet b's
+// after all seven, sheet c in order. Without the park 10 batches are misses.
+func (l *parkLab) reordered() []byte {
+	a, b, c := l.batches[0], l.batches[1], l.batches[2]
+	var out []byte
+	for _, rec := range [][]byte{a[1], c[0], a[2], b[1], a[3], c[1], b[2], a[0], b[3], a[4], c[2], b[4], b[5], a[5], c[3], b[6], a[6], c[4], b[7], c[5], b[0], a[7], c[6], c[7]} {
+		out = append(out, rec...)
+	}
+	return out
+}
+
+func writeFile(t *testing.T, path string, b []byte) string {
+	t.Helper()
+	if err := os.WriteFile(path, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
 // TestParkedBatchesPassTheSeams: a batch released from the park takes the
-// same path as one verified directly: policy B with the funded rule, then
+// same path as one checked directly: policy B with the funded rule, then
 // the usage tap, then emit. In the reordered stream three of publisher a's
 // batches and seven of b's park. a is funded, so all eight of its batches
 // are emitted and metered; b is dropped, so all eight are refused as
@@ -24,7 +76,7 @@ func TestParkedBatchesPassTheSeams(t *testing.T) {
 	var keys, entries []string
 	now := time.Now().UTC().Format("2006-01-02T15:04:05Z")
 	for i, p := range l.pubs {
-		k := hex.EncodeToString(p.id.PubKey().Compressed())
+		k := hex.EncodeToString(p.id[:])
 		keys = append(keys, fmt.Sprintf("%q", k))
 		state := "funded"
 		if i == 1 {
@@ -62,20 +114,20 @@ func TestParkedBatchesPassTheSeams(t *testing.T) {
 	}
 	dctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	if err := r.v.Drain(dctx); err != nil {
+	if err := r.in.drain(dctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.v.Close(dctx); err != nil {
+	if err := r.in.close(dctx); err != nil {
 		t.Fatal(err)
 	}
 	var m bytes.Buffer
-	r.WriteMetrics(&m)
+	m.WriteString(metrics2(r))
 	for _, line := range []string{
 		"bgw_router_records_total 24",
 		"bgw_router_accepted_total 24",
 		"bgw_router_parked_total 10",
-		`bgw_router_park_released_total{outcome="verified"} 10`,
-		`bgw_router_refused_total{reason="tree_miss"} 0`,
+		"bgw_router_park_released_total 10",
+		`bgw_router_refused_total{reason="sheet_miss"} 0`,
 		`bgw_router_policy_dropped_packets_total{reason="unfunded"} 8`,
 		"bgw_router_emitted_packets_total 16",
 	} {

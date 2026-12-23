@@ -37,7 +37,6 @@ import (
 	"github.com/bsv-blockchain/go-sdk/transaction"
 	"github.com/bsv-blockchain/go-sdk/transaction/template/p2pkh"
 
-	"github.com/lightwebinc/bgateway/internal/bca"
 	"github.com/lightwebinc/bgateway/internal/lab"
 )
 
@@ -180,7 +179,7 @@ func (n *Node) mineLocked(payTo *script.Script) *Block {
 		prev = n.tipLocked().Hash
 	}
 	h := &block.Header{Version: 0x20000000, PrevHash: prev, MerkleRoot: MerkleRoot(ids), Timestamp: 1_790_000_000 + height*30, Bits: Bits}
-	target, _ := bca.CompactTarget(Bits)
+	target, _ := lab.TargetFromBits(Bits)
 	for !lab.MeetsTarget(h.Hash(), target) {
 		h.Nonce++
 	}

@@ -6,9 +6,7 @@ bench/out
 bench/__pycache__
 /bgw-router
 /bgw-pub
-/bgw-sink
 /bgw-bench
-/bgw-bca-mainnet
 /bin
 *.test
 *.out

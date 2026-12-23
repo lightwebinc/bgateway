@@ -69,7 +69,8 @@ type RegisterParams struct {
 	// LabBits is the lab rule the first address is checked under against
 	// the node's header before the registration is kept.
 	LabBits int
-	// Fees, Timeout, Poll, Rand, Note and Now are as MintParams'.
+	// Fees, Timeout, Poll, Note and Now are as MintParams'; Rand draws the
+	// modifiers (nil is crypto/rand).
 	Fees          mint.Fees
 	Timeout, Poll time.Duration
 	Rand          io.Reader

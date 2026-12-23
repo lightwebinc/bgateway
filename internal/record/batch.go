@@ -9,7 +9,7 @@ import (
 	bguard "github.com/lightwebinc/bcommon/guard"
 )
 
-// The batch record, version 2: the payload a carrier's signed record output
+// The batch record (version 2 on the wire): the payload a carrier's signed record output
 // holds under bcommon's carrier and postage packages. A deterministic CBOR
 // map with integer keys:
 //
@@ -28,10 +28,10 @@ import (
 // of 64 or above that a reader does not know refuses the record, so a field a
 // router must obey can be added later.
 
-// Magic2 is key 0's value in version 2.
+// Magic2 is key 0's value: the record is version 2 on the wire.
 const Magic2 = "gwr\x02"
 
-// Integer keys of the version 2 map.
+// Integer keys of the map.
 const (
 	K2Magic       = 0
 	K2Publisher   = 1

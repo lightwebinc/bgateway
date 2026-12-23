@@ -1,8 +1,8 @@
 // Command bgw-dissect reads a capture of a consumer's BEEF lane and shows,
 // layer by layer, how each bgateway carrier arrived: the outer IPv6/TCP
 // segments the edge sent, the BRC-149 delivery and submission records, the
-// BEEF, the carrier transaction and the tree output it spends, the batch
-// record in the carrier's output, and the inner IP packets it carries.
+// BEEF, the carrier transaction and the stamp it spends, the batch record
+// in the carrier's output, and the inner IP packets it carries.
 //
 // It reassembles each TCP flow in the capture by sequence number and finds
 // the records by the topic's TopicID, so the capture may start in the middle
@@ -44,11 +44,13 @@ import (
 	"time"
 
 	"github.com/bsv-blockchain/go-sdk/transaction"
+	"github.com/lightwebinc/bcommon/postage"
 	"github.com/lightwebinc/shard-common/objfmt"
 
 	"github.com/lightwebinc/bgateway/internal/carrier"
 	"github.com/lightwebinc/bgateway/internal/pubsink"
 	"github.com/lightwebinc/bgateway/internal/record"
+	"github.com/lightwebinc/bgateway/internal/stamp"
 )
 
 func main() {
@@ -248,6 +250,24 @@ func (f *flow) records(id [32]byte) []*rec {
 	}
 }
 
+// batchOf reads the batch record and its packets out of a carrier, as the
+// router's checker does, judging nothing.
+func batchOf(tx *transaction.Transaction) (postage.Peek, *record.Batch, [][]byte, error) {
+	pk, err := postage.PeekCarrier(tx.Bytes(), stamp.MaxProof, stamp.Profile())
+	if err != nil {
+		return pk, nil, nil, err
+	}
+	b, err := record.DecodeBatch(pk.Payload)
+	if err != nil {
+		return pk, nil, nil, err
+	}
+	if b.Type != record.TypeIPPackets || b.Suite != record.SuiteNone {
+		return pk, b, nil, nil // sealed, or not packets: nothing to show inside
+	}
+	pkts, err := record.DecodePackets(b.Body)
+	return pk, b, pkts, err
+}
+
 // carries reports whether any inner packet has next header proto.
 func (r *rec) carries(proto byte) bool {
 	_, payload, _, _ := objfmt.DecodeBEEFDelivery(r.raw)
@@ -259,15 +279,11 @@ func (r *rec) carries(proto byte) bool {
 	if err != nil {
 		return false
 	}
-	p, err := carrier.ParseCarrier(tx)
+	_, _, pkts, err := batchOf(tx)
 	if err != nil {
 		return false
 	}
-	b, err := record.Decode(p.Record)
-	if err != nil {
-		return false
-	}
-	for _, pk := range b.Packets {
+	for _, pk := range pkts {
 		if len(pk) >= 40 && pk[6] == proto {
 			return true
 		}
@@ -335,13 +351,13 @@ func (r *rec) print(w io.Writer, st style, num int) {
 		}
 		switch {
 		case e.Transaction == nil:
-			p(6, "%s tree %s  (txid only: the router holds it)", st.dim("·"), h)
+			p(6, "%s sheet %s  (txid only: the router holds it)", st.dim("·"), h)
 		default:
 			proof := "no BUMP"
 			if e.Transaction.MerklePath != nil {
 				proof = fmt.Sprintf("BUMP to block %d, %d levels", e.Transaction.MerklePath.BlockHeight, len(e.Transaction.MerklePath.Path))
 			}
-			p(6, "%s tree %s  %d outputs, %s", st.dim("·"), h, len(e.Transaction.Outputs), proof)
+			p(6, "%s sheet %s  %d outputs, %s", st.dim("·"), h, len(e.Transaction.Outputs), proof)
 		}
 	}
 
@@ -353,24 +369,23 @@ func (r *rec) print(w io.Writer, st style, num int) {
 		sig := hex.EncodeToString((*u)[1 : 1+(*u)[0]])
 		p(7, "          unlocking: ECDSA signature %s…%s", sig[:16], sig[len(sig)-6:])
 	}
-	pc, err := carrier.ParseCarrier(tx)
+	pc, b, pkts, err := batchOf(tx)
 	if err != nil {
-		p(7, "not a carrier: %v", err)
+		p(7, "not a carrier of a batch: %v", err)
 		return
 	}
-	p(7, "output 0  %d sat  PushDrop: <pubkey %s…> OP_CHECKSIG <%d-byte batch record> OP_DROP", pc.Satoshis, hex.EncodeToString(pc.OutputKey.Compressed())[:12], len(pc.Record))
+	p(7, "output 0  %d sat  carries a %d-byte batch record; the input spends stamp %s:%d", tx.Outputs[0].Satoshis, len(pc.Payload), pc.Sheet, pc.Vout)
 
 	// 5. The batch record in output 0.
-	b, err := record.Decode(pc.Record)
-	if err != nil {
-		p(7, "batch record: %v", err)
-		return
+	layer(6, "bgateway batch record", fmt.Sprintf("version 2  publisher %s…  network %s…  seq %d  created %s  type %d  suite %d  %d packet(s)",
+		hex.EncodeToString(b.Publisher[:8]), hex.EncodeToString(b.Network[:8]), b.Seq,
+		time.UnixMicro(int64(b.Created)).UTC().Format("15:04:05.000000"), b.Type, b.Suite, len(pkts)))
+	if pkts == nil {
+		p(7, "the body is sealed or is not packets: %d bytes", len(b.Body))
 	}
-	layer(6, "bgateway batch record", fmt.Sprintf("publisher %s…  seq %d  created %s  %d packet(s)",
-		hex.EncodeToString(b.Publisher[:8]), b.Seq, time.UnixMicro(int64(b.Created)).UTC().Format("15:04:05.000000"), len(b.Packets)))
 
 	// 6. The inner packets.
-	for _, pk := range b.Packets {
+	for _, pk := range pkts {
 		innerPacket(w, st, 7, pk)
 	}
 	fmt.Fprintln(w)

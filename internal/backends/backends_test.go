@@ -11,9 +11,7 @@ import (
 	"github.com/bsv-blockchain/go-sdk/transaction/chaintracker"
 
 	bcverify "github.com/lightwebinc/bcommon/verify"
-	"github.com/lightwebinc/bgateway/internal/carrier"
 	"github.com/lightwebinc/bgateway/internal/lab"
-	"github.com/lightwebinc/bgateway/internal/record"
 )
 
 type vector struct {
@@ -101,41 +99,29 @@ func TestDecredVerifyDirect(t *testing.T) {
 	}
 }
 
-// TestInterpreterHook runs a whole carrier through SPV (the interpreter's
-// OP_CHECKSIG) under each backend: a good carrier passes and a tampered one
-// fails.
+// carrierFixture is a signed transaction that spends a mined output, and
+// the same with its output changed after signing.
 func carrierFixture(t *testing.T) (good, tampered *transaction.Transaction, store *lab.HeaderStore) {
 	t.Helper()
-	ctx := context.Background()
 	c := lab.NewChain(3, 20)
-	id := lab.Key("backends publisher")
-	s, _ := carrier.NewFlowSigner(id)
 	src, unlock, err := c.Fund(lab.Key("backends funder"), 10_000)
 	if err != nil {
 		t.Fatal(err)
 	}
-	tree, err := carrier.BuildTree(ctx, s, carrier.TreeParams{Outputs: 1, Satoshis: 1}, carrier.Funding{Source: src, Unlocker: unlock})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := c.Mine(tree); err != nil {
-		t.Fatal(err)
-	}
-	r := &record.Record{Topic: "tm_bgw_lab", Seq: 1, Mode: record.ModeStripEmit, Packets: [][]byte{{0x60, 0, 0, 0}}}
-	copy(r.Publisher[:], id.PubKey().Compressed())
-	rb, err := r.Encode()
-	if err != nil {
-		t.Fatal(err)
-	}
-	k, err := carrier.BuildCarrier(ctx, s, tree, 0, rb)
-	if err != nil {
+	k := transaction.NewTransaction()
+	k.AddInputFromTx(src, 0, unlock)
+	k.AddOutput(&transaction.TransactionOutput{Satoshis: 1, LockingScript: src.Outputs[0].LockingScript})
+	if err := k.Sign(); err != nil {
 		t.Fatal(err)
 	}
 	bad := k.ShallowClone()
-	bad.Outputs[0] = &transaction.TransactionOutput{Satoshis: 0, LockingScript: k.Outputs[0].LockingScript}
+	bad.Outputs[0] = &transaction.TransactionOutput{Satoshis: 2, LockingScript: k.Outputs[0].LockingScript}
 	return k, bad, c.Store
 }
 
+// TestInterpreterHook runs a whole transaction through SPV (the
+// interpreter's OP_CHECKSIG) under each backend: a good one passes and a
+// tampered one fails.
 func TestInterpreterHook(t *testing.T) {
 	ctx := context.Background()
 	k, tampered, store := carrierFixture(t)
@@ -197,11 +183,9 @@ func TestInterpreterHookIsCalled(t *testing.T) {
 	}
 }
 
-// checkCarrier runs SPV over a carrier the way a reader does, through
+// checkCarrier runs SPV over a transaction the way a reader does, through
 // bcommon's verify.Check: every proof against the header store, then the
-// scripts. A carrier is not final by design (nLockTime 4102444800), so
-// go-sdk's spv.Verify, which refuses a non-final transaction from v1.7.2,
-// is not the check for it.
+// scripts.
 func checkCarrier(ctx context.Context, tx *transaction.Transaction, tracker chaintracker.ChainTracker) (bool, error) {
 	v, err := bcverify.Check(ctx, tx, tracker)
 	return v == bcverify.Passed, err

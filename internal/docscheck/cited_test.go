@@ -14,7 +14,7 @@ import (
 // repository root.
 var documents = []string{
 	"README.md", "docs/architecture.md", "docs/configuration.md", "docs/examples.md",
-	"docs/measurements.md", "internal/bca/README.md",
+	"docs/measurements.md",
 }
 
 var cited = regexp.MustCompile("`(bench/[^`\\s]+)`")

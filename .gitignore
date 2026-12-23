@@ -2,9 +2,7 @@
 /bin/
 /bgw-router
 /bgw-pub
-/bgw-sink
 /bgw-bench
-/bgw-bca-mainnet
 *.exe
 *.so
 *.dylib

@@ -12,11 +12,16 @@ import (
 	"github.com/lightwebinc/bgateway/internal/link"
 )
 
+// DefaultReserve is how many stamps are reserved in the home at a time: a
+// crash wastes at most this many of a sheet's stamps, and the reservation
+// is written once per this many batches.
+const DefaultReserve = 16
+
 // ErrReserve is a reservation of stamps that could not be written to the
 // home.
 var ErrReserve = errors.New("realtree: stamps cannot be reserved")
 
-// Stamps hands out the unused stamps of the home's version 2 sheets, oldest
+// Stamps hands out the unused stamps of the home's sheets, oldest
 // sheet first, each once. It writes a reservation to the home before an
 // output is handed out (DefaultReserve at a time), so no stamp is spent
 // twice across runs, and it never mints. The reservations go to a small
@@ -40,7 +45,7 @@ type Stamps struct {
 
 var _ link.Stamps = (*Stamps)(nil)
 
-// Stamps returns the home's version 2 stamps.
+// Stamps returns the home's stamps.
 func (h *Home) Stamps() *Stamps {
 	return &Stamps{h: h, next: map[string]int{}, txs: map[string]*transaction.Transaction{}}
 }
@@ -158,5 +163,5 @@ func (s *Stamps) Next(context.Context) (link.Stamp, error) {
 		st.Sheet, st.Vout = tx, uint32(at) //nolint:gosec // below the sheet's output count
 		return st, nil
 	}
-	return link.Stamp{}, fmt.Errorf("%w: %w in %s: no version 2 sheet with stamps left (bgw-pub chain mint -v2 mints one)", link.ErrStamps, ErrNoTree, s.h.dir)
+	return link.Stamp{}, fmt.Errorf("%w: %w in %s: no sheet with stamps left (bgw-pub chain mint mints one)", link.ErrStamps, ErrNoTree, s.h.dir)
 }

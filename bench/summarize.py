@@ -20,7 +20,7 @@ import sys
 LINE = re.compile(r"^(Benchmark\S+?)(?:-(\d+))?\s+(\d+)\s+(.*)$")
 ORDER = ["ns/op", "cpu-ns/op", "ns/pkt", "ns/node", "ns/output", "MB/s",
          "batches/s", "pkts/s", "obj-B", "plane-B", "B/op", "allocs/op"]
-STAGES = ["primitives", "ecdsa", "carrier", "coldtree", "record", "gobdkraw", "policy", "bca", "verify", "planeb", "batchcpu", "parallel"]
+STAGES = ["primitives", "ecdsa", "carrier", "coldtree", "record", "gobdkraw", "policy", "fabric", "bca", "verify", "planeb", "batchcpu", "parallel"]
 
 
 def parse(path):
@@ -140,8 +140,8 @@ def e2e(path):
     groups = {}
     order = []
     for r in rows:
-        # Record versions never share a row: a line without record= is version 1.
-        k = (r["backend"] + ("" if r.get("record", "1") == "1" else " v" + r["record"]), r["path"], r["shape"], int(r["cores"]))
+        # Old result files hold record version 1 lines, which carry no record=; they never share a row with version 2.
+        k = (r["backend"] + ("" if r.get("record", "1") == "1" else " v" + r["record"]), r.get("path", "n/a"), r["shape"], int(r["cores"]))
         if k not in groups:
             groups[k] = []
             order.append(k)

@@ -16,34 +16,11 @@ const (
 	MaxObjectAuthenticated = 8 << 20
 )
 
-// tree returns the carrier's parent tree, which must carry a Merkle proof.
-func tree(carrier *transaction.Transaction) (*transaction.Transaction, error) {
-	if carrier == nil || len(carrier.Inputs) != 1 || carrier.Inputs[0].SourceTransaction == nil {
-		return nil, fmt.Errorf("%w: carrier without its tree attached", ErrShape)
-	}
-	t := carrier.Inputs[0].SourceTransaction
-	if t.MerklePath == nil {
-		return nil, ErrUnproven
-	}
-	return t, nil
-}
-
-// AtomicBEEF encodes a carrier with its full ancestry as Atomic BEEF (BRC-95):
-// the proven tree with its BUMP, then the carrier. It is the form for the
-// first batch a router sees from a tree.
-func AtomicBEEF(carrier *transaction.Transaction) ([]byte, error) {
-	if _, err := tree(carrier); err != nil {
-		return nil, err
-	}
-	return carrier.AtomicBEEF(false)
-}
-
 // BEEFTxidOnly encodes a carrier as BEEF V2 (BRC-96) whose only other entry is
-// the tree as a txid-only parent: no tree bytes and no BUMP. It is the form
-// for later batches, once a router holds the tree. go-sdk represents the
+// the sheet as a txid-only parent: no sheet bytes and no BUMP. It is the form
+// for later batches, once a router holds the sheet. go-sdk represents the
 // parent as a BeefTx of DataFormat TxIDOnly with KnownTxID set; a reader gets
-// the carrier back with input 0's SourceTransaction nil and attaches its
-// cached tree before verifying.
+// the carrier back with input 0's SourceTransaction nil.
 func BEEFTxidOnly(carrier *transaction.Transaction) ([]byte, error) {
 	if carrier == nil || len(carrier.Inputs) != 1 || carrier.Inputs[0].SourceTXID == nil {
 		return nil, fmt.Errorf("%w: want one input", ErrShape)
@@ -57,15 +34,9 @@ func BEEFTxidOnly(carrier *transaction.Transaction) ([]byte, error) {
 	return b.Bytes()
 }
 
-// DecodeBEEF parses an Atomic BEEF or a BEEF V2 object and returns its subject
-// transaction (the carrier) with the parsed BEEF. The object is bounded by
-// limit before go-sdk's parser sees it.
-func DecodeBEEF(obj []byte, limit int) (*transaction.Transaction, *transaction.Beef, error) {
-	tx, _, b, err := DecodeBEEFWithID(obj, limit)
-	return tx, b, err
-}
-
-// DecodeBEEFWithID is DecodeBEEF that also returns the subject's txid, which
+// DecodeBEEFWithID parses an Atomic BEEF or a BEEF V2 object and returns its
+// subject transaction (the carrier) with the parsed BEEF, bounded by limit
+// before go-sdk's parser sees it. It also returns the subject's txid, which
 // the parse has already computed (it hashes every full transaction to key
 // it). The subject is the entry stored under that txid, and full entries are
 // only ever stored under their computed txid, so the txid is the carrier's
