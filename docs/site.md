@@ -19,6 +19,7 @@ published under them. IPv6 is the only family carried.
 | Forwarding table | Longest prefix, preference, flow hash, the source check, the "packet too big" answer | `internal/fwd` |
 | Attachments | The VRF, the data device, VLAN sub-interfaces, the routes | `internal/attach` |
 | One network at a gateway | Links to the other gateways, the topic, the checks at both doors | `internal/site` |
+| Link meter | What each link carried, both ways, as bflow `flow5-v1` leaves on loopback | `internal/flowtap` |
 
 A network is named by a provable topic (`tm_pt_<sheet txid>_<n>`); its
 owner is the identity the topic proof names, and only that identity's
@@ -232,6 +233,9 @@ from the file's own directory.
 | `networks` | required | 1 to 64 networks |
 | `plane.deliver` | none | one delivery listener for the whole gateway: each record goes to the network whose `plane.topic` (or `topic`) it names. For a plane that brings every topic down one connection |
 | `plane.max_connections` | `256` | connections held at the gateway's `plane.deliver`, 1 to 4096, with the same share for one source as a network's own |
+| `meter.listen` | none | the link meter's loopback address (an IP literal and a port): what each link carried, both ways, per network, as bflow `flow5-v1` leaves ([bflow-seam.md](bflow-seam.md#the-link-meter-flow5-v1)) |
+| `meter.period` | `60s` | the meter's period, whole seconds from 1s to 24h, aligned to the unix epoch: the contract's `interval_sec` |
+| `meter.ring` | `256` | period records the meter holds, 1 to 65,536 |
 
 Each network:
 
@@ -273,6 +277,12 @@ of [the table below](#what-is-refused-and-the-counters) is
 gateway) and `bgw_site_network_up` (1 for a network that runs, 0 for one
 that was skipped at start or has stopped). A network that is not up has no
 other series.
+
+With `meter.listen` set, `-check` names the meter's two ids of each link
+(`meter: out <id>, in <id>`): the subjects a contract for that direction
+names. The meter's own gauges and counters, `bgw_site_meter_*`, carry no
+label, and on exit the gateway writes one more JSON line per link it
+metered ([bflow-seam.md](bflow-seam.md#the-link-meter-flow5-v1)).
 
 `-pprof ADDR` serves Go's runtime profiles (heap, CPU, goroutines, trace) at
 `/debug/pprof/`, for measurement. It takes a loopback address only (a bare

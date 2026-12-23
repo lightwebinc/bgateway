@@ -405,7 +405,7 @@ func netnsInner(t *testing.T) {
 			"plane":             m{"topic": "tm_l97s3_red", "deliver": "[2001:db8:ffff::" + tag + "]:8761", "copies": []string{"[2001:db8:ffff::" + other + "]:8761"}}}
 	}
 	conf := func(name string, nets ...m) string {
-		return x.write(name+".json", m{"headers": headers, "max_age": 0, "networks": nets})
+		return x.write(name+".json", m{"headers": headers, "max_age": 0, "networks": nets, "meter": m{"listen": "127.0.0.1:9751", "period": "1s"}})
 	}
 	// At ga the blue device is larger than the network's limit, so an
 	// oversize packet reaches the gateway and the gateway answers it.
@@ -558,6 +558,32 @@ func netnsInner(t *testing.T) {
 	case b2["in_delivered"] <= b2Before:
 		t.Fatalf("gb2 delivered nothing after gb1 was killed: %v", b2)
 	}
+	// The two meters of each direction of the blue link between ga and
+	// gb2 agree: what one sent is what the other received.
+	meters := func(out string) map[string][2]float64 {
+		got := map[string][2]float64{}
+		for _, line := range strings.Split(out, "\n") {
+			var v map[string]any
+			if json.Unmarshal([]byte(line), &v) != nil || v["meter_link"] == nil || v["on"] != "blue" {
+				continue
+			}
+			got[v["meter_link"].(string)] = [2]float64{v["bytes"].(float64), v["packets"].(float64)}
+		}
+		return got
+	}
+	ma, mb2 := meters(pA.out.String()), meters(pB2.out.String())
+	shared := 0
+	for id, at := range mb2 {
+		if ma[id] != at || at[1] == 0 {
+			t.Errorf("link %s: ga metered %v, gb2 %v", id, ma[id], at)
+		}
+		shared++
+	}
+	if shared != 2 {
+		t.Errorf("gb2 meters %d links on blue, want 2: %v", shared, mb2)
+	}
+	t.Logf("blue link meters at ga: %v; at gb2: %v", ma, mb2)
+
 	links := l.ns(ga, "ip", "-o", "link", "show")
 	for _, gone := range []string{"l97s3vb", "l97s3vr", "l97s3tb", "l97s3tr", "trk0.100"} {
 		if strings.Contains(links, gone) {

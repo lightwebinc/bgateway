@@ -36,6 +36,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"net/netip"
 	"os"
 	"os/signal"
@@ -53,6 +54,7 @@ import (
 
 	"github.com/lightwebinc/bgateway/internal/attach"
 	"github.com/lightwebinc/bgateway/internal/emit"
+	"github.com/lightwebinc/bgateway/internal/flowtap"
 	"github.com/lightwebinc/bgateway/internal/fwd"
 	"github.com/lightwebinc/bgateway/internal/grants"
 	"github.com/lightwebinc/bgateway/internal/lab"
@@ -150,6 +152,13 @@ type config struct {
 		Deliver        string `json:"deliver"`
 		MaxConnections int    `json:"max_connections"`
 	} `json:"plane"`
+	// Meter is the link meter: what each link carried, both ways, as
+	// bflow flow5-v1 leaves on a loopback listener (docs/bflow-seam.md).
+	Meter struct {
+		Listen string `json:"listen"`
+		Period dur    `json:"period"`
+		Ring   int    `json:"ring"`
+	} `json:"meter"`
 }
 
 func readBounded(path string, limit int64) ([]byte, error) {
@@ -202,6 +211,16 @@ func loadConfig(path string) (*config, error) {
 		return nil, fmt.Errorf(`"plane.max_connections" is 1 to %d (0 is %d)`, maxDeliverConns, site.DefaultDeliverConns)
 	case c.Plane.Deliver == "" && c.Plane.MaxConnections != 0:
 		return nil, errors.New(`"plane.max_connections" is set without "plane.deliver"`)
+	case c.Meter.Listen == "" && (c.Meter.Period != 0 || c.Meter.Ring != 0):
+		return nil, errors.New(`"meter.period" or "meter.ring" is set without "meter.listen"`)
+	}
+	if c.Meter.Listen != "" {
+		if err := flowtap.CheckLoopback(c.Meter.Listen); err != nil {
+			return nil, fmt.Errorf(`"meter.listen": %w: the meter carries billing evidence and never leaves the host`, err)
+		}
+		if _, err := flowtap.New(flowtap.Config{Period: time.Duration(c.Meter.Period), Ring: c.Meter.Ring}); err != nil {
+			return nil, fmt.Errorf(`"meter": %w`, err)
+		}
 	}
 	shared := 0
 	once := map[string]string{}
@@ -502,8 +521,9 @@ func minValue(c *config) uint64 {
 	return *c.MinValue
 }
 
-// describe writes what a gateway would do for a network.
-func describe(w io.Writer, r *ready, now time.Time) {
+// describe writes what a gateway would do for a network. With the meter on,
+// each link's two ids are named: the subjects a contract for it names.
+func describe(w io.Writer, r *ready, now time.Time, meter bool) {
 	derived, _ := bca.PrefixV1.Network(r.network)
 	fmt.Fprintf(w, "network %s: topic %s, owner %x (sheet %s at height %d), derived prefix %s\n",
 		r.cfg.Name, r.cfg.Topic, r.topic.Owner, r.topic.Sheet, r.topic.Height, derived)
@@ -527,6 +547,9 @@ func describe(w io.Writer, r *ready, now time.Time) {
 			at[i] = l.String()
 		}
 		fmt.Fprintf(w, "  link with %x at %s\n", p.Key, strings.Join(at, ", "))
+		if meter {
+			fmt.Fprintf(w, "    meter: out %s, in %s\n", flowtap.LinkID(r.network, r.id, p.Key), flowtap.LinkID(r.network, p.Key, r.id))
+		}
 	}
 }
 
@@ -572,6 +595,28 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, e env) in
 		return 1
 	}
 	return 0
+}
+
+// meterLines is one line per link the meter holds: its id, its network,
+// its two ends and what it carried in this epoch.
+func meterLines(tap *flowtap.Tap, up []*running) []map[string]any {
+	names := map[[32]byte]string{}
+	for _, r := range up {
+		names[r.network] = r.cfg.Name
+	}
+	var out []map[string]any
+	for _, l := range tap.Links() {
+		name := ""
+		for id, n := range names {
+			if flowtap.LinkID(id, l.From, l.To) == l.ID {
+				name = n
+			}
+		}
+		t := tap.Totals(&l)
+		out = append(out, map[string]any{"meter_link": l.ID, "on": name, "from": hex.EncodeToString(l.From[:]),
+			"to": hex.EncodeToString(l.To[:]), "bytes": t.Bytes, "packets": t.Packets, "epoch": tap.Epoch()})
+	}
+	return out
 }
 
 // forwarding reports whether the host forwards IPv6. The gateway does not
@@ -682,7 +727,18 @@ func serve(ctx context.Context, path string, check bool, stats time.Duration, me
 		}
 		up = append(up, &running{ready: r})
 		if check {
-			describe(stdout, r, now)
+			describe(stdout, r, now, c.Meter.Listen != "")
+		}
+	}
+	if c.Meter.Listen != "" {
+		// Each link is two directed links at the meter, and the meter holds
+		// at most flowtap.MaxLinks.
+		links := 0
+		for _, r := range up {
+			links += 2 * len(r.fwd.Peers())
+		}
+		if links > flowtap.MaxLinks {
+			return fmt.Errorf("meter: the networks have %d directed links and the meter holds at most %d", links, flowtap.MaxLinks)
 		}
 	}
 	if check {
@@ -697,6 +753,12 @@ func serve(ctx context.Context, path string, check bool, stats time.Duration, me
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var wg sync.WaitGroup
+	var tap *flowtap.Tap
+	if c.Meter.Listen != "" {
+		if tap, err = flowtap.New(flowtap.Config{Period: time.Duration(c.Meter.Period), Ring: c.Meter.Ring}); err != nil {
+			return fmt.Errorf("meter: %w", err)
+		}
+	}
 	for _, r := range up {
 		n := r.cfg
 		for _, a := range n.Attachments {
@@ -735,14 +797,46 @@ func serve(ctx context.Context, path string, check bool, stats time.Duration, me
 				MaxConnections: n.Plane.MaxConnections, Shared: c.Plane.Deliver != "" && n.AllowClearTopic},
 			ClearTopic: n.AllowClearTopic, Period: time.Duration(n.Link.Period), Retry: time.Duration(n.Link.Retry),
 			Batch: n.BatchPackets, BatchWait: time.Duration(n.BatchWait), SheetEvery: n.SheetEvery,
-			Routes: binding.Sync,
-			Logf:   func(format string, args ...any) { fmt.Fprintf(stderr, "bgw-site: "+name+": "+format+"\n", args...) },
+			Routes: binding.Sync, Meter: tap,
+			Logf: func(format string, args ...any) { fmt.Fprintf(stderr, "bgw-site: "+name+": "+format+"\n", args...) },
 		})
 		if err != nil {
 			return fmt.Errorf("network %s: %w", n.Name, err)
 		}
 		fmt.Fprintf(stderr, "bgw-site: network %s: gateway %x, %d stamps, %d links, static file sequence %d\n",
 			n.Name, r.id, r.stamps.Left(), len(r.fwd.Peers()), r.table.Sequence)
+		if tap != nil {
+			for _, p := range r.fwd.Peers() {
+				fmt.Fprintf(stderr, "bgw-site: network %s: meter: link with %x: out %s, in %s\n",
+					n.Name, p.Key, flowtap.LinkID(r.network, r.id, p.Key), flowtap.LinkID(r.network, p.Key, r.id))
+			}
+		}
+	}
+	if tap != nil {
+		ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", c.Meter.Listen)
+		if err != nil {
+			return fmt.Errorf("meter: %w", err)
+		}
+		srv := &http.Server{Handler: tap.Handler(), ReadHeaderTimeout: 5 * time.Second}
+		go func() { _ = srv.Serve(ln) }()
+		defer srv.Close()
+		fmt.Fprintf(stderr, "bgw-site: meter at http://%s%s, period %v, epoch %d\n", ln.Addr(), flowtap.TapPath, tap.Period(), tap.Epoch())
+		// A period closes on this timer, off the packet path, when no
+		// packet or read comes after its end.
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			t := time.NewTicker(tap.Period() / 4)
+			defer t.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-t.C:
+					tap.Roll()
+				}
+			}
+		}()
 	}
 	// The shared delivery listener serves every network that takes batches
 	// from its topic.
@@ -765,7 +859,7 @@ func serve(ctx context.Context, path string, check bool, stats time.Duration, me
 		if err != nil {
 			return fmt.Errorf("metrics: %w", err)
 		}
-		srv := metricsServer(up, skipped, lane)
+		srv := metricsServer(up, skipped, lane, tap)
 		go func() { _ = srv.Serve(ln) }()
 		defer srv.Close()
 		fmt.Fprintf(stderr, "bgw-site: metrics at http://%s/metrics\n", ln.Addr())
@@ -820,6 +914,11 @@ func serve(ctx context.Context, path string, check bool, stats time.Duration, me
 			}
 			_ = json.NewEncoder(w).Encode(line)
 		}
+		if tap != nil {
+			for _, line := range meterLines(tap, up) {
+				_ = json.NewEncoder(w).Encode(line)
+			}
+		}
 	}
 	if stats > 0 {
 		go func() {
@@ -848,6 +947,10 @@ func serve(ctx context.Context, path string, check bool, stats time.Duration, me
 		}
 		// A clean end: stamps reserved and not used go back.
 		r.close(stderr, true)
+	}
+	if tap != nil {
+		// The open period closes before the end; a crash loses it.
+		tap.Flush()
 	}
 	report(stdout)
 	if stopped == len(up) {

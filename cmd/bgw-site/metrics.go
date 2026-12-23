@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/lightwebinc/bgateway/internal/flowtap"
 	"github.com/lightwebinc/bgateway/internal/site"
 )
 
@@ -38,7 +39,7 @@ func label(s string) string {
 // writeMetrics writes the networks' counters, one family at a time.
 // bgw_site_network_up is 1 for a network that runs and 0 for one that was
 // skipped at the start or has stopped since.
-func writeMetrics(w io.Writer, up []*running, skipped []string, lane *site.Lane, now time.Time) {
+func writeMetrics(w io.Writer, up []*running, skipped []string, lane *site.Lane, tap *flowtap.Tap, now time.Time) {
 	type sample struct {
 		network string
 		value   float64
@@ -80,6 +81,14 @@ func writeMetrics(w io.Writer, up []*running, skipped []string, lane *site.Lane,
 			add("bgw_site_"+k+"_total", "counter", "", float64(v))
 		}
 	}
+	// So do the link meter's.
+	if tap != nil {
+		st := tap.Stats()
+		add("bgw_site_meter_links", "gauge", "", float64(st.Links))
+		add("bgw_site_meter_ring_records", "gauge", "", float64(st.RingRecords))
+		add("bgw_site_meter_records_total", "counter", "", float64(st.Records))
+		add("bgw_site_meter_records_dropped_total", "counter", "", float64(st.RingDropped))
+	}
 	names := make([]string, 0, len(families))
 	for n := range families {
 		names = append(names, n)
@@ -98,11 +107,11 @@ func writeMetrics(w io.Writer, up []*running, skipped []string, lane *site.Lane,
 }
 
 // metricsServer serves the counters at /metrics.
-func metricsServer(up []*running, skipped []string, lane *site.Lane) *http.Server {
+func metricsServer(up []*running, skipped []string, lane *site.Lane, tap *flowtap.Tap) *http.Server {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/metrics", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
-		writeMetrics(w, up, skipped, lane, time.Now())
+		writeMetrics(w, up, skipped, lane, tap, time.Now())
 	})
 	return &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 }
