@@ -209,8 +209,10 @@ interest key and the payer key are one, interest-admission design 6.1). A
 registered publisher is judged by bcommon's `door` on proof kind 2, the
 channel id (`door.AdmitChannel`). The door asks its channel source, which
 is the feed's `channels` member as last applied: the registered channel's
-own `state` and `payer`, never the payer's aggregate in `payers` (which an
-open second channel would lift over a closed one). The answer stands for
+own `state`, `payer` and `schema`, never the payer's aggregate in `payers`
+(which an open second channel would lift over a closed one). The schema
+must be `bgw-v1`, the router's leaves: a channel of another schema pays for
+something else and admits nothing here. The answer stands for
 the credit window from the feed's `generated_at` (plus one second of
 rounding), and the door refuses an answer past it.
 
@@ -219,7 +221,7 @@ rounding), and the door refuses an answer past it.
 | `funded`, payer the publisher | OK | forwards under the rest of policy B |
 | `throttled` (bflow: a lapsed channel) | admitted, slow | slows: the feed's token bucket, reason `unfunded_throttle` |
 | `dropped` (bflow: delinquent or closed) | refused | stops: reason `unfunded` |
-| absent, or another payer's | refused | stops: reason `unfunded` |
+| absent, another payer's, or another schema | refused | stops: reason `unfunded` |
 | no feed, or none within the credit window | refused for now (stale) | slows a sender the last fresh feed showed funded or lapsed; a sender it stopped (or did not list) stays stopped; before any feed, slows |
 
 So an unpaid sender is slowed, then stopped, as bflow's gate moves its
@@ -235,8 +237,11 @@ The `channels` member is read entry by entry. An entry whose id is not 64
 lowercase hex characters, whose payer key fails the strict parser, whose
 `state` is not one of the three above, or that does not decode, is left
 out (read as not listed); it never refuses the document, which would make
-the feed stale for every publisher. More than 16,384 entries read as none
-(every registered sender stops; the rest of the document applies). The
+the feed stale for every publisher. Of a feed with more than 16,384
+entries the router cannot vouch for any channel: it keeps the channels of
+the last feed it could read, aging from that feed's `generated_at`, so they
+go stale as in an outage (a stop holds, a funded sender is slowed after the
+window); the rest of the document applies. The
 feed's `payers` member is not read. A rule registers at most 65,536
 channels; a key or an id that does not parse refuses the policy.
 

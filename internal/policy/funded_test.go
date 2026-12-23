@@ -451,8 +451,8 @@ func TestParseFeedChannels(t *testing.T) {
 	lapsed, _ := parseFeedKey("02a18943a025bdb7368315b16536c42b36681f8b9899475e30ff2726398e27c596")
 	ab, _ := ParseChannelID(strings.Repeat("ab", 32))
 	cd, _ := ParseChannelID(strings.Repeat("cd", 32))
-	if len(f.Channels) != 2 || f.Channels[ab] != (FeedChannel{Payer: funded, State: FeedFunded}) ||
-		f.Channels[cd] != (FeedChannel{Payer: lapsed, State: FeedThrottled}) {
+	if len(f.Channels) != 2 || f.Channels[ab] != (FeedChannel{Payer: funded, Schema: "usage-v1", State: FeedFunded}) ||
+		f.Channels[cd] != (FeedChannel{Payer: lapsed, Schema: ChannelSchema, State: FeedThrottled}) {
 		t.Fatalf("channels %+v", f.Channels)
 	}
 }
@@ -488,7 +488,7 @@ func TestParseFeedBadChannelEntry(t *testing.T) {
 	}
 }
 
-// Past MaxFeedChannels the channels member is read as listing none; the
+// Past MaxFeedChannels the channels member is not read (ChannelsOver); the
 // rest of the document applies.
 func TestParseFeedChannelsCap(t *testing.T) {
 	gen := time.Date(2026, 9, 28, 0, 0, 0, 0, time.UTC)
@@ -506,8 +506,8 @@ func TestParseFeedChannelsCap(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(f.Channels) != 0 || f.Publishers[pubB] != FeedDropped {
-		t.Fatalf("over the cap: %d channels", len(f.Channels))
+	if len(f.Channels) != 0 || !f.ChannelsOver || f.Publishers[pubB] != FeedDropped {
+		t.Fatalf("over the cap: %d channels, over %v", len(f.Channels), f.ChannelsOver)
 	}
 }
 

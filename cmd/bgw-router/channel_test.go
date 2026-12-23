@@ -49,7 +49,7 @@ func (f *fakeChannelFeed) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := time.Now().UTC().Format("2006-01-02T15:04:05Z")
-	fmt.Fprintf(w, `{"channels":{%q:{"gate":%q,"payer":%q,"since":%q,"state":%q}},"credit_window_ms":60000,"generated_at":%q,"payers":{},"publishers":{},"subjects":{},"throttle":{"bytes_per_second":100000,"packets_per_second":1},"v":1}`,
+	fmt.Fprintf(w, `{"channels":{%q:{"gate":%q,"payer":%q,"schema":"bgw-v1","since":%q,"state":%q,"subjects":[]}},"credit_window_ms":60000,"generated_at":%q,"payers":{},"publishers":{},"subjects":{},"throttle":{"bytes_per_second":100000,"packets_per_second":1},"v":1}`,
 		f.channel, f.gate, f.payer, now, f.state, now)
 }
 
@@ -240,7 +240,11 @@ func newJudgeRig(t *testing.T, windowMs int) *judgeRig {
 
 // chanEntry is a channels member entry.
 func chanEntry(id, payer, state string) string {
-	return fmt.Sprintf(`%q:{"gate":"x","payer":%q,"since":"x","state":%q}`, id, payer, state)
+	return chanEntrySchema(id, payer, "bgw-v1", state)
+}
+
+func chanEntrySchema(id, payer, schema, state string) string {
+	return fmt.Sprintf(`%q:{"gate":"x","payer":%q,"schema":%q,"since":"x","state":%q,"subjects":[%q]}`, id, payer, schema, state, payer)
 }
 
 // apply applies a feed generated at gen with these channels entries; the
@@ -285,6 +289,8 @@ func TestChannelJudge(t *testing.T) {
 		{"closed beside a funded one", []string{chanEntry(j.ch, j.pubHex, "dropped"), chanEntry(other, j.pubHex, "funded")}, policy.FeedDropped},
 		{"funded beside a closed one", []string{chanEntry(j.ch, j.pubHex, "funded"), chanEntry(other, j.pubHex, "dropped")}, policy.FeedFunded},
 		{"another payer's channel", []string{chanEntry(j.ch, stranger, "funded")}, policy.FeedDropped},
+		{"another schema", []string{chanEntrySchema(j.ch, j.pubHex, "usage-v1", "funded")}, policy.FeedDropped},
+		{"no schema", []string{chanEntrySchema(j.ch, j.pubHex, "", "funded")}, policy.FeedDropped},
 		{"channel absent", []string{chanEntry(other, j.pubHex, "funded")}, policy.FeedDropped},
 		{"no channels", nil, policy.FeedDropped},
 	} {
@@ -362,5 +368,64 @@ func TestChannelRuleRefused(t *testing.T) {
 		if _, err := policy.Parse([]byte(doc), nil); err == nil {
 			t.Errorf("%s accepted", bad)
 		}
+	}
+}
+
+// overCap is a channels member past MaxFeedChannels, the registered
+// channel among them, funded.
+func (j *judgeRig) overCap() []string {
+	out := make([]string, 0, policy.MaxFeedChannels+1)
+	out = append(out, chanEntry(j.ch, j.pubHex, "funded"))
+	for i := 0; len(out) <= policy.MaxFeedChannels; i++ {
+		out = append(out, chanEntry(fmt.Sprintf("%064x", i), j.pubHex, "funded"))
+	}
+	return out
+}
+
+// TestChannelJudgeOverCap: a feed whose channels member is past the cap
+// cannot vouch for any channel. The channels of the last feed that could
+// are kept, aging from its generated_at: a stop holds, a funded sender
+// stays funded within the window and is then slowed, never lifted by the
+// oversized feed (which lists the channel funded).
+func TestChannelJudgeOverCap(t *testing.T) {
+	// With no earlier feed: no answer, slowed.
+	j := newJudgeRig(t, 2000)
+	j.apply(j.now, j.overCap()...)
+	if st := j.state(); st != policy.FeedThrottled {
+		t.Fatalf("over the cap, nothing before: %v", st)
+	}
+
+	// After a stop.
+	j = newJudgeRig(t, 2000)
+	j.apply(j.now, chanEntry(j.ch, j.pubHex, "dropped"))
+	j.now = j.now.Add(time.Second)
+	j.apply(j.now, j.overCap()...)
+	if st := j.state(); st != policy.FeedDropped {
+		t.Fatalf("over the cap after a stop: %v", st)
+	}
+	j.now = j.now.Add(3 * time.Second)
+	j.apply(j.now, j.overCap()...)
+	if st := j.state(); st != policy.FeedDropped {
+		t.Fatalf("over the cap, aged, after a stop: %v", st)
+	}
+
+	// After funded: held for the window from that feed, then slowed.
+	j = newJudgeRig(t, 2000)
+	gen := j.now
+	j.apply(gen, chanEntry(j.ch, j.pubHex, "funded"))
+	j.now = gen.Add(time.Second)
+	j.apply(j.now, j.overCap()...)
+	if st := j.state(); st != policy.FeedFunded {
+		t.Fatalf("over the cap within the window: %v", st)
+	}
+	j.now = gen.Add(3 * time.Second)
+	j.apply(j.now, j.overCap()...)
+	if st := j.state(); st != policy.FeedThrottled {
+		t.Fatalf("over the cap past the window: %v", st)
+	}
+	// A readable feed vouches again.
+	j.apply(j.now, chanEntry(j.ch, j.pubHex, "funded"))
+	if st := j.state(); st != policy.FeedFunded {
+		t.Fatalf("readable again: %v", st)
 	}
 }
