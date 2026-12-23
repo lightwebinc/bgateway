@@ -1838,3 +1838,62 @@ and that flows continue; it does not show what a busy stream loses.
 - One plane, one edge, one consumer lane, three hosts on one network.
 - IPv6 only; no group from a VLAN host; one site with two gateways.
 - A static file ending or being replaced under traffic.
+
+## 19. Postage economics (2026-12-23)
+
+What a sender pays to move bytes on record version 2, from the figures of
+sections 15.6 and 18 and one lab sheet. Computed, not a new run. The sender
+pays all of it: a router checks stamps and pays nothing.
+
+### 19.1 Inputs
+
+| Input | Value | Source |
+|---|---|---|
+| A sheet | 1,023 stamps of 1 sat in one transaction of 50,320 bytes; fee 50,323 sat | a lab home of section 18 |
+| Bytes of transaction a stamp | 49.2 | 50,320 / 1,023 |
+| Fee rate on the lab chain | 1 sat a byte | the same sheet |
+| Fee rate on a public mainnet broadcaster | 100 sat a kilobyte (0.1 sat a byte) | its published policy, read 2026-12-23 04:47 UTC |
+| Stamps a megabyte, site gateway (one stamp a batch of up to 8 packets) | 110 to 113 at the sender; 65 to 67 more at the gateway carrying the ACKs; about 178 for one-way TCP | section 18 |
+| Stamps a megabyte, full batches of 64 packets of 1,280 bytes | 12.2 | 1,000,000 / 81,920 |
+| BSV price | 13.83 USD, 12.95 EUR | CoinGecko, 2026-12-23 04:47 UTC |
+
+A stamp costs its share of the sheet's fee plus its 1 sat face value: 50.2
+sat on the lab chain, 5.9 sat at the mainnet rate.
+
+### 19.2 Cost a megabyte and a gigabyte
+
+| Case | Stamps a MB | Lab chain, sat a MB | Mainnet rate, sat a MB | Mainnet rate, a GB |
+|---|---|---|---|---|
+| Site gateway, sender only | 111 | 5,570 | 657 | 0.091 USD, 0.085 EUR |
+| Site gateway, one-way TCP (both gateways) | 178 | 8,930 | 1,050 | 0.146 USD, 0.136 EUR |
+| Full 64-packet batches, one way | 12.2 | 613 | 72 | 0.010 USD, 0.009 EUR |
+
+The fee rate sets the cost: the lab chain charges ten times the mainnet
+rate. After it, batch size does: the site gateway's 8-packet batches cost
+nine times what full batches would, because a stamp pays for a batch, not
+for its bytes. These are prices at one broadcaster's rate on one day; the
+real price is set by the miners' fees and by the senders' own batching,
+not by us.
+
+### 19.3 The design's scenario: 10,000 packets a second in 64-packet batches
+
+| Quantity | Value |
+|---|---|
+| Stamps a second | 156 |
+| Sheets of 1,023 a minute | 9.2, one transaction of about 50 kB every 6.5 s |
+| Cost at the mainnet rate | 925 sat a second, 0.46 USD an hour |
+| Cost on the lab chain | 7,840 sat a second, 3.90 USD an hour at the same price |
+| Router check at one core (section 15.6, 64x1280) | 1,064 to 1,503 batches a second: a 156-a-second flow takes 10 to 15% of one core |
+
+What binds first is the sender's minting: one sheet transaction every 6.5
+s, each to be mined before its stamps are good, and the coin to fund it.
+The router's check does not bind: one core checks six to nine such flows.
+A larger sheet mints less often but holds more coin unspent; a sender
+sizes sheets to its rate. The plane's own ingress limits are the network's
+terms and were not measured against postage here.
+
+### 19.4 Not known
+
+- The fee rate other miners take, and how it moves.
+- Whether the face value comes back to anyone: it is counted here as a cost.
+- A site gateway with batches larger than 8 packets: not built or run.
