@@ -216,6 +216,43 @@ func sheetHome(t *testing.T, sizes ...int) (*Home, string) {
 	return h, h.Dir()
 }
 
+// TestStampsHoldOneSheet: a source that spends sheet after sheet holds the
+// parse of the one it is spending, not of every sheet it spent, and each
+// stamp still carries its own sheet.
+func TestStampsHoldOneSheet(t *testing.T) {
+	h, _ := sheetHome(t, 20, 20, 20, 20, 20)
+	defer h.Close()
+	ctx := context.Background()
+	s := h.Stamps()
+	used := map[postage.Outpoint]bool{}
+	var sheet string
+	for i := range 100 {
+		st, err := s.Next(ctx)
+		if err != nil {
+			t.Fatalf("stamp %d: %v", i, err)
+		}
+		o := postage.NewOutpoint(*st.Sheet.TxID(), st.Vout)
+		id := st.Sheet.TxID().String()
+		if used[o] || int(st.Vout) != i%20 || (i%20 == 0) == (id == sheet) {
+			t.Fatalf("stamp %d: sheet %s output %d, after sheet %s", i, id, st.Vout, sheet)
+		}
+		used[o], sheet = true, id
+		s.mu.Lock()
+		held := len(s.txs)
+		s.mu.Unlock()
+		want := 1
+		if i%20 == 19 {
+			want = 0 // its last stamp is out
+		}
+		if held != want {
+			t.Fatalf("after stamp %d: %d sheets held, want %d", i, held, want)
+		}
+	}
+	if _, err := s.Next(ctx); !errors.Is(err, ErrNoTree) {
+		t.Fatalf("after every stamp: %v", err)
+	}
+}
+
 // TestStampsSaveFails: a reservation that cannot be written hands out
 // nothing, then or later, and the next run repeats no stamp.
 func TestStampsSaveFails(t *testing.T) {

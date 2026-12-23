@@ -32,7 +32,8 @@ type Stamps struct {
 	h  *Home
 	mu sync.Mutex
 	// next is the next output of each sheet this run hands out; a sheet is
-	// parsed once.
+	// parsed once, and its parse is let go when its last stamp is handed
+	// out, so a long run holds one sheet's, not every sheet's it spent.
 	next map[string]int
 	txs  map[string]*transaction.Transaction
 	// oldest, when set, is the lowest block height a sheet may lie at to be
@@ -160,6 +161,9 @@ func (s *Stamps) Next(context.Context) (link.Stamp, error) {
 			}
 		}
 		s.next[r.Txid] = at + 1
+		if at+1 >= r.Outputs {
+			delete(s.txs, r.Txid) // spent: the stamp keeps its own reference
+		}
 		st.Sheet, st.Vout = tx, uint32(at) //nolint:gosec // below the sheet's output count
 		return st, nil
 	}
