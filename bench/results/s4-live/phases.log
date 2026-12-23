@@ -1,0 +1,26 @@
+=== 06:46:18.780 START host lab-host bflow 7e4ccaf bgateway 44f5e6a
+=== 06:46:18.820 publisher (payer) key 026e3add99da90836ce795ba9fe14135fdcebea25d3d987bba662803bf063789ea
+=== 06:46:18.843 USE before (30 s, nothing of ours running)
+=== 06:46:48.953 channel 9409bb7f2c5717ddd414dd20fdf382ca6b7495ab7e40edabc9d06e274557ec70
+=== 06:46:50.966 router, payee, agent up; payer proposes and funds leg 1 from wallet 3331
+=== 06:47:16.516 reached: the agent's feed shows the channel funded
+=== 06:47:16.539 bgw-pub starts: 32 packets/s of 1024 bytes in 32-packet batches (one stamp a second)
+=== 06:47:17.568 reached: the door forwards (decisions funded rise)
+=== 06:47:17.572 FUNDED phase: 180 s
+=== 06:50:17.600 PAYER STOPS PAYING: bflow-payer interrupted (pid 3679520)
+=== 06:50:17.619 payer exited 0
+=== 06:50:32.955 reached: the feed shows the channel lapsed (throttled)
+=== 06:50:33.975 reached: the door slows (decisions slow rise)
+=== 06:50:53.418 reached: the feed shows the channel dropped (delinquent)
+=== 06:50:55.450 reached: the door stops (decisions stopped rise)
+=== 06:50:55.453 STOPPED: holding 45 s
+=== 06:51:40.484 PAYER PAYS AGAIN: bflow-payer restarted from its state file, closes after 150 s
+=== 06:51:43.580 reached: the feed shows the channel funded again
+=== 06:51:44.604 reached: the door forwards again (decisions funded rise)
+=== 06:54:16.212 reached: the payer closes the channel and exits
+=== 06:54:16.216 payer exited 0
+=== 06:54:16.234 reached: the feed shows the channel closed
+=== 06:54:17.256 reached: the door stops the closed channel's sender
+=== 06:54:32.284 END: stopping bgw-pub, then the rest
+=== 06:54:36.652 USE after (30 s)
+=== 06:55:06.147 DONE
