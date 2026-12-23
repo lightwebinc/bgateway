@@ -1,0 +1,27 @@
+
+=== 05:13:24Z PROBE blue ab 1 stream 4 s (sizing the stamps)
+a1 blue  in_delivered_total=0 links_up=1 out_topic_total=0 out_unicast_total=0 stamps_left=6864
+a1 red  in_delivered_total=3 links_up=1 out_topic_total=0 out_unicast_total=0 stamps_left=499
+a2 blue  in_delivered_total=3 links_up=1 out_topic_total=0 out_unicast_total=3 stamps_left=6531
+a2 red  in_delivered_total=0 links_up=1 out_topic_total=0 out_unicast_total=3 stamps_left=502
+b1 blue  in_delivered_total=3 links_up=2 out_topic_total=0 out_unicast_total=3 stamps_left=6395
+b1 red  in_delivered_total=3 links_up=2 out_topic_total=0 out_unicast_total=3 stamps_left=213
+Connecting to host 2001:db8:b::10, port 5201
+[  5] local 2001:db8:a::10 port 36164 connected to 2001:db8:b::10 port 5201
+[ ID] Interval           Transfer     Bitrate         Retr  Cwnd
+[  5]   0.00-1.00   sec  10.1 MBytes  84.8 Mbits/sec   15    497 KBytes       
+[  5]   1.00-2.00   sec  9.50 MBytes  79.7 Mbits/sec    0    875 KBytes       
+[  5]   2.00-3.00   sec  10.1 MBytes  84.9 Mbits/sec    0   1.22 MBytes       
+[  5]   3.00-4.00   sec  6.88 MBytes  57.6 Mbits/sec   43    979 KBytes       
+- - - - - - - - - - - - - - - - - - - - - - - - -
+[ ID] Interval           Transfer     Bitrate         Retr
+[  5]   0.00-4.00   sec  36.6 MBytes  76.8 Mbits/sec   58            sender
+[  5]   0.00-4.02   sec  29.5 MBytes  61.6 Mbits/sec                  receiver
+
+iperf Done.
+a1 blue  in_delivered_total=15624 links_up=1 out_topic_total=0 out_unicast_total=16 stamps_left=6855
+a1 red  in_delivered_total=3 links_up=1 out_topic_total=0 out_unicast_total=0 stamps_left=499
+a2 blue  in_delivered_total=16 links_up=1 out_topic_total=0 out_unicast_total=26557 stamps_left=3209
+a2 red  in_delivered_total=0 links_up=1 out_topic_total=0 out_unicast_total=3 stamps_left=502
+b1 blue  in_delivered_total=26573 links_up=2 out_topic_total=0 out_unicast_total=15640 stamps_left=4415
+b1 red  in_delivered_total=3 links_up=2 out_topic_total=0 out_unicast_total=3 stamps_left=213

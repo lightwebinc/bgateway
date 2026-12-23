@@ -126,8 +126,9 @@ This is a research prototype. What it demonstrates:
 - A unicast link between two gateways with sealed batches.
 - A site gateway: two networks with the same prefixes between three lab
   hosts, on sealed links and on the plane's topic, with two gateways at one
-  site ([docs/measurements.md](docs/measurements.md), section 18). Short
-  runs only: no sustained rate was measured.
+  site ([docs/measurements.md](docs/measurements.md), section 18), and a
+  steady 62 to 69 Mbit/s a link, bound by the sending gateway's per-peer
+  send loop (section 20).
 - The bflow seam over loopback: a usage tap of `bgw-v1` leaves and a
   `funded` policy rule that reads bflow's funded-state feed.
 
