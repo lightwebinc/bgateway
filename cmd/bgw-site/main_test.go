@@ -546,3 +546,202 @@ func TestFloorAndMetrics(t *testing.T) {
 		t.Fatalf("grants that do not overlap: exit %d\n%s%s", code, so.String(), se.String())
 	}
 }
+
+// Each network of a gateway stands alone. One whose files do not check is
+// skipped, loudly, and the others start; one whose static file ends stops,
+// with its attachments and routes taken away, and the others run on; and
+// the gateway ends, with an error, only when no network is left.
+func TestNetworksStandAlone(t *testing.T) {
+	x := newFixture(t)
+	homeA, idA := x.home("a", 64, 1)
+	homeC, idC := x.home("c", 64, 1)
+	_, idB := x.home("b", 64, 1)
+	blue, blueProof := x.topic(homeA, 0)
+	red, redProof := x.topic(homeC, 0)
+	headers := x.headersFile()
+	la, lc, lg, lb := freePort(t), freePort(t), freePort(t), freePort(t)
+	blueFile := x.sign(homeA, blue, "blue.grants", table(1,
+		member{idA, "a", "2001:db8:a::/48", "2001:db8:a::/64", la}, member{idB, "b", "2001:db8:b::/48", "2001:db8:b::/64", lb}))
+	// ending signs red's static file to end in a few seconds.
+	ending := func(seq uint64, in time.Duration) string {
+		tab := table(seq, member{idC, "c", "2001:db8:c::/48", "2001:db8:c::/64", lc}, member{idB, "b", "2001:db8:b::/48", "2001:db8:b::/64", lb})
+		soon := time.Now().Add(in).UTC().Format(time.RFC3339)
+		tab["expiry"] = soon
+		for _, k := range []string{"grants", "routes"} {
+			for _, e := range tab[k].([]m) {
+				e["expiry"] = soon
+			}
+		}
+		return x.sign(homeC, red, fmt.Sprintf("red%d.grants", seq), tab)
+	}
+	junk := filepath.Join(x.dir, "green.grants")
+	if err := os.WriteFile(junk, []byte("not a static file"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	network := func(name, topic, proof, grants, home, address, listen string, table int) m {
+		return m{"name": name, "topic": topic, "topic_proof": proof, "grants": grants, "home": home, "state": filepath.Join(x.dir, name+"-state"),
+			"vrf": name, "table": table, "device": "bgw" + name, "address": address,
+			"attachments": []m{{"kind": "tun"}}, "link": m{"listen": listen, "retry": "1s"}}
+	}
+	// run starts the command with a device for each network.
+	run1 := func(cfg string, more ...string) *gateway {
+		g := &gateway{kernel: &fakeKernel{}, done: make(chan int, 1)}
+		ctx, cancel := context.WithCancel(context.Background())
+		g.cancel = cancel
+		e := env{kernel: g.kernel, device: func(string) (site.Device, error) { return newFakeDevice(), nil }}
+		go func() { g.done <- run(ctx, append([]string{"-config", cfg}, more...), &g.out, &g.errs, e) }()
+		t.Cleanup(func() { g.stop() })
+		return g
+	}
+	said := func(g *gateway, what string) {
+		t.Helper()
+		for range 1500 {
+			if strings.Contains(g.errs.String(), what) {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatalf("not said: %q in\n%s", what, g.errs.String())
+	}
+	_, port, _ := strings.Cut(freePort(t), ":")
+	metrics := func() string {
+		t.Helper()
+		resp, err := http.Get("http://127.0.0.1:" + port + "/metrics")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return string(b)
+	}
+	has := func(body string, wants ...string) {
+		t.Helper()
+		for _, w := range wants {
+			if !strings.Contains(body, w) {
+				t.Errorf("metrics lack %q", w)
+			}
+		}
+	}
+
+	redFile := ending(1, 6*time.Second)
+	all := x.write("all.json", m{"headers": headers, "max_age": 0, "networks": []m{
+		network("blue", blue, blueProof, blueFile, homeA, "2001:db8:a::2", la, 1001),
+		network("red", red, redProof, redFile, homeC, "2001:db8:c::2", lc, 1002),
+		network("green", blue+"x", blueProof, junk, filepath.Join(x.dir, "none"), "2001:db8:d::2", lg, 1003),
+	}})
+	// A check says which network does not check, and fails.
+	var so, se bytes.Buffer
+	if code := run(context.Background(), []string{"-config", all, "-check"}, &so, &se, env{}); code != 1 ||
+		!strings.Contains(se.String(), "NETWORK green IS SKIPPED") || !strings.Contains(so.String(), "network blue:") || !strings.Contains(so.String(), "network red:") {
+		t.Fatalf("check: exit %d\n%s\n%s", code, so.String(), se.String())
+	}
+	g := run1(all, "-metrics", port)
+	said(g, "NETWORK green IS SKIPPED AND DOES NOT START")
+	said(g, "metrics at http://127.0.0.1:"+port)
+	if strings.Contains(g.errs.String(), "NETWORK red") {
+		t.Fatalf("red did not start:\n%s", g.errs.String())
+	}
+	has(metrics(), "bgw_site_network_up{network=\"blue\"} 1\n", "bgw_site_network_up{network=\"red\"} 1\n", "bgw_site_network_up{network=\"green\"} 0\n",
+		"bgw_site_links{network=\"red\"} 1\n")
+	if g.kernel.has("link add green type vrf table 1003") {
+		t.Fatal("a skipped network was attached")
+	}
+	said(g, "NETWORK red HAS STOPPED")
+	said(g, "1 of 2 networks run on")
+	body := metrics()
+	has(body, "bgw_site_network_up{network=\"blue\"} 1\n", "bgw_site_network_up{network=\"red\"} 0\n", "bgw_site_links{network=\"blue\"} 1\n",
+		"bgw_site_stamps_left{network=\"blue\"} ")
+	if strings.Contains(body, "bgw_site_links{network=\"red\"}") {
+		t.Error("a stopped network still has counters")
+	}
+	for _, want := range []string{"link del dev red", "-6 route del 2001:db8:b::/64 dev bgwred table 1002 proto 197"} {
+		if !g.kernel.has(want) {
+			t.Errorf("not taken back when red stopped: %s\n%s", want, strings.Join(g.kernel.calls, "\n"))
+		}
+	}
+	if g.kernel.has("link del dev blue") {
+		t.Fatal("blue was taken away with red")
+	}
+	if c, err := net.Dial("tcp", lc); err == nil {
+		c.Close()
+		t.Fatal("a stopped network still listens")
+	}
+	c, err := net.Dial("tcp", la)
+	if err != nil {
+		t.Fatalf("blue does not listen after red stopped: %v", err)
+	}
+	c.Close()
+	select {
+	case code := <-g.done:
+		t.Fatalf("the gateway ended (%d) with a network left:\n%s", code, g.errs.String())
+	case <-time.After(300 * time.Millisecond):
+	}
+	if code := g.stop(); code != 0 {
+		t.Fatalf("exit %d with a network that ran to the end:\n%s", code, g.errs.String())
+	}
+	if !g.kernel.has("link del dev blue") {
+		t.Error("blue was not taken back on exit")
+	}
+	var lines []m
+	for _, l := range strings.Split(strings.TrimSpace(g.out.String()), "\n") {
+		var line m
+		if err := json.Unmarshal([]byte(l), &line); err != nil {
+			t.Fatalf("%v in %q", err, l)
+		}
+		lines = append(lines, line)
+	}
+	if len(lines) != 2 || lines[0]["network"] != "blue" || lines[1]["network"] != "red" || lines[1]["links"] == nil {
+		t.Fatalf("the counters on exit: %v", lines)
+	}
+
+	// Started again: red's file has ended, so red is skipped and blue runs.
+	g = run1(all)
+	said(g, "NETWORK red IS SKIPPED AND DOES NOT START")
+	said(g, "network blue: gateway")
+	if code := g.stop(); code != 0 {
+		t.Fatalf("exit %d:\n%s", code, g.errs.String())
+	}
+	if g.kernel.has("link add red type vrf table 1002") || !g.kernel.has("link add blue type vrf table 1001") {
+		t.Fatal("the wrong networks were attached")
+	}
+
+	// No network left: at the start, and when the last one stops.
+	only := func(file string) string {
+		return x.write("only.json", m{"headers": headers, "max_age": 0, "networks": []m{
+			network("red", red, redProof, file, homeC, "2001:db8:c::2", lc, 1002)}})
+	}
+	g = run1(only(redFile))
+	if code := <-g.done; code != 1 || !strings.Contains(g.errs.String(), "no network can start: red") {
+		t.Fatalf("exit %d:\n%s", code, g.errs.String())
+	} else {
+		g.done <- code
+	}
+	g = run1(only(ending(2, 4*time.Second)))
+	select {
+	case code := <-g.done:
+		g.done <- code
+		if code != 1 || !strings.Contains(g.errs.String(), "NETWORK red HAS STOPPED") || !strings.Contains(g.errs.String(), "0 of 1 networks run on") {
+			t.Fatalf("exit %d:\n%s", code, g.errs.String())
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatalf("the gateway ran on with no network left:\n%s", g.errs.String())
+	}
+}
+
+func TestMetricsAddr(t *testing.T) {
+	for in, want := range map[string]string{"9": "127.0.0.1:9", ":9": "127.0.0.1:9", "0.0.0.0:9": "0.0.0.0:9", "[::]:9": "[::]:9",
+		"192.0.2.1:9": "192.0.2.1:9", "[2001:db8::1]:9": "[2001:db8::1]:9", "localhost:9": "localhost:9"} {
+		if got := metricsAddr(in); got != want {
+			t.Errorf("-metrics %s listens at %s, want %s", in, got, want)
+		}
+	}
+	// And as the command binds it.
+	ln, err := net.Listen("tcp", metricsAddr(":0"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	if a := ln.Addr().(*net.TCPAddr); !a.IP.IsLoopback() {
+		t.Fatalf(":port listens at %s", a)
+	}
+}

@@ -9,7 +9,9 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -104,6 +106,8 @@ type world struct {
 	t      *testing.T
 	tr     *goldentest.Tracker
 	height uint32
+	retry  time.Duration // between tries of a link; zero is a second
+	conns  int           // delivery connections; zero is the default
 }
 
 type gw struct {
@@ -177,10 +181,14 @@ func (w *world) start(g *gw, t *grants.Table, clearTopic bool, copies ...string)
 	if !tab.Granted(g.id, addr, time.Now()) {
 		addr = netip.MustParseAddr("2001:db8:b::2")
 	}
+	retry := w.retry
+	if retry == 0 {
+		retry = time.Second
+	}
 	n, err := New(Config{Topic: g.network, Wallet: g.w, Originator: orig, Identity: g.id, Table: tab,
 		Verifier: &postage.Verifier{Headers: w.tr, MaxBytes: stamp.MaxProof, Policy: postage.Policy{MinValue: 1, MaxAge: 144, MinConf: 1, Seen: g.seen}},
-		Stamps:   g.st, Device: g.dev, MTU: 1280, Address: addr, ClearTopic: clearTopic, Plane: Plane{Copies: copies},
-		Retry: time.Second, BatchWait: time.Millisecond, LinkListener: g.ll, DeliverListener: g.dl})
+		Stamps:   g.st, Device: g.dev, MTU: 1280, Address: addr, ClearTopic: clearTopic, Plane: Plane{Copies: copies, MaxConnections: w.conns},
+		Retry: retry, BatchWait: time.Millisecond, LinkListener: g.ll, DeliverListener: g.dl})
 	if err != nil {
 		w.t.Fatal(err)
 	}
@@ -1007,45 +1015,62 @@ func TestSeqNeverRepeats(t *testing.T) {
 	}
 }
 
-// The static file's end stops the gateway, cleanly, with an error a
-// supervisor can act on.
+// The end of the static file, or of the gateway's own grant in it when that
+// is earlier, stops the network at the gateway, cleanly, with an error a
+// supervisor can act on, and with a warning before it.
 func TestExpiry(t *testing.T) {
-	w, a, _, _, tab := three(t, "tm_site_test", false, 0xf0)
-	short := *tab
-	short.Expiry = uint64(time.Now().Add(2 * time.Second).Unix()) //nolint:gosec // a test time
-	var mu sync.Mutex
-	var said []string
-	ft, err := fwd.New(&short, a.id, 7, time.Now())
-	if err != nil {
-		t.Fatal(err)
-	}
-	n, err := New(Config{Topic: a.network, Wallet: a.w, Originator: orig, Identity: a.id, Table: ft,
-		Verifier: &postage.Verifier{Headers: w.tr, MaxBytes: stamp.MaxProof, Policy: postage.Policy{MinValue: 1, MaxAge: 144, MinConf: 1, Seen: a.seen}},
-		Stamps:   a.st, Device: a.dev, MTU: 1280, Address: netip.MustParseAddr("2001:db8:a::2"), LinkListener: a.ll,
-		Logf: func(f string, args ...any) { mu.Lock(); said = append(said, fmt.Sprintf(f, args...)); mu.Unlock() }})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer n.Close()
-	done := make(chan error, 1)
-	go func() { done <- n.Run(context.Background()) }()
-	select {
-	case err := <-done:
-		if !errors.Is(err, ErrExpired) {
-			t.Fatalf("the gateway ended with %v", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("the gateway ran on past the end of its static file")
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	warned, ended := false, false
-	for _, s := range said {
-		warned = warned || bytes.Contains([]byte(s), []byte("WARNING: the static file expires in"))
-		ended = ended || bytes.Contains([]byte(s), []byte("HAS EXPIRED"))
-	}
-	if !warned || !ended {
-		t.Fatalf("not said: %q", said)
+	for _, c := range []struct {
+		name, what string
+		own        bool
+	}{{"file", "the static file", false}, {"grant", "this gateway's grant in the static file", true}} {
+		t.Run(c.name, func(t *testing.T) {
+			w, a, _, _, tab := three(t, "tm_site_test", false, 0xf0)
+			short := *tab
+			soon := uint64(time.Now().Add(2 * time.Second).Unix()) //nolint:gosec // a test time
+			if c.own {
+				short.Grants = append([]grants.Grant(nil), tab.Grants...)
+				short.Grants[0].Expiry = soon
+			} else {
+				short.Expiry = soon
+			}
+			var mu sync.Mutex
+			var said []string
+			ft, err := fwd.New(&short, a.id, 7, time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			n, err := New(Config{Topic: a.network, Wallet: a.w, Originator: orig, Identity: a.id, Table: ft,
+				Verifier: &postage.Verifier{Headers: w.tr, MaxBytes: stamp.MaxProof, Policy: postage.Policy{MinValue: 1, MaxAge: 144, MinConf: 1, Seen: a.seen}},
+				Stamps:   a.st, Device: a.dev, MTU: 1280, Address: netip.MustParseAddr("2001:db8:a::2"), LinkListener: a.ll,
+				Logf: func(f string, args ...any) { mu.Lock(); said = append(said, fmt.Sprintf(f, args...)); mu.Unlock() }})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer n.Close()
+			if got := n.Expires().Unix(); got != int64(soon) { //nolint:gosec // a test time
+				t.Fatalf("the network is said to end at %d, not %d", got, soon)
+			}
+			done := make(chan error, 1)
+			go func() { done <- n.Run(context.Background()) }()
+			select {
+			case err := <-done:
+				if !errors.Is(err, ErrExpired) {
+					t.Fatalf("the gateway ended with %v", err)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("the gateway ran on past its end")
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			warned, ended := false, false
+			for _, s := range said {
+				warned = warned || strings.HasPrefix(s, "WARNING: "+c.what+" expires in")
+				ended = ended || strings.HasPrefix(s, "EXPIRED: "+c.what+" ended at")
+			}
+			if !warned || !ended {
+				t.Fatalf("not said: %q", said)
+			}
+		})
 	}
 }
 
@@ -1066,4 +1091,391 @@ func TestDeliverIdle(t *testing.T) {
 		t.Fatalf("a silent delivery connection was kept: %v", err)
 	}
 	a.stop() // before the limit is put back
+}
+
+// from opens a connection to a listener from a source address.
+func from(t *testing.T, to net.Listener, src string) net.Conn {
+	t.Helper()
+	d := net.Dialer{LocalAddr: &net.TCPAddr{IP: net.ParseIP(src)}, Timeout: 5 * time.Second}
+	c, err := d.Dial("tcp", to.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.Close() })
+	return c
+}
+
+func (g *gw) feeds() int {
+	g.n.feedMu.Lock()
+	defer g.n.feedMu.Unlock()
+	return len(g.n.feeds)
+}
+
+// The two listeners are counted apart. Strangers at the link listener close
+// and refuse no delivery connection, and delivery connections close no
+// stream that is awaited and keep no link from coming up. A delivery
+// listener that is full closes the connection that has been silent longest.
+func TestListenersApart(t *testing.T) {
+	w, a, b1, b2, tab := three(t, "tm_site_test", true, 0x18)
+	w.conns = 4
+	dial, ans, third := ends(a, b1, b2)
+	w.start(ans, tab, true)
+	w.start(third, tab, true)
+
+	for i := range 2 * MaxStreams {
+		from(t, ans.ll, fmt.Sprintf("127.0.3.%d", i+1)) // silent, each from its own address
+	}
+	wait(t, "the link listener to fill", func() bool { return ans.n.Counters.LinkEvicted.Load() >= MaxStreams })
+	feeds := make([]net.Conn, 4)
+	for i := range feeds {
+		feeds[i] = from(t, ans.dl, "127.0.0.1")
+		wait(t, "a delivery connection", func() bool { return ans.feeds() == i+1 })
+	}
+	for i := range 20 {
+		from(t, ans.ll, fmt.Sprintf("127.0.4.%d", i+1))
+	}
+	wait(t, "more strangers", func() bool { return ans.n.Counters.LinkEvicted.Load() >= MaxStreams+20 })
+	if ans.feeds() != 4 || ans.n.Counters.TopicEvicted.Load() != 0 {
+		t.Fatalf("strangers at the link listener: %d delivery connections left, %d closed", ans.feeds(), ans.n.Counters.TopicEvicted.Load())
+	}
+	// All but the first say something: a record of another topic, counted
+	// and dropped.
+	rec := objfmt.EncodeBEEFDelivery(objfmt.TopicID("tm_other"), []byte("x"))
+	for _, c := range feeds[1:] {
+		if _, err := c.Write(rec); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wait(t, "the records", func() bool { return ans.n.Counters.TopicRecords.Load() == 3 })
+	from(t, ans.dl, "127.0.0.1")
+	wait(t, "the silent one to make room", func() bool { return ans.n.Counters.TopicEvicted.Load() == 1 })
+	_ = feeds[0].SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, err := feeds[0].Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+		t.Fatalf("the connection silent longest was kept: %v", err)
+	}
+	for _, c := range feeds[1:] {
+		if _, err := c.Write(rec); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wait(t, "the others to be read still", func() bool { return ans.n.Counters.TopicRecords.Load() == 6 })
+
+	// The delivery listener is full, and stays so: the link comes up, and a
+	// stream that is awaited is not closed for a delivery connection.
+	w.start(dial, tab, true)
+	linked(t, dial, ans, third)
+	time.Sleep(100 * time.Millisecond)
+	evicted := ans.n.Counters.LinkEvicted.Load()
+	silent := from(t, ans.ll, "127.0.5.1")
+	wait(t, "the stream to be counted", func() bool {
+		ans.n.pendMu.Lock()
+		defer ans.n.pendMu.Unlock()
+		for _, w := range ans.n.pending {
+			if w.src == netip.MustParsePrefix("127.0.5.1/32") {
+				return true
+			}
+		}
+		return false
+	})
+	evicted = ans.n.Counters.LinkEvicted.Load() - evicted // one, if the list was full
+	for range 3 * 4 {
+		from(t, ans.dl, "127.0.0.1")
+	}
+	wait(t, "delivery connections to make room for each other", func() bool { return ans.n.Counters.TopicEvicted.Load() == 13 })
+	if evicted > 1 {
+		t.Fatalf("%d awaited streams closed for one new one", evicted)
+	}
+	ans.n.pendMu.Lock()
+	still := false
+	for _, w := range ans.n.pending {
+		still = still || w.c.RemoteAddr().String() == silent.LocalAddr().String()
+	}
+	ans.n.pendMu.Unlock()
+	if !still {
+		t.Fatal("delivery connections closed a stream awaited at the link listener")
+	}
+}
+
+// flood opens silent streams to a gateway's link listener, some 400 a
+// second, from the address src gives for each, until what it returns is
+// called.
+func flood(t *testing.T, to *gw, src func(i int) string) (stop func()) {
+	t.Helper()
+	done := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		var open []net.Conn
+		defer func() {
+			for _, c := range open {
+				c.Close()
+			}
+		}()
+		for i := 0; ; i++ {
+			select {
+			case <-done:
+				return
+			case <-time.After(2500 * time.Microsecond):
+			}
+			d := net.Dialer{LocalAddr: &net.TCPAddr{IP: net.ParseIP(src(i))}, Timeout: time.Second}
+			if c, err := d.Dial("tcp", to.ll.Addr().String()); err == nil {
+				if open = append(open, c); len(open) > 64 {
+					open[0].Close()
+					open = open[1:]
+				}
+			}
+		}
+	}()
+	return func() { close(done); wg.Wait() }
+}
+
+// A flood of silent streams does not keep a link down. From one address it
+// can close only its own streams: a peer that is slow to speak after it
+// connects is never among them. From many addresses it closes streams at
+// random: a slow peer gets through in a few tries, and a gateway, whose
+// opening leaves with its connection, links as if there were no flood.
+func TestFloods(t *testing.T) {
+	w, a, b1, b2, tab := three(t, "tm_site_test", false, 0x28)
+	dial, ans, third := ends(a, b1, b2)
+	w.start(ans, tab, false)
+	w.start(third, tab, false)
+	p := ans.n.peers[dial.id]
+	// slow connects, waits, and then opens a stream in the peer's name. It
+	// reports whether the gateway answered.
+	slow := func(delay time.Duration) bool {
+		sheet, car := dial.frames(t, offer(dial, ans.id, time.Now()))
+		c := from(t, ans.ll, "127.0.0.1")
+		defer c.Close()
+		time.Sleep(delay)
+		_ = link.WriteFrame(c, link.KindSheet, sheet)
+		_ = link.WriteFrame(c, link.KindCarrier, car)
+		_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
+		n, _ := c.Read(make([]byte, 1))
+		return n == 1
+	}
+	gone := func() {
+		wait(t, "the stream to end", func() bool { return p.cur.Load() == nil })
+	}
+
+	evicted := ans.n.Counters.LinkEvicted.Load()
+	stop := flood(t, ans, func(int) string { return "127.0.0.9" })
+	wait(t, "the flood from one address", func() bool { return ans.n.Counters.LinkEvicted.Load() > evicted+100 })
+	for i := range 5 {
+		if !slow(50 * time.Millisecond) {
+			t.Fatalf("try %d: a flood from one address closed another's stream", i)
+		}
+		gone()
+	}
+	stop()
+
+	evicted = ans.n.Counters.LinkEvicted.Load()
+	stop = flood(t, ans, func(i int) string { return fmt.Sprintf("127.1.%d.%d", i/250%250, 1+i%250) })
+	defer stop()
+	wait(t, "the flood from many addresses", func() bool { return ans.n.Counters.LinkEvicted.Load() > evicted+100 })
+	// Slower still, so that more streams than are awaited at once arrive
+	// while it waits: were the oldest closed, it would never get through.
+	tries := 0
+	for !slow(100 * time.Millisecond) {
+		if tries++; tries == 150 {
+			t.Fatal("a slow peer never got through a flood from many addresses")
+		}
+	}
+	gone()
+	dial.st.mu.Lock()
+	before := dial.st.next
+	dial.st.mu.Unlock()
+	began := time.Now()
+	w.start(dial, tab, false)
+	linked(t, dial, ans, third)
+	if d := time.Since(began); d > 5*time.Second {
+		t.Fatalf("the links took %s to come up under a flood", d)
+	}
+	dial.st.mu.Lock()
+	spent := dial.st.next - before
+	dial.st.mu.Unlock()
+	// Two links: an offer and the one that confirms for each it opens, one
+	// for each it answers; and room for one stream lost to the flood.
+	if spent > 4+2 {
+		t.Fatalf("the gateway spent %d stamps to link under a flood", spent)
+	}
+}
+
+// What a link costs the end that opens it. A stream that is closed before
+// any answer has cost one stamp, and the next try comes no later for it. A
+// peer that cannot be reached costs one stamp, not one a try.
+func TestDialCost(t *testing.T) {
+	life := openingLife
+	openingLife = 300 * time.Millisecond // the offer kept for the next try is soon too old
+	t.Cleanup(func() { openingLife = life })
+	w, a, b1, b2, _ := three(t, "tm_site_test", false, 0x38)
+	dial, ans, _ := ends(a, b1, b2)
+	id := objfmt.TopicID("tm_site_test")
+	tab := &grants.Table{Network: id, Sequence: 1, Issued: 1, Expiry: 1 << 40,
+		Grants: []grants.Grant{grantOf(id, a, "2001:db8:a::/48"), grantOf(id, b1, "2001:db8:b::/48")},
+		Routes: []grants.Route{routeOf(id, a, "a", "2001:db8:a::/64"), routeOf(id, b1, "b", "2001:db8:b::/64")}}
+	var accepts atomic.Int64
+	closed := make(chan struct{})
+	go func() {
+		defer close(closed)
+		for {
+			c, err := ans.ll.Accept()
+			if err != nil {
+				return
+			}
+			accepts.Add(1)
+			_ = c.Close()
+		}
+	}()
+	spent := func() int64 { dial.st.mu.Lock(); defer dial.st.mu.Unlock(); return int64(dial.st.next) }
+	began := time.Now()
+	w.start(dial, tab, false)
+	wait(t, "four tries", func() bool { return accepts.Load() >= 4 })
+	// Three waits of a second to a second and a quarter. Were each put off
+	// twice as long as the last, the fourth try would come after seven.
+	if d := time.Since(began); d > 5500*time.Millisecond {
+		t.Fatalf("four tries took %s: a stream closed before any answer put the next try off", d)
+	}
+	if s, n := spent(), accepts.Load(); s < n || s > n+1 {
+		t.Fatalf("%d stamps spent on %d streams that were closed before any answer", s, n)
+	}
+	_ = ans.ll.Close()
+	<-closed
+	time.Sleep(500 * time.Millisecond) // the stream in hand ends
+	was := spent()
+	time.Sleep(3500 * time.Millisecond) // three tries or so
+	if s := spent(); s > was+1 {
+		t.Fatalf("%d stamps spent on a peer that cannot be reached", s-was)
+	}
+}
+
+// Openings are verified a few at a time. One that finds every place taken
+// and the line full, or that waits too long in it, is ended unchecked: its
+// stamp is not used, and it is good when shown again.
+func TestCheckBound(t *testing.T) {
+	was := checkWait
+	checkWait = 100 * time.Millisecond
+	t.Cleanup(func() { checkWait = was })
+	w, a, b1, b2, tab := three(t, "tm_site_test", false, 0x48)
+	dial, ans, third := ends(a, b1, b2)
+	w.start(ans, tab, false)
+	w.start(third, tab, false)
+	if cap(ans.n.checks) != MaxChecks {
+		t.Fatalf("%d openings are verified at once", cap(ans.n.checks))
+	}
+	for range MaxChecks {
+		ans.n.checks <- struct{}{}
+	}
+	p := ans.n.peers[dial.id]
+	sheet, car := dial.frames(t, offer(dial, ans.id, time.Now()))
+	c := show(t, ans, sheet, car)
+	wait(t, "the opening to give up its place in line", func() bool { return ans.n.Counters.LinkCheckBusy.Load() == 1 })
+	_, _ = io.ReadAll(c)
+	if ans.n.queued.Load() != 0 || len(ans.n.checks) != MaxChecks {
+		t.Fatalf("%d in line, %d being verified", ans.n.queued.Load(), len(ans.n.checks))
+	}
+	for range MaxChecks {
+		<-ans.n.checks
+	}
+	ans.n.queued.Store(MaxChecksWaiting) // the line is full
+	c = show(t, ans, sheet, car)
+	wait(t, "the opening to find the line full", func() bool { return ans.n.Counters.LinkCheckBusy.Load() == 2 })
+	_, _ = io.ReadAll(c)
+	if p.cur.Load() != nil || p.g.Counters.Offers.Load() != 0 || ans.n.queued.Load() != MaxChecksWaiting {
+		t.Fatal("an opening that was not checked took the link")
+	}
+	ans.n.queued.Store(0)
+	show(t, ans, sheet, car)
+	wait(t, "the same opening to be taken", func() bool { return p.g.Counters.Offers.Load() == 1 && p.cur.Load() != nil })
+	if ans.n.queued.Load() != 0 || len(ans.n.checks) != 0 {
+		t.Fatalf("%d in line, %d being verified, with nothing to verify", ans.n.queued.Load(), len(ans.n.checks))
+	}
+}
+
+// A fresh, verified opening of the peer's takes the link from a stream that
+// runs; a second one a moment later does not; and once that moment has
+// passed the peer's next stream takes it again.
+func TestDisplacement(t *testing.T) {
+	was := displaceEvery
+	displaceEvery = 1500 * time.Millisecond
+	t.Cleanup(func() { displaceEvery = was })
+	w, a, b1, b2, tab := three(t, "tm_site_test", false, 0x58)
+	for _, g := range []*gw{a, b1, b2} {
+		w.start(g, tab, false)
+	}
+	linked(t, a, b1, b2)
+	dial, ans, _ := ends(a, b1, b2)
+	p := ans.n.peers[dial.id]
+	s1, c1 := dial.frames(t, offer(dial, ans.id, time.Now()))
+	s2, c2 := dial.frames(t, offer(dial, ans.id, time.Now()))
+	old := p.cur.Load()
+	show(t, ans, s1, c1)
+	wait(t, "the running stream to be displaced", func() bool {
+		cur := p.cur.Load()
+		return ans.n.Counters.LinkDisplaced.Load() == 1 && cur != nil && cur != old
+	})
+	select {
+	case <-old.done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the displaced stream runs on")
+	}
+	cur := p.cur.Load()
+	c := show(t, ans, s2, c2)
+	wait(t, "the second to be refused", func() bool { return ans.n.Counters.LinkTooSoon.Load() >= 1 })
+	_, _ = io.ReadAll(c)
+	if ans.n.Counters.LinkDisplaced.Load() != 1 || p.cur.Load() != cur {
+		t.Fatal("the link changed streams twice in a moment")
+	}
+	linked(t, dial, ans)
+	if ans.n.Counters.LinkDisplaced.Load() != 2 {
+		t.Fatalf("%d streams displaced", ans.n.Counters.LinkDisplaced.Load())
+	}
+}
+
+// A batch of the topic's, in the clear, shown as a stream's opening is not
+// looked at: its stamp is not used, and the batch is delivered when it
+// comes by the topic.
+func TestClearBatchAsOpening(t *testing.T) {
+	w, a, b1, b2, tab := three(t, "tm_site_test", true, 0x68)
+	for _, g := range []*gw{a, b1, b2} {
+		w.start(g, tab, true)
+	}
+	linked(t, a, b1, b2)
+	dial, ans, _ := ends(a, b1, b2)
+	src := "2001:db8:a::10"
+	if dial != a {
+		src = "2001:db8:b::10"
+	}
+	id := objfmt.TopicID("tm_site_test")
+	st, _ := dial.st.Next(context.Background())
+	obj, _, err := fabric.Mint(context.Background(), dial.w, orig, dial.id, st, id, 1<<30, uint64(time.Now().UnixMicro()), //nolint:gosec // a test time
+		[][]byte{udp(src, "ff15::97", 1, 10)}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, _, _, err := carrier.DecodeBEEFWithID(obj, stamp.MaxProof)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sheet, err := dial.st.sheet.AtomicBEEF(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	strangers := ans.n.Counters.LinkStrangers.Load()
+	c := show(t, ans, sheet, tx.Bytes())
+	wait(t, "the batch to be turned away", func() bool { return ans.n.Counters.LinkStrangers.Load() == strangers+1 })
+	_, _ = io.ReadAll(c)
+	if ans.n.Counters.LinkDisplaced.Load() != 0 || !ans.n.peers[dial.id].up() {
+		t.Fatal("a batch of the topic's took a link")
+	}
+	sub, err := carrier.Submission("tm_site_test", obj, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := ans.n.Counters.InDelivered.Load()
+	ans.n.Delivery(context.Background(), objfmt.EncodeBEEFDelivery(id, sub))
+	if ans.n.Counters.InDelivered.Load() != before+1 {
+		t.Fatalf("the batch was not delivered by the topic after it was shown as an opening: %d replays",
+			ans.n.chk.Counters.Refused[fabric.Duplicate].Load())
+	}
 }

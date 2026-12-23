@@ -153,6 +153,26 @@ func TestNext(t *testing.T) {
 	if _, v := lt.Next(a("2001:db8:e::9"), 1, t0, all); v != NoPath {
 		t.Fatalf("a route with no grant under it: %v", v)
 	}
+	// A prefix two gateways of one site both hold is each one's own, every
+	// time it is asked.
+	for _, self := range [][33]byte{gwB1, gwB2} {
+		st, err := New(table(), self, 7, t0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for range 200 {
+			if _, v := st.Next(a("2001:db8:b:1::9"), 1, t0, all); v != Local {
+				t.Fatalf("a prefix this gateway and its site's other gateway both hold: %v", v)
+			}
+		}
+		if st.End() != time.Unix(int64(end), 0) || !st.Expiry().After(st.End()) {
+			t.Fatalf("the gateway's own end: %v, the file's %v", st.End(), st.Expiry())
+		}
+	}
+	// IPv4 destinations are looked up among IPv4 grants only.
+	if _, v := tab.Next(a("192.0.2.1"), 1, t0, all); v != Topic {
+		t.Fatalf("an IPv4 destination nothing names: %v", v)
+	}
 	if _, v := tab.Next(a("2001:db8:a:1::9"), 1, t0, all); v != Local {
 		t.Fatalf("this gateway's grant with no route: %v", v)
 	}

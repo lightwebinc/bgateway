@@ -123,10 +123,11 @@ type network struct {
 		Retry  dur    `json:"retry"`
 	} `json:"link"`
 	Plane struct {
-		Submit  string   `json:"submit"`
-		Deliver string   `json:"deliver"`
-		Copies  []string `json:"copies"`
-		Topic   string   `json:"topic"`
+		Submit         string   `json:"submit"`
+		Deliver        string   `json:"deliver"`
+		Copies         []string `json:"copies"`
+		Topic          string   `json:"topic"`
+		MaxConnections int      `json:"max_connections"`
 	} `json:"plane"`
 	AllowClearTopic bool `json:"allow_clear_topic"`
 	BatchPackets    int  `json:"batch_packets"`
@@ -219,6 +220,8 @@ func loadConfig(path string) (*config, error) {
 			return nil, fmt.Errorf(`%s: "batch_packets" is 1 to %d; "sheet_every" and "batch_wait" are not negative`, who, site.MaxBatch)
 		case len(n.Plane.Copies) > 64:
 			return nil, fmt.Errorf(`%s: at most 64 "plane.copies"`, who)
+		case n.Plane.MaxConnections < 0 || n.Plane.MaxConnections > maxDeliverConns:
+			return nil, fmt.Errorf(`%s: "plane.max_connections" is 1 to %d (0 is %d)`, who, maxDeliverConns, site.DefaultDeliverConns)
 		case len(n.Plane.Topic) > 64:
 			return nil, fmt.Errorf(`%s: "plane.topic" is longer than 64 bytes`, who)
 		case len(n.Plane.Topic) == 0 && len(n.Topic) > 64 && (n.Plane.Submit != "" || n.Plane.Deliver != "" || len(n.Plane.Copies) > 0):
@@ -340,6 +343,9 @@ func overlaps(t *grants.Table) []string {
 	}
 	return out
 }
+
+// maxDeliverConns is the most "plane.max_connections" may ask for.
+const maxDeliverConns = 4096
 
 // ready is a network whose files all checked.
 type ready struct {
@@ -519,7 +525,65 @@ type running struct {
 	dev     site.Device
 	binding *attach.Binding
 	net     *site.Network
-	done    chan error
+	err     error // how its run ended; read once it has
+
+	// A network can stop while the others run on, so what reads it while it
+	// runs holds mu.
+	mu     sync.Mutex
+	closed bool
+	last   map[string]any // its counters as it stopped
+}
+
+// line is the network's counters. The caller holds mu.
+func (r *running) line() map[string]any {
+	if r.closed || r.net == nil {
+		if r.last != nil {
+			return r.last
+		}
+		return map[string]any{"network": r.cfg.Name, "gateway": hex.EncodeToString(r.id[:]), "up": false}
+	}
+	line := map[string]any{"network": r.cfg.Name, "gateway": hex.EncodeToString(r.id[:]), "stamps_left": r.stamps.Left(), "up": true}
+	for k, v := range r.net.Snapshot() {
+		line[k] = v
+	}
+	return line
+}
+
+// close stops one network and takes everything it opened away, in the
+// reverse of the order it was opened in: its links and listeners, its
+// attachments and routes, its device, its files. Stamps reserved and not
+// used go back when release is set. A second call does nothing.
+func (r *running) close(stderr io.Writer, release bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed {
+		return
+	}
+	if r.net != nil {
+		r.last = r.line()
+		r.last["up"] = false
+		r.net.Close()
+	}
+	r.closed = true
+	if r.binding != nil {
+		bg, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		if err := r.binding.Close(bg); err != nil {
+			fmt.Fprintf(stderr, "bgw-site: %s: %v\n", r.cfg.Name, err)
+		}
+		cancel()
+	}
+	if cl, ok := r.dev.(io.Closer); ok && r.dev != nil {
+		_ = cl.Close()
+	}
+	if release {
+		if err := r.stamps.Release(); err != nil {
+			fmt.Fprintf(stderr, "bgw-site: %s: %v\n", r.cfg.Name, err)
+		}
+	}
+	if r.seen != nil {
+		_ = r.seen.Close()
+	}
+	r.home.Close()
 }
 
 func serve(ctx context.Context, path string, check bool, stats time.Duration, metrics string, stdout, stderr io.Writer, e env) error {
@@ -533,35 +597,24 @@ func serve(ctx context.Context, path string, check bool, stats time.Duration, me
 	}
 	now := time.Now()
 	var up []*running
+	var skipped []string
 	// Everything is checked before anything is opened; whatever was opened
 	// is closed in the reverse order, whichever way this ends.
 	defer func() {
 		for i := len(up) - 1; i >= 0; i-- {
-			r := up[i]
-			if r.net != nil {
-				r.net.Close()
-			}
-			if r.binding != nil {
-				bg, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-				if err := r.binding.Close(bg); err != nil {
-					fmt.Fprintf(stderr, "bgw-site: %s: %v\n", r.cfg.Name, err)
-				}
-				cancel()
-			}
-			if cl, ok := r.dev.(io.Closer); ok && r.dev != nil {
-				_ = cl.Close()
-			}
-			if r.seen != nil {
-				_ = r.seen.Close()
-			}
-			r.home.Close()
+			up[i].close(stderr, false)
 		}
 	}()
+	// A network whose files do not check (an expired static file, a proof
+	// or a signature that does not verify, a home with nothing to spend)
+	// does not start, and does not keep the others from starting.
 	for i := range c.Networks {
 		n := &c.Networks[i]
 		r, err := prepare(ctx, c, n, tracker, now, stderr)
 		if err != nil {
-			return fmt.Errorf("network %s: %w", n.Name, err)
+			fmt.Fprintf(stderr, "bgw-site: NETWORK %s IS SKIPPED AND DOES NOT START: %v\n", n.Name, err)
+			skipped = append(skipped, n.Name)
+			continue
 		}
 		up = append(up, &running{ready: r})
 		if check {
@@ -569,7 +622,13 @@ func serve(ctx context.Context, path string, check bool, stats time.Duration, me
 		}
 	}
 	if check {
+		if len(skipped) > 0 {
+			return fmt.Errorf("%d of %d networks do not check: %s", len(skipped), len(c.Networks), strings.Join(skipped, ", "))
+		}
 		return nil
+	}
+	if len(up) == 0 {
+		return fmt.Errorf("no network can start: %s", strings.Join(skipped, ", "))
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -603,7 +662,8 @@ func serve(ctx context.Context, path string, check bool, stats time.Duration, me
 			Verifier: &postage.Verifier{Headers: tracker, MaxBytes: stamp.MaxProof,
 				Policy: postage.Policy{MinValue: minValue(c), MaxAge: maxAge(c), MinConf: 1, Seen: r.seen}},
 			Stamps: r.stamps, Device: r.dev, MTU: n.MTU, Address: n.Address, Listen: n.Link.Listen,
-			Plane:      site.Plane{Topic: n.Plane.Topic, Submit: n.Plane.Submit, Deliver: n.Plane.Deliver, Copies: n.Plane.Copies},
+			Plane: site.Plane{Topic: n.Plane.Topic, Submit: n.Plane.Submit, Deliver: n.Plane.Deliver, Copies: n.Plane.Copies,
+				MaxConnections: n.Plane.MaxConnections},
 			ClearTopic: n.AllowClearTopic, Period: time.Duration(n.Link.Period), Retry: time.Duration(n.Link.Retry),
 			Batch: n.BatchPackets, BatchWait: time.Duration(n.BatchWait), SheetEvery: n.SheetEvery,
 			Routes: binding.Sync,
@@ -620,29 +680,41 @@ func serve(ctx context.Context, path string, check bool, stats time.Duration, me
 		if err != nil {
 			return fmt.Errorf("metrics: %w", err)
 		}
-		srv := metricsServer(up)
+		srv := metricsServer(up, skipped)
 		go func() { _ = srv.Serve(ln) }()
 		defer srv.Close()
 		fmt.Fprintf(stderr, "bgw-site: metrics at http://%s/metrics\n", ln.Addr())
 	}
+	// A network that cannot go on (its static file or its grant has ended,
+	// its stamps are spent, its device failed) stops alone: the others run
+	// on, and the gateway ends when none is left.
+	left := int64(len(up))
+	var leftMu sync.Mutex
 	for _, r := range up {
-		r.done = make(chan error, 1)
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			err := r.net.Run(ctx)
-			r.done <- err
-			if err != nil {
-				cancel() // one network that cannot go on ends the gateway
+			r.err = r.net.Run(ctx)
+			if r.err == nil {
+				return // the gateway is stopping
+			}
+			r.close(stderr, errors.Is(r.err, site.ErrExpired))
+			leftMu.Lock()
+			left--
+			rest := left
+			leftMu.Unlock()
+			fmt.Fprintf(stderr, "bgw-site: NETWORK %s HAS STOPPED: %v: its attachments and routes are removed and its links closed; %d of %d networks run on\n",
+				r.cfg.Name, r.err, rest, len(up))
+			if rest == 0 {
+				cancel()
 			}
 		}()
 	}
 	report := func(w io.Writer) {
 		for _, r := range up {
-			line := map[string]any{"network": r.cfg.Name, "gateway": hex.EncodeToString(r.id[:]), "stamps_left": r.stamps.Left()}
-			for k, v := range r.net.Snapshot() {
-				line[k] = v
-			}
+			r.mu.Lock()
+			line := r.line()
+			r.mu.Unlock()
 			_ = json.NewEncoder(w).Encode(line)
 		}
 	}
@@ -663,23 +735,25 @@ func serve(ctx context.Context, path string, check bool, stats time.Duration, me
 	<-ctx.Done()
 	wg.Wait()
 	var first error
-	for _, r := range up {
-		if err := <-r.done; err != nil && first == nil {
-			first = fmt.Errorf("network %s: %w", r.cfg.Name, err)
+	stopped := 0
+	for i := len(up) - 1; i >= 0; i-- {
+		r := up[i]
+		if r.err != nil {
+			stopped++
+			first = fmt.Errorf("network %s: %w", r.cfg.Name, r.err)
+			continue
 		}
-	}
-	if first == nil || errors.Is(first, site.ErrExpired) {
-		// A clean end, which the end of a static file is too (the error
-		// then makes a supervisor start the gateway again, on a newer
-		// file): stamps reserved and not used go back.
-		for _, r := range up {
-			if err := r.stamps.Release(); err != nil {
-				fmt.Fprintf(stderr, "bgw-site: %s: %v\n", r.cfg.Name, err)
-			}
-		}
+		// A clean end: stamps reserved and not used go back.
+		r.close(stderr, true)
 	}
 	report(stdout)
-	return first
+	if stopped == len(up) {
+		// No network was left. The error makes a supervisor start the
+		// gateway again, which the end of a static file wants: on a newer
+		// file.
+		return first
+	}
+	return nil
 }
 
 func grantsCmd(ctx context.Context, args []string, stdout, stderr io.Writer) error {

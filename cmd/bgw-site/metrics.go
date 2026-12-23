@@ -34,7 +34,9 @@ func label(s string) string {
 }
 
 // writeMetrics writes the networks' counters, one family at a time.
-func writeMetrics(w io.Writer, up []*running, now time.Time) {
+// bgw_site_network_up is 1 for a network that runs and 0 for one that was
+// skipped at the start or has stopped since.
+func writeMetrics(w io.Writer, up []*running, skipped []string, now time.Time) {
 	type sample struct {
 		network string
 		value   float64
@@ -45,11 +47,18 @@ func writeMetrics(w io.Writer, up []*running, now time.Time) {
 		families[name] = append(families[name], sample{network, v})
 		kind[name] = typ
 	}
+	for _, name := range skipped {
+		add("bgw_site_network_up", "gauge", name, 0)
+	}
 	for _, r := range up {
-		if r.net == nil {
+		name := r.cfg.Name
+		r.mu.Lock()
+		if r.closed || r.net == nil {
+			r.mu.Unlock()
+			add("bgw_site_network_up", "gauge", name, 0)
 			continue
 		}
-		name := r.cfg.Name
+		add("bgw_site_network_up", "gauge", name, 1)
 		for k, v := range r.net.Snapshot() {
 			if gauges[k] {
 				add("bgw_site_"+k, "gauge", name, float64(v))
@@ -60,6 +69,7 @@ func writeMetrics(w io.Writer, up []*running, now time.Time) {
 		add("bgw_site_stamps_left", "gauge", name, float64(r.stamps.Left()))
 		add("bgw_site_table_expiry_seconds", "gauge", name, r.net.Expires().Sub(now).Seconds())
 		add("bgw_site_table_sequence", "gauge", name, float64(r.table.Sequence))
+		r.mu.Unlock()
 	}
 	names := make([]string, 0, len(families))
 	for n := range families {
@@ -75,11 +85,11 @@ func writeMetrics(w io.Writer, up []*running, now time.Time) {
 }
 
 // metricsServer serves the counters at /metrics.
-func metricsServer(up []*running) *http.Server {
+func metricsServer(up []*running, skipped []string) *http.Server {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/metrics", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
-		writeMetrics(w, up, time.Now())
+		writeMetrics(w, up, skipped, time.Now())
 	})
 	return &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 }

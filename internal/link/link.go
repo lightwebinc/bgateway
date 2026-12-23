@@ -1,6 +1,7 @@
 package link
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -384,6 +385,10 @@ func (g *Gateway) Run(ctx context.Context, rw io.ReadWriter) error {
 // that record, and it is acted on before anything is read. FirstOffer says
 // beforehand whether it would be taken.
 func (g *Gateway) RunFirst(ctx context.Context, rw io.ReadWriter, first []byte) error {
+	return g.run(ctx, rw, first, nil)
+}
+
+func (g *Gateway) run(ctx context.Context, rw io.ReadWriter, first []byte, opening *Opening) error {
 	g.mu.Lock()
 	switch {
 	case g.closed:
@@ -440,7 +445,7 @@ func (g *Gateway) RunFirst(ctx context.Context, rw io.ReadWriter, first []byte) 
 		g.rmu.Unlock()
 		g.sync()
 		g.mu.Lock()
-		g.running, g.proven = false, false
+		g.running = false
 		g.mu.Unlock()
 	}()
 	if c, ok := rw.(io.Closer); ok {
@@ -491,7 +496,34 @@ func (g *Gateway) RunFirst(ctx context.Context, rw io.ReadWriter, first []byte) 
 			}
 		}
 	}()
-	if !g.cfg.Answer {
+	switch {
+	case opening != nil:
+		// The offer was made before the stream was: it is this stream's now.
+		g.mu.Lock()
+		o := g.offers[opening.ref]
+		if o != nil {
+			o.gen = gen
+			g.offered = g.cfg.Now()
+		}
+		show := o != nil && len(g.cfg.Certs) > 0
+		g.showed = show
+		g.mu.Unlock()
+		if o == nil {
+			return ErrNoOffer // it ended before it was used
+		}
+		g.wmu.Lock()
+		_, err := w.Write(opening.frames)
+		g.sent[opening.sheet] = true
+		g.wmu.Unlock()
+		if err != nil {
+			return err
+		}
+		if show {
+			if err := g.show(gen); err != nil {
+				return err
+			}
+		}
+	case !g.cfg.Answer:
 		if err := g.Offer(ctx); err != nil {
 			return err
 		}
@@ -666,37 +698,30 @@ func (g *Gateway) expire(now time.Time) {
 	}
 }
 
-// mint signs a carrier for r on this gateway's next stamp and writes it, its
-// sheet first when the peer has not been sent it on this stream. With no
-// stream, or on a stream newer than the one r was made for (gen), it spends
-// no stamp.
-func (g *Gateway) mint(ctx context.Context, r *record.Batch, gen uint64) error {
-	g.wmu.Lock()
-	defer g.wmu.Unlock()
-	if g.w == nil || g.wgen != gen {
-		return ErrNotRunning
-	}
+// build signs a carrier for r on this gateway's next stamp and returns it
+// with its sheet's name and proof. It writes nothing.
+func (g *Gateway) build(ctx context.Context, r *record.Batch) (id chainhash.Hash, proof, car []byte, err error) {
 	st, err := g.cfg.Stamps.Next(ctx)
 	if err != nil {
-		return fmt.Errorf("link: stamp: %w", err)
+		return id, nil, nil, fmt.Errorf("link: stamp: %w", err)
 	}
 	r.Publisher, r.Network, r.SheetKey = g.cfg.Identity, g.cfg.Network, st.Key
 	r.Created = uint64(g.cfg.Now().UnixMicro()) //nolint:gosec // a clock after 1970
 	payload, err := r.Encode()
 	if err != nil {
-		return err
+		return id, nil, nil, err
 	}
-	car, err := carrier.Mint(ctx, g.cfg.Wallet, g.cfg.Originator, stamp.Params(st.Key), payload, st.Sheet, st.Vout)
+	c, err := carrier.Mint(ctx, g.cfg.Wallet, g.cfg.Originator, stamp.Params(st.Key), payload, st.Sheet, st.Vout)
 	if err != nil {
-		return fmt.Errorf("link: mint: %w", err)
+		return id, nil, nil, fmt.Errorf("link: mint: %w", err)
 	}
-	id := *st.Sheet.TxID()
+	id = *st.Sheet.TxID()
 	g.rmu.Lock()
 	proof, ok := g.mine[id]
 	g.rmu.Unlock()
 	if !ok {
 		if proof, err = st.Sheet.AtomicBEEF(false); err != nil {
-			return fmt.Errorf("link: sheet proof: %w", err)
+			return id, nil, nil, fmt.Errorf("link: sheet proof: %w", err)
 		}
 		g.rmu.Lock()
 		g.mine[id] = proof
@@ -707,13 +732,104 @@ func (g *Gateway) mint(ctx context.Context, r *record.Batch, gen uint64) error {
 		}
 		g.rmu.Unlock()
 	}
+	return id, proof, c.Bytes(), nil
+}
+
+// mint signs a carrier for r on this gateway's next stamp and writes it, its
+// sheet first when the peer has not been sent it on this stream. With no
+// stream, or on a stream newer than the one r was made for (gen), it spends
+// no stamp.
+func (g *Gateway) mint(ctx context.Context, r *record.Batch, gen uint64) error {
+	g.wmu.Lock()
+	defer g.wmu.Unlock()
+	if g.w == nil || g.wgen != gen {
+		return ErrNotRunning
+	}
+	id, proof, car, err := g.build(ctx, r)
+	if err != nil {
+		return err
+	}
 	if !g.sent[id] {
 		if err := WriteFrame(g.w, KindSheet, proof); err != nil {
 			return err
 		}
 		g.sent[id] = true
 	}
-	return WriteFrame(g.w, KindCarrier, car.Bytes())
+	return WriteFrame(g.w, KindCarrier, car)
+}
+
+// Opening is the first offer of a stream, made before the stream exists:
+// the sheet and the carrier, ready to be written in one piece the moment a
+// connection opens.
+type Opening struct {
+	ref    [seal.OfferRefLen]byte
+	sheet  chainhash.Hash
+	frames []byte
+	made   time.Time
+}
+
+// Made is when the opening's offer was made. The peer answers it only while
+// it is fresh.
+func (o *Opening) Made() time.Time { return o.made }
+
+// Prepare makes the offer a stream will open with, and spends its stamp
+// now: the end that opens then has nothing to compute between connecting
+// and speaking. RunOpening uses it; Discard drops one that will not be used.
+func (g *Gateway) Prepare(ctx context.Context) (*Opening, error) {
+	if g.cfg.Answer {
+		return nil, fmt.Errorf("%w: the end that answers opens no stream", ErrConfig)
+	}
+	priv, pub, err := seal.OneTime()
+	if err != nil {
+		return nil, err
+	}
+	now := g.cfg.Now()
+	end := now.Add(2 * g.cfg.Period)
+	ref := seal.OfferRef(pub)
+	g.mu.Lock()
+	if g.closed {
+		g.mu.Unlock()
+		seal.Zero(priv)
+		return nil, ErrClosed
+	}
+	g.expire(now)
+	// The offer belongs to no stream yet (gen 0 is no stream's number).
+	o := &own{priv: priv, pub: pub, notAfter: end, keys: map[[seal.KeyRefLen]byte]*seal.Key{}}
+	g.offers[ref] = o
+	seq := g.next()
+	g.mu.Unlock()
+	id, proof, car, err := g.build(ctx, &record.Batch{Seq: seq, Type: record.TypeOffer,
+		Body: record.Offer{OneTime: pub, Receiver: g.cfg.Peer, NotAfter: uint32(end.Unix())}.Bytes()}) //nolint:gosec // before 2106
+	if err != nil {
+		g.mu.Lock()
+		if g.offers[ref] == o {
+			g.drop(ref, o)
+		}
+		g.mu.Unlock()
+		return nil, err
+	}
+	var b bytes.Buffer
+	_ = WriteFrame(&b, KindSheet, proof)
+	_ = WriteFrame(&b, KindCarrier, car)
+	return &Opening{ref: ref, sheet: id, frames: b.Bytes(), made: now}, nil
+}
+
+// Discard destroys the key of an opening that will not be used.
+func (g *Gateway) Discard(o *Opening) {
+	if o == nil {
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if own := g.offers[o.ref]; own != nil && own.gen == 0 {
+		g.drop(o.ref, own)
+	}
+}
+
+// RunOpening is Run on a stream that opens with o: its frames are written
+// at once, in one piece, and no other offer is made first.
+func (g *Gateway) RunOpening(ctx context.Context, rw io.ReadWriter, o *Opening) error {
+	return g.run(ctx, rw, nil, o)
 }
 
 // next uses up a seq. The caller holds mu.
@@ -1230,7 +1346,7 @@ func (g *Gateway) open(r *record.Batch) ([]byte, bool) {
 		o.keys[ref] = k
 	}
 	plain, err := k.Open(r.Seq, seal.AAD(record.Magic2, r.Publisher, r.Network, r.Type, r.Suite, r.KeyRef), r.Body)
-	if err == nil && o.gen == g.gen && g.running {
+	if err == nil && o.gen == g.gen {
 		g.proven = true // sealed to an offer made on this stream
 	}
 	return plain, err == nil

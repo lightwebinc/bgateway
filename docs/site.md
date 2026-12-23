@@ -125,18 +125,33 @@ rules added:
 | Rule | Why |
 |---|---|
 | A stream takes a link only after its opening frames (sheets, then one carrier) have verified: the peer's signature, a stamp not used before, and an offer made out to this gateway within the last 70 s | until then a stream touches no link, so a stranger can neither hold a peer's link nor keep the peer from it. Everything is read before anything is checked: a stream that stops short costs no check |
-| A stream that verifies takes the link from the stream that had it | a peer that restarted is back at once (`link_displaced`) |
+| A stream that verifies takes the link from the stream that had it, at most once in 5 s | a peer that restarted is back at once (`link_displaced`); a second change inside 5 s is refused (`link_too_soon`) and the peer tries again after `link.retry`, so a link cannot be made to flap |
 | A link carries traffic only once the peer has answered an offer made on that stream | an offer of the peer's proves nothing by itself: someone who read one can show it. The end that opens offers a second time, naming the answering end's offer, so both ends hold the proof |
 
-A stream costs the end that opens it two stamps (its offer, and the one
-that confirms) and the end that answers one. The end that opens must pay
-first: the end that answers spends nothing until that offer has verified.
-A try that does not connect costs nothing and is made again after
-`link.retry`; one that connected and brought no offer back is waited out
-twice as long each time, up to `link.period`.
+A stream costs the end that opens it one stamp when it is cut before the
+answer, and two otherwise (its offer, and the one that confirms); it costs
+the end that answers one. The end that opens must pay first: the end that
+answers spends nothing until that offer has verified.
 
-At most 16 streams are waited on at once for their opening frames, each
-for at most 10 s; one more ends the oldest of them (`link_evicted`).
+The end that opens makes its offer before it connects, so sheet and offer
+leave with the connection. A try that does not connect costs nothing more:
+the offer made for it is kept for the next try for 30 s, and none is made
+ahead again until a connection has opened. Every try comes `link.retry`
+after the last, and up to a quarter more, at random. A stream closed before
+any answer does not put the next try off.
+
+The end that answers bounds what it does for streams it does not know yet:
+
+| Bound | What happens past it |
+|---|---|
+| 16 streams waited on at once for their opening frames, each for at most 10 s | one more ends one of them, chosen at random (`link_evicted`) |
+| 2 of those from one source: an IPv4 address, or an IPv6 /64 | one more from that source ends one of that source's own |
+| 4 openings verified at once, 64 more in line for at most 2 s | the stream is ended unchecked and its stamp is not used (`link_check_busy`); only a stream that names a gateway this one answers gets in line |
+
+`plane.deliver` is counted apart from `link.listen`: nothing that connects
+to one closes or refuses a connection to the other. It holds at most
+`plane.max_connections`; one more closes the connection that has been
+silent longest (`topic_evicted`).
 
 ## The configuration file
 
@@ -173,6 +188,7 @@ Each network:
 | `plane.topic` | none | the name the plane carries the network under, at most 64 bytes; required with any other `plane` field |
 | `plane.submit` | none | the plane's ingress: submission records are written here |
 | `plane.deliver` | none | accept delivery records here |
+| `plane.max_connections` | `256` | connections held at `plane.deliver`, 1 to 4096 |
 | `plane.copies` | none | other gateways' `plane.deliver` addresses: each topic batch is also written to each (a lab without a plane) |
 | `batch_packets`, `batch_wait` | `8`, `5ms` | packets in a batch, and the longest one waits |
 | `sheet_every` | `16` | every this many topic batches carry the sheet's proof |
@@ -184,16 +200,28 @@ the counters to stderr that often; they are always written once at the end.
 A bare port is that port on 127.0.0.1; it is off by default. Every counter
 of [the table below](#what-is-refused-and-the-counters) is
 `bgw_site_<name>_total{network="<name>"}`; the gauges are `bgw_site_links`,
-`bgw_site_links_up`, `bgw_site_stamps_left`, `bgw_site_table_sequence` and
-`bgw_site_table_expiry_seconds` (seconds until the static file ends).
+`bgw_site_links_up`, `bgw_site_stamps_left`, `bgw_site_table_sequence`,
+`bgw_site_table_expiry_seconds` (seconds until the network stops at this
+gateway) and `bgw_site_network_up` (1 for a network that runs, 0 for one
+that was skipped at start or has stopped). A network that is not up has no
+other series.
 
 ## When the static file ends
 
-A gateway says so on stderr one hour and five minutes ahead. At the end it
-stops cleanly (routes and devices removed, unused stamps given back) and
-exits with status 1, so that a supervisor starts it again; it starts only
-on a file that has not ended. One network's file ending stops the whole
-gateway. A new file is read at start only: there is no reload.
+A network stops at a gateway when its static file ends, or when the
+gateway's own grant in it does, whichever is first. The gateway says so on
+stderr one hour and five minutes ahead.
+
+Each network of a gateway stands alone:
+
+| When | What happens |
+|---|---|
+| At start, a network's files do not check (the file has ended, a proof or signature does not verify, the home has no stamps) | that network is skipped (`NETWORK <name> IS SKIPPED AND DOES NOT START` on stderr) and the others start. `-check` exits with status 1 |
+| A network ends, or cannot go on (stamps spent, device failed) | that network stops (`NETWORK <name> HAS STOPPED`): links and listeners closed, attachments and routes removed, and at an end unused stamps given back. The others run on |
+| No network is left | the gateway exits with status 1, so that a supervisor starts it again |
+
+A new file is read at start only: there is no reload. A network that was
+skipped or has stopped starts again with the gateway.
 
 `state/grants.seq` holds the highest sequence taken and the hash of that
 table, written durably. A file below that sequence is refused, and so is a
@@ -330,6 +358,9 @@ One JSON line per network. Each counter is one cause.
 | `in_oversize`, `in_source_routed`, `in_malformed`, `in_not_ipv6` | arrived over the limit, source routed, or not IPv6 |
 | `link_strangers` | a stream that did not open with a good offer, made out to this gateway, of a gateway it answers |
 | `link_displaced`, `link_evicted` | a stream ended because the peer opened a newer one that verified; a stream still waited on, ended to make room |
+| `link_too_soon` | a verified stream refused: the link had changed streams less than 5 s before |
+| `link_check_busy` | a stream ended unchecked: too many openings were being verified |
+| `topic_evicted` | a `plane.deliver` connection closed to make room: the one silent longest |
 | `link_other_offer` | an offer made out to another gateway |
 | `link_screened` | a carrier on a link for another network, or packets in the clear: dropped before its stamp is looked at |
 | `link_double_use`, `topic_refused_double_use` | a stamp used before, on either path |
@@ -344,10 +375,13 @@ One JSON line per network. Each counter is one cause.
 
 | Limit | Why |
 |---|---|
-| The static file is read once at start | a new file needs a restart; the gateway stops itself when its file ends |
-| A flood of connections can delay a link | more than 16 new streams inside the moment a peer's opening frames take to arrive push the peer's stream out; it tries again after `link.retry`, at two stamps a try |
+| The static file is read once at start | a new file needs a restart; a network stops itself when its file or the gateway's grant ends |
+| A network that cannot be attached at start ends the gateway | only files that do not check are skipped; a device, VRF or listener that cannot be opened is an error for the whole start |
+| A flood from many addresses can cost a peer a try | a peer's opening leaves with its connection, so it is seldom still waited on when a stream is chosen to make room; when it is, the peer tries again after `link.retry`, at one stamp |
+| A flood from a peer's own address, or IPv6 /64, shares its two places | gateways behind one address with a flooding host can lose tries to it |
+| The first stream after a peer could not be reached for 30 s is slower to speak | its offer is made after the connection opens, not before, so it is waited on for longer |
 | A stream cut on its way can be shown once | an offer made out to this gateway within the last 70 s that it never read takes the link's stream from the peer until the peer opens the next one (`link.retry`); it carries no traffic meanwhile, and costs this gateway one stamp |
-| The end that opens pays for every stream | two stamps, also when the other end does not answer; the wait between tries grows up to `link.period` |
+| The end that opens pays for every stream | one stamp for each stream that connects and is not answered, one every `link.retry` for as long as that lasts; two for a stream that is answered |
 | A silent `plane.deliver` connection is closed after 10 minutes | the sender opens a new one; this gateway's own `plane.copies` do so before they write |
 | A killed gateway leaves its VRF and, until it starts again, its VLAN sub-interface | the next start takes both over; the VRF then stays after a clean stop |
 | The owner signs the whole table | envelope kinds 2 and 3 (one grant, one route signed on its own) are named and not read |

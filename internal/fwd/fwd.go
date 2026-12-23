@@ -50,6 +50,12 @@ type held struct {
 	expiry uint64
 }
 
+// Who holds a grant for a prefix.
+const (
+	heldSelf uint8 = 1 << iota
+	heldOther
+)
+
 type route struct {
 	gateway [33]byte
 	salt    uint64 // of the gateway's key, for the flow's choice
@@ -66,8 +72,13 @@ type Table struct {
 	grants map[[33]byte][]held
 	routes map[netip.Prefix][]route
 	bits   []int // prefix lengths present, longest first
-	peers  []Peer
-	seed   uint64
+	// Who holds a grant for a prefix, ended or not, by the prefix itself:
+	// what a lookup of a destination no route names reads, one probe for
+	// each prefix length the grants use.
+	held  map[netip.Prefix]uint8
+	hbits []int
+	peers []Peer
+	seed  uint64
 }
 
 // New builds the table of a verified static file for the gateway self.
@@ -86,6 +97,22 @@ func New(t *grants.Table, self [33]byte, seed uint64, now time.Time) (*Table, er
 	if !tab.Member(self, now) {
 		return nil, ErrNotMember
 	}
+	tab.held = map[netip.Prefix]uint8{}
+	hlen := map[int]bool{}
+	for key, hs := range tab.grants {
+		who := heldOther
+		if key == self {
+			who = heldSelf
+		}
+		for _, h := range hs {
+			tab.held[h.prefix] |= who
+			if !hlen[h.prefix.Bits()] {
+				hlen[h.prefix.Bits()] = true
+				tab.hbits = append(tab.hbits, h.prefix.Bits())
+			}
+		}
+	}
+	sort.Ints(tab.hbits)
 	var site []byte
 	for i := range t.Routes {
 		if r := &t.Routes[i]; r.Gateway == self && len(r.Site) > 0 {
@@ -158,6 +185,17 @@ func (t *Table) cover(key [33]byte, p netip.Prefix) uint64 {
 }
 
 func unix(now time.Time) uint64 { return uint64(max(now.Unix(), 0)) } //nolint:gosec // not negative
+
+// End is when this gateway's part in the network ends: the last of its own
+// grants, which is no later than the static file's end. After it the
+// gateway may sign for nothing and nothing is delivered to it.
+func (t *Table) End() time.Time {
+	var end uint64
+	for _, h := range t.grants[t.self] {
+		end = max(end, h.expiry)
+	}
+	return time.Unix(int64(min(end, t.expiry, 1<<62)), 0) //nolint:gosec // bounded
+}
 
 // Expiry is when the static file ends: nothing is granted or reached after.
 func (t *Table) Expiry() time.Time { return time.Unix(int64(min(t.expiry, 1<<62)), 0) } //nolint:gosec // bounded
@@ -269,15 +307,22 @@ func (t *Table) Next(dst netip.Addr, flow uint64, now time.Time, up func([33]byt
 	if named {
 		return none, NoPath
 	}
-	for key, hs := range t.grants {
-		for _, h := range hs {
-			if h.prefix.Contains(dst) {
-				if key == t.self {
-					return none, Local
-				}
-				return none, NoPath
-			}
+	// This gateway's own grant is looked for first: a prefix it shares with
+	// another gateway of its site is its site's, whatever else holds it.
+	var who uint8
+	for _, n := range t.hbits {
+		if n > dst.BitLen() {
+			break
 		}
+		if p, err := dst.Prefix(n); err == nil {
+			who |= t.held[p]
+		}
+	}
+	switch {
+	case who&heldSelf != 0:
+		return none, Local
+	case who&heldOther != 0:
+		return none, NoPath
 	}
 	return none, Topic
 }
