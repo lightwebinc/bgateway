@@ -1887,7 +1887,7 @@ not by us.
 
 What binds first is the sender's minting: one sheet transaction every 6.5
 s, each to be mined before its stamps are good, and the coin to fund it.
-The router's check does not bind: one core checks seven to nine such flows.
+The router's check does not bind: one core checks six to nine such flows.
 A larger sheet mints less often but holds more coin unspent; a sender
 sizes sheets to its rate. The plane's own ingress limits are the network's
 terms and were not measured against postage here.
