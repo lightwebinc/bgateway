@@ -18,6 +18,7 @@ you run; it has no mainnet or testnet path
 | `bgw-router` | The router: reads BRC-149 delivery records from a TCP listener or a file, checks each batch, applies policy B, rewrites and emits; serves Prometheus text and the bflow usage tap, and reads bflow's funded-state feed | `cmd/bgw-router` over `internal/fabric`, `internal/park`, `internal/treesource`, `internal/policy`, `internal/emit` |
 | `bgw-pub` | The publisher: synthetic IPv6/UDP, pcap or TUN packets, batched under the batch window, one carrier per batch on a stamp of the home's sheets, written as BRC-149 submission records to a plane ingress; optionally serves its own sheets over HTTP. `bgw-pub chain` funds the home, mints and keeps the sheets, registers certified addresses and exports the headers a router trusts | `internal/pubsink` (publisher, batcher, packet sources, sheet store), `internal/fabric`, `internal/realtree` (the home) |
 | `bgw-link` | One end of a unicast link: sealed batches of IP packets on stamps, checked from headers ([link.md](link.md)) | `internal/link`, `internal/record`, `internal/seal`, `internal/stamp`, `internal/realtree` |
+| `bgw-site` | A site gateway: one VRF per network, TUN and 802.1Q attachments, routes from the owner's signed static file, each packet to the gateway that holds its route over a sealed link or to the network's topic, a source check at both doors ([site.md](site.md)) | `cmd/bgw-site` over `internal/grants`, `internal/fwd`, `internal/attach`, `internal/site`, `internal/link`, `internal/fabric` |
 | `bgw-dissect` | A capture of a consumer's BEEF lane taken apart layer by layer: outer TCP/IP, the BRC-149 records, the BEEF, the carrier transaction, the batch record and the inner packets; it decodes and checks nothing | `cmd/bgw-dissect` over `internal/carrier`, `internal/record` |
 | `bgw-bench` | The router end to end on one host: a publisher process writing delivery records over loopback into a router stage, swept over ECDSA backends, batch shapes and core counts | `cmd/bgw-bench` |
 
@@ -440,6 +441,7 @@ go-sdk is pinned at exactly v1.7.11, the version bcommon v0.68.0 requires.
 | `internal/pubsink` | The publisher's side: batcher, publisher, packet sources, the sheet store, and the send log |
 | `internal/realtree` | The home on a regtest chain you run: wallet, pool, sheets, registration, lock, funding, minting through `producer.Payer`, the stamp source that never hands a stamp out twice, and the headers export |
 | `internal/link`, `internal/seal` | The unicast link and its sealing ([link.md](link.md)) |
+| `internal/grants`, `internal/fwd`, `internal/attach`, `internal/site` | The site gateway: the signed static file, the forwarding table, the VRF and its attachments, one network at a gateway ([site.md](site.md)) |
 | `internal/lab` | A synthetic chain for tests and `bgw-bench`: header store, Merkle proofs, keys |
 | `internal/fakenode` | Tests only: a node and an arcade in process, mining real headers over real Merkle trees |
 | `internal/docscheck` | Tests only: every `bench/` file the documents cite exists and is not gitignored |

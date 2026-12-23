@@ -1,6 +1,7 @@
 package link
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -138,6 +139,19 @@ type Config struct {
 	// this gateway's first offer on every stream: at most MaxCerts, each at
 	// most MaxCert bytes.
 	Certs [][]byte
+	// Seq, when set, numbers this gateway's batches in place of a count of
+	// its own: a gateway with several links on one network shares one, so
+	// a seq never repeats across them while it runs.
+	Seq *atomic.Uint64
+	// Confirm makes the end that opened a stream offer once more when the
+	// peer's first offer there is taken, so the peer too holds an offer that
+	// answers one of its own (Proven). It costs that end one more stamp a
+	// stream.
+	Confirm bool
+	// WriteTimeout, when not zero, bounds each write to a stream that has
+	// write deadlines (a network connection): a write that takes longer
+	// ends the stream.
+	WriteTimeout time.Duration
 	// Now is the clock; nil is time.Now.
 	Now func() time.Time
 }
@@ -160,6 +174,7 @@ type Counters struct {
 	Unopened   atomic.Uint64 // sealed, and no key of ours opens it
 	BadBody    atomic.Uint64 // opened, and not packets
 	BadOffer   atomic.Uint64 // an offer that ends too late or has ended
+	OtherOffer atomic.Uint64 // an offer made out to another gateway
 	Parked     atomic.Uint64 // carriers held for a sheet
 	ParkFull   atomic.Uint64 // carriers dropped: too many held
 	ParkAged   atomic.Uint64 // carriers dropped: their sheet did not come in time
@@ -180,6 +195,7 @@ type own struct {
 	pub      [33]byte
 	notAfter time.Time
 	keys     map[[seal.KeyRefLen]byte]*seal.Key
+	gen      uint64 // the stream it was made on
 }
 
 // peerOffer is the peer's offer this gateway seals to, and what it made for
@@ -263,6 +279,7 @@ type Gateway struct {
 	seq       uint64
 	offered   time.Time // when the last offer was made
 	heard     bool      // the peer's offer was taken on this stream
+	proven    bool      // the peer answered an offer made on this stream
 	quiet     func()    // lifts the wait for the peer's first offer
 	kick      chan struct{}
 	offers    map[[seal.OfferRefLen]byte]*own
@@ -360,6 +377,18 @@ func New(cfg Config) (*Gateway, error) {
 // When rw is an io.Closer, Run closes it when ctx ends, which is what lets a
 // blocked read return; with any other stream the caller ends it.
 func (g *Gateway) Run(ctx context.Context, rw io.ReadWriter) error {
+	return g.RunFirst(ctx, rw, nil)
+}
+
+// RunFirst is Run on a stream whose first record the caller has already had
+// the verifier check (its stamp is in the record of stamps used): first is
+// that record, and it is acted on before anything is read. FirstOffer says
+// beforehand whether it would be taken.
+func (g *Gateway) RunFirst(ctx context.Context, rw io.ReadWriter, first []byte) error {
+	return g.run(ctx, rw, first, nil)
+}
+
+func (g *Gateway) run(ctx context.Context, rw io.ReadWriter, first []byte, opening *Opening) error {
 	g.mu.Lock()
 	switch {
 	case g.closed:
@@ -374,7 +403,7 @@ func (g *Gateway) Run(ctx context.Context, rw io.ReadWriter) error {
 	gen := g.gen
 	g.dropPeer()
 	g.parked, g.nPark = map[chainhash.Hash]*waiting{}, 0
-	g.heard, g.quiet = false, nil
+	g.heard, g.quiet, g.proven = false, nil, false
 	g.certs, g.certTries, g.showed = map[netip.Addr]struct{}{}, 0, false
 	g.early, g.asked, g.again, g.reshown = false, false, false, false
 	// An answering end spends nothing on a stream until the peer has
@@ -389,8 +418,16 @@ func (g *Gateway) Run(ctx context.Context, rw io.ReadWriter) error {
 	g.rmu.Lock()
 	g.replies = replies
 	g.rmu.Unlock()
+	var w io.Writer = rw
+	if d, ok := rw.(interface{ SetWriteDeadline(time.Time) error }); ok && g.cfg.WriteTimeout > 0 {
+		w = &timed{w: rw, d: d, limit: g.cfg.WriteTimeout, end: func() {
+			if c, ok := rw.(io.Closer); ok {
+				_ = c.Close()
+			}
+		}}
+	}
 	g.wmu.Lock()
-	g.w, g.wgen, g.sent = rw, gen, map[chainhash.Hash]bool{}
+	g.w, g.wgen, g.sent = w, gen, map[chainhash.Hash]bool{}
 	g.wmu.Unlock()
 
 	ctx, cancel := context.WithCancel(ctx)
@@ -430,7 +467,7 @@ func (g *Gateway) Run(ctx context.Context, rw io.ReadWriter) error {
 				return
 			case r := <-replies:
 				g.wmu.Lock()
-				_ = WriteFrame(rw, r.kind, r.object)
+				_ = WriteFrame(w, r.kind, r.object)
 				g.wmu.Unlock()
 			}
 		}
@@ -459,10 +496,40 @@ func (g *Gateway) Run(ctx context.Context, rw io.ReadWriter) error {
 			}
 		}
 	}()
-	if !g.cfg.Answer {
+	switch {
+	case opening != nil:
+		// The offer was made before the stream was: it is this stream's now.
+		g.mu.Lock()
+		o := g.offers[opening.ref]
+		if o != nil {
+			o.gen = gen
+			g.offered = g.cfg.Now()
+		}
+		show := o != nil && len(g.cfg.Certs) > 0
+		g.showed = show
+		g.mu.Unlock()
+		if o == nil {
+			return ErrNoOffer // it ended before it was used
+		}
+		g.wmu.Lock()
+		_, err := w.Write(opening.frames)
+		g.sent[opening.sheet] = true
+		g.wmu.Unlock()
+		if err != nil {
+			return err
+		}
+		if show {
+			if err := g.show(gen); err != nil {
+				return err
+			}
+		}
+	case !g.cfg.Answer:
 		if err := g.Offer(ctx); err != nil {
 			return err
 		}
+	}
+	if first != nil {
+		g.act(first)
 	}
 	for {
 		kind, obj, err := ReadFrame(rw)
@@ -499,6 +566,35 @@ func (g *Gateway) Run(ctx context.Context, rw io.ReadWriter) error {
 			g.Counters.Skipped.Add(1)
 		}
 	}
+}
+
+// timed bounds each write: one that fails, or takes longer than limit, ends
+// the stream.
+type timed struct {
+	w     io.Writer
+	d     interface{ SetWriteDeadline(time.Time) error }
+	limit time.Duration
+	end   func()
+}
+
+func (t *timed) Write(b []byte) (int, error) {
+	_ = t.d.SetWriteDeadline(time.Now().Add(t.limit))
+	n, err := t.w.Write(b)
+	if err != nil {
+		t.end()
+	}
+	return n, err
+}
+
+// Proven reports whether the peer has, on the stream that runs, answered an
+// offer this gateway made on that stream: it sent an offer that names one,
+// or a sealed batch that opened under one. Only the holder of the peer's key,
+// reading this stream now, can have: a copy of anything it sent elsewhere or
+// earlier proves nothing.
+func (g *Gateway) Proven() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.running && g.proven
 }
 
 // keep is the housekeeping: what has ended is destroyed, carriers that
@@ -602,37 +698,30 @@ func (g *Gateway) expire(now time.Time) {
 	}
 }
 
-// mint signs a carrier for r on this gateway's next stamp and writes it, its
-// sheet first when the peer has not been sent it on this stream. With no
-// stream, or on a stream newer than the one r was made for (gen), it spends
-// no stamp.
-func (g *Gateway) mint(ctx context.Context, r *record.Batch, gen uint64) error {
-	g.wmu.Lock()
-	defer g.wmu.Unlock()
-	if g.w == nil || g.wgen != gen {
-		return ErrNotRunning
-	}
+// build signs a carrier for r on this gateway's next stamp and returns it
+// with its sheet's name and proof. It writes nothing.
+func (g *Gateway) build(ctx context.Context, r *record.Batch) (id chainhash.Hash, proof, car []byte, err error) {
 	st, err := g.cfg.Stamps.Next(ctx)
 	if err != nil {
-		return fmt.Errorf("link: stamp: %w", err)
+		return id, nil, nil, fmt.Errorf("link: stamp: %w", err)
 	}
 	r.Publisher, r.Network, r.SheetKey = g.cfg.Identity, g.cfg.Network, st.Key
 	r.Created = uint64(g.cfg.Now().UnixMicro()) //nolint:gosec // a clock after 1970
 	payload, err := r.Encode()
 	if err != nil {
-		return err
+		return id, nil, nil, err
 	}
-	car, err := carrier.Mint(ctx, g.cfg.Wallet, g.cfg.Originator, stamp.Params(st.Key), payload, st.Sheet, st.Vout)
+	c, err := carrier.Mint(ctx, g.cfg.Wallet, g.cfg.Originator, stamp.Params(st.Key), payload, st.Sheet, st.Vout)
 	if err != nil {
-		return fmt.Errorf("link: mint: %w", err)
+		return id, nil, nil, fmt.Errorf("link: mint: %w", err)
 	}
-	id := *st.Sheet.TxID()
+	id = *st.Sheet.TxID()
 	g.rmu.Lock()
 	proof, ok := g.mine[id]
 	g.rmu.Unlock()
 	if !ok {
 		if proof, err = st.Sheet.AtomicBEEF(false); err != nil {
-			return fmt.Errorf("link: sheet proof: %w", err)
+			return id, nil, nil, fmt.Errorf("link: sheet proof: %w", err)
 		}
 		g.rmu.Lock()
 		g.mine[id] = proof
@@ -643,17 +732,111 @@ func (g *Gateway) mint(ctx context.Context, r *record.Batch, gen uint64) error {
 		}
 		g.rmu.Unlock()
 	}
+	return id, proof, c.Bytes(), nil
+}
+
+// mint signs a carrier for r on this gateway's next stamp and writes it, its
+// sheet first when the peer has not been sent it on this stream. With no
+// stream, or on a stream newer than the one r was made for (gen), it spends
+// no stamp.
+func (g *Gateway) mint(ctx context.Context, r *record.Batch, gen uint64) error {
+	g.wmu.Lock()
+	defer g.wmu.Unlock()
+	if g.w == nil || g.wgen != gen {
+		return ErrNotRunning
+	}
+	id, proof, car, err := g.build(ctx, r)
+	if err != nil {
+		return err
+	}
 	if !g.sent[id] {
 		if err := WriteFrame(g.w, KindSheet, proof); err != nil {
 			return err
 		}
 		g.sent[id] = true
 	}
-	return WriteFrame(g.w, KindCarrier, car.Bytes())
+	return WriteFrame(g.w, KindCarrier, car)
+}
+
+// Opening is the first offer of a stream, made before the stream exists:
+// the sheet and the carrier, ready to be written in one piece the moment a
+// connection opens.
+type Opening struct {
+	ref    [seal.OfferRefLen]byte
+	sheet  chainhash.Hash
+	frames []byte
+	made   time.Time
+}
+
+// Made is when the opening's offer was made. The peer answers it only while
+// it is fresh.
+func (o *Opening) Made() time.Time { return o.made }
+
+// Prepare makes the offer a stream will open with, and spends its stamp
+// now: the end that opens then has nothing to compute between connecting
+// and speaking. RunOpening uses it; Discard drops one that will not be used.
+func (g *Gateway) Prepare(ctx context.Context) (*Opening, error) {
+	if g.cfg.Answer {
+		return nil, fmt.Errorf("%w: the end that answers opens no stream", ErrConfig)
+	}
+	priv, pub, err := seal.OneTime()
+	if err != nil {
+		return nil, err
+	}
+	now := g.cfg.Now()
+	end := now.Add(2 * g.cfg.Period)
+	ref := seal.OfferRef(pub)
+	g.mu.Lock()
+	if g.closed {
+		g.mu.Unlock()
+		seal.Zero(priv)
+		return nil, ErrClosed
+	}
+	g.expire(now)
+	// The offer belongs to no stream yet (gen 0 is no stream's number).
+	o := &own{priv: priv, pub: pub, notAfter: end, keys: map[[seal.KeyRefLen]byte]*seal.Key{}}
+	g.offers[ref] = o
+	seq := g.next()
+	g.mu.Unlock()
+	id, proof, car, err := g.build(ctx, &record.Batch{Seq: seq, Type: record.TypeOffer,
+		Body: record.Offer{OneTime: pub, Receiver: g.cfg.Peer, NotAfter: uint32(end.Unix())}.Bytes()}) //nolint:gosec // before 2106
+	if err != nil {
+		g.mu.Lock()
+		if g.offers[ref] == o {
+			g.drop(ref, o)
+		}
+		g.mu.Unlock()
+		return nil, err
+	}
+	var b bytes.Buffer
+	_ = WriteFrame(&b, KindSheet, proof)
+	_ = WriteFrame(&b, KindCarrier, car)
+	return &Opening{ref: ref, sheet: id, frames: b.Bytes(), made: now}, nil
+}
+
+// Discard destroys the key of an opening that will not be used.
+func (g *Gateway) Discard(o *Opening) {
+	if o == nil {
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if own := g.offers[o.ref]; own != nil && own.gen == 0 {
+		g.drop(o.ref, own)
+	}
+}
+
+// RunOpening is Run on a stream that opens with o: its frames are written
+// at once, in one piece, and no other offer is made first.
+func (g *Gateway) RunOpening(ctx context.Context, rw io.ReadWriter, o *Opening) error {
+	return g.run(ctx, rw, nil, o)
 }
 
 // next uses up a seq. The caller holds mu.
 func (g *Gateway) next() uint64 {
+	if g.cfg.Seq != nil {
+		return g.cfg.Seq.Add(1)
+	}
 	g.seq++
 	return g.seq
 }
@@ -675,12 +858,18 @@ func (g *Gateway) Offer(ctx context.Context) error {
 		return ErrClosed
 	}
 	g.expire(now)
-	o := &own{priv: priv, pub: pub, notAfter: end, keys: map[[seal.KeyRefLen]byte]*seal.Key{}}
+	o := &own{priv: priv, pub: pub, notAfter: end, keys: map[[seal.KeyRefLen]byte]*seal.Key{}, gen: g.gen}
 	g.offers[ref] = o
 	seq, gen := g.next(), g.gen
+	// The offer names the peer's offer taken on this stream, if any: the
+	// peer then knows this one was made by a reader of its own.
+	var answers [seal.OfferRefLen]byte
+	if g.heard && g.peer != nil {
+		answers = seal.OfferRef(g.peer.oneTime)
+	}
 	g.mu.Unlock()
 	err = g.mint(ctx, &record.Batch{Seq: seq, Type: record.TypeOffer,
-		Body: record.Offer{OneTime: pub, NotAfter: uint32(end.Unix())}.Bytes()}, gen) //nolint:gosec // before 2106
+		Body: record.Offer{OneTime: pub, Receiver: g.cfg.Peer, Answers: answers, NotAfter: uint32(end.Unix())}.Bytes()}, gen) //nolint:gosec // before 2106
 	g.mu.Lock()
 	if err != nil {
 		if g.offers[ref] == o {
@@ -973,33 +1162,82 @@ func (g *Gateway) act(payload []byte) {
 	}
 }
 
-// takeOffer holds the peer's offer if it is good and ends later than the one
-// held, and makes the one-time key this gateway seals to it with.
-func (g *Gateway) takeOffer(r *record.Batch) {
+// checkOffer judges an offer of the peer's in a verified record: its form,
+// that it is made out to this gateway, its end, and, when first (the offer
+// an answering end has yet to answer on a stream), that it was made just
+// now. It counts what it refuses. The caller holds mu when first is read
+// from the gateway's state; it reads none itself.
+func (g *Gateway) checkOffer(r *record.Batch, first bool, now time.Time) (record.Offer, time.Time, bool) {
 	o, err := record.ParseOffer(r.Body)
 	if err != nil {
 		g.Counters.BadOffer.Add(1)
-		return
+		return o, time.Time{}, false
 	}
-	now := g.cfg.Now()
+	// An offer names its receiver, under the publisher's signature: one
+	// made out to another gateway of the network, shown here by anyone who
+	// read it, is not taken.
+	if o.Receiver != g.cfg.Identity {
+		g.Counters.OtherOffer.Add(1)
+		return o, time.Time{}, false
+	}
 	end := time.Unix(int64(o.NotAfter), 0)
 	if !now.Before(end) || end.After(now.Add(2*g.cfg.Period+Skew)) {
 		g.Counters.BadOffer.Add(1)
-		return
+		return o, end, false
 	}
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.expire(now)
 	// The offer an answering end answers must have been made just now: an
 	// offer names no stream, so without this an old one of the peer's that
 	// this end never recorded, shown on a new stream by anyone, would cost
 	// it a stamp and hold the stream.
-	if g.cfg.Answer && !g.heard {
+	if first {
 		made := time.UnixMicro(int64(min(r.Created, math.MaxInt64))) //nolint:gosec // bounded
 		if d := now.Sub(made); d > g.cfg.FirstFrame+Skew || d < -Skew {
 			g.Counters.BadOffer.Add(1)
-			return
+			return o, end, false
 		}
+	}
+	return o, end, true
+}
+
+// FirstOffer reports whether payload, a record the verifier has checked
+// (publisher, stamp, signature), is an offer of the peer's that an answering
+// end would take as the first of a new stream. It changes nothing but the
+// counters of what it refuses.
+func (g *Gateway) FirstOffer(payload []byte) bool {
+	r, err := record.DecodeBatch(payload)
+	switch {
+	case err != nil:
+		g.Counters.Refused.Add(1)
+		return false
+	case r.Publisher != g.cfg.Peer:
+		g.Counters.NotAllowed.Add(1)
+		return false
+	case r.Network != g.cfg.Network:
+		g.Counters.WrongNet.Add(1)
+		return false
+	case r.Type != record.TypeOffer:
+		g.Counters.Skipped.Add(1)
+		return false
+	}
+	_, _, ok := g.checkOffer(r, true, g.cfg.Now())
+	return ok
+}
+
+// takeOffer holds the peer's offer if it is good and ends later than the one
+// held, and makes the one-time key this gateway seals to it with.
+func (g *Gateway) takeOffer(r *record.Batch) {
+	now := g.cfg.Now()
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.expire(now)
+	o, end, ok := g.checkOffer(r, g.cfg.Answer && !g.heard, now)
+	if !ok {
+		return
+	}
+	// The peer names an offer of ours made on this stream: it is reading
+	// this stream, now.
+	if mine := g.offers[o.Answers]; mine != nil && mine.gen == g.gen {
+		g.proven = true
 	}
 	if g.peer != nil && !end.After(g.peer.notAfter) {
 		g.Counters.OfferKept.Add(1)
@@ -1031,9 +1269,11 @@ func (g *Gateway) takeOffer(r *record.Batch) {
 		if g.quiet != nil {
 			g.quiet()
 		}
-		if g.cfg.Answer {
+		if g.cfg.Answer || g.cfg.Confirm {
 			// The peer is who it says: answer with an offer of our own,
-			// from the housekeeping, never from the read loop.
+			// from the housekeeping, never from the read loop. The end that
+			// opened the stream has offered already; with Config.Confirm it
+			// offers once more, now naming the peer's offer.
 			g.offered = time.Time{}
 			select {
 			case g.kick <- struct{}{}:
@@ -1106,5 +1346,11 @@ func (g *Gateway) open(r *record.Batch) ([]byte, bool) {
 		o.keys[ref] = k
 	}
 	plain, err := k.Open(r.Seq, seal.AAD(record.Magic2, r.Publisher, r.Network, r.Type, r.Suite, r.KeyRef), r.Body)
+	if err == nil && o.gen == g.gen {
+		g.proven = true // sealed to an offer made on this stream
+	}
 	return plain, err == nil
 }
+
+// Sealed reports whether the gateway delivers sealed batches only.
+func (g *Gateway) Sealed() bool { return !g.cfg.AllowClear }
