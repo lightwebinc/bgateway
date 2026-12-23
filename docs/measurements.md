@@ -1883,11 +1883,11 @@ not by us.
 | Sheets of 1,023 a minute | 9.2, one transaction of about 50 kB every 6.5 s |
 | Cost at the mainnet rate | 925 sat a second, 0.46 USD an hour |
 | Cost on the lab chain | 7,840 sat a second, 3.90 USD an hour at the same price |
-| Router check at one core (section 15.6, 64x1280) | 823 to 1,503 batches a second: a 156-a-second flow takes 10 to 19% of one core |
+| Router check at one core (section 15.6, 64x1280) | 1,064 to 1,503 batches a second: a 156-a-second flow takes 10 to 15% of one core |
 
 What binds first is the sender's minting: one sheet transaction every 6.5
 s, each to be mined before its stamps are good, and the coin to fund it.
-The router's check does not bind: one core checks five to ten such flows.
+The router's check does not bind: one core checks seven to nine such flows.
 A larger sheet mints less often but holds more coin unspent; a sender
 sizes sheets to its rate. The plane's own ingress limits are the network's
 terms and were not measured against postage here.
