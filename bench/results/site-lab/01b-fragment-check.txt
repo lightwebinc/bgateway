@@ -1,0 +1,27 @@
+[host-a1] bgw_site_in_delivered_total{network="blue"} 19
+[host-a1] bgw_site_out_packets_total{network="blue"} 947
+[host-a1] bgw_site_out_too_big_total{network="blue"} 10
+[host-a1] bgw_site_out_unicast_total{network="blue"} 926
+[host-a2] bgw_site_in_delivered_total{network="blue"} 637
+[host-a2] bgw_site_out_packets_total{network="blue"} 25
+[host-a2] bgw_site_out_too_big_total{network="blue"} 1
+[host-a2] bgw_site_out_unicast_total{network="blue"} 17
+[host-b1] bgw_site_in_delivered_total{network="blue"} 943
+[host-b1] bgw_site_in_packets_total{network="blue"} 943
+--- 2001:db8:b::10 ping statistics ---
+10 packets transmitted, 9 received, +1 errors, 10% packet loss, time 1812ms
+rtt min/avg/max/mdev = 16.786/18.527/22.063/1.864 ms
+Ip6ReasmOKs                     12                 0.0
+Ip6ReasmFails                   0                  0.0
+Ip6FragOKs                      13                 0.0
+Ip6FragCreates                  26                 0.0
+[host-a1] bgw_site_in_delivered_total{network="blue"} 19
+[host-a1] bgw_site_out_packets_total{network="blue"} 947
+[host-a1] bgw_site_out_too_big_total{network="blue"} 10
+[host-a1] bgw_site_out_unicast_total{network="blue"} 926
+[host-a2] bgw_site_in_delivered_total{network="blue"} 655
+[host-a2] bgw_site_out_packets_total{network="blue"} 44
+[host-a2] bgw_site_out_too_big_total{network="blue"} 2
+[host-a2] bgw_site_out_unicast_total{network="blue"} 35
+[host-b1] bgw_site_in_delivered_total{network="blue"} 961
+[host-b1] bgw_site_in_packets_total{network="blue"} 961
