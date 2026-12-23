@@ -170,7 +170,7 @@ fail closed: a policy with no topics serves none, and one with no
 | `mixed_families` | bool | allow a batch to mix IPv4 and IPv6 packets |
 | `max_age_ms` | integer | the router's own age policy: a batch created longer ago is dropped as `late` |
 | `allow_source_routed` | bool | admit packets whose header destination is not their final one (an IPv6 Routing header with segments left, an IPv4 source route); off by default |
-| `funded` | `{"unknown", "credit_window_ms", "throttle"}` | gate every publisher on bflow's funded-state feed ([bflow-seam.md](bflow-seam.md)); `credit_window_ms` at most 24 h |
+| `funded` | `{"unknown", "credit_window_ms", "throttle", "channels"}` | gate every publisher on bflow's funded-state feed ([bflow-seam.md](bflow-seam.md)); `credit_window_ms` at most 24 h; `channels` maps a publisher key to the channel id it pays by, judged by the door ([bflow-seam.md](bflow-seam.md#channel-senders-the-door)) |
 | `terms` | any | carried for the commercial layer; not read |
 
 A minimal policy for the publisher's synthetic packets (source
@@ -563,7 +563,7 @@ writes the same text to stderr at the end. Every series is `bgw_router_*`:
 | Policy and emit | `policy_allowed_packets_total`, `policy_dropped_packets_total{reason}`, `rewrite_dropped_packets_total{reason}`, `emitted_packets_total`, `emit_errors_total`, `beef_through_errors_total`, `seq_gaps_total`, `seq_regressions_total` |
 | Per publisher | `publisher_batches_forwarded_total`, `publisher_packets_forwarded_total`, `publisher_bytes_forwarded_total`, `publisher_batches_refused_total`, `publisher_batch_bytes_refused_total`, `publisher_packets_refused_total`, `publisher_bytes_refused_total`, `meter_publisher_slots`, `meter_slot_promotions_total` |
 | Certified addresses (with `-cert`) | `certificates`, `certified_total`, `not_certified_total` |
-| bflow seam | `usage_records_total`, `usage_records_dropped_total`, `usage_overflow_total`, `usage_keys`, `usage_ring_records`, `funded_feed_polls_total{result}`, `funded_feed_stale`, `funded_feed_age_seconds`, `funded_credit_window_seconds`, `funded_publishers{state}` |
+| bflow seam | `usage_records_total`, `usage_records_dropped_total`, `usage_overflow_total`, `usage_keys`, `usage_ring_records`, `funded_feed_polls_total{result}`, `funded_feed_stale`, `funded_feed_age_seconds`, `funded_credit_window_seconds`, `funded_publishers{state}`, `channel_publishers`, `channel_decisions_total{result}` |
 
 The refusal reasons before policy: `delivery`, `oversize`, `malformed`,
 `shape`, `sheet_miss`, `bad_sheet`, `not_allowed`, `duplicate`,

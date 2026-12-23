@@ -418,3 +418,94 @@ func TestDecideFundedBEEFThrough(t *testing.T) {
 		t.Fatalf("after the debt refilled: %+v", d)
 	}
 }
+
+func TestParseFeedPayers(t *testing.T) {
+	raw, err := os.ReadFile("testdata/bflow-feed-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := ParseFeed(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	funded, _ := parseFeedKey("02540319a515c4f9133cc39774f82cdf5f63d03e54a4bf4d679fbcd1008112dec8")
+	lapsed, _ := parseFeedKey("02a18943a025bdb7368315b16536c42b36681f8b9899475e30ff2726398e27c596")
+	ab, _ := ParseChannelID(strings.Repeat("ab", 32))
+	cd, _ := ParseChannelID(strings.Repeat("cd", 32))
+	if len(f.Payers) != 2 || f.Payers[funded].State != FeedFunded || f.Payers[lapsed].State != FeedThrottled ||
+		len(f.Payers[funded].Channels) != 1 || f.Payers[funded].Channels[0] != ab || f.Payers[lapsed].Channels[0] != cd {
+		t.Fatalf("payers %+v", f.Payers)
+	}
+
+	gen := time.Date(2026, 9, 28, 0, 0, 0, 0, time.UTC)
+	a := hexKey(pubA)
+	good := strings.Replace(feedDocFor(gen, 1000, 1, 1, nil), `"payers":{}`,
+		`"payers":{"`+a+`":{"channels":["`+strings.Repeat("ab", 32)+`"],"gate":"funded","since":"x","state":"funded"}}`, 1)
+	if _, err := ParseFeed([]byte(good)); err != nil {
+		t.Fatal(err)
+	}
+	many := make([]string, MaxPayerChannels+1)
+	for i := range many {
+		many[i] = fmt.Sprintf("%q", fmt.Sprintf("%064x", i))
+	}
+	for name, d := range map[string]string{
+		"payer key":         strings.Replace(good, a, a[:64], 1),
+		"payer state":       strings.Replace(good, `"state":"funded"`, `"state":"lapsed"`, 1),
+		"uppercase channel": strings.Replace(good, strings.Repeat("ab", 32), strings.Repeat("AB", 32), 1),
+		"short channel":     strings.Replace(good, strings.Repeat("ab", 32), strings.Repeat("ab", 31), 1),
+		"not hex":           strings.Replace(good, strings.Repeat("ab", 32), strings.Repeat("zz", 32), 1),
+		"too many channels": strings.Replace(good, `["`+strings.Repeat("ab", 32)+`"]`, "["+strings.Join(many, ",")+"]", 1),
+	} {
+		if _, err := ParseFeed([]byte(d)); !errors.Is(err, ErrFeed) {
+			t.Errorf("%s: err %v, want ErrFeed", name, err)
+		}
+	}
+}
+
+func TestFundedChannels(t *testing.T) {
+	ch := strings.Repeat("ab", 32)
+	for _, bad := range []map[string]string{
+		{hexKey(pubA): strings.Repeat("ab", 31)},
+		{hexKey(pubA)[:64]: ch},
+	} {
+		if _, err := newFunded(FundedRule{Channels: bad}, 1280); err == nil {
+			t.Errorf("%v accepted", bad)
+		}
+	}
+	f, err := newFunded(FundedRule{Channels: map[string]string{hexKey(pubA): ch}}, 1280)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.Channels() != 1 {
+		t.Fatalf("channels %d", f.Channels())
+	}
+	t0 := time.Date(2026, 9, 28, 0, 0, 0, 0, time.UTC)
+	feed, _ := ParseFeed([]byte(feedDocFor(t0, 60_000, 0, 0, map[[33]byte]string{pubA: "funded", pubB: "funded"})))
+	if err := f.Apply(feed, t0); err != nil {
+		t.Fatal(err)
+	}
+	// Registered with no judge: slowed, whatever the publishers member says.
+	if st := f.State(pubA, t0); st != FeedThrottled {
+		t.Fatalf("no judge: %v", st)
+	}
+	id, _ := ParseChannelID(ch)
+	var asked [32]byte
+	// The judge is asked outside the rule's lock: it may read the feed.
+	f.SetJudge(func(pub [33]byte, c [32]byte) FeedState {
+		asked = c
+		if a := f.Payer(pub, c); !a.Have || a.Listed {
+			t.Errorf("payer answer %+v", a)
+		}
+		return FeedDropped
+	})
+	if st := f.State(pubA, t0); st != FeedDropped || asked != id {
+		t.Fatalf("judge: %v asked %x", st, asked)
+	}
+	// An unregistered publisher reads the publishers member as before.
+	if st := f.State(pubB, t0); st != FeedFunded {
+		t.Fatalf("unregistered: %v", st)
+	}
+	if a := (&Funded{}).Payer(pubA, id); a.Have {
+		t.Fatal("an answer with no feed")
+	}
+}

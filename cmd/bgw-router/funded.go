@@ -51,6 +51,9 @@ type fundedFeed struct {
 	now    func() time.Time
 	polls  [numPollResults]atomic.Uint64
 	last   atomic.Value // string: the last poll error, for the log
+	// channels judges the publishers the rule registers a channel for
+	// (channel.go); nil when it registers none.
+	channels *channelDoor
 }
 
 // newFundedFeed checks spec: http://<loopback IP literal>:<port>/<path> or
@@ -199,5 +202,8 @@ func (ff *fundedFeed) writeMetrics(w func(format string, args ...any)) {
 	w("# HELP bgw_router_funded_publishers Publishers the feed held lists, per state.\n# TYPE bgw_router_funded_publishers gauge\n")
 	for s := policy.FeedFunded; s <= policy.FeedDropped; s++ {
 		w("bgw_router_funded_publishers{state=%q} %d\n", s.String(), st.Counts[s])
+	}
+	if ff.channels != nil {
+		ff.channels.writeMetrics(w)
 	}
 }

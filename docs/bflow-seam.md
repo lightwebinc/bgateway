@@ -186,6 +186,57 @@ the held feed's `generated_at`),
 `bgw_router_funded_credit_window_seconds`, and
 `bgw_router_funded_publishers{state=...}`.
 
+## Channel senders: the door
+
+A publisher may instead pay by a channel it presents to the router's door
+(program 39 step S4): the channel as a proof kind beside the stamp. The
+router keeps its batches' stamp checks as before; the channel decides
+whether it carries them. The funded rule registers the publisher's channel:
+
+```json
+"funded": {
+  "credit_window_ms": 0,
+  "channels": {"<publisher key, 66 hex>": "<channel id, 64 hex>"}
+}
+```
+
+The publisher key is the channel's payer key: one registration (the
+interest key and the payer key are one, interest-admission design 6.1). A
+registered publisher is judged by bcommon's `door` on proof kind 2, the
+channel id (`door.AdmitChannel`). The door asks its channel source, which
+is the feed's `payers` member as last applied: the payer's `state` across
+its channels, and whether its `channels` list holds the registered id. The
+answer stands for the credit window from the feed's `generated_at` (plus one
+second of rounding), and the door refuses an answer past it.
+
+| Feed: the payer, with this channel | Door | Router |
+| --- | --- | --- |
+| `funded` | OK | forwards under the rest of policy B |
+| `throttled` (bflow: a lapsed channel) | admitted, slow | slows: the feed's token bucket, reason `unfunded_throttle` |
+| `dropped` (bflow: delinquent or closed) | refused | stops: reason `unfunded` |
+| not listed, or listed without this channel | refused | stops: reason `unfunded` |
+| no feed, or none within the credit window | refused for now (stale) | slows: never stopped by an outage alone |
+
+So an unpaid sender is slowed, then stopped, as bflow's gate moves its
+channel from lapsed to delinquent, and is forwarded again on its first
+batch after the feed shows the channel funded. For a registered publisher
+the feed's `publishers` member is not read. A publisher the rule does not
+register is judged by `publishers` as above.
+
+The feed's `payers` member is read with the same bounds: each payer key
+under the strict parser, `state` one of the three above, at most 64 channel
+ids a payer, each 64 lowercase hex characters, and at most 65,536 payers.
+A rule registers at most 65,536 channels; a key or an id that does not
+parse refuses the policy.
+
+Metrics: `bgw_router_channel_publishers` (registrations) and
+`bgw_router_channel_decisions_total{result="funded|slow|stopped|stale"}`,
+one per batch of a registered publisher.
+
+`cmd/bgw-router/channel_test.go` runs it over TCP with a fake feed: funded,
+lapsed (slowed), delinquent (stopped), paid again (resumed), and an outage
+held for the credit window and then slowed.
+
 ## Running it over loopback
 
 `bgw-pub -deliver` writes each submission as the delivery record the plane

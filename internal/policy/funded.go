@@ -43,6 +43,12 @@ type FundedRule struct {
 	// first feed arrives (a feed's own throttle replaces it). Absent, it is
 	// one packet and one MTU per second.
 	Throttle *FeedThrottle `json:"throttle,omitempty"`
+	// Channels registers publishers that pay by a channel: publisher key
+	// (66 lowercase hex) to the channel id it presents (64 lowercase hex).
+	// The publisher key is the channel's payer key: one registration. A
+	// registered publisher is judged by the door on its channel (SetJudge:
+	// the feed's payers member), not by the feed's publishers member.
+	Channels map[string]string `json:"channels,omitempty"`
 }
 
 // FeedThrottle is the feed's token bucket for a throttled publisher.
@@ -96,6 +102,10 @@ const (
 	// DefaultCreditWindow applies when neither the rule nor the feed names
 	// one.
 	DefaultCreditWindow = time.Minute
+	// MaxPayerChannels bounds the channels a feed may list for one payer.
+	MaxPayerChannels = 64
+	// MaxRuleChannels bounds the channels a funded rule may register.
+	MaxRuleChannels = 1 << 16
 	// FeedVersion is the feed's v.
 	FeedVersion = 1
 
@@ -126,11 +136,22 @@ type Feed struct {
 	CreditWindow time.Duration // zero when the feed names none
 	Throttle     FeedThrottle
 	Publishers   map[[33]byte]FeedState
+	// Payers is each payer key's state across its channels, and the
+	// channels: what the door reads for a publisher that pays by a
+	// registered channel.
+	Payers map[[33]byte]FeedPayer
+}
+
+// FeedPayer is one payer's entry in the feed.
+type FeedPayer struct {
+	State    FeedState
+	Channels [][32]byte
 }
 
 type feedDoc struct {
 	CreditWindowMS uint64               `json:"credit_window_ms"`
 	GeneratedAt    string               `json:"generated_at"`
+	Payers         map[string]payerDoc  `json:"payers"`
 	Publishers     map[string]feedEntry `json:"publishers"`
 	Throttle       FeedThrottle         `json:"throttle"`
 	V              uint64               `json:"v"`
@@ -139,6 +160,13 @@ type feedDoc struct {
 type feedEntry struct {
 	Since string `json:"since"`
 	State string `json:"state"`
+}
+
+type payerDoc struct {
+	Channels []string `json:"channels"`
+	Gate     string   `json:"gate"`
+	Since    string   `json:"since"`
+	State    string   `json:"state"`
 }
 
 // ParseFeed decodes a funded-state feed document. The byte bound comes
@@ -165,6 +193,9 @@ func ParseFeed(data []byte) (*Feed, error) {
 	if len(d.Publishers) > MaxFeedPublishers {
 		return nil, fmt.Errorf("%w: %d publishers, at most %d", ErrFeed, len(d.Publishers), MaxFeedPublishers)
 	}
+	if len(d.Payers) > MaxFeedPublishers {
+		return nil, fmt.Errorf("%w: %d payers, at most %d", ErrFeed, len(d.Payers), MaxFeedPublishers)
+	}
 	gen, err := time.Parse(feedTimeLayout, d.GeneratedAt)
 	if err != nil {
 		return nil, fmt.Errorf("%w: generated_at %q", ErrFeed, d.GeneratedAt)
@@ -189,7 +220,44 @@ func ParseFeed(data []byte) (*Feed, error) {
 		}
 		f.Publishers[pub] = st
 	}
+	if len(d.Payers) > 0 {
+		f.Payers = make(map[[33]byte]FeedPayer, len(d.Payers))
+	}
+	for k, e := range d.Payers {
+		payer, err := parseFeedKey(k)
+		if err != nil {
+			return nil, fmt.Errorf("%w: payer: %v", ErrFeed, err)
+		}
+		st, err := parseFeedState(e.State)
+		if err != nil {
+			return nil, fmt.Errorf("%w: payer %s: %v", ErrFeed, k, err)
+		}
+		if len(e.Channels) > MaxPayerChannels {
+			return nil, fmt.Errorf("%w: payer %s: %d channels, at most %d", ErrFeed, k, len(e.Channels), MaxPayerChannels)
+		}
+		fp := FeedPayer{State: st, Channels: make([][32]byte, 0, len(e.Channels))}
+		for _, c := range e.Channels {
+			id, err := ParseChannelID(c)
+			if err != nil {
+				return nil, fmt.Errorf("%w: payer %s: %v", ErrFeed, k, err)
+			}
+			fp.Channels = append(fp.Channels, id)
+		}
+		f.Payers[payer] = fp
+	}
 	return f, nil
+}
+
+// ParseChannelID reads a channel id: 64 lowercase hex characters.
+func ParseChannelID(s string) ([32]byte, error) {
+	var out [32]byte
+	if len(s) != 64 || strings.ToLower(s) != s {
+		return out, fmt.Errorf("channel %.70q is not 64 lowercase hex characters", s)
+	}
+	if _, err := hex.Decode(out[:], []byte(s)); err != nil {
+		return out, fmt.Errorf("channel %q: %v", s, err)
+	}
+	return out, nil
 }
 
 // parseFeedKey reads a publisher key: 66 lowercase hex characters, a
@@ -310,6 +378,10 @@ type Funded struct {
 	lim     *limiter
 	limFor  FeedThrottle
 	limSet  bool
+	// channels is the rule's registrations; judge decides a registered
+	// publisher on its channel (SetJudge).
+	channels map[[33]byte][32]byte
+	judge    func(pub [33]byte, channel [32]byte) FeedState
 }
 
 func newFunded(r FundedRule, mtu int) (*Funded, error) {
@@ -325,6 +397,23 @@ func newFunded(r FundedRule, mtu int) (*Funded, error) {
 		return nil, fmt.Errorf("policy: funded.credit_window_ms %d is above %v", r.CreditWindowMs, MaxCreditWindow)
 	}
 	f.window = time.Duration(r.CreditWindowMs) * time.Millisecond
+	if len(r.Channels) > MaxRuleChannels {
+		return nil, fmt.Errorf("policy: funded.channels: %d, at most %d", len(r.Channels), MaxRuleChannels)
+	}
+	for k, c := range r.Channels {
+		pub, err := parseFeedKey(k)
+		if err != nil {
+			return nil, fmt.Errorf("policy: funded.channels: %v", err)
+		}
+		id, err := ParseChannelID(c)
+		if err != nil {
+			return nil, fmt.Errorf("policy: funded.channels: publisher %s: %v", k, err)
+		}
+		if f.channels == nil {
+			f.channels = map[[33]byte][32]byte{}
+		}
+		f.channels[pub] = id
+	}
 	f.pre = FeedThrottle{BytesPerSecond: uint64(mtu), PacketsPerSecond: 1}
 	if r.Throttle != nil {
 		f.pre = *r.Throttle
@@ -379,9 +468,19 @@ func (f *Funded) staleLocked(now time.Time) bool {
 
 // State is the publisher's state at now: the feed's entry (or the rule's
 // unknown state) while the feed is fresh or within its credit window, and
-// throttled once the window has passed or before any feed.
+// throttled once the window has passed or before any feed. A publisher the
+// rule registers a channel for is the judge's (SetJudge), asked outside the
+// rule's lock; throttled while no judge is set.
 func (f *Funded) State(pub [33]byte, now time.Time) FeedState {
 	f.mu.Lock()
+	if ch, ok := f.channels[pub]; ok {
+		judge := f.judge
+		f.mu.Unlock()
+		if judge == nil {
+			return FeedThrottled
+		}
+		return judge(pub, ch)
+	}
 	defer f.mu.Unlock()
 	if f.staleLocked(now) {
 		return FeedThrottled
@@ -437,6 +536,55 @@ func (f *Funded) takeObject(pub [33]byte, packets, n int, now time.Time) bool {
 	lim := f.limiterLocked(now)
 	f.mu.Unlock()
 	return lim != nil && lim.takeObject(pub, packets, n, now)
+}
+
+// SetJudge sets what decides a publisher the rule registers a channel for:
+// the router's door, on the channel's standing in the feed (Payer).
+func (f *Funded) SetJudge(judge func(pub [33]byte, channel [32]byte) FeedState) {
+	f.mu.Lock()
+	f.judge = judge
+	f.mu.Unlock()
+}
+
+// Channels is how many publishers the rule registers a channel for.
+func (f *Funded) Channels() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.channels)
+}
+
+// PayerAnswer is the feed's word on one payer's channel.
+type PayerAnswer struct {
+	// Have: a feed is held. GeneratedAt and Window are its generated_at
+	// and the credit window in force (plus generated_at's whole-second
+	// rounding): how long the answer stands.
+	Have        bool
+	GeneratedAt time.Time
+	Window      time.Duration
+	// Listed: the feed lists the payer with this channel; State is then the
+	// payer's state across its channels.
+	Listed bool
+	State  FeedState
+}
+
+// Payer answers from the feed held whether it lists channel for payer, and
+// in which state. It never reads the network.
+func (f *Funded) Payer(payer [33]byte, channel [32]byte) PayerAnswer {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.feed == nil {
+		return PayerAnswer{}
+	}
+	a := PayerAnswer{Have: true, GeneratedAt: f.feed.GeneratedAt, Window: f.windowLocked(f.feed) + feedRounding}
+	if e, ok := f.feed.Payers[payer]; ok {
+		for _, c := range e.Channels {
+			if c == channel {
+				a.Listed, a.State = true, e.State
+				break
+			}
+		}
+	}
+	return a
 }
 
 // FundedStatus is what the router exports about the feed.
