@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"flag"
 	"net/netip"
@@ -439,4 +440,52 @@ func FuzzVerify(f *testing.F) {
 			t.Fatalf("two encodings of one table:\n%x\n%x", b, again)
 		}
 	})
+}
+
+// The JSON form reads back to the same table.
+func TestJSON(t *testing.T) {
+	tab := vectorTable()
+	b, err := json.Marshal(tab.JSON())
+	if err != nil {
+		t.Fatal(err)
+	}
+	back, err := ParseJSON(b, vecNetwork)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, _ := tab.Encode()
+	got, err := back.Encode()
+	if err != nil || !bytes.Equal(got, want) {
+		t.Fatalf("the JSON form changed the table: %v", err)
+	}
+	if _, err := ParseJSON(b, sha256.Sum256([]byte("another"))); !errors.Is(err, ErrNetwork) {
+		t.Fatalf("another network: %v", err)
+	}
+	// The short form: no preference, no authority.
+	_, a := keyOf(0x21)
+	short := `{"sequence":1,"issued":"2027-01-01T00:00:00Z","expiry":"2027-02-01T00:00:00Z",
+	 "grants":[{"member":"` + hex.EncodeToString(a[:]) + `","prefixes":[{"prefix":"2001:db8:a::/48","max_length":64}],"role":1,"evidence":1,"expiry":"2027-02-01T00:00:00Z","sequence":1}],
+	 "routes":[{"gateway":"` + hex.EncodeToString(a[:]) + `","prefixes":["2001:db8:a::/64"],"locators":[{"address":"[2001:db8:ffff::a]:8750","priority":1,"weight":1,"transport":1}],"expiry":"2027-02-01T00:00:00Z","sequence":1}]}`
+	st, err := ParseJSON([]byte(short), vecNetwork)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Routes[0].Preference != DefaultPreference || st.Routes[0].Authority[0].Kind != EvidenceGrant {
+		t.Fatalf("defaults: %+v", st.Routes[0])
+	}
+	if _, err := st.Encode(); err != nil {
+		t.Fatal(err)
+	}
+	for name, bad := range map[string]string{
+		"an unknown field": `{"sequence":1,"issued":"2027-01-01T00:00:00Z","expiry":"2027-02-01T00:00:00Z","grants":[],"routes":[],"extra":1}`,
+		"no expiry":        `{"sequence":1,"issued":"2027-01-01T00:00:00Z","grants":[],"routes":[]}`,
+		"a short key":      `{"sequence":1,"issued":"2027-01-01T00:00:00Z","expiry":"2027-02-01T00:00:00Z","grants":[{"member":"02ab"}],"routes":[]}`,
+		"two values":       `{"sequence":1,"issued":"2027-01-01T00:00:00Z","expiry":"2027-02-01T00:00:00Z","grants":[],"routes":[]} {}`,
+		"no max_length": `{"sequence":1,"issued":"2027-01-01T00:00:00Z","expiry":"2027-02-01T00:00:00Z","routes":[],
+		   "grants":[{"member":"` + hex.EncodeToString(a[:]) + `","prefixes":[{"prefix":"2001:db8:a::/48"}],"role":1,"evidence":1,"expiry":"2027-02-01T00:00:00Z","sequence":1}]}`,
+	} {
+		if _, err := ParseJSON([]byte(bad), vecNetwork); err == nil {
+			t.Errorf("%s: read", name)
+		}
+	}
 }

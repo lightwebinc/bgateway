@@ -1,0 +1,58 @@
+package site
+
+import (
+	"reflect"
+	"strings"
+	"sync/atomic"
+	"unicode"
+
+	"github.com/lightwebinc/bgateway/internal/fabric"
+)
+
+// snake writes a field name in lower case with underscores.
+func snake(s string) string {
+	s = strings.ReplaceAll(s, "IPv6", "Ipv6")
+	var b strings.Builder
+	for i, r := range s {
+		if unicode.IsUpper(r) && i > 0 {
+			b.WriteByte('_')
+		}
+		b.WriteRune(unicode.ToLower(r))
+	}
+	return b.String()
+}
+
+// add sums every counter of v (a pointer to a struct of atomic.Uint64)
+// into out, under prefix.
+func add(out map[string]uint64, prefix string, v any) {
+	rv := reflect.ValueOf(v).Elem()
+	for i := range rv.NumField() {
+		if c, ok := rv.Field(i).Addr().Interface().(*atomic.Uint64); ok {
+			out[prefix+snake(rv.Type().Field(i).Name)] += c.Load()
+		}
+	}
+}
+
+// Snapshot is every counter of the network by name: its own, its links'
+// summed over the gateways it has a link with ("link_..."), and the
+// topic's ("topic_...", refusals by reason).
+func (n *Network) Snapshot() map[string]uint64 {
+	out := map[string]uint64{}
+	add(out, "", &n.Counters)
+	up := uint64(0)
+	for _, p := range n.peers {
+		add(out, "link_", &p.g.Counters)
+		if p.up() {
+			up++
+		}
+	}
+	out["links"], out["links_up"] = uint64(len(n.peers)), up
+	if n.chk != nil {
+		out["topic_accepted"] = n.chk.Counters.Accepted.Load()
+		out["topic_sheets"] = n.chk.Counters.Sheets.Load()
+		for _, r := range fabric.Reasons() {
+			out["topic_refused_"+r.String()] = n.chk.Counters.Refused[r].Load()
+		}
+	}
+	return out
+}

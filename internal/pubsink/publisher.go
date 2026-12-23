@@ -73,6 +73,10 @@ type PublisherConfig struct {
 	// Topic is the one topic every submission names; the network is its
 	// TopicID. Required, 1 to 64 bytes.
 	Topic string
+	// Network, when not zero, is the network the batch records name, and
+	// Topic is then only the name the plane carries them under: a provable
+	// topic name is longer than a submission may name.
+	Network [32]byte
 	// Stamps is the publisher's postage: sheets minted, mined and proven
 	// elsewhere. The publisher never mints. Required.
 	Stamps Stamps
@@ -137,7 +141,11 @@ func NewPublisher(cfg PublisherConfig) (*Publisher, error) {
 	if cfg.Host == "" {
 		cfg.Host, _ = os.Hostname()
 	}
-	p := &Publisher{cfg: cfg, network: objfmt.TopicID(cfg.Topic), pubTag: PubTag(cfg.Identity),
+	network := objfmt.TopicID(cfg.Topic)
+	if cfg.Network != ([32]byte{}) {
+		network = cfg.Network
+	}
+	p := &Publisher{cfg: cfg, network: network, pubTag: PubTag(cfg.Identity),
 		seq: cfg.SeqStart, shown: map[chainhash.Hash]bool{}}
 	if cfg.Log != nil {
 		if err := writeHeader(cfg.Log, logKindSend, cfg.Host, cfg.Topic,

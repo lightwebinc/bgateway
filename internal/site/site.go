@@ -84,6 +84,11 @@ type Plane struct {
 	// Copies are the Deliver addresses of other gateways: each batch for
 	// the topic is also written to each, as a delivery record.
 	Copies []string
+	// Topic is the name the plane carries the network under, 1 to 64
+	// bytes. Empty is the network's topic name, which fits only when it is
+	// that short: a provable name is longer. The network a batch belongs
+	// to is the one its signed record names, never this name.
+	Topic string
 }
 
 // Config configures one network at a gateway.
@@ -216,6 +221,7 @@ type outlet struct {
 type Network struct {
 	cfg     Config
 	network [32]byte
+	carry   [32]byte // the TopicID the plane carries the network under
 	profile postage.Profile
 	peers   map[[33]byte]*peer
 	chk     *fabric.Checker
@@ -294,6 +300,14 @@ func New(cfg Config) (*Network, error) {
 	if !cfg.ClearTopic {
 		return n, nil
 	}
+	carry := cfg.Plane.Topic
+	if carry == "" {
+		carry = cfg.Topic
+	}
+	if len(carry) > objfmt.BEEFMaxTopicLen {
+		return nil, fmt.Errorf("site: the plane's topic name %q is longer than %d bytes: set a shorter one", carry, objfmt.BEEFMaxTopicLen)
+	}
+	n.carry = objfmt.TopicID(carry)
 	if cfg.Plane.Deliver != "" || cfg.DeliverListener != nil {
 		chk, err := fabric.New(fabric.Config{Verifier: cfg.Verifier, Now: cfg.Now,
 			// A batch on the topic is taken from a member only, and never
@@ -312,7 +326,7 @@ func New(cfg Config) (*Network, error) {
 	}
 	if len(n.outlets) > 0 {
 		pub, err := pubsink.NewPublisher(pubsink.PublisherConfig{Wallet: cfg.Wallet, Originator: cfg.Originator, Identity: cfg.Identity,
-			Topic: cfg.Topic, Stamps: cfg.Stamps, SheetEvery: cfg.SheetEvery, Seq: &n.seq, Now: cfg.Now})
+			Topic: carry, Network: n.network, Stamps: cfg.Stamps, SheetEvery: cfg.SheetEvery, Seq: &n.seq, Now: cfg.Now})
 		if err != nil {
 			return nil, err
 		}
@@ -694,7 +708,7 @@ func (n *Network) topicLoop(ctx context.Context) {
 			}
 			return
 		}
-		wrapped := objfmt.EncodeBEEFDelivery(n.network, s.Submission)
+		wrapped := objfmt.EncodeBEEFDelivery(n.carry, s.Submission)
 		for _, o := range n.outlets {
 			b := s.Submission
 			if o.wrap {
@@ -775,11 +789,13 @@ func (n *Network) Delivery(ctx context.Context, rec []byte) {
 		n.Counters.TopicFraming.Add(1)
 		return
 	}
-	if id != n.network {
+	if id != n.carry {
 		n.Counters.TopicWrongNet.Add(1)
 		return
 	}
-	b, rf := n.chk.Check(ctx, obj, id)
+	// The plane's name only brings the object here: the checker holds the
+	// signed record to this network.
+	b, rf := n.chk.Check(ctx, obj, n.network)
 	if rf != nil {
 		return // counted by the checker, by reason
 	}

@@ -1,0 +1,695 @@
+// bgw-site is a site gateway: a router for a site's prefixes on one or
+// more networks, each with a routing table of its own. LAB ONLY for now:
+// its homes are lab homes (bgw-pub chain init), and its formats may change
+// before anything is published under them.
+//
+//	bgw-site -config FILE            run the gateway
+//	bgw-site -config FILE -check     check the configuration and every file it names, open nothing
+//	bgw-site grants sign   -home DIR -topic NAME -in table.json -out FILE
+//	bgw-site grants show   -in FILE
+//	bgw-site grants verify -in FILE -topic NAME -topic-proof FILE -headers FILE
+//
+// A network is a provable topic. Its owner signs a static file of member
+// grants and route records (grants sign); every gateway of the network
+// reads it at start. Packets for a destination a route names go straight
+// to that route's gateway on a sealed link; with "allow_clear_topic", every
+// other packet goes to the network's topic. docs/site.md describes the
+// configuration, the static file and every counter.
+//
+// On exit one JSON line per network on stdout gives every counter.
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net/netip"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/lightwebinc/bcommon/bca"
+	"github.com/lightwebinc/bcommon/postage"
+	"github.com/lightwebinc/bcommon/verify"
+	"github.com/lightwebinc/shard-common/objfmt"
+
+	"github.com/lightwebinc/bgateway/internal/attach"
+	"github.com/lightwebinc/bgateway/internal/emit"
+	"github.com/lightwebinc/bgateway/internal/fwd"
+	"github.com/lightwebinc/bgateway/internal/grants"
+	"github.com/lightwebinc/bgateway/internal/lab"
+	"github.com/lightwebinc/bgateway/internal/link"
+	"github.com/lightwebinc/bgateway/internal/realtree"
+	"github.com/lightwebinc/bgateway/internal/record"
+	"github.com/lightwebinc/bgateway/internal/site"
+	"github.com/lightwebinc/bgateway/internal/stamp"
+)
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	os.Exit(run(ctx, os.Args[1:], os.Stdout, os.Stderr, system()))
+}
+
+// env is what the gateway reaches the host through.
+type env struct {
+	device func(name string) (site.Device, error)
+	kernel attach.Runner
+}
+
+func system() env {
+	return env{kernel: attach.IP{}, device: func(name string) (site.Device, error) { return emit.OpenTUN(name) }}
+}
+
+// Bounds on what is read.
+const (
+	maxConfig   = 1 << 20
+	maxNetworks = 64
+)
+
+// dur is a duration written as text ("1h").
+type dur time.Duration
+
+func (d *dur) UnmarshalJSON(b []byte) error {
+	var s string
+	if err := json.Unmarshal(b, &s); err != nil {
+		return errors.New(`a duration is text, like "1h"`)
+	}
+	v, err := time.ParseDuration(s)
+	*d = dur(v)
+	return err
+}
+
+type attachment struct {
+	Kind      string         `json:"kind"`
+	Interface string         `json:"interface"`
+	Parent    string         `json:"parent"`
+	VLAN      int            `json:"vlan"`
+	Addresses []netip.Prefix `json:"addresses"`
+}
+
+type network struct {
+	Name          string       `json:"name"`
+	Topic         string       `json:"topic"`
+	TopicProof    string       `json:"topic_proof"`
+	Grants        string       `json:"grants"`
+	Home          string       `json:"home"`
+	State         string       `json:"state"`
+	VRF           string       `json:"vrf"`
+	Table         uint32       `json:"table"`
+	Device        string       `json:"device"`
+	MTU           int          `json:"mtu"`
+	DeviceMTU     int          `json:"device_mtu"`
+	Address       netip.Addr   `json:"address"`
+	RouteProtocol int          `json:"route_protocol"`
+	Attachments   []attachment `json:"attachments"`
+	Link          struct {
+		Listen string `json:"listen"`
+		Period dur    `json:"period"`
+		Retry  dur    `json:"retry"`
+	} `json:"link"`
+	Plane struct {
+		Submit  string   `json:"submit"`
+		Deliver string   `json:"deliver"`
+		Copies  []string `json:"copies"`
+		Topic   string   `json:"topic"`
+	} `json:"plane"`
+	AllowClearTopic bool `json:"allow_clear_topic"`
+	BatchPackets    int  `json:"batch_packets"`
+	BatchWait       dur  `json:"batch_wait"`
+	SheetEvery      int  `json:"sheet_every"`
+}
+
+type config struct {
+	Headers  string    `json:"headers"`
+	MinValue *uint64   `json:"min_value"`
+	MaxAge   *uint32   `json:"max_age"`
+	Networks []network `json:"networks"`
+}
+
+func readBounded(path string, limit int64) ([]byte, error) {
+	f, err := os.Open(path) //nolint:gosec // the operator's file
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(b)) > limit {
+		return nil, fmt.Errorf("%s is larger than %d bytes", path, limit)
+	}
+	return b, nil
+}
+
+// loadConfig reads the configuration and checks what can be checked
+// without opening anything. Paths in it are taken from its own directory.
+func loadConfig(path string) (*config, error) {
+	b, err := readBounded(path, maxConfig)
+	if err != nil {
+		return nil, err
+	}
+	var c config
+	dec := json.NewDecoder(strings.NewReader(string(b)))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&c); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	if dec.More() {
+		return nil, fmt.Errorf("%s: more than one JSON value", path)
+	}
+	dir := filepath.Dir(path)
+	abs := func(p *string) {
+		if *p != "" && !filepath.IsAbs(*p) {
+			*p = filepath.Join(dir, *p)
+		}
+	}
+	abs(&c.Headers)
+	switch {
+	case c.Headers == "":
+		return nil, errors.New(`"headers" is required`)
+	case len(c.Networks) == 0 || len(c.Networks) > maxNetworks:
+		return nil, fmt.Errorf("%d networks: 1 to %d", len(c.Networks), maxNetworks)
+	case c.MaxAge != nil && *c.MaxAge > 1<<31:
+		return nil, errors.New(`"max_age" is out of range`)
+	}
+	once := map[string]string{}
+	var kernel []attach.Network
+	for i := range c.Networks {
+		n := &c.Networks[i]
+		for _, p := range []*string{&n.TopicProof, &n.Grants, &n.Home, &n.State} {
+			abs(p)
+		}
+		who := fmt.Sprintf("network %q", n.Name)
+		if n.MTU == 0 {
+			n.MTU = fwd.MinMTU
+		}
+		if n.DeviceMTU == 0 {
+			n.DeviceMTU = n.MTU
+		}
+		switch {
+		case n.Name == "" || n.Topic == "" || n.TopicProof == "" || n.Grants == "" || n.Home == "" || n.State == "":
+			return nil, fmt.Errorf(`%s: "name", "topic", "topic_proof", "grants", "home" and "state" are required`, who)
+		case !strings.HasPrefix(n.Topic, postage.TopicPrefix):
+			return nil, fmt.Errorf("%s: %q is not a provable topic (%s...): nothing would say whose network it is", who, n.Topic, postage.TopicPrefix)
+		case n.MTU < fwd.MinMTU || n.MTU > record.MaxPacketSize:
+			return nil, fmt.Errorf(`%s: "mtu" %d is outside %d to %d`, who, n.MTU, fwd.MinMTU, record.MaxPacketSize)
+		case n.DeviceMTU < n.MTU:
+			return nil, fmt.Errorf(`%s: "device_mtu" %d is below "mtu" %d`, who, n.DeviceMTU, n.MTU)
+		case time.Duration(n.Link.Period) != 0 && time.Duration(n.Link.Period) < 2*link.Skew:
+			return nil, fmt.Errorf(`%s: "link.period" must be at least %s`, who, 2*link.Skew)
+		case time.Duration(n.Link.Retry) != 0 && time.Duration(n.Link.Retry) < time.Second:
+			return nil, fmt.Errorf(`%s: "link.retry" must be at least 1s: every stream costs a stamp`, who)
+		case n.BatchPackets < 0 || n.BatchPackets > site.MaxBatch || n.SheetEvery < 0 || n.BatchWait < 0:
+			return nil, fmt.Errorf(`%s: "batch_packets" is 1 to %d; "sheet_every" and "batch_wait" are not negative`, who, site.MaxBatch)
+		case len(n.Plane.Copies) > 64:
+			return nil, fmt.Errorf(`%s: at most 64 "plane.copies"`, who)
+		case len(n.Plane.Topic) > 64:
+			return nil, fmt.Errorf(`%s: "plane.topic" is longer than 64 bytes`, who)
+		case len(n.Plane.Topic) == 0 && len(n.Topic) > 64 && (n.Plane.Submit != "" || n.Plane.Deliver != "" || len(n.Plane.Copies) > 0):
+			return nil, fmt.Errorf(`%s: "plane.topic" is required: the network's topic name is longer than the 64 bytes a submission may name`, who)
+		case !n.AllowClearTopic && (n.Plane.Topic != "" || n.Plane.Submit != "" || n.Plane.Deliver != "" || len(n.Plane.Copies) > 0):
+			return nil, fmt.Errorf(`%s: "plane" is set without "allow_clear_topic": nothing on the topic is sealed, so it is used only when asked for`, who)
+		}
+		for _, k := range []string{"name " + n.Name, "topic " + n.Topic, "home " + n.Home, "state " + n.State} {
+			if was, ok := once[k]; ok {
+				return nil, fmt.Errorf("%s and %s share %s", was, who, k)
+			}
+			once[k] = who
+		}
+		kernel = append(kernel, kernelOf(n))
+	}
+	if err := attach.Validate(kernel); err != nil {
+		return nil, err
+	}
+	return &c, nil
+}
+
+// kernelOf is the binding of a checked network.
+func kernelOf(n *network) attach.Network {
+	an := attach.Network{VRF: n.VRF, Table: n.Table, Device: n.Device, MTU: n.DeviceMTU, Address: n.Address, Proto: n.RouteProtocol}
+	for _, a := range n.Attachments {
+		an.Attachments = append(an.Attachments, attach.Attachment{Kind: a.Kind, Interface: a.Interface, Parent: a.Parent, VLAN: a.VLAN, Addresses: a.Addresses})
+	}
+	return an
+}
+
+// seqFile is where the highest sequence of a static file taken is kept.
+const seqFile = "grants.seq"
+
+func lastSequence(state string) (uint64, error) {
+	b, err := os.ReadFile(filepath.Join(state, seqFile)) //nolint:gosec // the gateway's own file
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	// A file that does not read fails closed: nothing is taken until an
+	// operator has looked.
+	return strconv.ParseUint(strings.TrimSpace(string(b)), 10, 64)
+}
+
+func keepSequence(state string, seq uint64) error {
+	tmp := filepath.Join(state, seqFile+".tmp")
+	if err := os.WriteFile(tmp, []byte(strconv.FormatUint(seq, 10)+"\n"), 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, filepath.Join(state, seqFile))
+}
+
+// ready is a network whose files all checked.
+type ready struct {
+	cfg     *network
+	topic   *postage.Topic
+	table   *grants.Table
+	fwd     *fwd.Table
+	home    *realtree.Home
+	stamps  *realtree.Stamps
+	id      [33]byte
+	network [32]byte
+}
+
+// proveTopic checks a topic's ownership proof against the headers.
+func proveTopic(ctx context.Context, tracker *lab.HeaderStore, name, proofPath string) (*postage.Topic, error) {
+	proof, err := readBounded(proofPath, stamp.MaxProof)
+	if err != nil {
+		return nil, err
+	}
+	id := objfmt.TopicID(name)
+	topic, code, why := (&postage.Verifier{Headers: tracker, MaxBytes: stamp.MaxProof}).ProveTopic(ctx, proof, &id)
+	if code != verify.Verified {
+		return nil, fmt.Errorf("%s does not prove %s: %s (%s)", proofPath, name, code, why)
+	}
+	return topic, nil
+}
+
+// prepare checks everything a network names: the topic's proof, the static
+// file under the owner the proof names, and the home. The caller closes
+// the home.
+func prepare(ctx context.Context, c *config, n *network, tracker *lab.HeaderStore, now time.Time, stderr io.Writer) (*ready, error) {
+	topic, err := proveTopic(ctx, tracker, n.Topic, n.TopicProof)
+	if err != nil {
+		return nil, err
+	}
+	file, err := readBounded(n.Grants, grants.MaxFile)
+	if err != nil {
+		return nil, err
+	}
+	last, err := lastSequence(n.State)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", filepath.Join(n.State, seqFile), err)
+	}
+	table, err := grants.Verify(file, topic.Owner, topic.ID, now, last)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", n.Grants, err)
+	}
+	h, err := realtree.Open(n.Home)
+	if err != nil {
+		return nil, err
+	}
+	r := &ready{cfg: n, topic: topic, table: table, home: h, network: topic.ID}
+	copy(r.id[:], h.Signer().Identity.Compressed())
+	var seed [8]byte
+	if _, err := rand.Read(seed[:]); err != nil {
+		h.Close()
+		return nil, err
+	}
+	if r.fwd, err = fwd.New(table, r.id, binary.BigEndian.Uint64(seed[:]), now); err != nil {
+		h.Close()
+		return nil, fmt.Errorf("%s: gateway %x: %w", n.Grants, r.id, err)
+	}
+	if !r.fwd.Granted(r.id, n.Address, now) {
+		h.Close()
+		return nil, fmt.Errorf(`"address" %v is outside every prefix %s gives this gateway`, n.Address, n.Grants)
+	}
+	r.stamps = h.Stamps()
+	if age := maxAge(c); age > 0 {
+		var oldest uint32
+		if tip, _ := tracker.CurrentHeight(ctx); tip > age {
+			oldest = tip - age
+		}
+		if k := r.stamps.Since(oldest); k > 0 {
+			fmt.Fprintf(stderr, "bgw-site: %s: %d stamps are in sheets mined below height %d, older than max_age: not used\n", n.Name, k, oldest)
+		}
+	}
+	if r.stamps.Left() == 0 {
+		h.Close()
+		return nil, fmt.Errorf("%w in %s: no sheet with stamps left that is young enough", realtree.ErrNoTree, n.Home)
+	}
+	return r, nil
+}
+
+func maxAge(c *config) uint32 {
+	if c.MaxAge == nil {
+		return 144
+	}
+	return *c.MaxAge
+}
+
+func minValue(c *config) uint64 {
+	if c.MinValue == nil {
+		return 1
+	}
+	return *c.MinValue
+}
+
+// describe writes what a gateway would do for a network.
+func describe(w io.Writer, r *ready, now time.Time) {
+	derived, _ := bca.PrefixV1.Network(r.network)
+	fmt.Fprintf(w, "network %s: topic %s, owner %x (sheet %s at height %d), derived prefix %s\n",
+		r.cfg.Name, r.cfg.Topic, r.topic.Owner, r.topic.Sheet, r.topic.Height, derived)
+	fmt.Fprintf(w, "  gateway %x, %d stamps; static file sequence %d, good until %s\n",
+		r.id, r.stamps.Left(), r.table.Sequence, r.fwd.Expiry().UTC().Format(time.RFC3339))
+	fmt.Fprintf(w, "  table %d (vrf %s), device %s, inner size limit %d, address %s\n", r.cfg.Table, r.cfg.VRF, r.cfg.Device, r.cfg.MTU, r.cfg.Address)
+	for _, a := range r.cfg.Attachments {
+		switch a.Kind {
+		case attach.KindVLAN:
+			fmt.Fprintf(w, "  attachment vlan %d of %s %v\n", a.VLAN, a.Parent, a.Addresses)
+		default:
+			fmt.Fprintf(w, "  attachment %s %v\n", a.Kind, a.Addresses)
+		}
+	}
+	for _, p := range r.fwd.Prefixes(now) {
+		fmt.Fprintf(w, "  route %s\n", p)
+	}
+	for _, p := range r.fwd.Peers() {
+		fmt.Fprintf(w, "  link with %x at %v\n", p.Key, p.Locators)
+	}
+}
+
+func run(ctx context.Context, args []string, stdout, stderr io.Writer, e env) int {
+	if len(args) > 0 && args[0] == "grants" {
+		if err := grantsCmd(ctx, args[1:], stdout, stderr); err != nil {
+			if errors.Is(err, flag.ErrHelp) {
+				return 0
+			}
+			fmt.Fprintf(stderr, "bgw-site grants: %v\n", err)
+			return 1
+		}
+		return 0
+	}
+	fs := flag.NewFlagSet("bgw-site", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	path := fs.String("config", "", "the gateway's configuration, a JSON file (required; docs/site.md)")
+	check := fs.Bool("check", false, "check the configuration and every file it names, print what the gateway would do, and open nothing")
+	stats := fs.Duration("stats", 0, "write the counters to stderr this often (0 = only on exit)")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	if fs.NArg() > 0 || *path == "" {
+		fmt.Fprintln(stderr, "bgw-site: -config FILE is required, and takes no other argument")
+		return 2
+	}
+	if err := serve(ctx, *path, *check, *stats, stdout, stderr, e); err != nil {
+		fmt.Fprintf(stderr, "bgw-site: %v\n", err)
+		return 1
+	}
+	return 0
+}
+
+// forwarding reports whether the host forwards IPv6. The gateway does not
+// turn it on: it is the host's setting, and other interfaces depend on it.
+func forwarding() bool {
+	b, err := os.ReadFile("/proc/sys/net/ipv6/conf/all/forwarding")
+	return err != nil || strings.TrimSpace(string(b)) == "1"
+}
+
+// running is a network that is up.
+type running struct {
+	*ready
+	seen    *postage.Log
+	dev     site.Device
+	binding *attach.Binding
+	net     *site.Network
+	done    chan error
+}
+
+func serve(ctx context.Context, path string, check bool, stats time.Duration, stdout, stderr io.Writer, e env) error {
+	c, err := loadConfig(path)
+	if err != nil {
+		return err
+	}
+	tracker, err := lab.LoadHeaders(c.Headers)
+	if err != nil {
+		return fmt.Errorf("headers: %w", err)
+	}
+	now := time.Now()
+	var up []*running
+	// Everything is checked before anything is opened; whatever was opened
+	// is closed in the reverse order, whichever way this ends.
+	defer func() {
+		for i := len(up) - 1; i >= 0; i-- {
+			r := up[i]
+			if r.net != nil {
+				r.net.Close()
+			}
+			if r.binding != nil {
+				bg, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				if err := r.binding.Close(bg); err != nil {
+					fmt.Fprintf(stderr, "bgw-site: %s: %v\n", r.cfg.Name, err)
+				}
+				cancel()
+			}
+			if cl, ok := r.dev.(io.Closer); ok && r.dev != nil {
+				_ = cl.Close()
+			}
+			if r.seen != nil {
+				_ = r.seen.Close()
+			}
+			r.home.Close()
+		}
+	}()
+	for i := range c.Networks {
+		n := &c.Networks[i]
+		r, err := prepare(ctx, c, n, tracker, now, stderr)
+		if err != nil {
+			return fmt.Errorf("network %s: %w", n.Name, err)
+		}
+		up = append(up, &running{ready: r})
+		if check {
+			describe(stdout, r, now)
+		}
+	}
+	if check {
+		return nil
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var wg sync.WaitGroup
+	for _, r := range up {
+		n := r.cfg
+		for _, a := range n.Attachments {
+			if a.Kind == attach.KindVLAN && !forwarding() {
+				fmt.Fprintf(stderr, "bgw-site: network %s has a VLAN attachment and this host does not forward IPv6 (net.ipv6.conf.all.forwarding): nothing will cross between the VLAN and the network\n", n.Name)
+				break
+			}
+		}
+		if err := os.MkdirAll(n.State, 0o700); err != nil {
+			return err
+		}
+		if err := keepSequence(n.State, r.table.Sequence); err != nil {
+			return fmt.Errorf("network %s: %w", n.Name, err)
+		}
+		if r.seen, err = postage.OpenLog(filepath.Join(n.State, "stamps-used.log")); err != nil {
+			return fmt.Errorf("network %s: %w", n.Name, err)
+		}
+		if r.dev, err = e.device(n.Device); err != nil {
+			return fmt.Errorf("network %s: %w", n.Name, err)
+		}
+		if r.binding, err = attach.Bind(ctx, e.kernel, kernelOf(n)); err != nil {
+			return fmt.Errorf("network %s: %w", n.Name, err)
+		}
+		binding, name := r.binding, n.Name
+		r.net, err = site.New(site.Config{
+			Topic: n.Topic, Wallet: r.home.Wallet(), Originator: realtree.Originator, Identity: r.id, Table: r.fwd,
+			Verifier: &postage.Verifier{Headers: tracker, MaxBytes: stamp.MaxProof,
+				Policy: postage.Policy{MinValue: minValue(c), MaxAge: maxAge(c), MinConf: 1, Seen: r.seen}},
+			Stamps: r.stamps, Device: r.dev, MTU: n.MTU, Address: n.Address, Listen: n.Link.Listen,
+			Plane:      site.Plane{Topic: n.Plane.Topic, Submit: n.Plane.Submit, Deliver: n.Plane.Deliver, Copies: n.Plane.Copies},
+			ClearTopic: n.AllowClearTopic, Period: time.Duration(n.Link.Period), Retry: time.Duration(n.Link.Retry),
+			Batch: n.BatchPackets, BatchWait: time.Duration(n.BatchWait), SheetEvery: n.SheetEvery,
+			Routes: binding.Sync,
+			Logf:   func(format string, args ...any) { fmt.Fprintf(stderr, "bgw-site: "+name+": "+format+"\n", args...) },
+		})
+		if err != nil {
+			return fmt.Errorf("network %s: %w", n.Name, err)
+		}
+		fmt.Fprintf(stderr, "bgw-site: network %s: gateway %x, %d stamps, %d links, static file sequence %d\n",
+			n.Name, r.id, r.stamps.Left(), len(r.fwd.Peers()), r.table.Sequence)
+	}
+	for _, r := range up {
+		r.done = make(chan error, 1)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			err := r.net.Run(ctx)
+			r.done <- err
+			if err != nil {
+				cancel() // one network that cannot go on ends the gateway
+			}
+		}()
+	}
+	report := func(w io.Writer) {
+		for _, r := range up {
+			line := map[string]any{"network": r.cfg.Name, "gateway": hex.EncodeToString(r.id[:]), "stamps_left": r.stamps.Left()}
+			for k, v := range r.net.Snapshot() {
+				line[k] = v
+			}
+			_ = json.NewEncoder(w).Encode(line)
+		}
+	}
+	if stats > 0 {
+		go func() {
+			t := time.NewTicker(stats)
+			defer t.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-t.C:
+					report(stderr)
+				}
+			}
+		}()
+	}
+	<-ctx.Done()
+	wg.Wait()
+	var first error
+	for _, r := range up {
+		if err := <-r.done; err != nil && first == nil {
+			first = fmt.Errorf("network %s: %w", r.cfg.Name, err)
+		}
+	}
+	if first == nil {
+		// A clean end: stamps reserved and not used go back.
+		for _, r := range up {
+			if err := r.stamps.Release(); err != nil {
+				fmt.Fprintf(stderr, "bgw-site: %s: %v\n", r.cfg.Name, err)
+			}
+		}
+	}
+	report(stdout)
+	return first
+}
+
+func grantsCmd(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	if len(args) == 0 {
+		return errors.New("one of sign, show, verify")
+	}
+	fs := flag.NewFlagSet("bgw-site grants "+args[0], flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	in := fs.String("in", "", "the file to read (required)")
+	switch args[0] {
+	case "sign":
+		home := fs.String("home", "", "the owner's home: its identity signs (required)")
+		topic := fs.String("topic", "", "the network's topic name, a provable topic of the owner's (required)")
+		out := fs.String("out", "", "where the static file is written (required)")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		if *in == "" || *home == "" || *topic == "" || *out == "" || fs.NArg() > 0 {
+			return errors.New("sign takes -home, -topic, -in and -out")
+		}
+		if _, _, err := postage.ParseTopicName(*topic); err != nil {
+			return err
+		}
+		b, err := readBounded(*in, 4*grants.MaxFile)
+		if err != nil {
+			return err
+		}
+		t, err := grants.ParseJSON(b, objfmt.TopicID(*topic))
+		if err != nil {
+			return err
+		}
+		h, err := realtree.Open(*home)
+		if err != nil {
+			return err
+		}
+		defer h.Close()
+		file, err := grants.Sign(ctx, h.Wallet(), realtree.Originator, t)
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(*out, file, 0o644); err != nil { //nolint:gosec // a public file
+			return err
+		}
+		fmt.Fprintf(stdout, "signed by %x: sequence %d, %d grants, %d routes, %d bytes\n",
+			h.Signer().Identity.Compressed(), t.Sequence, len(t.Grants), len(t.Routes), len(file))
+		return nil
+	case "show":
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		if *in == "" || fs.NArg() > 0 {
+			return errors.New("show takes -in")
+		}
+		file, err := readBounded(*in, grants.MaxFile)
+		if err != nil {
+			return err
+		}
+		env, err := grants.Open(file)
+		if err != nil {
+			return err
+		}
+		if env.Kind != grants.KindTable {
+			return fmt.Errorf("%w: envelope kind %d", grants.ErrKind, env.Kind)
+		}
+		t, err := grants.DecodeTable(env.Body)
+		if err != nil {
+			return err
+		}
+		// The signature is the signer's; whether the signer owns the
+		// network is what verify says.
+		fmt.Fprintf(stderr, "signed by %x (not checked against the topic's owner: use verify)\n", env.Signer)
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(t.JSON())
+	case "verify":
+		topic := fs.String("topic", "", "the network's topic name (required)")
+		proof := fs.String("topic-proof", "", "the topic's ownership proof (bgw-pub chain topic) (required)")
+		headers := fs.String("headers", "", "the headers file the proof is checked against (required)")
+		minSeq := fs.Uint64("min-sequence", 0, "refuse a file below this sequence")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		if *in == "" || *topic == "" || *proof == "" || *headers == "" || fs.NArg() > 0 {
+			return errors.New("verify takes -in, -topic, -topic-proof and -headers")
+		}
+		tracker, err := lab.LoadHeaders(*headers)
+		if err != nil {
+			return err
+		}
+		tp, err := proveTopic(ctx, tracker, *topic, *proof)
+		if err != nil {
+			return err
+		}
+		file, err := readBounded(*in, grants.MaxFile)
+		if err != nil {
+			return err
+		}
+		t, err := grants.Verify(file, tp.Owner, tp.ID, time.Now(), *minSeq)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(stdout, "good: signed by the owner %x of %s; sequence %d, %d grants, %d routes, until %s\n",
+			tp.Owner, tp.Name, t.Sequence, len(t.Grants), len(t.Routes), time.Unix(int64(min(t.Expiry, 1<<62)), 0).UTC().Format(time.RFC3339)) //nolint:gosec // bounded
+		return nil
+	}
+	return fmt.Errorf("unknown command %q: one of sign, show, verify", args[0])
+}

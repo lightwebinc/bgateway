@@ -1,0 +1,447 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/lightwebinc/bcommon/nodeapi"
+	"github.com/lightwebinc/bcommon/publish"
+
+	"github.com/lightwebinc/bgateway/internal/fakenode"
+	"github.com/lightwebinc/bgateway/internal/policy/packet"
+	"github.com/lightwebinc/bgateway/internal/realtree"
+	"github.com/lightwebinc/bgateway/internal/site"
+)
+
+// fixture is a lab chain and the homes and files made on it.
+type fixture struct {
+	t       *testing.T
+	f       *fakenode.Node
+	node    realtree.Node
+	dir     string
+	headers []string
+	key     byte
+}
+
+func newFixture(t *testing.T) *fixture {
+	t.Helper()
+	f := fakenode.New(t, 1000, 3)
+	f.Auth = "lab:secret"
+	f.AutoMine = true
+	return &fixture{t: t, f: f, dir: t.TempDir(), node: realtree.Node{
+		RPC:     &nodeapi.RPC{URL: f.RPCURL(), User: "lab", Pass: "secret", ID: "bgateway"},
+		Asset:   &nodeapi.Asset{Base: f.AssetURL()},
+		Settler: &publish.Arcade{Base: f.ArcadeURL(), Poll: 10 * time.Millisecond, Verdict: 200 * time.Millisecond},
+	}}
+}
+
+// home makes a lab home with sheets of outputs stamps each and returns its
+// directory and identity.
+func (x *fixture) home(name string, outputs, sheets int) (dir, identity string) {
+	x.t.Helper()
+	ctx := context.Background()
+	dir = filepath.Join(x.dir, name)
+	h, err := realtree.Init(dir)
+	if err != nil {
+		x.t.Fatal(err)
+	}
+	defer h.Close()
+	if _, err := h.Fund(ctx, x.node, 1+sheets, 0); err != nil {
+		x.t.Fatal(err)
+	}
+	x.f.Mine(100)
+	for range sheets {
+		x.key++
+		rec, err := h.Mint(ctx, x.node, realtree.MintParams{Outputs: outputs, Satoshis: 1, Topic: "tm_bgw_link",
+			SheetKey: &[16]byte{x.key}, Timeout: 5 * time.Second, Poll: 10 * time.Millisecond})
+		if err != nil {
+			x.t.Fatal(err)
+		}
+		tx, err := rec.Transaction()
+		if err != nil {
+			x.t.Fatal(err)
+		}
+		root, err := tx.MerklePath.ComputeRoot(tx.TxID())
+		if err != nil {
+			x.t.Fatal(err)
+		}
+		x.headers = append(x.headers, fmt.Sprintf("%d %s", rec.Height, root))
+	}
+	return dir, hex.EncodeToString(h.Signer().Identity.Compressed())
+}
+
+// topic mints a topic sheet in the home and proves its topic n: the
+// topic's name and the file its proof is in.
+func (x *fixture) topic(home string, n uint32) (name, proofFile string) {
+	x.t.Helper()
+	ctx := context.Background()
+	h, err := realtree.Open(home)
+	if err != nil {
+		x.t.Fatal(err)
+	}
+	defer h.Close()
+	x.key++
+	sheet, err := h.Mint(ctx, x.node, realtree.MintParams{Outputs: 2, Satoshis: 1, Topic: "tm_bgw_link", LabBits: 1,
+		SheetKey: &[16]byte{x.key}, Interest: true, Timeout: 5 * time.Second, Poll: 10 * time.Millisecond})
+	if err != nil {
+		x.t.Fatal(err)
+	}
+	name, proof, err := h.TopicProof(ctx, n)
+	if err != nil {
+		x.t.Fatal(err)
+	}
+	proofFile = filepath.Join(x.dir, name+".proof")
+	if err := os.WriteFile(proofFile, proof, 0o600); err != nil {
+		x.t.Fatal(err)
+	}
+	x.headers = append(x.headers, fmt.Sprintf("%d %s", sheet.Height, sheet.Header))
+	return name, proofFile
+}
+
+func (x *fixture) headersFile() string {
+	x.t.Helper()
+	p := filepath.Join(x.dir, "headers.txt")
+	if err := os.WriteFile(p, []byte(strings.Join(x.headers, "\n")+"\n"), 0o600); err != nil {
+		x.t.Fatal(err)
+	}
+	return p
+}
+
+func (x *fixture) write(name string, v any) string {
+	x.t.Helper()
+	b, err := json.MarshalIndent(v, "", " ")
+	if err != nil {
+		x.t.Fatal(err)
+	}
+	p := filepath.Join(x.dir, name)
+	if err := os.WriteFile(p, b, 0o600); err != nil {
+		x.t.Fatal(err)
+	}
+	return p
+}
+
+type m = map[string]any
+
+// member is one gateway of a network, as the static file names it.
+type member struct {
+	id, site, grant, route, locator string
+}
+
+// table is the JSON form of a network's static file.
+func table(seq uint64, members ...member) m {
+	exp := time.Now().Add(24 * time.Hour).UTC().Format(time.RFC3339)
+	var gs, rs []m
+	for _, mb := range members {
+		gs = append(gs, m{"member": mb.id, "prefixes": []m{{"prefix": mb.grant, "max_length": 64}}, "role": 1, "evidence": 1, "expiry": exp, "sequence": 1})
+		rs = append(rs, m{"gateway": mb.id, "site": mb.site, "prefixes": []string{mb.route}, "expiry": exp, "sequence": 1,
+			"locators": []m{{"address": mb.locator, "priority": 1, "weight": 1, "transport": 1}}})
+	}
+	return m{"sequence": seq, "issued": time.Now().Add(-time.Minute).UTC().Format(time.RFC3339), "expiry": exp, "grants": gs, "routes": rs}
+}
+
+// sign signs a table as the owner's command does.
+func (x *fixture) sign(ownerHome, topic, out string, tab m) string {
+	x.t.Helper()
+	in := x.write(out+".json", tab)
+	file := filepath.Join(x.dir, out)
+	var so, se bytes.Buffer
+	if code := run(context.Background(), []string{"grants", "sign", "-home", ownerHome, "-topic", topic, "-in", in, "-out", file}, &so, &se, env{}); code != 0 {
+		x.t.Fatalf("grants sign: %s", se.String())
+	}
+	return file
+}
+
+type syncBuf struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuf) Write(p []byte) (int, error) { s.mu.Lock(); defer s.mu.Unlock(); return s.b.Write(p) }
+func (s *syncBuf) String() string              { s.mu.Lock(); defer s.mu.Unlock(); return s.b.String() }
+
+// fakeDevice is a TUN made of two channels.
+type fakeDevice struct {
+	in, out chan []byte
+	closed  chan struct{}
+	once    sync.Once
+}
+
+func newFakeDevice() *fakeDevice {
+	return &fakeDevice{in: make(chan []byte, 256), out: make(chan []byte, 256), closed: make(chan struct{})}
+}
+func (d *fakeDevice) Read(b []byte) (int, error) {
+	select {
+	case p := <-d.in:
+		return copy(b, p), nil
+	case <-d.closed:
+		return 0, io.EOF
+	}
+}
+func (d *fakeDevice) Emit(p []byte) error { d.out <- bytes.Clone(p); return nil }
+func (d *fakeDevice) Close() error        { d.once.Do(func() { close(d.closed) }); return nil }
+
+// fakeKernel remembers the ip commands it was given.
+type fakeKernel struct {
+	mu    sync.Mutex
+	calls []string
+}
+
+func (k *fakeKernel) Run(_ context.Context, args ...string) ([]byte, error) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	c := strings.Join(args, " ")
+	if strings.Contains(c, "link show") {
+		return nil, errors.New("does not exist")
+	}
+	k.calls = append(k.calls, c)
+	return nil, nil
+}
+
+func (k *fakeKernel) has(s string) bool {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	for _, c := range k.calls {
+		if c == s {
+			return true
+		}
+	}
+	return false
+}
+
+func freePort(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	return ln.Addr().String()
+}
+
+// gateway runs the command with a device and a kernel of the test's.
+type gateway struct {
+	dev    *fakeDevice
+	kernel *fakeKernel
+	out    syncBuf
+	errs   syncBuf
+	cancel context.CancelFunc
+	done   chan int
+}
+
+func start(t *testing.T, cfg string) *gateway {
+	t.Helper()
+	g := &gateway{dev: newFakeDevice(), kernel: &fakeKernel{}, done: make(chan int, 1)}
+	ctx, cancel := context.WithCancel(context.Background())
+	g.cancel = cancel
+	e := env{kernel: g.kernel, device: func(string) (site.Device, error) { return g.dev, nil }}
+	go func() { g.done <- run(ctx, []string{"-config", cfg}, &g.out, &g.errs, e) }()
+	t.Cleanup(func() { g.stop() })
+	return g
+}
+
+func (g *gateway) stop() int {
+	g.cancel()
+	code := <-g.done
+	g.done <- code
+	return code
+}
+
+func (g *gateway) counters(t *testing.T) map[string]any {
+	t.Helper()
+	var out map[string]any
+	if err := json.Unmarshal([]byte(strings.TrimSpace(g.out.String())), &out); err != nil {
+		t.Fatalf("counters: %v in %q (stderr %s)", err, g.out.String(), g.errs.String())
+	}
+	return out
+}
+
+func udp(src, dst string, size int) []byte {
+	return packet.BuildUDP(netip.AddrPortFrom(netip.MustParseAddr(src), 1000), netip.AddrPortFrom(netip.MustParseAddr(dst), 2000), 64, make([]byte, size))
+}
+
+// TestGateways runs two gateways as the command does, with the kernel and
+// the device replaced: the owner signs a static file, both gateways check
+// the topic's proof and the file, install the other's route, open a link,
+// and a packet from one site's prefix comes out at the other. A packet from
+// a source outside the grant is refused. A second run takes no older file.
+func TestGateways(t *testing.T) {
+	x := newFixture(t)
+	homeA, idA := x.home("a", 64, 1)
+	homeB, idB := x.home("b", 64, 1)
+	topic, proof := x.topic(homeA, 0)
+	headers := x.headersFile()
+	la, lb := freePort(t), freePort(t)
+	members := []member{{idA, "a", "2001:db8:a::/48", "2001:db8:a::/64", la}, {idB, "b", "2001:db8:b::/48", "2001:db8:b::/64", lb}}
+	file := x.sign(homeA, topic, "blue.grants", table(5, members...))
+	config := func(name, home, listen, addr string, grants string) string {
+		return x.write(name+".json", m{"headers": headers, "max_age": 0, "networks": []m{{
+			"name": "blue", "topic": topic, "topic_proof": proof, "grants": grants, "home": home, "state": filepath.Join(x.dir, name+"-state"),
+			"vrf": "blue", "table": 1001, "device": "bgwblue", "address": addr,
+			"attachments": []m{{"kind": "tun"}, {"kind": "vlan", "parent": "eth1", "vlan": 100, "addresses": []string{addr[:len(addr)-1] + "1/64"}}},
+			"link":        m{"listen": listen, "retry": "1s"},
+		}}})
+	}
+	cfgA, cfgB := config("a", homeA, la, "2001:db8:a::2", file), config("b", homeB, lb, "2001:db8:b::2", file)
+
+	// The owner's commands.
+	var so, se bytes.Buffer
+	if code := run(context.Background(), []string{"grants", "verify", "-in", file, "-topic", topic, "-topic-proof", proof, "-headers", headers}, &so, &se, env{}); code != 0 || !strings.Contains(so.String(), "good: signed by the owner "+idA) {
+		t.Fatalf("grants verify: %s %s", so.String(), se.String())
+	}
+	so.Reset()
+	if code := run(context.Background(), []string{"grants", "show", "-in", file}, &so, &se, env{}); code != 0 || !strings.Contains(so.String(), `"prefix": "2001:db8:b::/48"`) {
+		t.Fatalf("grants show: %s %s", so.String(), se.String())
+	}
+	so.Reset()
+	if code := run(context.Background(), []string{"-config", cfgB, "-check"}, &so, &se, env{}); code != 0 ||
+		!strings.Contains(so.String(), "route 2001:db8:a::/64") || !strings.Contains(so.String(), "attachment vlan 100 of eth1") {
+		t.Fatalf("check: %s %s", so.String(), se.String())
+	}
+
+	a, b := start(t, cfgA), start(t, cfgB)
+	deadline := time.Now().Add(20 * time.Second)
+	var got []byte
+	for got == nil && time.Now().Before(deadline) {
+		a.dev.in <- udp("2001:db8:a::10", "2001:db8:b::10", 100)
+		select {
+		case got = <-b.dev.out:
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+	if !bytes.Equal(got, udp("2001:db8:a::10", "2001:db8:b::10", 100)) {
+		t.Fatalf("the packet did not cross: a: %s\nb: %s", a.errs.String(), b.errs.String())
+	}
+	a.dev.in <- udp("2001:db8:f::10", "2001:db8:b::10", 100)
+	a.dev.in <- udp("2001:db8:a::10", "2001:db8:b::10", 3000)
+	select {
+	case ans := <-a.dev.out:
+		if ans[40] != 2 {
+			t.Fatalf("not a packet too big: % x", ans[:48])
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no answer to an oversize packet")
+	}
+	for _, want := range []string{
+		"link add blue type vrf table 1001",
+		"link set dev bgwblue master blue",
+		"link add link eth1 name eth1.100 type vlan id 100",
+		"-6 addr add 2001:db8:a::1/64 dev eth1.100 nodad",
+		"-6 route replace 2001:db8:b::/64 dev bgwblue table 1001 proto 197",
+	} {
+		if !a.kernel.has(want) {
+			t.Errorf("the kernel was not asked: %s\n%s", want, strings.Join(a.kernel.calls, "\n"))
+		}
+	}
+	if a.kernel.has("-6 route replace 2001:db8:a::/64 dev bgwblue table 1001 proto 197") {
+		t.Error("a gateway installed a route to its own site through the network")
+	}
+	if code := a.stop(); code != 0 {
+		t.Fatalf("a: exit %d: %s", code, a.errs.String())
+	}
+	if code := b.stop(); code != 0 {
+		t.Fatalf("b: exit %d: %s", code, b.errs.String())
+	}
+	ca, cb := a.counters(t), b.counters(t)
+	if ca["out_source"].(float64) != 1 || ca["out_too_big"].(float64) != 1 || ca["out_unicast"].(float64) < 1 || cb["in_delivered"].(float64) < 1 || cb["in_source"].(float64) != 0 {
+		t.Fatalf("counters:\n%v\n%v", ca, cb)
+	}
+	for _, want := range []string{"-6 route del 2001:db8:b::/64 dev bgwblue table 1001 proto 197", "link del dev eth1.100", "link del dev blue"} {
+		if !a.kernel.has(want) {
+			t.Errorf("not taken back on exit: %s", want)
+		}
+	}
+
+	// An older static file is not taken after a newer one; the same one is.
+	older := x.sign(homeA, topic, "older.grants", table(4, members...))
+	var eo, ee bytes.Buffer
+	if code := run(context.Background(), []string{"-config", config("a2", homeA, la, "2001:db8:a::2", older), "-check"}, &eo, &ee, env{}); code != 0 {
+		t.Fatalf("a first file at a new gateway: %s", ee.String())
+	}
+	if err := os.Rename(filepath.Join(x.dir, "a-state"), filepath.Join(x.dir, "a3-state")); err != nil {
+		t.Fatal(err)
+	}
+	ee.Reset()
+	if code := run(context.Background(), []string{"-config", config("a3", homeA, la, "2001:db8:a::2", older), "-check"}, &eo, &ee, env{}); code == 0 || !strings.Contains(ee.String(), "lower sequence") {
+		t.Fatalf("an older file was taken: %s", ee.String())
+	}
+	// A file signed by a key that is not the topic's owner.
+	forged := x.sign(homeB, topic, "forged.grants", table(9, members...))
+	ee.Reset()
+	if code := run(context.Background(), []string{"-config", config("a4", homeA, la, "2001:db8:a::2", forged), "-check"}, &eo, &ee, env{}); code == 0 || !strings.Contains(ee.String(), "not signed by the network's owner") {
+		t.Fatalf("a file signed by another key was taken: %s", ee.String())
+	}
+	// A gateway the file grants nothing.
+	alone := x.sign(homeA, topic, "alone.grants", table(9, members[0]))
+	ee.Reset()
+	if code := run(context.Background(), []string{"-config", config("b5", homeB, lb, "2001:db8:b::2", alone), "-check"}, &eo, &ee, env{}); code == 0 || !strings.Contains(ee.String(), "grants this gateway nothing") {
+		t.Fatalf("a gateway with no grant started: %s", ee.String())
+	}
+}
+
+func TestConfigRefused(t *testing.T) {
+	dir := t.TempDir()
+	base := func() m {
+		return m{"name": "blue", "topic": "tm_pt_" + strings.Repeat("ab", 32) + "_0", "topic_proof": "p", "grants": "g", "home": "h", "state": "s",
+			"vrf": "blue", "table": 1001, "device": "bgwblue", "address": "2001:db8:a::2", "attachments": []m{{"kind": "tun"}}}
+	}
+	second := func() m {
+		n := base()
+		n["name"], n["topic"], n["home"], n["state"] = "red", "tm_pt_"+strings.Repeat("cd", 32)+"_0", "h2", "s2"
+		n["vrf"], n["table"], n["device"] = "red", 1002, "bgwred"
+		return n
+	}
+	load := func(nets ...m) error {
+		p := filepath.Join(dir, "c.json")
+		b, _ := json.Marshal(m{"headers": "headers.txt", "networks": nets})
+		if err := os.WriteFile(p, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := loadConfig(p)
+		return err
+	}
+	if err := load(base(), second()); err != nil {
+		t.Fatalf("two networks: %v", err)
+	}
+	with := func(n m, k string, v any) m { n[k] = v; return n }
+	for name, nets := range map[string][]m{
+		"a name that proves nothing":       {with(base(), "topic", "tm_bgw_link")},
+		"no attachment":                    {with(base(), "attachments", []m{})},
+		"an attachment kind not built":     {with(base(), "attachments", []m{{"kind": "vxlan"}})},
+		"a limit under IPv6's":             {with(base(), "mtu", 1000)},
+		"a device smaller than the limit":  {with(with(base(), "mtu", 1500), "device_mtu", 1400)},
+		"the topic without leave":          {with(base(), "plane", m{"deliver": "127.0.0.1:1"})},
+		"an unknown field":                 {with(base(), "tunnel", true)},
+		"two networks, one table":          {base(), with(second(), "table", 1001)},
+		"two networks, one device":         {base(), with(second(), "device", "bgwblue")},
+		"two networks, one home":           {base(), with(second(), "home", "h")},
+		"two networks, one state":          {base(), with(second(), "state", "s")},
+		"two networks, one topic":          {base(), with(second(), "topic", base()["topic"])},
+		"two networks, one tag of a trunk": {with(base(), "attachments", []m{{"kind": "vlan", "parent": "eth1", "vlan": 7}}), with(second(), "attachments", []m{{"kind": "vlan", "parent": "eth1", "vlan": 7, "interface": "x"}})},
+		"a retry that spends stamps":       {with(base(), "link", m{"retry": "10ms"})},
+		"no networks":                      {},
+	} {
+		if err := load(nets...); err == nil {
+			t.Errorf("%s: loaded", name)
+		}
+	}
+	var so, se bytes.Buffer
+	if code := run(context.Background(), nil, &so, &se, env{}); code != 2 {
+		t.Fatalf("no -config: exit %d", code)
+	}
+	if code := run(context.Background(), []string{"grants", "frobnicate"}, &so, &se, env{}); code != 1 {
+		t.Fatalf("an unknown grants command: exit %d", code)
+	}
+}

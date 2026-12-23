@@ -624,3 +624,21 @@ func TestConfig(t *testing.T) {
 		}
 	}
 }
+
+func TestSnapshot(t *testing.T) {
+	w, a, b1, b2, tab := three(t, "tm_site_test", true, 0xa0)
+	for _, g := range []*gw{a, b1, b2} {
+		w.start(g, tab, true)
+	}
+	linked(t, a, b1, b2)
+	a.n.Out(udp("2001:db8:f::10", "2001:db8:b::11", 1, 10))
+	s := a.n.Snapshot()
+	if s["out_source"] != 1 || s["links"] != 2 || s["links_up"] != 2 || s["link_offers"] != 2 {
+		t.Fatalf("snapshot: %v", s)
+	}
+	for _, k := range []string{"in_source", "link_double_use", "link_duplicates", "topic_refused_duplicate", "topic_refused_double_use", "out_too_big", "in_not_ours"} {
+		if _, ok := s[k]; !ok {
+			t.Errorf("no counter %s", k)
+		}
+	}
+}
