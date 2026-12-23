@@ -1,0 +1,1329 @@
+// Package site is one network at a site gateway: packets from the
+// network's device go out in batches, to the gateway that holds a route for
+// their destination over a sealed unicast link (package link), or to the
+// network's topic for every other destination (package fabric and the
+// publisher of package pubsink); batches that arrive on either path are
+// checked on one record of stamps used, held to the signer's grant, and
+// written to the device.
+//
+// The kernel side (the routing table, the device, the attachments) is
+// package attach's; the table of routes and grants is package fwd's. This
+// package holds no check of a stamp, a signature or a seal of its own.
+package site
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+	"math/rand/v2"
+	"net"
+	"net/netip"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/bsv-blockchain/go-sdk/wallet"
+	"github.com/lightwebinc/bcommon/postage"
+	"github.com/lightwebinc/bcommon/verify"
+	"github.com/lightwebinc/shard-common/objfmt"
+
+	"github.com/lightwebinc/bgateway/internal/fabric"
+	"github.com/lightwebinc/bgateway/internal/fwd"
+	"github.com/lightwebinc/bgateway/internal/link"
+	"github.com/lightwebinc/bgateway/internal/policy/packet"
+	"github.com/lightwebinc/bgateway/internal/pubsink"
+	"github.com/lightwebinc/bgateway/internal/record"
+	"github.com/lightwebinc/bgateway/internal/stamp"
+)
+
+// Defaults and bounds.
+const (
+	DefaultBatch     = 8
+	MaxBatch         = 64
+	DefaultBatchWait = 5 * time.Millisecond
+	DefaultRetry     = 5 * time.Second
+	// DefaultSheetEvery is how often a batch to the topic carries its
+	// sheet again, for a gateway that missed the first.
+	DefaultSheetEvery = 16
+	DefaultSyncEvery  = 10 * time.Second
+	// MaxStreams bounds the streams at the link listener whose opening
+	// frames are still awaited.
+	MaxStreams = 16
+	// MaxPerSource bounds those of them that come from one source: one
+	// IPv4 address, or one IPv6 /64.
+	MaxPerSource = 2
+	// DefaultDeliverConns bounds the connections at the delivery listener.
+	DefaultDeliverConns = 256
+	// MaxChecks bounds the openings being verified at once, and
+	// MaxChecksWaiting those waiting for their turn.
+	MaxChecks        = 4
+	MaxChecksWaiting = 64
+	// queue bounds the packets waiting for one destination.
+	queue = 1024
+	// tooBigPerSecond bounds the "packet too big" answers (RFC 4443
+	// section 2.4 (f)).
+	tooBigPerSecond = 100
+	// recordTimeout bounds the read of one delivery record once its header
+	// has come.
+	recordTimeout = 30 * time.Second
+	writeTimeout  = 5 * time.Second
+	// expiryWarn1 and expiryWarn2 are how long before the static file ends
+	// the gateway says so.
+	expiryWarn1 = time.Hour
+	expiryWarn2 = 5 * time.Minute
+)
+
+// deliverIdle is how long a connection that brings delivery records may stay
+// silent before it is closed. A sender that has been silent for half of it
+// opens a new connection before it writes. A variable for the tests.
+var deliverIdle = 10 * time.Minute
+
+// displaceEvery is the least time between two streams taking a link from a
+// stream that runs, and checkWait how long a verified-to-be opening waits
+// for its turn to be checked. Variables for the tests.
+var (
+	displaceEvery = 5 * time.Second
+	checkWait     = 2 * time.Second
+)
+
+// ErrExpired is a network at a gateway whose part in it has ended: the
+// static file has, or the gateway's own grant in it. The network stops,
+// cleanly, and a newer file starts it again.
+var ErrExpired = errors.New("site: the static file, or this gateway's grant in it, has expired")
+
+// ErrConfig is a configuration that cannot run.
+var ErrConfig = errors.New("site: bad configuration")
+
+// Device is the network's data device: a TUN.
+type Device interface {
+	// Read reads one packet the kernel routed into the device.
+	Read(buf []byte) (int, error)
+	// Emit writes one packet into the kernel.
+	Emit(pkt []byte) error
+}
+
+// Plane is where the network's topic is carried.
+type Plane struct {
+	// Submit is the multicast network's ingress: a TCP address submission
+	// records are written to. Empty is none.
+	Submit string
+	// Deliver is the TCP address this gateway accepts delivery records on,
+	// from a consumer of the multicast network or from gateways that send
+	// copies. Empty is none.
+	Deliver string
+	// Copies are the Deliver addresses of other gateways: each batch for
+	// the topic is also written to each, as a delivery record.
+	Copies []string
+	// MaxConnections bounds the connections accepted on Deliver; one more
+	// closes the one that has been silent longest. Zero is
+	// DefaultDeliverConns.
+	MaxConnections int
+	// Topic is the name the plane carries the network under, 1 to 64
+	// bytes. Empty is the network's topic name, which fits only when it is
+	// that short: a provable name is longer. The network a batch belongs
+	// to is the one its signed record names, never this name.
+	Topic string
+}
+
+// Config configures one network at a gateway.
+type Config struct {
+	// Topic is the network's topic name; the network is its TopicID.
+	Topic string
+	// Wallet signs this gateway's carriers; Identity is its identity key.
+	Wallet     wallet.Interface
+	Originator string
+	Identity   [33]byte
+	// Table is the network's forwarding table.
+	Table *fwd.Table
+	// Verifier checks everything that arrives for the network, on every
+	// path: one verifier, so one record of stamps used and one lock around
+	// it. Its Policy.To is nil and its MaxBytes stamp.MaxProof.
+	Verifier *postage.Verifier
+	// Stamps is this gateway's postage for the network.
+	Stamps link.Stamps
+	// Device is the network's data device.
+	Device Device
+	// MTU is the network's inner size limit: a larger packet from the site
+	// is answered with "packet too big", a larger one from the network is
+	// dropped.
+	MTU int
+	// Address is the gateway's own address in the network: the source of
+	// its ICMPv6 answers. It must be inside a prefix the gateway holds a
+	// grant for.
+	Address netip.Addr
+	// Listen is the TCP address other gateways open links to. Empty is
+	// none: this gateway then only dials.
+	Listen string
+	Plane  Plane
+	// ClearTopic lets packets travel on the topic, where nothing is
+	// sealed. Without it a packet with no route is dropped and nothing is
+	// taken from the topic.
+	ClearTopic bool
+	// Period is how often link keys are offered; the same at every
+	// gateway of the network. Zero is link.DefaultPeriod.
+	Period time.Duration
+	// Batch and BatchWait shape a batch: at most Batch packets, none
+	// waiting longer than BatchWait.
+	Batch     int
+	BatchWait time.Duration
+	// SheetEvery: every SheetEvery-th batch to the topic carries its sheet.
+	SheetEvery int
+	// Retry is the least wait between two tries to open a link; every
+	// stream costs a stamp.
+	Retry time.Duration
+	// Routes, when set, is told the prefixes to hold in the network's
+	// routing table, at start and every RoutesEvery after.
+	Routes      func(ctx context.Context, want []netip.Prefix) error
+	RoutesEvery time.Duration
+	// Now is the clock; nil is time.Now.
+	Now func() time.Time
+	// Logf, when set, is told what an operator would want to read.
+	Logf func(format string, args ...any)
+
+	// LinkListener and DeliverListener, when set, are used in place of
+	// listening on Listen and Plane.Deliver.
+	LinkListener, DeliverListener net.Listener
+}
+
+// Counters count what a network did. Each is one cause.
+type Counters struct {
+	// From the site, toward the network.
+	OutPackets      atomic.Uint64 // packets read from the device
+	OutUnicast      atomic.Uint64 // packets sent to a known gateway
+	OutTopic        atomic.Uint64 // packets sent to the topic
+	OutMalformed    atomic.Uint64 // not a whole IP packet
+	OutNotIPv6      atomic.Uint64 // not IPv6
+	OutSource       atomic.Uint64 // source outside this gateway's grant
+	OutScope        atomic.Uint64 // link-local or narrower: never carried
+	OutSourceRouted atomic.Uint64 // names a later destination than its header's
+	OutTooBig       atomic.Uint64 // larger than the inner size limit: answered
+	OutTooBigQuiet  atomic.Uint64 // larger, and no answer was due or allowed
+	OutLocal        atomic.Uint64 // destination inside this site's own routes
+	OutNoRoute      atomic.Uint64 // no route, and the topic is not allowed
+	OutNoPath       atomic.Uint64 // routes, and no gateway of theirs is up
+	OutQueueFull    atomic.Uint64 // the path is slower than the traffic
+	OutNoOffer      atomic.Uint64 // the link went down under a batch
+	OutSendErrors   atomic.Uint64 // a batch was not sent
+	TopicWriteErrs  atomic.Uint64 // a batch was not written to a carrier of the topic
+
+	// From the network, toward the site.
+	InPackets      atomic.Uint64 // packets of checked batches
+	InDelivered    atomic.Uint64 // packets written to the device
+	InMalformed    atomic.Uint64
+	InNotIPv6      atomic.Uint64
+	InSource       atomic.Uint64 // source outside the signing gateway's grant
+	InNotOurs      atomic.Uint64 // destination outside this gateway's grant
+	InOversize     atomic.Uint64 // larger than the inner size limit
+	InSourceRouted atomic.Uint64
+	InEmitErrors   atomic.Uint64
+
+	// Streams.
+	LinkStrangers atomic.Uint64 // streams that did not open with a good offer of a gateway this one answers
+	LinkDisplaced atomic.Uint64 // streams ended because the peer opened a newer one that verified
+	LinkEvicted   atomic.Uint64 // streams still awaited that were ended to make room for a newer one
+	LinkTooSoon   atomic.Uint64 // verified streams refused: the link was taken from a running stream a moment ago
+	LinkCheckBusy atomic.Uint64 // streams ended unchecked: too many openings were being verified
+	TopicEvicted  atomic.Uint64 // delivery connections closed to make room: the one silent longest
+	LinkScreened  atomic.Uint64 // carriers not handed to a link: another network's, or packets in the clear
+	LinkStreams   atomic.Uint64 // streams served
+	TopicRecords  atomic.Uint64 // delivery records read
+	TopicFraming  atomic.Uint64 // delivery records that did not parse
+	TopicWrongNet atomic.Uint64 // delivery records under another topic
+	RouteErrors   atomic.Uint64 // the routing table could not be set
+}
+
+type peer struct {
+	key      [33]byte
+	locators []netip.AddrPort
+	g        *link.Gateway
+	answer   bool // this gateway waits for the peer to open the link
+	q        chan []byte
+	take     sync.Mutex              // held while a stream takes the link from another
+	cur      atomic.Pointer[session] // the stream the link runs on
+	taken    time.Time               // when a running stream last lost the link to another; under take
+}
+
+// session is one stream a link runs on.
+type session struct {
+	conn net.Conn
+	done chan struct{} // closed when the link has left the stream
+}
+
+// up reports whether a batch can be sealed to the peer now: its link runs
+// and the peer has proven, on that stream, that it holds its key and reads
+// the stream (link.Gateway.Proven). An offer of the peer's taken proves
+// nothing: anyone who read one can show it.
+func (p *peer) up() bool {
+	return p.cur.Load() != nil && p.g.Proven()
+}
+
+// outlet is one place a topic batch is written to.
+type outlet struct {
+	addr string
+	wrap bool // write a delivery record, not a submission record
+	conn net.Conn
+	next time.Time
+	last time.Time // the last write
+}
+
+// Network is one network at a gateway.
+type Network struct {
+	cfg     Config
+	network [32]byte
+	carry   [32]byte // the TopicID the plane carries the network under
+	profile postage.Profile
+	peers   map[[33]byte]*peer
+	chk     *fabric.Checker
+	pub     *pubsink.Publisher
+	topicQ  chan []byte
+	outlets []*outlet
+	seq     atomic.Uint64
+
+	Counters Counters
+
+	icmpMu     sync.Mutex
+	icmpTokens float64
+	icmpAt     time.Time
+
+	fatal atomic.Pointer[error]
+
+	// The streams at the link listener whose opening frames are still
+	// awaited. The delivery listener's connections are counted apart, so
+	// neither listener's load can close or refuse the other's.
+	pendMu  sync.Mutex
+	pending []waiter
+	feedMu  sync.Mutex
+	feeds   map[net.Conn]*feed // the delivery connections
+
+	checks chan struct{} // one token for each opening being verified
+	queued atomic.Int64  // openings waiting for a token
+}
+
+// waiter is one stream still awaited, and where it came from.
+type waiter struct {
+	c   net.Conn
+	src netip.Prefix
+}
+
+// sourceOf is what a connection's source is counted under: its IPv4
+// address, or its IPv6 /64.
+func sourceOf(c net.Conn) netip.Prefix {
+	ap, err := netip.ParseAddrPort(c.RemoteAddr().String())
+	if err != nil {
+		return netip.Prefix{}
+	}
+	a := ap.Addr().Unmap().WithZone("")
+	if a.Is4() {
+		return netip.PrefixFrom(a, 32)
+	}
+	p, _ := a.Prefix(64)
+	return p
+}
+
+// New makes a network. It opens nothing.
+func New(cfg Config) (*Network, error) {
+	switch {
+	case cfg.Wallet == nil, cfg.Table == nil, cfg.Verifier == nil, cfg.Stamps == nil, cfg.Device == nil:
+		return nil, fmt.Errorf("%w: a wallet, a table, a verifier, stamps and a device are required", ErrConfig)
+	case cfg.MTU < fwd.MinMTU || cfg.MTU > record.MaxPacketSize:
+		return nil, fmt.Errorf("%w: inner size limit %d, outside %d to %d", ErrConfig, cfg.MTU, fwd.MinMTU, record.MaxPacketSize)
+	case cfg.Batch < 0 || cfg.Batch > MaxBatch:
+		return nil, fmt.Errorf("%w: %d packets a batch, at most %d", ErrConfig, cfg.Batch, MaxBatch)
+	case cfg.Retry != 0 && cfg.Retry < time.Second:
+		return nil, fmt.Errorf("%w: a retry under 1s: every stream costs a stamp", ErrConfig)
+	}
+	if cfg.Now == nil {
+		cfg.Now = time.Now
+	}
+	if cfg.Batch == 0 {
+		cfg.Batch = DefaultBatch
+	}
+	if cfg.BatchWait <= 0 {
+		cfg.BatchWait = DefaultBatchWait
+	}
+	if cfg.Retry == 0 {
+		cfg.Retry = DefaultRetry
+	}
+	if cfg.SheetEvery <= 0 {
+		cfg.SheetEvery = DefaultSheetEvery
+	}
+	if cfg.RoutesEvery <= 0 {
+		cfg.RoutesEvery = DefaultSyncEvery
+	}
+	if cfg.Period <= 0 {
+		cfg.Period = link.DefaultPeriod
+	}
+	if cfg.Logf == nil {
+		cfg.Logf = func(string, ...any) {}
+	}
+	now := cfg.Now()
+	if !cfg.Table.Granted(cfg.Identity, cfg.Address, now) {
+		return nil, fmt.Errorf("%w: the gateway's address %v is outside every prefix it holds a grant for", ErrConfig, cfg.Address)
+	}
+	n := &Network{cfg: cfg, network: objfmt.TopicID(cfg.Topic), profile: stamp.Profile(), peers: map[[33]byte]*peer{},
+		icmpTokens: tooBigPerSecond, icmpAt: now, feeds: map[net.Conn]*feed{}, checks: make(chan struct{}, MaxChecks)}
+	if n.cfg.Plane.MaxConnections <= 0 {
+		n.cfg.Plane.MaxConnections = DefaultDeliverConns
+	}
+	for _, tp := range cfg.Table.Peers() {
+		p := &peer{key: tp.Key, locators: tp.Locators, q: make(chan []byte, queue),
+			// One end opens the link and the other answers: the lower key
+			// opens. Both ends compute it alone.
+			answer: bytes.Compare(cfg.Identity[:], tp.Key[:]) > 0}
+		g, err := link.New(link.Config{
+			Wallet: cfg.Wallet, Originator: cfg.Originator, Identity: cfg.Identity, Peer: tp.Key, Network: n.network,
+			Verifier: cfg.Verifier, Stamps: cfg.Stamps, Answer: p.answer, Period: cfg.Period, Seq: &n.seq, Now: cfg.Now,
+			// The end that opens offers once more when the peer's offer is
+			// taken, so both ends hold proof; a write the peer does not
+			// take in time ends the stream, and the link is then down.
+			Confirm: !p.answer, WriteTimeout: writeTimeout,
+			Deliver: func(pkts [][]byte) { n.deliver(tp.Key, pkts) },
+		})
+		if err != nil {
+			return nil, err
+		}
+		p.g = g
+		n.peers[tp.Key] = p
+	}
+	if !cfg.ClearTopic {
+		return n, nil
+	}
+	carry := cfg.Plane.Topic
+	if carry == "" {
+		carry = cfg.Topic
+	}
+	if len(carry) > objfmt.BEEFMaxTopicLen {
+		return nil, fmt.Errorf("site: the plane's topic name %q is longer than %d bytes: set a shorter one", carry, objfmt.BEEFMaxTopicLen)
+	}
+	n.carry = objfmt.TopicID(carry)
+	if cfg.Plane.Deliver != "" || cfg.DeliverListener != nil {
+		chk, err := fabric.New(fabric.Config{Verifier: cfg.Verifier, Now: cfg.Now,
+			// A batch on the topic is taken from a member only, and never
+			// from this gateway: its own batches come back from the fabric.
+			Admit: func(pub [33]byte, _ [32]byte) bool { return pub != cfg.Identity && cfg.Table.Member(pub, cfg.Now()) }})
+		if err != nil {
+			return nil, err
+		}
+		n.chk = chk
+	}
+	if cfg.Plane.Submit != "" {
+		n.outlets = append(n.outlets, &outlet{addr: cfg.Plane.Submit})
+	}
+	for _, c := range cfg.Plane.Copies {
+		n.outlets = append(n.outlets, &outlet{addr: c, wrap: true})
+	}
+	if len(n.outlets) > 0 {
+		pub, err := pubsink.NewPublisher(pubsink.PublisherConfig{Wallet: cfg.Wallet, Originator: cfg.Originator, Identity: cfg.Identity,
+			Topic: carry, Network: n.network, Stamps: cfg.Stamps, SheetEvery: cfg.SheetEvery, Seq: &n.seq, Now: cfg.Now})
+		if err != nil {
+			return nil, err
+		}
+		n.pub = pub
+		n.topicQ = make(chan []byte, queue)
+	}
+	return n, nil
+}
+
+// Close destroys every key the network holds for its links.
+func (n *Network) Close() {
+	for _, p := range n.peers {
+		p.g.Close()
+	}
+}
+
+func (n *Network) fail(err error) {
+	n.fatal.CompareAndSwap(nil, &err)
+}
+
+// Run carries the network's traffic until ctx ends or the gateway can no
+// longer send (no stamp to be had). It returns after every stream has
+// ended.
+func (n *Network) Run(ctx context.Context) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var wg sync.WaitGroup
+	start := func(f func()) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			f()
+			if n.fatal.Load() != nil {
+				cancel()
+			}
+		}()
+	}
+	lns := []net.Listener{}
+	listen := func(given net.Listener, addr string) (net.Listener, error) {
+		if given != nil || addr == "" {
+			return given, nil
+		}
+		return (&net.ListenConfig{}).Listen(ctx, "tcp", addr)
+	}
+	ll, err := listen(n.cfg.LinkListener, n.cfg.Listen)
+	if err != nil {
+		return err
+	}
+	if ll != nil {
+		lns = append(lns, ll)
+	}
+	var dl net.Listener
+	if n.chk != nil {
+		if dl, err = listen(n.cfg.DeliverListener, n.cfg.Plane.Deliver); err != nil {
+			for _, l := range lns {
+				_ = l.Close()
+			}
+			return err
+		}
+		lns = append(lns, dl)
+	}
+	context.AfterFunc(ctx, func() {
+		for _, l := range lns {
+			_ = l.Close()
+		}
+	})
+	n.routes(ctx)
+	start(func() { n.keep(ctx) })
+	if ll != nil {
+		start(func() { n.accept(ctx, ll, n.admitLink, func(c net.Conn, settled func()) { n.answer(ctx, c, settled) }) })
+	}
+	if dl != nil {
+		start(func() { n.accept(ctx, dl, n.admitFeed, func(c net.Conn, _ func()) { n.deliveries(ctx, c) }) })
+	}
+	for _, p := range n.peers {
+		start(func() { n.sendLoop(ctx, p) })
+		if !p.answer {
+			start(func() { n.dial(ctx, p) })
+		}
+	}
+	if n.pub != nil {
+		start(func() { n.topicLoop(ctx) })
+	}
+	start(func() { n.egress(ctx) })
+	<-ctx.Done()
+	wg.Wait()
+	if n.chk != nil {
+		_ = n.chk.Sync()
+	}
+	if e := n.fatal.Load(); e != nil {
+		return *e
+	}
+	return nil
+}
+
+// routes tells the kernel side which prefixes to hold.
+func (n *Network) routes(ctx context.Context) {
+	if n.cfg.Routes == nil {
+		return
+	}
+	if err := n.cfg.Routes(ctx, n.cfg.Table.Prefixes(n.cfg.Now())); err != nil {
+		n.Counters.RouteErrors.Add(1)
+		n.cfg.Logf("routes: %v", err)
+	}
+}
+
+// keep is the housekeeping: routes that have ended leave the table, the
+// record of stamps used by the topic's batches is made durable, and the end
+// of the static file is said ahead of time and then ends the gateway.
+func (n *Network) keep(ctx context.Context) {
+	routes := time.NewTicker(n.cfg.RoutesEvery)
+	flush := time.NewTicker(link.DefaultSyncEvery)
+	expiry := time.NewTicker(time.Second)
+	defer routes.Stop()
+	defer flush.Stop()
+	defer expiry.Stop()
+	// The gateway's part ends with the last of its own grants, which is no
+	// later than the static file's end.
+	end, what := n.cfg.Table.End(), "this gateway's grant in the static file"
+	if !end.Before(n.cfg.Table.Expiry()) {
+		what = "the static file"
+	}
+	warned := 0
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-routes.C:
+			n.routes(ctx)
+		case <-flush.C:
+			if n.chk != nil {
+				_ = n.chk.Sync()
+			}
+		case <-expiry.C:
+			left := end.Sub(n.cfg.Now())
+			switch {
+			case left <= 0:
+				n.cfg.Logf("EXPIRED: %s ended at %s: this network stops; start it again with a newer file", what, end.UTC().Format(time.RFC3339))
+				n.fail(ErrExpired)
+				return
+			case left <= expiryWarn2 && warned < 2:
+				warned = 2
+				n.cfg.Logf("WARNING: %s expires in %s (%s): this network stops then", what, left.Round(time.Second), end.UTC().Format(time.RFC3339))
+			case left <= expiryWarn1 && warned < 1:
+				warned = 1
+				n.cfg.Logf("WARNING: %s expires in %s (%s): this network stops then", what, left.Round(time.Second), end.UTC().Format(time.RFC3339))
+			}
+		}
+	}
+}
+
+// Expires is when the network stops at this gateway: the end of the static
+// file, or of the gateway's own grant in it if that is earlier.
+func (n *Network) Expires() time.Time { return n.cfg.Table.End() }
+
+// accept hands each connection of ln that admit lets in to serve. admit
+// returns what to call when the connection is no longer counted (serve is
+// handed it too, to call early), or nil to refuse the connection.
+func (n *Network) accept(ctx context.Context, ln net.Listener, admit func(net.Conn) func(), serve func(c net.Conn, settled func())) {
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	backoff := 5 * time.Millisecond
+	for {
+		c, err := ln.Accept()
+		if err != nil {
+			if ctx.Err() != nil || errors.Is(err, net.ErrClosed) {
+				return
+			}
+			select { // a shortage of descriptors must not end the gateway
+			case <-ctx.Done():
+				return
+			case <-time.After(backoff):
+			}
+			backoff = min(2*backoff, time.Second)
+			continue
+		}
+		backoff = 5 * time.Millisecond
+		settled := admit(c)
+		if settled == nil {
+			_ = c.Close()
+			continue
+		}
+		stop := context.AfterFunc(ctx, func() { _ = c.Close() })
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer settled()
+			defer stop()
+			defer c.Close()
+			serve(c, settled)
+		}()
+	}
+}
+
+// admitLink counts a stream at the link listener among those whose opening
+// frames are awaited: at most MaxPerSource from one source and MaxStreams
+// in all. One more ends one of them, chosen at random (of its own source's
+// when that is what is full): a peer's opening arrives with its connection,
+// so it is seldom among them and a flood cannot aim at it. The stream calls
+// what is returned when its first carrier has been read: it is judged then
+// without waiting for anything more from it.
+func (n *Network) admitLink(c net.Conn) func() {
+	src := sourceOf(c)
+	n.pendMu.Lock()
+	var same []int
+	for i, w := range n.pending {
+		if w.src == src {
+			same = append(same, i)
+		}
+	}
+	out := -1
+	switch {
+	case len(same) >= MaxPerSource:
+		out = same[rand.IntN(len(same))] //nolint:gosec // a fair choice, not a secret
+	case len(n.pending) >= MaxStreams:
+		out = rand.IntN(len(n.pending)) //nolint:gosec // a fair choice, not a secret
+	}
+	if out >= 0 {
+		_ = n.pending[out].c.Close() // its reader ends
+		n.pending = append(n.pending[:out:out], n.pending[out+1:]...)
+		n.Counters.LinkEvicted.Add(1)
+	}
+	n.pending = append(n.pending, waiter{c, src})
+	n.pendMu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			n.pendMu.Lock()
+			for i, w := range n.pending {
+				if w.c == c {
+					n.pending = append(n.pending[:i:i], n.pending[i+1:]...)
+					break
+				}
+			}
+			n.pendMu.Unlock()
+		})
+	}
+}
+
+// feed is one delivery connection: where it came from and when it last
+// brought a record, in unix nanoseconds.
+type feed struct {
+	src  netip.Prefix
+	last atomic.Int64
+}
+
+// feedShare is how many delivery connections one source may hold: a
+// quarter of them all, and at least 4.
+func (n *Network) feedShare() int { return max(n.cfg.Plane.MaxConnections/4, 4) }
+
+// admitFeed counts a connection at the delivery listener: at most
+// feedShare from one source and Plane.MaxConnections in all. One more
+// closes the one that has been silent longest, of its own source's when
+// that is what is full.
+func (n *Network) admitFeed(c net.Conn) func() {
+	f := &feed{src: sourceOf(c)}
+	f.last.Store(time.Now().UnixNano())
+	n.feedMu.Lock()
+	same := 0
+	for _, o := range n.feeds {
+		if o.src == f.src {
+			same++
+		}
+	}
+	if own := same >= n.feedShare(); own || len(n.feeds) >= n.cfg.Plane.MaxConnections {
+		var idle net.Conn
+		var since int64
+		for k, o := range n.feeds {
+			if own && o.src != f.src {
+				continue
+			}
+			if t := o.last.Load(); idle == nil || t < since {
+				idle, since = k, t
+			}
+		}
+		_ = idle.Close()
+		delete(n.feeds, idle)
+		n.Counters.TopicEvicted.Add(1)
+	}
+	n.feeds[c] = f
+	n.feedMu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			n.feedMu.Lock()
+			delete(n.feeds, c)
+			n.feedMu.Unlock()
+		})
+	}
+}
+
+// stream is what a link runs over: frames that passed the screen, and the
+// connection for everything else.
+type stream struct {
+	io.Reader
+	net.Conn
+}
+
+func (s *stream) Read(b []byte) (int, error) { return s.Reader.Read(b) }
+
+// pass reports whether a frame goes on to the link. A carrier whose record
+// is for another network, or is packets in the clear, is dropped here,
+// before the link's verifier would record its stamp as used: a copy of a
+// batch from the topic, shown on a link, must not use up the stamp the
+// topic's own copy needs.
+func (n *Network) pass(kind byte, obj []byte) bool {
+	if kind != link.KindCarrier {
+		return true
+	}
+	pk, err := postage.PeekCarrier(obj, stamp.MaxProof, n.profile)
+	if err != nil {
+		return true // the link refuses and counts it
+	}
+	r, err := record.DecodeBatch(pk.Payload)
+	if err != nil {
+		return true
+	}
+	return r.Network == n.network && (r.Type != record.TypeIPPackets || r.Suite != record.SuiteNone)
+}
+
+// serve runs p's link over conn. held are frames already read from it, and
+// first, when not nil, the record of its first carrier, which the verifier
+// has checked. A stream that gets here has either been opened by this
+// gateway or opened with a good, fresh offer of the peer's made out to this
+// gateway: it takes the link, and a stream the link ran on before is ended.
+func (n *Network) serve(ctx context.Context, p *peer, conn net.Conn, held [][2][]byte, first []byte, opening *link.Opening) error {
+	s := &session{conn: conn, done: make(chan struct{})}
+	p.take.Lock()
+	if old := p.cur.Load(); old != nil {
+		// A link is taken from a running stream at most once in a while:
+		// whoever holds fresh offers of the peer's cannot make it flap.
+		// The moment is no longer than Retry, so that a peer's own next
+		// try is never refused for its last.
+		if now := time.Now(); now.Sub(p.taken) < min(displaceEvery, n.cfg.Retry) {
+			p.take.Unlock()
+			n.Counters.LinkTooSoon.Add(1)
+			return errors.New("site: the link changed streams a moment ago")
+		} else {
+			p.taken = now
+		}
+		n.Counters.LinkDisplaced.Add(1)
+		_ = old.conn.Close()
+		select {
+		case <-old.done:
+		case <-ctx.Done():
+			p.take.Unlock()
+			return ctx.Err()
+		}
+	}
+	p.cur.Store(s)
+	p.take.Unlock()
+	defer func() {
+		p.cur.CompareAndSwap(s, nil)
+		close(s.done)
+	}()
+	n.Counters.LinkStreams.Add(1)
+	pr, pw := io.Pipe()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for _, f := range held {
+			if n.pass(f[0][0], f[1]) {
+				if err := link.WriteFrame(pw, f[0][0], f[1]); err != nil {
+					return
+				}
+			} else {
+				n.Counters.LinkScreened.Add(1)
+			}
+		}
+		for {
+			kind, obj, err := link.ReadFrame(conn)
+			if err != nil {
+				_ = pw.CloseWithError(err)
+				return
+			}
+			if !n.pass(kind, obj) {
+				n.Counters.LinkScreened.Add(1)
+				continue
+			}
+			if err := link.WriteFrame(pw, kind, obj); err != nil {
+				return
+			}
+		}
+	}()
+	var err error
+	if opening != nil {
+		err = p.g.RunOpening(ctx, &stream{Reader: pr, Conn: conn}, opening)
+	} else {
+		err = p.g.RunFirst(ctx, &stream{Reader: pr, Conn: conn}, first)
+	}
+	_ = conn.Close()
+	_ = pr.Close()
+	<-done
+	if errors.Is(err, link.ErrStamps) {
+		n.fail(err)
+	}
+	return err
+}
+
+// answer serves a stream another gateway opened. The stream is a stranger's
+// until it has shown a sheet the verifier takes and, on it, a carrier that
+// verifies (the publisher's signature, a stamp not used before) and holds an
+// offer of a gateway this one answers, made out to this gateway, just now
+// (link.Gateway.FirstOffer). Until then it touches no link: a stranger can
+// neither hold a peer's link nor keep the peer from it, and what it costs
+// is bounded: four frames, link.DefaultFirstFrame, and MaxStreams at once
+// being waited on (settled is called when the first carrier has been read:
+// the stream is then judged without waiting for anything more from it).
+func (n *Network) answer(ctx context.Context, conn net.Conn, settled func()) {
+	_ = conn.SetReadDeadline(time.Now().Add(link.DefaultFirstFrame))
+	// Everything is read before anything is checked: a stream that stops
+	// short of its first carrier has cost no check at all.
+	var held [][2][]byte
+	var car []byte
+	for range 4 {
+		kind, obj, err := link.ReadFrame(conn)
+		if err != nil || (kind != link.KindSheet && kind != link.KindCarrier) {
+			break
+		}
+		if kind == link.KindCarrier {
+			car = obj
+			break
+		}
+		held = append(held, [2][]byte{{kind}, obj})
+	}
+	settled()
+	if p, first := n.opening(ctx, held, car); p != nil {
+		_ = conn.SetReadDeadline(time.Time{})
+		if err := n.serve(ctx, p, conn, held, first, nil); err != nil && ctx.Err() == nil {
+			n.cfg.Logf("link from %x ended: %v", p.key[:8], err)
+		}
+		return
+	}
+	n.Counters.LinkStrangers.Add(1)
+}
+
+// opening judges the frames a stream opened with: sheets, then a carrier. It
+// returns the peer whose link the stream may take and the carrier's checked
+// record, or nil.
+func (n *Network) opening(ctx context.Context, held [][2][]byte, car []byte) (*peer, []byte) {
+	if car == nil || !n.pass(link.KindCarrier, car) {
+		return nil, nil
+	}
+	pk, err := postage.PeekCarrier(car, stamp.MaxProof, n.profile)
+	if err != nil {
+		return nil, nil
+	}
+	pub, _, err := record.Peek(pk.Payload)
+	if err != nil {
+		return nil, nil
+	}
+	// Nothing is checked for a stream that names no gateway this one answers.
+	p := n.peers[pub]
+	if p == nil || !p.answer {
+		return nil, nil
+	}
+	// Checking costs a signature: MaxChecks at once, MaxChecksWaiting more
+	// in line for at most checkWait, and the rest are not checked at all.
+	if n.queued.Add(1) > MaxChecksWaiting {
+		n.queued.Add(-1)
+		n.Counters.LinkCheckBusy.Add(1)
+		return nil, nil
+	}
+	turn := time.NewTimer(checkWait)
+	defer turn.Stop()
+	select {
+	case n.checks <- struct{}{}:
+		n.queued.Add(-1)
+		defer func() { <-n.checks }()
+	case <-turn.C:
+		n.queued.Add(-1)
+		n.Counters.LinkCheckBusy.Add(1)
+		return nil, nil
+	case <-ctx.Done():
+		n.queued.Add(-1)
+		return nil, nil
+	}
+	var sheet *postage.Sheet
+	for _, f := range held {
+		s, code, _ := n.cfg.Verifier.AddSheet(ctx, f[1], n.profile)
+		if code != verify.Verified {
+			return nil, nil
+		}
+		if s.ID() == pk.Sheet {
+			sheet = s
+		}
+	}
+	if sheet == nil {
+		return nil, nil
+	}
+	st, code, _ := n.cfg.Verifier.CheckOn(ctx, sheet, car, n.profile)
+	if code != verify.Verified || !p.g.FirstOffer(st.Payload) {
+		return nil, nil
+	}
+	return p, st.Payload
+}
+
+// openingLife is how long an opening made before a connection is kept for
+// the next try: well inside the time its receiver still answers it. A
+// variable for the tests.
+var openingLife = 30 * time.Second
+
+// flatTries is how many streams in a row may go unanswered before the wait
+// between tries grows, and unansweredWait the longest it grows to.
+const (
+	flatTries      = 3
+	unansweredWait = 5 * time.Minute
+)
+
+// firstAnswer is how long the end that opens waits for an offer of the
+// peer's: as long as the end that answers waits for the opening. A variable
+// for the tests.
+var firstAnswer = link.DefaultFirstFrame
+
+// retryWait is the wait before the next try after unanswered streams in a
+// row: streams that opened, were written to, and ended or timed out with no
+// offer of the peer's taken. The first flatTries cost no more wait (a
+// stream lost to a flood is tried again at once); after them the wait
+// doubles, up to unansweredWait, since each such stream costs a stamp.
+func retryWait(retry time.Duration, unanswered int) time.Duration {
+	w := retry
+	for i := flatTries; i < unanswered && w < unansweredWait; i++ {
+		w *= 2
+	}
+	return min(w, max(unansweredWait, retry))
+}
+
+// dial keeps p's link open: it tries the peer's locators in turn and waits
+// between tries, and up to a quarter more, at random.
+//
+// A stream costs this gateway a stamp for the offer it opens with: the end
+// that answers spends nothing until that offer has verified, so the one
+// that opens pays first. The offer is made before the connection is, so
+// that it leaves with it: a stream of this gateway's is never one that has
+// connected and not yet spoken. An offer whose connection did not open is
+// kept for the next try while it is fresh; after a try that did not
+// connect none is made ahead, so a peer that is away costs one stamp, not
+// one a try, and is tried every Retry. A stream that opened and brought no
+// offer of the peer's back, closed or silent for firstAnswer alike, has
+// cost its stamp: see retryWait. The next try then starts at the next
+// locator.
+func (n *Network) dial(ctx context.Context, p *peer) {
+	var op *link.Opening
+	defer func() { p.g.Discard(op) }()
+	reached := true
+	unanswered, at := 0, 0
+	for ctx.Err() == nil {
+		if op != nil && n.cfg.Now().Sub(op.Made()) > openingLife {
+			p.g.Discard(op)
+			op = nil
+		}
+		if op == nil && reached {
+			var err error
+			if op, err = p.g.Prepare(ctx); err != nil {
+				if errors.Is(err, link.ErrStamps) {
+					n.fail(err)
+					return
+				}
+				op = nil
+			}
+		}
+		reached = false
+		for i := range p.locators {
+			loc := p.locators[(at+i)%len(p.locators)]
+			conn, err := (&net.Dialer{Timeout: 10 * time.Second}).DialContext(ctx, "tcp", loc.String())
+			if err != nil {
+				continue // the next locator
+			}
+			reached = true
+			stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+			taken := p.g.Counters.Offers.Load()
+			late := time.AfterFunc(firstAnswer, func() {
+				if p.g.Counters.Offers.Load() == taken {
+					_ = conn.Close() // the peer did not answer
+				}
+			})
+			err = n.serve(ctx, p, conn, nil, nil, op)
+			late.Stop()
+			stop()
+			p.g.Discard(op) // if the stream ended before it was written
+			op = nil
+			if ctx.Err() == nil {
+				n.cfg.Logf("link to %x at %v ended: %v", p.key[:8], loc, err)
+			}
+			if p.g.Counters.Offers.Load() != taken {
+				unanswered = 0
+			} else {
+				unanswered++
+				at = (at + i + 1) % len(p.locators)
+			}
+			break // one stream a turn: each costs a stamp
+		}
+		if n.fatal.Load() != nil {
+			return
+		}
+		wait := n.cfg.Retry
+		if reached {
+			wait = retryWait(n.cfg.Retry, unanswered)
+		}
+		wait += time.Duration(rand.Int64N(int64(wait)/4 + 1)) //nolint:gosec // jitter
+		select {
+		case <-ctx.Done():
+		case <-time.After(wait):
+		}
+	}
+}
+
+// batches gathers packets into batches of up to cfg.Batch, none waiting
+// longer than cfg.BatchWait.
+func (n *Network) batches(ctx context.Context, in <-chan []byte, send func([][]byte)) {
+	var cur [][]byte
+	timer := time.NewTimer(time.Hour)
+	timer.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case p := <-in:
+			if len(cur) == 0 {
+				timer.Reset(n.cfg.BatchWait)
+			}
+			if cur = append(cur, p); len(cur) < n.cfg.Batch {
+				continue
+			}
+			timer.Stop()
+		case <-timer.C:
+		}
+		if len(cur) > 0 {
+			send(cur)
+			cur = nil
+		}
+	}
+}
+
+func (n *Network) sendLoop(ctx context.Context, p *peer) {
+	n.batches(ctx, p.q, func(batch [][]byte) {
+		err := p.g.Send(ctx, batch, 0)
+		switch {
+		case err == nil:
+			n.Counters.OutUnicast.Add(uint64(len(batch)))
+		case errors.Is(err, link.ErrNoOffer), errors.Is(err, link.ErrNotRunning):
+			n.Counters.OutNoOffer.Add(uint64(len(batch)))
+		default:
+			n.Counters.OutSendErrors.Add(uint64(len(batch)))
+			if errors.Is(err, link.ErrStamps) {
+				n.fail(err)
+			}
+		}
+	})
+}
+
+func (n *Network) topicLoop(ctx context.Context) {
+	defer func() {
+		for _, o := range n.outlets {
+			if o.conn != nil {
+				_ = o.conn.Close()
+			}
+		}
+	}()
+	n.batches(ctx, n.topicQ, func(batch [][]byte) {
+		s, err := n.pub.Build(ctx, &pubsink.Batch{Packets: batch})
+		if err != nil {
+			n.Counters.OutSendErrors.Add(uint64(len(batch)))
+			if errors.Is(err, link.ErrStamps) {
+				n.fail(err)
+			}
+			return
+		}
+		wrapped := objfmt.EncodeBEEFDelivery(n.carry, s.Submission)
+		for _, o := range n.outlets {
+			b := s.Submission
+			if o.wrap {
+				b = wrapped
+			}
+			if err := o.write(ctx, b); err != nil {
+				n.Counters.TopicWriteErrs.Add(1)
+			}
+		}
+		n.Counters.OutTopic.Add(uint64(len(batch)))
+	})
+}
+
+// write writes one record, opening the connection when there is none. A
+// failure closes it; the next try is at least a second later.
+func (o *outlet) write(ctx context.Context, b []byte) error {
+	if o.conn != nil && time.Since(o.last) > deliverIdle/2 {
+		// The other end closes a connection that has been silent: a write
+		// into one it has closed would be lost without an error.
+		_ = o.conn.Close()
+		o.conn = nil
+	}
+	if o.conn == nil {
+		if time.Now().Before(o.next) {
+			return errors.New("site: not connected")
+		}
+		c, err := (&net.Dialer{Timeout: 2 * time.Second}).DialContext(ctx, "tcp", o.addr)
+		if err != nil {
+			o.next = time.Now().Add(time.Second)
+			return err
+		}
+		o.conn = c
+	}
+	_ = o.conn.SetWriteDeadline(time.Now().Add(writeTimeout))
+	if _, err := o.conn.Write(b); err != nil {
+		_ = o.conn.Close()
+		o.conn, o.next = nil, time.Now().Add(time.Second)
+		return err
+	}
+	o.last = time.Now()
+	return nil
+}
+
+// deliveries reads back-to-back delivery records from one connection. A
+// record's declared length is bounded before anything is read for it, and
+// its buffer grows only as its bytes arrive.
+func (n *Network) deliveries(ctx context.Context, conn net.Conn) {
+	n.feedMu.Lock()
+	last := n.feeds[conn]
+	n.feedMu.Unlock()
+	const maxPayload = objfmt.BEEFRecordMaxEnvelope + stamp.MaxProof
+	br := bufio.NewReaderSize(conn, 64<<10)
+	var hdr [objfmt.BEEFDeliveryHeaderSize]byte
+	for ctx.Err() == nil {
+		// A connection may wait for its next record, not for ever.
+		_ = conn.SetReadDeadline(time.Now().Add(deliverIdle))
+		if _, err := io.ReadFull(br, hdr[:]); err != nil {
+			return
+		}
+		size := binary.BigEndian.Uint32(hdr[32:36])
+		if size == 0 || size > maxPayload {
+			n.Counters.TopicFraming.Add(1)
+			return
+		}
+		_ = conn.SetReadDeadline(time.Now().Add(recordTimeout))
+		var rec bytes.Buffer
+		rec.Write(hdr[:])
+		if _, err := io.CopyN(&rec, br, int64(size)); err != nil {
+			n.Counters.TopicFraming.Add(1)
+			return
+		}
+		n.Counters.TopicRecords.Add(1)
+		if last != nil {
+			last.last.Store(time.Now().UnixNano())
+		}
+		n.Delivery(ctx, rec.Bytes())
+	}
+}
+
+// Delivery takes one whole delivery record of the topic.
+func (n *Network) Delivery(ctx context.Context, rec []byte) {
+	if n.chk == nil {
+		return
+	}
+	id, payload, k, err := objfmt.DecodeBEEFDelivery(rec)
+	if err != nil || k != len(rec) {
+		n.Counters.TopicFraming.Add(1)
+		return
+	}
+	obj, _, err := objfmt.SplitBEEFPayload(payload)
+	if err != nil {
+		n.Counters.TopicFraming.Add(1)
+		return
+	}
+	if id != n.carry {
+		n.Counters.TopicWrongNet.Add(1)
+		return
+	}
+	// The plane's name only brings the object here: the checker holds the
+	// signed record to this network.
+	b, rf := n.chk.Check(ctx, obj, n.network)
+	if rf != nil {
+		return // counted by the checker, by reason
+	}
+	n.deliver(b.Publisher, b.Packets)
+}
+
+// carried reports whether an address is one the network carries: nothing
+// of link-local scope or narrower, in either direction.
+func carried(a netip.Addr) bool {
+	if a.IsMulticast() {
+		return a.As16()[1]&0x0f > 2
+	}
+	return !a.IsUnspecified() && !a.IsLoopback() && !a.IsLinkLocalUnicast()
+}
+
+// deliver writes the packets of a checked batch to the device: each that
+// is IPv6, within the inner size limit, from a source inside a prefix the
+// signing gateway holds a grant for, and for a group or for an address
+// inside a prefix this gateway holds a grant for.
+func (n *Network) deliver(signer [33]byte, pkts [][]byte) {
+	now := n.cfg.Now()
+	c := &n.Counters
+	c.InPackets.Add(uint64(len(pkts)))
+	for _, p := range pkts {
+		in, err := packet.Parse(p)
+		switch {
+		case err != nil:
+			c.InMalformed.Add(1)
+		case in.Version != 6:
+			c.InNotIPv6.Add(1)
+		case len(p) > n.cfg.MTU:
+			c.InOversize.Add(1)
+		case in.SourceRouted:
+			c.InSourceRouted.Add(1)
+		case in.Src.IsMulticast() || !carried(in.Src) || !n.cfg.Table.Granted(signer, in.Src, now):
+			c.InSource.Add(1)
+		case !carried(in.Dst) || (!in.Dst.IsMulticast() && !n.cfg.Table.Granted(n.cfg.Identity, in.Dst, now)):
+			c.InNotOurs.Add(1)
+		default:
+			if err := n.cfg.Device.Emit(p); err != nil {
+				c.InEmitErrors.Add(1)
+			} else {
+				c.InDelivered.Add(1)
+			}
+		}
+	}
+}
+
+// egress reads the device until it closes or ctx ends.
+func (n *Network) egress(ctx context.Context) {
+	if c, ok := n.cfg.Device.(io.Closer); ok {
+		stop := context.AfterFunc(ctx, func() { _ = c.Close() })
+		defer stop()
+	}
+	buf := make([]byte, 1<<16)
+	for ctx.Err() == nil {
+		k, err := n.cfg.Device.Read(buf)
+		if err != nil {
+			if ctx.Err() == nil {
+				n.fail(fmt.Errorf("site: the device: %w", err))
+			}
+			return
+		}
+		n.Out(bytes.Clone(buf[:k]))
+	}
+}
+
+func (n *Network) tooBigAllowed(now time.Time) bool {
+	n.icmpMu.Lock()
+	defer n.icmpMu.Unlock()
+	n.icmpTokens = min(tooBigPerSecond, n.icmpTokens+now.Sub(n.icmpAt).Seconds()*tooBigPerSecond)
+	n.icmpAt = now
+	if n.icmpTokens < 1 {
+		return false
+	}
+	n.icmpTokens--
+	return true
+}
+
+// Out takes one packet from the site. pkt is kept.
+func (n *Network) Out(pkt []byte) {
+	now := n.cfg.Now()
+	c := &n.Counters
+	c.OutPackets.Add(1)
+	in, err := packet.Parse(pkt)
+	switch {
+	case err != nil:
+		c.OutMalformed.Add(1)
+		return
+	case in.Version != 6:
+		c.OutNotIPv6.Add(1)
+		return
+	case in.Src.IsMulticast() || !carried(in.Src) || !carried(in.Dst):
+		c.OutScope.Add(1)
+		return
+	case !n.cfg.Table.Granted(n.cfg.Identity, in.Src, now):
+		// The loop rule's other half: the gateway signs only for sources
+		// inside its own grant, whatever the site routed to it.
+		c.OutSource.Add(1)
+		return
+	case in.SourceRouted:
+		c.OutSourceRouted.Add(1)
+		return
+	case len(pkt) > n.cfg.MTU:
+		ans, ok := fwd.TooBig(pkt, in, n.cfg.MTU, n.cfg.Address)
+		if ok && n.tooBigAllowed(now) && n.cfg.Device.Emit(ans) == nil {
+			c.OutTooBig.Add(1)
+		} else {
+			c.OutTooBigQuiet.Add(1)
+		}
+		return
+	}
+	gw, verdict := n.cfg.Table.Next(in.Dst, n.cfg.Table.FlowHash(in), now, func(k [33]byte) bool {
+		p := n.peers[k]
+		return p != nil && p.up()
+	})
+	var q chan []byte
+	switch verdict {
+	case fwd.Unicast:
+		q = n.peers[gw].q
+	case fwd.Topic:
+		if q = n.topicQ; q == nil {
+			c.OutNoRoute.Add(1)
+			return
+		}
+	case fwd.Local:
+		c.OutLocal.Add(1)
+		return
+	default:
+		c.OutNoPath.Add(1)
+		return
+	}
+	select {
+	case q <- pkt:
+	default:
+		c.OutQueueFull.Add(1)
+	}
+}

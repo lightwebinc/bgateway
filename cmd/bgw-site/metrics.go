@@ -1,0 +1,95 @@
+package main
+
+import (
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"sort"
+	"strings"
+	"time"
+)
+
+// Metrics: every counter of every network, in the Prometheus text format.
+// The one label is the network's name, of which a gateway has at most
+// maxNetworks; nothing a peer sends names a series.
+
+// gauges are the snapshot's values that go up and down.
+var gauges = map[string]bool{"links": true, "links_up": true}
+
+// metricsAddr is where -metrics listens: a bare port, or ":port", is that
+// port on the loopback address; anything else is taken as written.
+func metricsAddr(s string) string {
+	if !strings.Contains(s, ":") {
+		return net.JoinHostPort("127.0.0.1", s)
+	}
+	if strings.HasPrefix(s, ":") {
+		return "127.0.0.1" + s
+	}
+	return s
+}
+
+func label(s string) string {
+	return strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`).Replace(s)
+}
+
+// writeMetrics writes the networks' counters, one family at a time.
+// bgw_site_network_up is 1 for a network that runs and 0 for one that was
+// skipped at the start or has stopped since.
+func writeMetrics(w io.Writer, up []*running, skipped []string, now time.Time) {
+	type sample struct {
+		network string
+		value   float64
+	}
+	families := map[string][]sample{}
+	kind := map[string]string{}
+	add := func(name, typ, network string, v float64) {
+		families[name] = append(families[name], sample{network, v})
+		kind[name] = typ
+	}
+	for _, name := range skipped {
+		add("bgw_site_network_up", "gauge", name, 0)
+	}
+	for _, r := range up {
+		name := r.cfg.Name
+		r.mu.Lock()
+		if r.closed || r.net == nil {
+			r.mu.Unlock()
+			add("bgw_site_network_up", "gauge", name, 0)
+			continue
+		}
+		add("bgw_site_network_up", "gauge", name, 1)
+		for k, v := range r.net.Snapshot() {
+			if gauges[k] {
+				add("bgw_site_"+k, "gauge", name, float64(v))
+			} else {
+				add("bgw_site_"+k+"_total", "counter", name, float64(v))
+			}
+		}
+		add("bgw_site_stamps_left", "gauge", name, float64(r.stamps.Left()))
+		add("bgw_site_table_expiry_seconds", "gauge", name, r.net.Expires().Sub(now).Seconds())
+		add("bgw_site_table_sequence", "gauge", name, float64(r.table.Sequence))
+		r.mu.Unlock()
+	}
+	names := make([]string, 0, len(families))
+	for n := range families {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	for _, n := range names {
+		fmt.Fprintf(w, "# TYPE %s %s\n", n, kind[n])
+		for _, s := range families[n] {
+			fmt.Fprintf(w, "%s{network=\"%s\"} %g\n", n, label(s.network), s.value)
+		}
+	}
+}
+
+// metricsServer serves the counters at /metrics.
+func metricsServer(up []*running, skipped []string) *http.Server {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/metrics", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+		writeMetrics(w, up, skipped, time.Now())
+	})
+	return &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+}

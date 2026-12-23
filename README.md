@@ -77,6 +77,7 @@ and a live ping and web page carried both ways.
 | `bgw-router` | The router: BRC-149 delivery records in, checked inner packets out (TUN, UDP or discard), with policy B, parking, sheet fetch, certified sources and the bflow seams |
 | `bgw-pub` | The publisher: synthetic, pcap or TUN packets, batched, each batch on a stamp of a sheet mined on a regtest chain you run, written to a plane ingress; can serve its own sheets. `bgw-pub chain` funds the home, mints and keeps the sheets, registers certified addresses and exports the router's headers |
 | `bgw-link` | One end of a unicast link between two gateways: IP packets in sealed batches, each on a stamp the other end checks from headers with bcommon's postage verifier. Needs no fabric. Lab only |
+| `bgw-site` | A site gateway: one routing domain per network, TUN and VLAN attachments, routes from the network owner's signed file, sealed links to the gateways that hold a route and the topic for the rest. Lab only |
 | `bgw-dissect` | A lane capture taken apart layer by layer: outer TCP/IP, BRC-149 records, BEEF, the carrier transaction, the batch record, the inner packets |
 | `bgw-bench` | The router end to end on one host, publisher process to router over loopback, swept over backends, batch shapes and core counts |
 
@@ -90,6 +91,7 @@ and a live ping and web page carried both ways.
 | See what was measured | [docs/measurements.md](docs/measurements.md) |
 | Connect the router to bflow's pay-per-flow channel | [docs/bflow-seam.md](docs/bflow-seam.md) |
 | Run a sealed link between two gateways | [docs/link.md](docs/link.md) |
+| Join a site to a network, or two networks with the same prefix | [docs/site.md](docs/site.md) |
 
 ## Supported networks
 

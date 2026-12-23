@@ -97,6 +97,7 @@ type summary struct {
 	Unopened      uint64 `json:"unopened"`
 	BadBody       uint64 `json:"bad_body"`
 	BadOffer      uint64 `json:"bad_offer"`
+	OtherOffer    uint64 `json:"other_offer"`
 	Parked        uint64 `json:"parked"`
 	ParkFull      uint64 `json:"park_full"`
 	ParkAged      uint64 `json:"park_aged"`
@@ -342,6 +343,7 @@ func serve(ctx context.Context, c config, stdout, stderr io.Writer) error {
 		s.Duplicates, s.DoubleUse, s.Stale, s.Refused = k.Duplicates.Load(), k.DoubleUse.Load(), k.Stale.Load(), k.Refused.Load()
 		s.NotAllowed, s.WrongNet, s.Clear, s.Unopened = k.NotAllowed.Load(), k.WrongNet.Load(), k.Clear.Load(), k.Unopened.Load()
 		s.BadBody, s.BadOffer, s.Parked, s.ParkFull = k.BadBody.Load(), k.BadOffer.Load(), k.Parked.Load(), k.ParkFull.Load()
+		s.OtherOffer = k.OtherOffer.Load()
 		s.ParkAged = k.ParkAged.Load()
 		s.Skipped, s.SyncFailed, s.AskDropped = k.Skipped.Load(), k.SyncFailed.Load(), k.AskDropped.Load()
 		s.EmitErrors = emitErrors.Load()

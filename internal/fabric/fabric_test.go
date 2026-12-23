@@ -355,7 +355,7 @@ func BenchmarkCheck(b *testing.B) {
 // typed is an object whose record carries another payload type.
 func typed(t *testing.T, p *pub, st Stamp, typ uint8) []byte {
 	t.Helper()
-	body := record.Offer{OneTime: p.id, NotAfter: 1_900_000_000}.Bytes()
+	body := record.Offer{OneTime: p.id, Receiver: p.id, NotAfter: 1_900_000_000}.Bytes()
 	rec := &record.Batch{Publisher: p.id, Network: net1, Seq: 98, SheetKey: st.Key, Type: typ, Suite: record.SuiteNone, Body: body, Created: 1}
 	payload, err := rec.Encode()
 	if err != nil {

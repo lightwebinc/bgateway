@@ -75,28 +75,42 @@ func DecodePackets(b []byte) ([][]byte, error) {
 	return out, nil
 }
 
+// OfferRefLen is the length of the name of an offer inside another offer:
+// seal.OfferRefLen.
+const OfferRefLen = 16
+
 // OfferLen is the length of a key offer: the body of payload type 2.
-const OfferLen = 1 + 33 + 4
+const OfferLen = 1 + 33 + 33 + OfferRefLen + 4
 
 // OfferVersion is the offer's version byte.
-const OfferVersion = 1
+const OfferVersion = 2
 
 // Offer is a key offer: a gateway's one-time key for sealed traffic to it on
-// the record's network, until NotAfter (unix seconds).
+// the record's network, until NotAfter (unix seconds). It is made out to one
+// gateway, Receiver, and no other takes it: the record that carries it is
+// signed, so nobody can make it out to someone else. Answers names the
+// receiver's offer this one was made after (seal.OfferRef of its one-time
+// key), or is zero: an offer that answers one of mine was made by a peer
+// that had read it.
 type Offer struct {
 	OneTime  [33]byte
+	Receiver [33]byte
+	Answers  [OfferRefLen]byte
 	NotAfter uint32
 }
 
-// Bytes is the offer's encoding: the version, the key, NotAfter big-endian.
+// Bytes is the offer's encoding: the version, the one-time key, the
+// receiver's identity key, Answers, NotAfter big-endian.
 func (o Offer) Bytes() []byte {
 	b := make([]byte, 0, OfferLen)
 	b = append(b, OfferVersion)
 	b = append(b, o.OneTime[:]...)
+	b = append(b, o.Receiver[:]...)
+	b = append(b, o.Answers[:]...)
 	return binary.BigEndian.AppendUint32(b, o.NotAfter)
 }
 
-// ParseOffer reads an offer. The key must be a key in its one encoding.
+// ParseOffer reads an offer. Each key must be a key in its one encoding.
 func ParseOffer(b []byte) (Offer, error) {
 	var o Offer
 	if len(b) != OfferLen || b[0] != OfferVersion {
@@ -106,6 +120,11 @@ func ParseOffer(b []byte) (Offer, error) {
 	if _, err := bguard.ParsePubKey(o.OneTime[:]); err != nil {
 		return o, fmt.Errorf("%w: offer key: %v", ErrField, err)
 	}
-	o.NotAfter = binary.BigEndian.Uint32(b[34:])
+	copy(o.Receiver[:], b[34:67])
+	if _, err := bguard.ParsePubKey(o.Receiver[:]); err != nil {
+		return o, fmt.Errorf("%w: offer receiver: %v", ErrField, err)
+	}
+	copy(o.Answers[:], b[67:67+OfferRefLen])
+	o.NotAfter = binary.BigEndian.Uint32(b[67+OfferRefLen:])
 	return o, nil
 }

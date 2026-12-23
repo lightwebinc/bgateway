@@ -122,7 +122,7 @@ func TestSealedLink(t *testing.T) {
 		t.Fatal(err)
 	}
 	offer := mint(t, receiver, &record.Batch{Network: network, Seq: 1, SheetKey: rKey, Type: record.TypeOffer,
-		Body: record.Offer{OneTime: rPub, NotAfter: 1_900_000_000}.Bytes()}, rSheet, 0)
+		Body: record.Offer{OneTime: rPub, Receiver: rPub, NotAfter: 1_900_000_000}.Bytes()}, rSheet, 0)
 	st, code, why := v.CheckOn(ctx, rHeld, offer, p)
 	if code != verify.Verified {
 		t.Fatalf("offer: %s (%s)", code, why)

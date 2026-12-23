@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sync/atomic"
 	"time"
 
 	"github.com/bsv-blockchain/go-sdk/chainhash"
@@ -72,6 +73,10 @@ type PublisherConfig struct {
 	// Topic is the one topic every submission names; the network is its
 	// TopicID. Required, 1 to 64 bytes.
 	Topic string
+	// Network, when not zero, is the network the batch records name, and
+	// Topic is then only the name the plane carries them under: a provable
+	// topic name is longer than a submission may name.
+	Network [32]byte
 	// Stamps is the publisher's postage: sheets minted, mined and proven
 	// elsewhere. The publisher never mints. Required.
 	Stamps Stamps
@@ -80,6 +85,11 @@ type PublisherConfig struct {
 	Limit int
 	// SeqStart is the first batch seq; zero means 1.
 	SeqStart uint64
+	// Seq, when set, numbers the batches in place of SeqStart and a count
+	// of the publisher's own: a gateway that also sends on links shares
+	// one, so a seq never repeats across them while it runs. A seq taken
+	// for a batch that is not built is used up.
+	Seq *atomic.Uint64
 	// SheetEvery, when positive, also carries the sheet in every
 	// SheetEvery-th batch on it, not only the first of this run, so a
 	// router that missed the first recovers the sheet from a later one.
@@ -131,7 +141,11 @@ func NewPublisher(cfg PublisherConfig) (*Publisher, error) {
 	if cfg.Host == "" {
 		cfg.Host, _ = os.Hostname()
 	}
-	p := &Publisher{cfg: cfg, network: objfmt.TopicID(cfg.Topic), pubTag: PubTag(cfg.Identity),
+	network := objfmt.TopicID(cfg.Topic)
+	if cfg.Network != ([32]byte{}) {
+		network = cfg.Network
+	}
+	p := &Publisher{cfg: cfg, network: network, pubTag: PubTag(cfg.Identity),
 		seq: cfg.SeqStart, shown: map[chainhash.Hash]bool{}}
 	if cfg.Log != nil {
 		if err := writeHeader(cfg.Log, logKindSend, cfg.Host, cfg.Topic,
@@ -190,6 +204,9 @@ func (p *Publisher) Build(ctx context.Context, b *Batch) (*Sent, error) {
 	withSheet := first || (p.cfg.SheetEvery > 0 && int(st.Vout)%p.cfg.SheetEvery == 0)
 	now := p.cfg.Now()
 	created := uint64(now.UnixMicro()) //nolint:gosec // a clock after 1970
+	if p.cfg.Seq != nil {
+		p.seq = p.cfg.Seq.Add(1)
+	}
 	obj, id, err := fabric.Mint(ctx, p.cfg.Wallet, p.cfg.Originator, p.cfg.Identity, st, p.network, p.seq, created, b.Packets, withSheet)
 	if errors.Is(err, fabric.ErrSize) {
 		return nil, fmt.Errorf("%w: %w", ErrObject, err)

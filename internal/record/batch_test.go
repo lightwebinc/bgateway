@@ -2,6 +2,7 @@ package record
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"testing"
 
@@ -164,8 +165,24 @@ func TestPacketsBody(t *testing.T) {
 	}
 	o := Offer{NotAfter: 1_900_000_000}
 	copy(o.OneTime[:], sampleBatch(t).Publisher[:])
-	if back, err := ParseOffer(o.Bytes()); err != nil || back != o {
+	o.Receiver, o.Answers = o.OneTime, [OfferRefLen]byte{1, 2, 3}
+	enc := o.Bytes()
+	if back, err := ParseOffer(enc); err != nil || back != o || len(enc) != 87 || enc[0] != 2 {
 		t.Fatalf("offer: %v", err)
+	}
+	// Version 2, field by field: the one-time key at 1, the receiver at 34,
+	// the offer answered at 67, the end at 83.
+	if !bytes.Equal(enc[1:34], o.OneTime[:]) || !bytes.Equal(enc[34:67], o.Receiver[:]) || !bytes.Equal(enc[67:83], o.Answers[:]) ||
+		binary.BigEndian.Uint32(enc[83:]) != o.NotAfter {
+		t.Fatalf("offer layout: %x", enc)
+	}
+	bad := bytes.Clone(enc)
+	bad[34] = 9 // the receiver is not a key
+	if _, err := ParseOffer(bad); !errors.Is(err, ErrField) {
+		t.Fatalf("an offer to no key: %v", err)
+	}
+	if _, err := ParseOffer(enc[:38]); !errors.Is(err, ErrField) {
+		t.Fatalf("a version 1 length: %v", err)
 	}
 }
 
