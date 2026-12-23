@@ -408,6 +408,57 @@ sudo ip netns pids bgwA | xargs -r sudo kill; sudo ip netns pids bgwB | xargs -r
 sudo ip netns del bgwA; sudo ip netns del bgwB
 ```
 
+## A site gateway
+
+Two sites of one network, one gateway each ([site.md](site.md)). Each
+gateway has its own home with a sheet (as above); the owner's home also
+holds the network's topic, whose name `bgw-pub chain topic` prints. `KEY_A`
+and `KEY_B` are the gateways' identity keys (`bgw-pub chain status`).
+
+`table.json`, with each key in place of its name:
+
+```json
+{"sequence": 1, "issued": "2030-01-01T00:00:00Z", "expiry": "2030-02-01T00:00:00Z",
+ "grants": [
+  {"member": "KEY_A", "prefixes": [{"prefix": "2001:db8:a::/48", "max_length": 64}],
+   "role": 1, "evidence": 1, "expiry": "2030-02-01T00:00:00Z", "sequence": 1},
+  {"member": "KEY_B", "prefixes": [{"prefix": "2001:db8:b::/48", "max_length": 64}],
+   "role": 1, "evidence": 1, "expiry": "2030-02-01T00:00:00Z", "sequence": 1}],
+ "routes": [
+  {"gateway": "KEY_A", "prefixes": ["2001:db8:a::/64"], "site": "61",
+   "locators": [{"address": "[2001:db8:ffff::a]:8750", "priority": 1, "weight": 1, "transport": 1}],
+   "expiry": "2030-02-01T00:00:00Z", "sequence": 1},
+  {"gateway": "KEY_B", "prefixes": ["2001:db8:b::/64"], "site": "62",
+   "locators": [{"address": "[2001:db8:ffff::b]:8750", "priority": 1, "weight": 1, "transport": 1}],
+   "expiry": "2030-02-01T00:00:00Z", "sequence": 1}]}
+```
+
+```sh
+$BGW/bgw-pub chain topic -home $OWNER -n 0 -out topic.proof      # prints NAME
+$BGW/bgw-site grants sign -home $OWNER -topic $NAME -in table.json -out network.grants
+$BGW/bgw-site grants verify -in network.grants -topic $NAME -topic-proof topic.proof -headers headers.txt
+```
+
+Gateway A's configuration, `a.json`, with the site on VLAN 100 of `eth1`:
+
+```json
+{"headers": "headers.txt",
+ "networks": [{
+   "name": "blue", "topic": "NAME", "topic_proof": "topic.proof", "grants": "network.grants",
+   "home": "/home/you/.bgw-a", "state": "blue-state",
+   "vrf": "vrf-blue", "table": 1100, "device": "bgw-blue", "address": "2001:db8:a::1",
+   "attachments": [{"kind": "vlan", "parent": "eth1", "vlan": 100, "addresses": ["2001:db8:a::1/64"]}],
+   "link": {"listen": "[2001:db8:ffff::a]:8750"}}]}
+```
+
+```sh
+$BGW/bgw-site -config a.json -check
+sudo $BGW/bgw-site -config a.json -stats 10s
+```
+
+A second network on the same gateway is a second entry with its own VRF,
+table, device, home, state and attachment; it may use the same prefix.
+
 ## The router bench
 
 `bgw-bench` measures the router's per-batch CPU end to end on one host: a
@@ -435,7 +486,7 @@ illustration, not a measurement; the recorded runs are in
 
 ## The container
 
-The image carries all five commands under `/usr/local/bin`, built pure Go
+The image carries all six commands under `/usr/local/bin`, built pure Go
 (`CGO_ENABLED=0`) on a distroless nonroot base, with `LICENSE`, `NOTICE` and
 `LICENSE-THIRD-PARTY` under `/usr/share/doc/bgateway/`. It is published
 as `ghcr.io/lightwebinc/bgateway:<version>`; `make docker-build` builds the

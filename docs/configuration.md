@@ -493,12 +493,36 @@ from a file, `bgw-pub chain -rpc-auth`). Around them:
 
 ## The container image
 
+## bgw-site
+
+```text
+bgw-site -config FILE [-check] [-stats DURATION]
+bgw-site grants sign   -home DIR -topic NAME -in table.json -out FILE
+bgw-site grants show   -in FILE
+bgw-site grants verify -in FILE -topic NAME -topic-proof FILE -headers FILE [flags]
+```
+
+LAB ONLY. A site gateway ([site.md](site.md)). It makes devices, VRFs and
+routes with `ip`, so it needs the rights for that (Linux).
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `-config` | required | the JSON configuration: every field is in [site.md](site.md#the-configuration-file) |
+| `-check` | off | check the configuration and every file it names, print what the gateway would do, and open nothing |
+| `-stats` | `0` | write each network's counters to stderr this often; 0 is only at the end |
+
+| `grants` subcommand | Does |
+|---|---|
+| `sign` | signs a table written as JSON with the home's identity, which must own `-topic`, and writes the static file |
+| `show` | prints a static file's table as JSON; it checks nothing |
+| `verify` | checks a static file as a gateway does at start: signature, owner, network, times, sequence, and every route against the grants |
+
 `ghcr.io/lightwebinc/bgateway:<version>` is published by a manual workflow
 for a released version (linux/amd64), so not every release has an image;
 pin the exact version. `make docker-build` builds the same image
 locally as `bgateway:<version>` and `bgateway:latest`.
 
-- Every command (`bgw-router`, `bgw-pub`, `bgw-link`, `bgw-dissect`,
+- Every command (`bgw-router`, `bgw-pub`, `bgw-link`, `bgw-site`, `bgw-dissect`,
   `bgw-bench`) is under `/usr/local/bin`, built pure Go
   (`CGO_ENABLED=0`), so `-backend bdk` is not available in the image.
 - The base is distroless `static:nonroot`: the user is `nonroot` (uid
