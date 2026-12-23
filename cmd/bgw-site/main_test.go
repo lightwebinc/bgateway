@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/lightwebinc/bcommon/nodeapi"
+	"github.com/lightwebinc/bcommon/postage"
 	"github.com/lightwebinc/bcommon/publish"
 
 	"github.com/lightwebinc/bgateway/internal/fakenode"
@@ -888,5 +889,66 @@ func TestSharedDeliver(t *testing.T) {
 	var last m
 	if err := json.Unmarshal([]byte(lines[len(lines)-1]), &last); err != nil || len(lines) != 3 || last["plane"] != shared || last["deliver_unknown_topic"].(float64) != 2 {
 		t.Fatalf("the counters on exit: %v\n%s", err, g.out.String())
+	}
+}
+
+type tipAt uint32
+
+func (t tipAt) CurrentHeight(context.Context) (uint32, error) {
+	if t == 0 {
+		return 0, errors.New("no tip")
+	}
+	return uint32(t), nil
+}
+
+// TestForget: at start the record of stamps used forgets the stamps on
+// sheets older than max_age, and keeps everything with no limit or no tip.
+func TestForget(t *testing.T) {
+	ctx := context.Background()
+	l, err := postage.OpenLog(filepath.Join(t.TempDir(), "stamps-used.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	for i, h := range []uint32{10, 100, 149, 150, 200} {
+		if err := l.Add(postage.NewOutpoint([32]byte{byte(i + 1)}, 0), [32]byte{1}, h); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []struct {
+		tip  tipAt
+		age  uint32
+		gone int
+	}{{250, 0, 0}, {0, 100, 0}, {90, 100, 0}, {250, 100, 3}, {250, 100, 0}} {
+		if k, err := forget(ctx, l, c.tip, c.age); err != nil || k != c.gone {
+			t.Fatalf("tip %d, max_age %d: forgot %d (%v), want %d", c.tip, c.age, k, err, c.gone)
+		}
+	}
+	if l.Len() != 2 || l.Floor() != 150 {
+		t.Fatalf("kept %d, floor %d", l.Len(), l.Floor())
+	}
+}
+
+// TestProfiles: -pprof takes a loopback address only, and serves there.
+func TestProfiles(t *testing.T) {
+	ctx := context.Background()
+	for _, bad := range []string{"0.0.0.0:0", "[::]:0", "192.0.2.1:6060", "localhost:6060"} {
+		if _, _, err := profiles(ctx, bad); err == nil {
+			t.Fatalf("%s was taken", bad)
+		}
+	}
+	at, stop, err := profiles(ctx, "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	resp, err := http.Get("http://" + at + "/debug/pprof/heap?debug=1") //nolint:noctx // a test
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || !strings.Contains(string(b), "heap profile") {
+		t.Fatalf("%d %.200s", resp.StatusCode, b)
 	}
 }

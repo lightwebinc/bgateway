@@ -470,6 +470,24 @@ func prepare(ctx context.Context, c *config, n *network, tracker *lab.HeaderStor
 	return r, nil
 }
 
+// forget drops from the record of stamps used every stamp on a sheet older
+// than age blocks below the tip: such a stamp is refused for its age, so
+// its record is no longer needed, and the record's floor refuses it should
+// a later tip be lower. Age 0 (any age) keeps every record. The headers are
+// read once at start, so this is done once, at start.
+func forget(ctx context.Context, l *postage.Log, headers interface {
+	CurrentHeight(context.Context) (uint32, error)
+}, age uint32) (int, error) {
+	if age == 0 {
+		return 0, nil
+	}
+	tip, err := headers.CurrentHeight(ctx)
+	if err != nil || tip <= age {
+		return 0, nil //nolint:nilerr // no tip: the record stays as it is
+	}
+	return l.Prune(tip - age)
+}
+
 func maxAge(c *config) uint32 {
 	if c.MaxAge == nil {
 		return 144
@@ -529,6 +547,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, e env) in
 	check := fs.Bool("check", false, "check the configuration and every file it names, print what the gateway would do, and open nothing")
 	stats := fs.Duration("stats", 0, "write the counters to stderr this often (0 = only on exit)")
 	metrics := fs.String("metrics", "", "serve the counters as Prometheus text at /metrics on this address; a bare port is that port on 127.0.0.1 (empty = off)")
+	prof := fs.String("pprof", "", "serve Go's runtime profiles at /debug/pprof/ on this loopback address; a bare port is that port on 127.0.0.1 (empty = off; for measurement)")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -538,6 +557,15 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, e env) in
 	if fs.NArg() > 0 || *path == "" {
 		fmt.Fprintln(stderr, "bgw-site: -config FILE is required, and takes no other argument")
 		return 2
+	}
+	if *prof != "" && !*check {
+		at, stop, err := profiles(ctx, *prof)
+		if err != nil {
+			fmt.Fprintf(stderr, "bgw-site: %v\n", err)
+			return 2
+		}
+		defer stop()
+		fmt.Fprintf(stderr, "bgw-site: profiles at http://%s/debug/pprof/\n", at)
 	}
 	if err := serve(ctx, *path, *check, *stats, *metrics, stdout, stderr, e); err != nil {
 		fmt.Fprintf(stderr, "bgw-site: %v\n", err)
@@ -684,6 +712,11 @@ func serve(ctx context.Context, path string, check bool, stats time.Duration, me
 		}
 		if r.seen, err = postage.OpenLog(filepath.Join(n.State, "stamps-used.log")); err != nil {
 			return fmt.Errorf("network %s: %w", n.Name, err)
+		}
+		if k, err := forget(ctx, r.seen, tracker, maxAge(c)); err != nil {
+			return fmt.Errorf("network %s: the record of stamps used: %w", n.Name, err)
+		} else if k > 0 {
+			fmt.Fprintf(stderr, "bgw-site: network %s: forgot %d stamps used on sheets older than max_age; %d kept\n", n.Name, k, r.seen.Len())
 		}
 		if r.dev, err = e.device(n.Device); err != nil {
 			return fmt.Errorf("network %s: %w", n.Name, err)

@@ -274,6 +274,10 @@ gateway) and `bgw_site_network_up` (1 for a network that runs, 0 for one
 that was skipped at start or has stopped). A network that is not up has no
 other series.
 
+`-pprof ADDR` serves Go's runtime profiles (heap, CPU, goroutines, trace) at
+`/debug/pprof/`, for measurement. It takes a loopback address only (a bare
+port is that port on 127.0.0.1) and is off by default.
+
 ## When the static file ends
 
 A network stops at a gateway when its static file ends, or when the
