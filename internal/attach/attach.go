@@ -32,8 +32,22 @@ const (
 
 // DefaultProto is the routing protocol number the gateway's routes carry,
 // so a site's routing daemon can pick them out and the gateway removes only
-// its own.
-const DefaultProto = 197
+// its own. It is a number nothing in Taken names.
+const DefaultProto = 201
+
+// Taken are the routing protocol numbers that belong to someone: the
+// kernel's own, those iproute2 and the Linux headers name, and those FRR
+// gives its daemons. A routing daemon treats routes under its own number as
+// its own (FRR's zebra does not redistribute them as kernel routes, and
+// leaves or removes them as it sees fit), so the gateway takes none of
+// them.
+var Taken = map[int]string{
+	0: "unspec", 1: "redirect", 2: "kernel", 3: "boot", 4: "static",
+	8: "gated", 9: "ra", 10: "mrt", 11: "zebra", 12: "bird", 13: "dnrouted", 14: "xorp", 15: "ntk", 16: "dhcp", 17: "mrouted",
+	18: "keepalived", 42: "babel", 84: "ovn", 99: "openr",
+	186: "bgp", 187: "isis", 188: "ospf", 189: "rip", 190: "ripng (FRR)", 191: "nhrp (FRR)", 192: "eigrp", 193: "ldp (FRR)",
+	194: "sharp (FRR)", 195: "pbr (FRR)", 196: "static (FRR)", 197: "openfabric (FRR)", 198: "srte (FRR)",
+}
 
 // unreachableMetric is the metric of the table's last route: a packet with
 // no route in a network's table is refused there and never looked up in
@@ -147,8 +161,10 @@ func Validate(nets []Network) error {
 			return fmt.Errorf("%w: %s: device MTU %d", ErrConfig, who, n.MTU)
 		case !n.Address.Is6() || n.Address.Is4In6() || n.Address.Zone() != "":
 			return fmt.Errorf("%w: %s: address %v is not IPv6", ErrConfig, who, n.Address)
-		case n.Proto < 0 || n.Proto > 255 || (n.Proto > 0 && n.Proto < 5):
+		case n.Proto < 0 || n.Proto > 255:
 			return fmt.Errorf("%w: %s: route protocol %d", ErrConfig, who, n.Proto)
+		case n.Proto != 0 && Taken[n.Proto] != "":
+			return fmt.Errorf("%w: %s: route protocol %d is %s's: a routing daemon would take the gateway's routes for its own", ErrConfig, who, n.Proto, Taken[n.Proto])
 		case len(n.Attachments) == 0:
 			return fmt.Errorf("%w: %s has no attachment", ErrConfig, who)
 		}

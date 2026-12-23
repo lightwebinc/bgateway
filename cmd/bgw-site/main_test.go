@@ -25,6 +25,7 @@ import (
 	"github.com/lightwebinc/bgateway/internal/policy/packet"
 	"github.com/lightwebinc/bgateway/internal/realtree"
 	"github.com/lightwebinc/bgateway/internal/site"
+	"github.com/lightwebinc/shard-common/objfmt"
 )
 
 // fixture is a lab chain and the homes and files made on it.
@@ -178,6 +179,7 @@ type fakeDevice struct {
 	in, out chan []byte
 	closed  chan struct{}
 	once    sync.Once
+	onClose func()
 }
 
 func newFakeDevice() *fakeDevice {
@@ -192,7 +194,15 @@ func (d *fakeDevice) Read(b []byte) (int, error) {
 	}
 }
 func (d *fakeDevice) Emit(p []byte) error { d.out <- bytes.Clone(p); return nil }
-func (d *fakeDevice) Close() error        { d.once.Do(func() { close(d.closed) }); return nil }
+func (d *fakeDevice) Close() error {
+	d.once.Do(func() {
+		if d.onClose != nil {
+			d.onClose()
+		}
+		close(d.closed)
+	})
+	return nil
+}
 
 // fakeKernel remembers the ip commands it was given.
 type fakeKernel struct {
@@ -209,6 +219,24 @@ func (k *fakeKernel) Run(_ context.Context, args ...string) ([]byte, error) {
 	}
 	k.calls = append(k.calls, c)
 	return nil, nil
+}
+
+// index is where the kernel was first given s, or -1.
+func (k *fakeKernel) index(s string) int {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	for i, c := range k.calls {
+		if c == s {
+			return i
+		}
+	}
+	return -1
+}
+
+func (k *fakeKernel) note(s string) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.calls = append(k.calls, s)
 }
 
 func (k *fakeKernel) has(s string) bool {
@@ -245,6 +273,7 @@ type gateway struct {
 func start(t *testing.T, cfg string, more ...string) *gateway {
 	t.Helper()
 	g := &gateway{dev: newFakeDevice(), kernel: &fakeKernel{}, done: make(chan int, 1)}
+	g.dev.onClose = func() { g.kernel.note("device closed") }
 	ctx, cancel := context.WithCancel(context.Background())
 	g.cancel = cancel
 	e := env{kernel: g.kernel, device: func(string) (site.Device, error) { return g.dev, nil }}
@@ -340,13 +369,13 @@ func TestGateways(t *testing.T) {
 		"link set dev bgwblue master blue",
 		"link add link eth1 name eth1.100 type vlan id 100",
 		"-6 addr add 2001:db8:a::1/64 dev eth1.100 nodad",
-		"-6 route replace 2001:db8:b::/64 dev bgwblue table 1001 proto 197",
+		"-6 route replace 2001:db8:b::/64 dev bgwblue table 1001 proto 201",
 	} {
 		if !a.kernel.has(want) {
 			t.Errorf("the kernel was not asked: %s\n%s", want, strings.Join(a.kernel.calls, "\n"))
 		}
 	}
-	if a.kernel.has("-6 route replace 2001:db8:a::/64 dev bgwblue table 1001 proto 197") {
+	if a.kernel.has("-6 route replace 2001:db8:a::/64 dev bgwblue table 1001 proto 201") {
 		t.Error("a gateway installed a route to its own site through the network")
 	}
 	if code := a.stop(); code != 0 {
@@ -359,10 +388,16 @@ func TestGateways(t *testing.T) {
 	if ca["out_source"].(float64) != 1 || ca["out_too_big"].(float64) != 1 || ca["out_unicast"].(float64) < 1 || cb["in_delivered"].(float64) < 1 || cb["in_source"].(float64) != 0 {
 		t.Fatalf("counters:\n%v\n%v", ca, cb)
 	}
-	for _, want := range []string{"-6 route del 2001:db8:b::/64 dev bgwblue table 1001 proto 197", "link del dev eth1.100", "link del dev blue"} {
+	for _, want := range []string{"-6 route del 2001:db8:b::/64 dev bgwblue table 1001 proto 201", "link del dev eth1.100", "link del dev blue"} {
 		if !a.kernel.has(want) {
 			t.Errorf("not taken back on exit: %s", want)
 		}
+	}
+
+	// The routes point at the device, so they go while it is there: a clean
+	// stop asks the kernel for nothing it must refuse.
+	if del, gone := a.kernel.index("-6 route del 2001:db8:b::/64 dev bgwblue table 1001 proto 201"), a.kernel.index("device closed"); del < 0 || gone < 0 || del > gone {
+		t.Errorf("the route was removed at %d and the device closed at %d:\n%s", del, gone, strings.Join(a.kernel.calls, "\n"))
 	}
 
 	// An older static file is not taken after a newer one; the same one is.
@@ -418,7 +453,9 @@ func TestConfigRefused(t *testing.T) {
 	}
 	with := func(n m, k string, v any) m { n[k] = v; return n }
 	for name, nets := range map[string][]m{
-		"a name that proves nothing":       {with(base(), "topic", "tm_bgw_link")},
+		"a name that proves nothing": {with(base(), "topic", "tm_bgw_link")},
+		"two networks under one plane name": {with(with(base(), "allow_clear_topic", true), "plane", m{"topic": "lane"}),
+			with(with(second(), "allow_clear_topic", true), "plane", m{"topic": "lane"})},
 		"no attachment":                    {with(base(), "attachments", []m{})},
 		"an attachment kind not built":     {with(base(), "attachments", []m{{"kind": "vxlan"}})},
 		"a limit under IPv6's":             {with(base(), "mtu", 1000)},
@@ -632,7 +669,8 @@ func TestNetworksStandAlone(t *testing.T) {
 	// A check says which network does not check, and fails.
 	var so, se bytes.Buffer
 	if code := run(context.Background(), []string{"-config", all, "-check"}, &so, &se, env{}); code != 1 ||
-		!strings.Contains(se.String(), "NETWORK green IS SKIPPED") || !strings.Contains(so.String(), "network blue:") || !strings.Contains(so.String(), "network red:") {
+		!strings.Contains(se.String(), "NETWORK green IS SKIPPED") || !strings.Contains(so.String(), "network blue:") || !strings.Contains(so.String(), "network red:") ||
+		!strings.Contains(so.String(), " at "+lb+"\n") || strings.Contains(so.String(), "at [") {
 		t.Fatalf("check: exit %d\n%s\n%s", code, so.String(), se.String())
 	}
 	g := run1(all, "-metrics", port)
@@ -654,7 +692,7 @@ func TestNetworksStandAlone(t *testing.T) {
 	if strings.Contains(body, "bgw_site_links{network=\"red\"}") {
 		t.Error("a stopped network still has counters")
 	}
-	for _, want := range []string{"link del dev red", "-6 route del 2001:db8:b::/64 dev bgwred table 1002 proto 197"} {
+	for _, want := range []string{"link del dev red", "-6 route del 2001:db8:b::/64 dev bgwred table 1002 proto 201"} {
 		if !g.kernel.has(want) {
 			t.Errorf("not taken back when red stopped: %s\n%s", want, strings.Join(g.kernel.calls, "\n"))
 		}
@@ -743,5 +781,110 @@ func TestMetricsAddr(t *testing.T) {
 	defer ln.Close()
 	if a := ln.Addr().(*net.TCPAddr); !a.IP.IsLoopback() {
 		t.Fatalf(":port listens at %s", a)
+	}
+}
+
+// One delivery listener for the gateway: a record goes to the network it
+// names, and one that names none is counted once, at the gateway.
+func TestSharedDeliver(t *testing.T) {
+	x := newFixture(t)
+	homeA, idA := x.home("a", 64, 1)
+	homeC, idC := x.home("c", 64, 1)
+	_, idB := x.home("b", 64, 1)
+	blue, blueProof := x.topic(homeA, 0)
+	red, redProof := x.topic(homeC, 0)
+	headers := x.headersFile()
+	la, lc, lb, shared := freePort(t), freePort(t), freePort(t), freePort(t)
+	blueFile := x.sign(homeA, blue, "blue.grants", table(1,
+		member{idA, "a", "2001:db8:a::/48", "2001:db8:a::/64", la}, member{idB, "b", "2001:db8:b::/48", "2001:db8:b::/64", lb}))
+	redFile := x.sign(homeC, red, "red.grants", table(1,
+		member{idC, "c", "2001:db8:c::/48", "2001:db8:c::/64", lc}, member{idB, "b", "2001:db8:b::/48", "2001:db8:b::/64", lb}))
+	network := func(name, topic, proof, grants, home, address, listen string, table int, clear bool) m {
+		n := m{"name": name, "topic": topic, "topic_proof": proof, "grants": grants, "home": home, "state": filepath.Join(x.dir, name+"-state"),
+			"vrf": name, "table": table, "device": "bgw" + name, "address": address,
+			"attachments": []m{{"kind": "tun"}}, "link": m{"listen": listen, "retry": "1s"}}
+		if clear {
+			n["allow_clear_topic"], n["plane"] = true, m{"topic": "lane_" + name}
+		}
+		return n
+	}
+	config := func(clear, redToo bool, plane m) string {
+		return x.write("shared.json", m{"headers": headers, "max_age": 0, "plane": plane, "networks": []m{
+			network("blue", blue, blueProof, blueFile, homeA, "2001:db8:a::2", la, 1001, clear),
+			network("red", red, redProof, redFile, homeC, "2001:db8:c::2", lc, 1002, clear && redToo)}})
+	}
+	for name, cfg := range map[string]string{
+		"no network takes from its topic": config(false, false, m{"deliver": shared}),
+		"a limit and no listener":         config(true, true, m{"max_connections": 8}),
+		"a limit out of range":            config(true, true, m{"deliver": shared, "max_connections": 5000}),
+	} {
+		var so, se bytes.Buffer
+		if code := run(context.Background(), []string{"-config", cfg, "-check"}, &so, &se, env{}); code != 1 || !strings.Contains(se.String(), "plane.") {
+			t.Fatalf("%s: exit %d: %s", name, code, se.String())
+		}
+	}
+	_, port, _ := strings.Cut(freePort(t), ":")
+	g := &gateway{kernel: &fakeKernel{}, done: make(chan int, 1)}
+	ctx, cancel := context.WithCancel(context.Background())
+	g.cancel = cancel
+	e := env{kernel: g.kernel, device: func(string) (site.Device, error) { return newFakeDevice(), nil }}
+	go func() {
+		g.done <- run(ctx, []string{"-config", config(true, false, m{"deliver": shared, "max_connections": 8}), "-metrics", port}, &g.out, &g.errs, e)
+	}()
+	t.Cleanup(func() { g.stop() })
+	var c net.Conn
+	for range 500 {
+		var err error
+		if c, err = net.Dial("tcp", shared); err == nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if c == nil {
+		t.Fatalf("the shared listener did not open:\n%s", g.errs.String())
+	}
+	defer c.Close()
+	// Red does not take from its topic, so it is not on the listener (were
+	// it, the gateway would not have started). One record under a name no
+	// network is carried under, one under a name red would have, and one
+	// under blue's that is no batch: blue alone looks at it.
+	for _, name := range []string{"lane_green", "lane_red", "lane_blue"} {
+		if _, err := c.Write(objfmt.EncodeBEEFDelivery(objfmt.TopicID(name), []byte("x"))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var body string
+	for range 500 {
+		if resp, err := http.Get("http://127.0.0.1:" + port + "/metrics"); err == nil {
+			b, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			if body = string(b); strings.Contains(body, "bgw_site_topic_records_total{network=\"blue\"} 1\n") {
+				break
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	for _, want := range []string{
+		"# TYPE bgw_site_deliver_records_total counter\nbgw_site_deliver_records_total 3\n",
+		"bgw_site_deliver_unknown_topic_total 2\n",
+		"bgw_site_topic_records_total{network=\"blue\"} 1\n",
+		"bgw_site_topic_records_total{network=\"red\"} 0\n",
+		"bgw_site_topic_wrong_net_total{network=\"blue\"} 0\n",
+		"bgw_site_topic_wrong_net_total{network=\"red\"} 0\n",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("metrics lack %q", want)
+		}
+	}
+	if t.Failed() {
+		t.Log(body)
+	}
+	if code := g.stop(); code != 0 {
+		t.Fatalf("exit %d:\n%s", code, g.errs.String())
+	}
+	lines := strings.Split(strings.TrimSpace(g.out.String()), "\n")
+	var last m
+	if err := json.Unmarshal([]byte(lines[len(lines)-1]), &last); err != nil || len(lines) != 3 || last["plane"] != shared || last["deliver_unknown_topic"].(float64) != 2 {
+		t.Fatalf("the counters on exit: %v\n%s", err, g.out.String())
 	}
 }

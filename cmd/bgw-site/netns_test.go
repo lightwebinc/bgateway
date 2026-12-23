@@ -425,7 +425,7 @@ func netnsInner(t *testing.T) {
 	// prefix in each, through that network's own device.
 	for vrf, dev := range map[string]string{"l97s3vb": "l97s3tb", "l97s3vr": "l97s3tr"} {
 		routes := l.ns(ga, "ip", "-6", "route", "show", "vrf", vrf)
-		if !strings.Contains(routes, "2001:db8:b::/64 dev "+dev+" proto 197") {
+		if !strings.Contains(routes, "2001:db8:b::/64 dev "+dev+" proto 201") {
 			t.Fatalf("table of %s:\n%s", vrf, routes)
 		}
 	}

@@ -11,6 +11,8 @@ Measurements of the research prototype: the router's costs on one host
 BSV Layered Multicast test fabric (section 11), a certified address under
 the paper's mainnet work rule on a synthetic chain (section 12), and
 bgateway's own funding trees on a regtest-difficulty chain (section 13).
+Sections 14 to 17 are the unicast link and the fabric path on the lab
+chain, and section 18 the site gateway between three lab hosts.
 
 
 Measured: 2026-09-28. The first pass ran from 17:10 to 18:19 UTC. After
@@ -1666,3 +1668,173 @@ across a restart.
 **What it does not show.** No rate through the plane (section 15 is one
 host). One publisher. One edge. Router B's host was lent by another
 consumer for about a minute.
+
+## 18. The site gateway between lab hosts (2026-12-23)
+
+`bgw-site` ([site.md](site.md)) at commit `8c8e7b1`, on three lab hosts,
+on the lab chain, with the topic carried by the lab's plane. The run took
+26 minutes (03:17 to 03:43 UTC). What is kept of it is in
+`bench/results/site-lab/`: the result and counter lines of each case, the
+USE table, the configurations and the two tables, with host names and lab
+addresses replaced.
+
+### 18.1 Setup
+
+| Item | Value |
+|---|---|
+| Sites | A with two gateways (A1 and A2, one host each), B with one (B1) |
+| Networks | two, blue and red, each with its own provable topic, static file, stamps and VRF; both use the same prefixes, `2001:db8:a::/48` at site A and `2001:db8:b::/48` at site B |
+| Gateway process | one `bgw-site` per host, serving both networks |
+| Attachments | a VLAN sub-interface per network at every gateway (tags 100 and 200); a TUN attachment as well at A1 and B1 |
+| Site hosts | one per network at site A and at site B, each a network namespace behind the VLAN; at site A the two gateway hosts' LANs are joined, so both gateways and the site hosts share one segment |
+| Site routing | FRR OSPFv3, one instance per VRF at each gateway, redistributing the gateway's routes; the site hosts run OSPFv3 too and have no static route |
+| Links | sealed, gateway to gateway, over the hosts' own network: A1 to B1 and A2 to B1 in each network |
+| Topic | submissions to the plane's ingress; deliveries on one consumer lane at B1 |
+| Stamps | one sheet of 1,023 stamps of 1 sat per gateway and network, six in all; the mint fee was 50,322 or 50,323 sat a sheet, 49.2 sat a stamp |
+| Static files | sequence 1; each gateway granted its site's /48; A1 and B1 hold two /64 routes, A2 one |
+
+### 18.2 Results
+
+Every case passed. Counters are the gateways' own (`bgw_site_..._total`).
+
+| Case | Result |
+|---|---|
+| Reachability, VLAN host to VLAN host, both ways, both networks | 5 of 5 echo replies each way; average round trip 17.3 to 18.4 ms |
+| Reachability between the TUN attachments, and VLAN host to TUN host | 3 of 3 each; average 16.1 to 17.9 ms |
+| The same address in both networks | `[2001:db8:b::10]:7000` answered as blue in blue and as red in red |
+| Routes | site A's hosts learned site B's two prefixes by OSPFv3 with both gateways as next hops; each gateway's table held the other site's prefixes under protocol 201 and the closing unreachable default |
+| Tenancy | from a site host the gateway host's own address was unreachable. Given a host route to it through the gateway, 0 of 2 echo replies came back and a TCP connection to the link listener was refused. Both `l3mdev_accept` settings were 0 |
+| Source check at the sender | 4 echo requests from `2001:db8:f::10`, outside the grant: 0 replies, `out_source` 4 at the sending gateway, `in_delivered` at B1 unchanged (935 in blue, 41 in red) |
+| Size limit | a 1,400-byte echo request was answered `Packet too big: mtu=1280` by the gateway, the host's route took `mtu 1280`, and later requests went through in fragments (in blue from site A one of the next two went by the other gateway and drew its `Packet too big` as well). In a later pass of 10 such requests 9 were answered and 1 drew the second gateway's `Packet too big`; the host counted 13 packets fragmented, 12 reassembled, 0 reassembly failures |
+| Loop rule (blue only) | a site A host announced an extra prefix, `2001:db8:a:5::/64`, by OSPFv3. Both site A gateways' VRFs learned it from the site; the gateways' own routes, the static file (same hash) and its sequence did not change; site B had no route to it. With a static route at B1 pointing the prefix at the data device, 3 echo requests drew 0 replies and `out_no_path` 3 at B1 |
+| TCP, 3 MB, each direction, each network | 4 streams, 0 retransmissions (18.3) |
+| A group on the topic, each network | 800 datagrams of 1,000 bytes sent in 0.500 s; 800 received, 800 distinct, over 0.503 s (blue) and 0.515 s (red); 100 stamps at A1, `topic_accepted` +100 at B1. A first pass of 5 datagrams at 10 a second took 5 stamps |
+| Source check at the receiver | with the sender's own check patched out at A2, 4 echo requests from `2001:db8:f::10` and 2 from the granted address: at B1 `in_packets` +6, `in_delivered` +2, `in_source` 4, in each network |
+| Two gateways, one site | 18.5 |
+
+During the group runs each network at B1 also counted the other network's
+100 records as `topic_wrong_net`: one lane brought both topics, and a copy
+of every record went to each network's listener (18.6).
+
+### 18.3 Throughput
+
+These are short streams, and their size was set by the stamps on hand, not
+by the path.
+
+| Stream | Sender's view | Receiver's view | Retransmissions |
+|---|---|---|---|
+| blue, A to B, `iperf3 -n 3M` | 3.00 MB in 1.00 s, 25.1 Mbit/s | 24.7 Mbit/s over 1.02 s | 0 |
+| blue, B to A, `iperf3 -n 3M` | 25.1 Mbit/s | 24.7 Mbit/s over 1.02 s | 0 |
+| red, A to B, `iperf3 -n 3M` | 25.1 Mbit/s | 24.5 Mbit/s over 1.03 s | 0 |
+| red, B to A, `iperf3 -n 3M` | 25.1 Mbit/s | 24.7 Mbit/s over 1.02 s | 0 |
+| red, A to B, 2 MiB, timed by hand | connect 0.031 s; written and closed after 0.336 s, 49.9 Mbit/s | 2,097,152 bytes in 0.321 s after the first byte, 52.2 Mbit/s | not read |
+
+Limits of these figures:
+
+- `iperf3` reports one interval of one second for a transfer that fits in
+  it, so its 25.1 Mbit/s is 3 MB over one second, not the rate while the
+  bytes moved. The hand-timed stream is the better reading: about 50
+  Mbit/s for a third of a second.
+- Every stream ended inside TCP slow start (congestion windows of 190 to
+  333 KBytes at the end). None reached a steady rate, so none says what the
+  path sustains.
+- Stamps bound the size. A gateway spends one stamp a batch, of up to 8
+  packets:
+
+| Stream | Stamps at the sending gateway | Stamps at the gateway carrying the ACKs back |
+|---|---|---|
+| blue, A to B, 3 MB | 336 (2,626 packets) | 201 (1,522 packets) |
+| blue, B to A, 3 MB | 340 (2,626 packets) | 198 (1,515 packets) |
+| red, A to B, 3 MB | 330 (2,610 packets) | 197 (1,495 packets) |
+| red, B to A, 3 MB | 340 (2,626 packets) | 194 (186 at A2, 8 at A1) |
+| red, A to B, 2 MiB | 220 (1,740 packets) | 128 (1,008 packets) |
+
+  In the 3 MB streams that is 110 to 113 stamps a megabyte at the sender
+  and 65 to 67 at the gateway that carries the returning ACKs, about 178 a
+  megabyte in all (the 2 MiB stream: 105 and 61). At 49.2 sat of mint fee
+  and 1 sat of face value a stamp, a megabyte one way cost about 8,900 sat
+  on this chain. A sender's sheet of 1,023 stamps carries about 9 MB of
+  one-way TCP.
+
+### 18.4 USE
+
+Utilization, saturation and errors were read on each gateway host before,
+during and after every stream and group run (3 s before and after, 2 to 4
+s during). The full table is `bench/results/site-lab/USE-tables.md`.
+
+| Resource | Before and after | During, highest reading |
+|---|---|---|
+| Gateway process CPU (highest one-second figure, 100 = one core) | 1 to 2 | 71 (B1, receiving 3 MB in red); 45 to 71 at the two gateways on a 3 MB stream's path; 12 to 18 in the group runs |
+| Busiest core, average over the window | 0.3 to 3.7 % | 20.2 % (B1, blue B to A) |
+| All cores, average over the window | 0.02 to 0.93 % | 2.59 % |
+| Run queue, highest | 0 to 1, once 4 (B1, before a run) | 1 |
+| Pressure (PSI some, avg10) | CPU 0.00, memory 0.00, I/O up to 0.40 | CPU 0.00, memory 0.00, I/O up to 0.37 |
+| Memory available | 11,692 to 11,964 MiB | unchanged |
+| Gateway resident memory, descriptors | 19.6 to 23.2 MiB; 19 to 25 | unchanged |
+| Host network port, data devices | 0 errors, 0 drops | 0 errors, 0 drops |
+| Softnet drops, TCP retransmissions on the host | 0 | 0 |
+| Disk (the record of stamps used) | up to 4.0 % busy | 25.2 % busy at 94 writes a second (B1, group run in red); at most 139 writes a second |
+
+The busiest resource was the gateway process itself, on one core: 71 % of
+one core in its busiest second, at B1. Nothing was saturated and no error or drop was
+counted. The record of stamps used grew 72 bytes a batch (24,192 bytes for
+the 336 batches of the first stream at B1).
+
+Two limits. The traffic of each run lasted under one second inside its
+window, so the window averages understate the busy instant; the one-second
+process figure is the closest reading there is. And no off-CPU profile was
+taken, so these readings do not say what a longer stream would wait on.
+
+### 18.5 Two gateways, one site
+
+Six paced flows per network ran from a site A host to a site B host (200
+bytes every 0.7 s, 14 times, each chunk read back and compared) while
+gateway A1, serving both networks, was killed with SIGKILL.
+
+| Time (UTC) | What happened |
+|---|---|
+| 03:40:46.2 | the flows start; site A's hosts hold both gateways as next hops |
+| 03:40:50.247 to 03:40:51.345 | the kill command runs on A1's host |
+| 03:40:50.307 (red), 03:40:50.397 (blue) | the kernel removes A1's data device and, with it, the gateway's routes in that table |
+| 03:40:50.317, 03:40:50.407 | A1's host installs the site's OSPFv3 route to site B through A2, 10 ms later |
+| 03:40:50.328 (red), 03:40:50.418 (blue) | the site hosts' routes change to A2 alone, 21 ms after the device went |
+| 03:40:56.3 to 03:40:57.3 | 11 of 12 flows end with 14 of 14 round trips; worst round trip 0.024 s |
+| after | B1 shows one link up per network (was two); A2 carries everything; the TUN host behind A1 is unreachable from site B (0 of 2, `out_no_path` +2 at B1), as only A1 holds its route |
+| 03:41:14.432 | A1 is started again; it takes over the VRFs and the marked VLAN sub-interfaces the kill left |
+| 03:41:21.721 | B1 shows two links up per network again, 7.3 s after the start |
+| 03:41:26.525 | the site hosts hold both next hops again, 12.1 s after the start (polled every 2 to 3 s) |
+
+After the restart 8 short flows per network and the TUN host behind A1
+all answered, and A1 counted traffic in both directions.
+
+The twelfth flow (red, flow 6) never started: the test's own remote
+session to the host was reset before the flow's program ran. It is not a
+result about the gateway either way.
+
+The caveat that matters: the flows were paced, one small exchange every
+0.7 s, and the routes moved in about 20 ms. No packet was in flight
+through A1 when it died, so this run shows that the site reroutes quickly
+and that flows continue; it does not show what a busy stream loses.
+
+### 18.6 Deviations
+
+| Deviation | Why, and what it means |
+|---|---|
+| Six homes | a home holds one identity and its stamps, and each network of a gateway needs its own, so three gateways with two networks took six homes, each funded and minted on its own |
+| Route protocol 201 | the first start used the default of the day, 197, which FRR holds for OpenFabric: FRR showed the gateway's routes as its own, did not redistribute them as kernel routes, and left them across its restart. The gateways were restarted with 201 and every case ran on it. The default is now 201 and the numbers routing daemons hold are refused |
+| Groups between TUN hosts | the group runs sent from the TUN attachment at A1 to the one at B1. A group from a host behind a VLAN sub-interface needs multicast routing between the sub-interface and the data device, which the gateway does not set up |
+| A copying program on the lane | the run used one delivery listener per network. A consumer has one lane, so a small copying program stood between the lane and the gateway and wrote every byte of the lane to both listeners. That is why each network counted the other's records as `topic_wrong_net`. The gateway's one shared delivery listener, which hands each record to the network it names, was built after this run and has not been run in the lab |
+| Loop rule on one network | the extra-prefix case ran in blue only |
+| Receiver's source check through a patched sender | the sending gateway refuses an outside source itself, so the receiver's check never sees one. For that one case A2 ran a build with the sender's check turned off (one line), then the released build again |
+| A clean stop printed errors | the gateway closed its device before it removed its routes, so each removal failed with "Cannot find device". The order is fixed since |
+
+### 18.7 What it does not show
+
+- No sustained rate: every stream was under one second and inside slow
+  start, and the stamps on hand would not carry a longer one.
+- Nothing about loss when a gateway dies under load (18.5).
+- What the 16 to 18 ms round trip is made of. It was not broken down.
+- No off-CPU profile, and no reading of what limits a longer stream.
+- One plane, one edge, one consumer lane, three hosts on one network.
+- IPv6 only; no group from a VLAN host; one site with two gateways.
+- A static file ending or being replaced under traffic.

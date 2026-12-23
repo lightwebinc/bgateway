@@ -8,6 +8,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/lightwebinc/bgateway/internal/site"
 )
 
 // Metrics: every counter of every network, in the Prometheus text format.
@@ -36,7 +38,7 @@ func label(s string) string {
 // writeMetrics writes the networks' counters, one family at a time.
 // bgw_site_network_up is 1 for a network that runs and 0 for one that was
 // skipped at the start or has stopped since.
-func writeMetrics(w io.Writer, up []*running, skipped []string, now time.Time) {
+func writeMetrics(w io.Writer, up []*running, skipped []string, lane *site.Lane, now time.Time) {
 	type sample struct {
 		network string
 		value   float64
@@ -71,6 +73,13 @@ func writeMetrics(w io.Writer, up []*running, skipped []string, now time.Time) {
 		add("bgw_site_table_sequence", "gauge", name, float64(r.table.Sequence))
 		r.mu.Unlock()
 	}
+	// The shared delivery listener belongs to no network: its counters
+	// carry no label.
+	if lane != nil {
+		for k, v := range lane.Snapshot() {
+			add("bgw_site_"+k+"_total", "counter", "", float64(v))
+		}
+	}
 	names := make([]string, 0, len(families))
 	for n := range families {
 		names = append(names, n)
@@ -79,17 +88,21 @@ func writeMetrics(w io.Writer, up []*running, skipped []string, now time.Time) {
 	for _, n := range names {
 		fmt.Fprintf(w, "# TYPE %s %s\n", n, kind[n])
 		for _, s := range families[n] {
+			if s.network == "" {
+				fmt.Fprintf(w, "%s %g\n", n, s.value)
+				continue
+			}
 			fmt.Fprintf(w, "%s{network=\"%s\"} %g\n", n, label(s.network), s.value)
 		}
 	}
 }
 
 // metricsServer serves the counters at /metrics.
-func metricsServer(up []*running, skipped []string) *http.Server {
+func metricsServer(up []*running, skipped []string, lane *site.Lane) *http.Server {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/metrics", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
-		writeMetrics(w, up, skipped, time.Now())
+		writeMetrics(w, up, skipped, lane, time.Now())
 	})
 	return &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 }
