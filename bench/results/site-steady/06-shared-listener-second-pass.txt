@@ -1,0 +1,90 @@
+ok  tm_bgw_site_blue
+ok  tm_bgw_site_red
+
+=== 07:12:59Z BOTH AT ONCE, second pass: 800 datagrams of 1000 bytes at 1600 a second in each network
+--- before
+[host-b1] bgw_site_deliver_records_total 299
+[host-b1] bgw_site_deliver_unknown_topic_total 1
+[host-b1] bgw_site_deliver_unknown_topic_total 1
+[host-b1] bgw_site_in_delivered_total{network="blue"} 577343
+[host-b1] bgw_site_in_delivered_total{network="red"} 598623
+[host-b1] bgw_site_topic_accepted_total{network="blue"} 133
+[host-b1] bgw_site_topic_accepted_total{network="red"} 146
+[host-b1] bgw_site_topic_records_total{network="blue"} 148
+[host-b1] bgw_site_topic_records_total{network="red"} 150
+[host-b1] bgw_site_topic_refused_malformed_total{network="red"} 1
+[host-b1] bgw_site_topic_refused_not_allowed_total{network="red"} 1
+[host-b1] bgw_site_topic_refused_sheet_miss_total{network="blue"} 15
+[host-b1] bgw_site_topic_refused_sheet_miss_total{network="red"} 2
+[host-b1] bgw_site_topic_sheets_total{network="blue"} 1
+[host-b1] bgw_site_topic_sheets_total{network="red"} 1
+--- blue
+07:13:02.930 sent 800 datagrams of 1000 bytes in 0.500 s, 0 send errors
+ready
+07:13:02.445 first datagram from 2001:db8:a:1::10
+received 800 datagrams, 800000 bytes, 800 distinct, from ['2001:db8:a:1::10'], over 0.488 s, labels {'blue': 800}
+--- red
+07:13:02.930 sent 800 datagrams of 1000 bytes in 0.500 s, 0 send errors
+ready
+07:13:02.444 first datagram from 2001:db8:a:1::10
+received 800 datagrams, 800000 bytes, 800 distinct, from ['2001:db8:a:1::10'], over 0.490 s, labels {'red': 800}
+--- after
+[host-b1] bgw_site_deliver_records_total 499
+[host-b1] bgw_site_deliver_unknown_topic_total 1
+[host-b1] bgw_site_deliver_unknown_topic_total 1
+[host-b1] bgw_site_in_delivered_total{network="blue"} 578143
+[host-b1] bgw_site_in_delivered_total{network="red"} 599423
+[host-b1] bgw_site_topic_accepted_total{network="blue"} 233
+[host-b1] bgw_site_topic_accepted_total{network="red"} 246
+[host-b1] bgw_site_topic_records_total{network="blue"} 248
+[host-b1] bgw_site_topic_records_total{network="red"} 250
+[host-b1] bgw_site_topic_refused_malformed_total{network="red"} 1
+[host-b1] bgw_site_topic_refused_not_allowed_total{network="red"} 1
+[host-b1] bgw_site_topic_refused_sheet_miss_total{network="blue"} 15
+[host-b1] bgw_site_topic_refused_sheet_miss_total{network="red"} 2
+[host-b1] bgw_site_topic_sheets_total{network="blue"} 1
+[host-b1] bgw_site_topic_sheets_total{network="red"} 1
+
+=== 07:13:06Z REFUSAL: one record, replaylast tm_bgw_site_blue (accepted once already in c2)
+--- before
+[host-b1] bgw_site_deliver_records_total 499
+[host-b1] bgw_site_deliver_unknown_topic_total 1
+[host-b1] bgw_site_deliver_unknown_topic_total 1
+[host-b1] bgw_site_in_delivered_total{network="blue"} 578143
+[host-b1] bgw_site_in_delivered_total{network="red"} 599423
+[host-b1] bgw_site_topic_accepted_total{network="blue"} 233
+[host-b1] bgw_site_topic_accepted_total{network="red"} 246
+[host-b1] bgw_site_topic_records_total{network="blue"} 248
+[host-b1] bgw_site_topic_records_total{network="red"} 250
+[host-b1] bgw_site_topic_refused_malformed_total{network="red"} 1
+[host-b1] bgw_site_topic_refused_not_allowed_total{network="red"} 1
+[host-b1] bgw_site_topic_refused_sheet_miss_total{network="blue"} 15
+[host-b1] bgw_site_topic_refused_sheet_miss_total{network="red"} 2
+[host-b1] bgw_site_topic_sheets_total{network="blue"} 1
+[host-b1] bgw_site_topic_sheets_total{network="red"} 1
+sent one replaylast record, 8874 bytes, carry name hash 98bdd2149167eb9f
+--- after
+[host-b1] bgw_site_deliver_records_total 500
+[host-b1] bgw_site_deliver_unknown_topic_total 1
+[host-b1] bgw_site_deliver_unknown_topic_total 1
+[host-b1] bgw_site_in_delivered_total{network="blue"} 578143
+[host-b1] bgw_site_in_delivered_total{network="red"} 599423
+[host-b1] bgw_site_topic_accepted_total{network="blue"} 233
+[host-b1] bgw_site_topic_accepted_total{network="red"} 246
+[host-b1] bgw_site_topic_records_total{network="blue"} 249
+[host-b1] bgw_site_topic_records_total{network="red"} 250
+[host-b1] bgw_site_topic_refused_duplicate_total{network="blue"} 1
+[host-b1] bgw_site_topic_refused_malformed_total{network="red"} 1
+[host-b1] bgw_site_topic_refused_not_allowed_total{network="red"} 1
+[host-b1] bgw_site_topic_refused_sheet_miss_total{network="blue"} 15
+[host-b1] bgw_site_topic_refused_sheet_miss_total{network="red"} 2
+[host-b1] bgw_site_topic_sheets_total{network="blue"} 1
+[host-b1] bgw_site_topic_sheets_total{network="red"} 1
+# upstream [2001:db8:ffff:59::a]:8729 reachable=true synced=true held=2 scope=all groups lifetime=300s
+# topics 2: ok=2
+a1 blue  in_delivered_total=0 links_up=1 out_topic_total=2500 out_unicast_total=0 stamps_left=13754
+a1 red  in_delivered_total=0 links_up=1 out_topic_total=2500 out_unicast_total=0 stamps_left=11470
+a2 blue  in_delivered_total=422728 links_up=1 out_topic_total=0 out_unicast_total=193087 stamps_left=13794
+a2 red  in_delivered_total=197884 links_up=1 out_topic_total=0 out_unicast_total=386914 stamps_left=14531
+b1 blue  in_delivered_total=578143 links_up=2 out_topic_total=0 out_unicast_total=626343 stamps_left=21063
+b1 red  in_delivered_total=599423 links_up=2 out_topic_total=0 out_unicast_total=608643 stamps_left=23274

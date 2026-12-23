@@ -1,0 +1,98 @@
+
+=== 06:58:37Z TCP blue ab, 1 stream(s), 60 s: iperf3 from host-a1 namespace l97s3hb to 2001:db8:b::10
+a1 blue  in_delivered_total=0 links_up=1 out_topic_total=0 out_unicast_total=0 stamps_left=62096
+a1 red  in_delivered_total=0 links_up=1 out_topic_total=0 out_unicast_total=0 stamps_left=38349
+b1 blue  in_delivered_total=0 links_up=1 out_topic_total=0 out_unicast_total=0 stamps_left=99551
+b1 red  in_delivered_total=0 links_up=1 out_topic_total=0 out_unicast_total=0 stamps_left=99441
+Connecting to host 2001:db8:b::10, port 5201
+[  5] local 2001:db8:a::10 port 56214 connected to 2001:db8:b::10 port 5201
+[ ID] Interval           Transfer     Bitrate         Retr  Cwnd
+[  5]   0.00-1.00   sec  9.38 MBytes  78.6 Mbits/sec   15    479 KBytes       
+[  5]   1.00-2.00   sec  8.88 MBytes  74.4 Mbits/sec    0    862 KBytes       
+[  5]   2.00-3.00   sec  9.38 MBytes  78.6 Mbits/sec    0   1.21 MBytes       
+[  5]   3.00-4.00   sec  9.38 MBytes  78.6 Mbits/sec   63    965 KBytes       
+[  5]   4.00-5.00   sec  6.00 MBytes  50.3 Mbits/sec    0   1.04 MBytes       
+[  5]   5.00-6.00   sec  9.25 MBytes  77.6 Mbits/sec    0   1.12 MBytes       
+[  5]   6.00-7.00   sec  6.12 MBytes  51.4 Mbits/sec    0   1.17 MBytes       
+[  5]   7.00-8.00   sec  6.00 MBytes  50.3 Mbits/sec    6    868 KBytes       
+[  5]   8.00-9.00   sec  9.25 MBytes  77.6 Mbits/sec    0    931 KBytes       
+[  5]   9.00-10.00  sec  6.12 MBytes  51.4 Mbits/sec    0    978 KBytes       
+[  5]  10.00-11.00  sec  9.12 MBytes  76.5 Mbits/sec    0   1010 KBytes       
+[  5]  11.00-12.00  sec  6.12 MBytes  51.4 Mbits/sec    0   1.01 MBytes       
+[  5]  12.00-13.00  sec  9.12 MBytes  76.5 Mbits/sec    0   1.02 MBytes       
+[  5]  13.00-14.00  sec  6.12 MBytes  51.4 Mbits/sec    0   1.02 MBytes       
+[  5]  14.00-15.00  sec  6.12 MBytes  51.4 Mbits/sec    0   1.02 MBytes       
+[  5]  15.00-16.00  sec  9.12 MBytes  76.5 Mbits/sec    0   1.02 MBytes       
+[  5]  16.00-17.00  sec  6.12 MBytes  51.4 Mbits/sec    0   1.02 MBytes       
+[  5]  17.00-18.00  sec  9.12 MBytes  76.5 Mbits/sec    0   1.03 MBytes       
+[  5]  18.00-19.00  sec  6.12 MBytes  51.4 Mbits/sec    0   1.04 MBytes       
+[  5]  19.00-20.00  sec  6.12 MBytes  51.4 Mbits/sec    0   1.07 MBytes       
+[  5]  20.00-21.00  sec  9.12 MBytes  76.5 Mbits/sec    0   1.11 MBytes       
+[  5]  21.00-22.00  sec  6.12 MBytes  51.4 Mbits/sec    0   1.16 MBytes       
+[  5]  22.00-23.00  sec  9.12 MBytes  76.5 Mbits/sec   11    866 KBytes       
+[  5]  23.00-24.00  sec  6.12 MBytes  51.4 Mbits/sec    0    966 KBytes       
+[  5]  24.00-25.00  sec  6.12 MBytes  51.4 Mbits/sec    0   1.03 MBytes       
+[  5]  25.00-26.00  sec  9.12 MBytes  76.5 Mbits/sec    0   1.09 MBytes       
+[  5]  26.00-27.00  sec  6.12 MBytes  51.4 Mbits/sec    0   1.14 MBytes       
+[  5]  27.00-28.00  sec  9.12 MBytes  76.5 Mbits/sec    0   1.17 MBytes       
+[  5]  28.00-29.00  sec  6.12 MBytes  51.4 Mbits/sec    0   1.19 MBytes       
+[  5]  29.00-30.00  sec  6.12 MBytes  51.4 Mbits/sec    2    889 KBytes       
+[  5]  30.00-31.00  sec  9.12 MBytes  76.5 Mbits/sec    0    945 KBytes       
+[  5]  31.00-32.00  sec  6.12 MBytes  51.4 Mbits/sec    0    986 KBytes       
+[  5]  32.00-33.00  sec  9.12 MBytes  76.5 Mbits/sec    0   1013 KBytes       
+[  5]  33.00-34.00  sec  6.12 MBytes  51.4 Mbits/sec    0   1.00 MBytes       
+[  5]  34.00-35.00  sec  6.12 MBytes  51.4 Mbits/sec    0   1.01 MBytes       
+[  5]  35.00-36.00  sec  9.12 MBytes  76.5 Mbits/sec    0   1.01 MBytes       
+[  5]  36.00-37.00  sec  6.12 MBytes  51.4 Mbits/sec    0   1.01 MBytes       
+[  5]  37.00-38.00  sec  9.12 MBytes  76.5 Mbits/sec    0   1.01 MBytes       
+[  5]  38.00-39.00  sec  6.12 MBytes  51.4 Mbits/sec    0   1.02 MBytes       
+[  5]  39.00-40.00  sec  6.12 MBytes  51.4 Mbits/sec    0   1.03 MBytes       
+[  5]  40.00-41.00  sec  9.12 MBytes  76.5 Mbits/sec    0   1.05 MBytes       
+[  5]  41.00-42.00  sec  6.12 MBytes  51.4 Mbits/sec    0   1.08 MBytes       
+[  5]  42.00-43.00  sec  9.12 MBytes  76.5 Mbits/sec    0   1.12 MBytes       
+[  5]  43.00-44.00  sec  6.12 MBytes  51.4 Mbits/sec    0   1.18 MBytes       
+[  5]  44.00-45.00  sec  6.25 MBytes  52.4 Mbits/sec   13    892 KBytes       
+[  5]  45.00-46.00  sec  9.12 MBytes  76.5 Mbits/sec    0    993 KBytes       
+[  5]  46.00-47.00  sec  6.12 MBytes  51.4 Mbits/sec    0   1.05 MBytes       
+[  5]  47.00-48.00  sec  9.12 MBytes  76.5 Mbits/sec    0   1.11 MBytes       
+[  5]  48.00-49.00  sec  6.12 MBytes  51.4 Mbits/sec    0   1.15 MBytes       
+[  5]  49.00-50.00  sec  6.12 MBytes  51.4 Mbits/sec    0   1.18 MBytes       
+[  5]  50.00-51.00  sec  9.50 MBytes  79.7 Mbits/sec    1    855 KBytes       
+[  5]  51.00-52.00  sec  6.12 MBytes  51.4 Mbits/sec    0    915 KBytes       
+[  5]  52.00-53.00  sec  6.12 MBytes  51.4 Mbits/sec    0    964 KBytes       
+[  5]  53.00-54.00  sec  9.12 MBytes  76.5 Mbits/sec    0    998 KBytes       
+[  5]  54.00-55.00  sec  6.12 MBytes  51.4 Mbits/sec    0   1019 KBytes       
+[  5]  55.00-56.00  sec  9.12 MBytes  76.5 Mbits/sec    0   1.01 MBytes       
+[  5]  56.00-57.00  sec  6.12 MBytes  51.4 Mbits/sec    0   1.01 MBytes       
+[  5]  57.00-58.00  sec  6.12 MBytes  51.4 Mbits/sec    0   1.01 MBytes       
+[  5]  58.00-59.00  sec  9.12 MBytes  76.5 Mbits/sec    0   1.01 MBytes       
+[  5]  59.00-60.00  sec  6.12 MBytes  51.3 Mbits/sec    0   1.01 MBytes       
+- - - - - - - - - - - - - - - - - - - - - - - - -
+[ ID] Interval           Transfer     Bitrate         Retr
+[  5]   0.00-60.00  sec   446 MBytes  62.4 Mbits/sec  111            sender
+[  5]   0.00-60.15  sec   441 MBytes  61.5 Mbits/sec                  receiver
+
+iperf Done.
+a1 blue  in_delivered_total=203615 links_up=1 out_topic_total=0 out_unicast_total=383518 stamps_left=14150
+a1 red  in_delivered_total=0 links_up=1 out_topic_total=0 out_unicast_total=0 stamps_left=38349
+b1 blue  in_delivered_total=383518 links_up=1 out_topic_total=0 out_unicast_total=203615 stamps_left=73917
+b1 red  in_delivered_total=0 links_up=1 out_topic_total=0 out_unicast_total=0 stamps_left=99441
+[host-a1] bgw_site_link_forwarded_total{network="blue"} 25634
+[host-a1] bgw_site_link_offer_kept_total{network="blue"} 1
+[host-a1] bgw_site_link_offer_kept_total{network="red"} 1
+[host-a1] bgw_site_link_offers_total{network="blue"} 1
+[host-a1] bgw_site_link_offers_total{network="red"} 1
+[host-a1] bgw_site_link_packets_total{network="blue"} 203615
+[host-a1] bgw_site_link_streams_total{network="blue"} 1
+[host-a1] bgw_site_link_streams_total{network="red"} 1
+[host-a1] bgw_site_out_queue_full_total{network="blue"} 96
+[host-a1] bgw_site_stamps_left{network="blue"} 14150
+[host-a1] bgw_site_stamps_left{network="red"} 38349
+[host-b1] bgw_site_link_forwarded_total{network="blue"} 47946
+[host-b1] bgw_site_link_offers_total{network="blue"} 1
+[host-b1] bgw_site_link_offers_total{network="red"} 1
+[host-b1] bgw_site_link_packets_total{network="blue"} 383518
+[host-b1] bgw_site_link_streams_total{network="blue"} 1
+[host-b1] bgw_site_link_streams_total{network="red"} 1
+[host-b1] bgw_site_stamps_left{network="blue"} 73917
+[host-b1] bgw_site_stamps_left{network="red"} 99441

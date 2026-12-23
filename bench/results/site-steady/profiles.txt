@@ -1,0 +1,101 @@
+# Where the gateway processes spent their CPU (perf record, 499 Hz, call graphs, 8 s from second 34 of a run) and
+# their time off CPU (bpftrace on sched_switch, 8 s from second 46; the 25 largest stacks, put in classes).
+# Inclusive share of the process's samples, and in cores (share x the process's cores in the window).
+# "send" is the gateway that sends the data, "recv" the one that receives it and sends the ACKs.
+# Run 1 (steady-blue-ab-p1) has no profile: its profiles were taken after the stream had ended (a script fault).
+== steady-red-ba-p1 host-b1 (send, process 1.52 cores)
+   65.0% 0.99 cores github.com/lightwebinc/bgateway/internal/link.(*Gateway).Send
+   65.0% 0.99 cores github.com/lightwebinc/bgateway/internal/site.(*Network).sendLoop.1
+   57.4% 0.87 cores github.com/lightwebinc/bcommon/carrier.Mint
+   42.2% 0.64 cores github.com/bsv-blockchain/go-sdk/primitives/ec.(*PrivateKey).DeriveChild
+   29.2% 0.44 cores github.com/bsv-blockchain/go-sdk/wallet.(*ProtoWallet).CreateSignature
+   24.9% 0.38 cores github.com/lightwebinc/bgateway/internal/link.(*Gateway).carrier
+   18.4% 0.28 cores github.com/lightwebinc/bcommon/postage.(*Verifier).CheckOn
+   12.5% 0.19 cores github.com/bsv-blockchain/go-sdk/primitives/ec.ParsePubKey
+   11.7% 0.18 cores crypto/ecdsa.Verify
+    6.8% 0.10 cores github.com/bsv-blockchain/go-sdk/script/interpreter.(*engine).Execute
+    3.8% 0.06 cores github.com/lightwebinc/bgateway/internal/site.(*Network).deliver
+    3.3% 0.05 cores runtime.gcBgMarkWorker
+    0.9% 0.01 cores github.com/lightwebinc/bgateway/internal/site.(*Network).egress
+    0.8% 0.01 cores github.com/lightwebinc/bgateway/internal/realtree.(*Home).saveStamps
+== steady-red-ba-p1 host-a1 (recv, process 1.57 cores)
+   47.5% 0.75 cores github.com/lightwebinc/bgateway/internal/link.(*Gateway).carrier
+   36.4% 0.57 cores github.com/lightwebinc/bcommon/postage.(*Verifier).CheckOn
+   32.8% 0.52 cores github.com/lightwebinc/bgateway/internal/link.(*Gateway).Send
+   32.8% 0.52 cores github.com/lightwebinc/bgateway/internal/site.(*Network).sendLoop.1
+   28.2% 0.44 cores github.com/lightwebinc/bcommon/carrier.Mint
+   21.7% 0.34 cores github.com/bsv-blockchain/go-sdk/primitives/ec.(*PrivateKey).DeriveChild
+   21.4% 0.34 cores crypto/ecdsa.Verify
+   19.7% 0.31 cores github.com/bsv-blockchain/go-sdk/primitives/ec.ParsePubKey
+   14.9% 0.23 cores github.com/bsv-blockchain/go-sdk/wallet.(*ProtoWallet).CreateSignature
+   13.0% 0.20 cores github.com/bsv-blockchain/go-sdk/script/interpreter.(*engine).Execute
+    6.9% 0.11 cores runtime.gcBgMarkWorker
+    5.5% 0.09 cores github.com/lightwebinc/bgateway/internal/site.(*Network).deliver
+    0.9% 0.01 cores github.com/lightwebinc/bgateway/internal/site.(*Network).egress
+    0.7% 0.01 cores github.com/lightwebinc/bgateway/internal/realtree.(*Home).saveStamps
+== steady-red-ab-p4 host-a2 (send, process 1.35 cores)
+   64.6% 0.87 cores github.com/lightwebinc/bgateway/internal/link.(*Gateway).Send
+   64.6% 0.87 cores github.com/lightwebinc/bgateway/internal/site.(*Network).sendLoop.1
+   56.6% 0.76 cores github.com/lightwebinc/bcommon/carrier.Mint
+   42.0% 0.57 cores github.com/bsv-blockchain/go-sdk/primitives/ec.(*PrivateKey).DeriveChild
+   28.7% 0.39 cores github.com/bsv-blockchain/go-sdk/wallet.(*ProtoWallet).CreateSignature
+   25.7% 0.35 cores github.com/lightwebinc/bgateway/internal/link.(*Gateway).carrier
+   20.1% 0.27 cores github.com/lightwebinc/bcommon/postage.(*Verifier).CheckOn
+   13.6% 0.18 cores github.com/bsv-blockchain/go-sdk/primitives/ec.ParsePubKey
+   12.3% 0.17 cores crypto/ecdsa.Verify
+    7.0% 0.09 cores github.com/bsv-blockchain/go-sdk/script/interpreter.(*engine).Execute
+    3.1% 0.04 cores runtime.gcBgMarkWorker
+    2.6% 0.04 cores github.com/lightwebinc/bgateway/internal/site.(*Network).deliver
+    1.1% 0.01 cores github.com/lightwebinc/bgateway/internal/realtree.(*Home).saveStamps
+    0.8% 0.01 cores github.com/lightwebinc/bgateway/internal/site.(*Network).egress
+== steady-red-ab-p4 host-b1 (recv, process 1.58 cores)
+   49.8% 0.79 cores github.com/lightwebinc/bgateway/internal/link.(*Gateway).carrier
+   37.9% 0.60 cores github.com/lightwebinc/bcommon/postage.(*Verifier).CheckOn
+   29.6% 0.47 cores github.com/lightwebinc/bgateway/internal/link.(*Gateway).Send
+   29.6% 0.47 cores github.com/lightwebinc/bgateway/internal/site.(*Network).sendLoop.1
+   25.4% 0.40 cores github.com/lightwebinc/bcommon/carrier.Mint
+   21.2% 0.33 cores crypto/ecdsa.Verify
+   20.1% 0.32 cores github.com/bsv-blockchain/go-sdk/primitives/ec.ParsePubKey
+   18.8% 0.30 cores github.com/bsv-blockchain/go-sdk/primitives/ec.(*PrivateKey).DeriveChild
+   14.0% 0.22 cores github.com/bsv-blockchain/go-sdk/script/interpreter.(*engine).Execute
+   12.3% 0.19 cores github.com/bsv-blockchain/go-sdk/wallet.(*ProtoWallet).CreateSignature
+    6.7% 0.11 cores runtime.gcBgMarkWorker
+    6.5% 0.10 cores github.com/lightwebinc/bgateway/internal/site.(*Network).deliver
+    1.2% 0.02 cores github.com/lightwebinc/bgateway/internal/site.(*Network).egress
+    0.7% 0.01 cores github.com/lightwebinc/bgateway/internal/realtree.(*Home).saveStamps
+== steady-blue-ba-p4 host-b1 (send, process 1.47 cores)
+   64.0% 0.94 cores github.com/lightwebinc/bgateway/internal/site.(*Network).sendLoop.1
+   64.0% 0.94 cores github.com/lightwebinc/bgateway/internal/link.(*Gateway).Send
+   56.0% 0.82 cores github.com/lightwebinc/bcommon/carrier.Mint
+   40.9% 0.60 cores github.com/bsv-blockchain/go-sdk/primitives/ec.(*PrivateKey).DeriveChild
+   28.3% 0.42 cores github.com/bsv-blockchain/go-sdk/wallet.(*ProtoWallet).CreateSignature
+   24.8% 0.37 cores github.com/lightwebinc/bgateway/internal/link.(*Gateway).carrier
+   18.1% 0.27 cores github.com/lightwebinc/bcommon/postage.(*Verifier).CheckOn
+   13.6% 0.20 cores github.com/bsv-blockchain/go-sdk/primitives/ec.ParsePubKey
+   10.6% 0.16 cores crypto/ecdsa.Verify
+    6.0% 0.09 cores github.com/bsv-blockchain/go-sdk/script/interpreter.(*engine).Execute
+    4.3% 0.06 cores github.com/lightwebinc/bgateway/internal/site.(*Network).deliver
+    3.9% 0.06 cores runtime.gcBgMarkWorker
+    1.5% 0.02 cores github.com/lightwebinc/bgateway/internal/site.(*Network).egress
+    0.8% 0.01 cores github.com/lightwebinc/bgateway/internal/realtree.(*Home).saveStamps
+== steady-blue-ba-p4 host-a2 (recv, process 1.53 cores)
+   50.0% 0.77 cores github.com/lightwebinc/bgateway/internal/link.(*Gateway).carrier
+   39.8% 0.61 cores github.com/lightwebinc/bcommon/postage.(*Verifier).CheckOn
+   29.1% 0.45 cores github.com/lightwebinc/bgateway/internal/link.(*Gateway).Send
+   29.1% 0.45 cores github.com/lightwebinc/bgateway/internal/site.(*Network).sendLoop.1
+   25.5% 0.39 cores github.com/lightwebinc/bcommon/carrier.Mint
+   24.9% 0.38 cores crypto/ecdsa.Verify
+   18.8% 0.29 cores github.com/bsv-blockchain/go-sdk/primitives/ec.(*PrivateKey).DeriveChild
+   18.1% 0.28 cores github.com/bsv-blockchain/go-sdk/primitives/ec.ParsePubKey
+   14.7% 0.23 cores github.com/bsv-blockchain/go-sdk/script/interpreter.(*engine).Execute
+   14.1% 0.22 cores github.com/bsv-blockchain/go-sdk/wallet.(*ProtoWallet).CreateSignature
+    7.4% 0.11 cores runtime.gcBgMarkWorker
+    4.8% 0.07 cores github.com/lightwebinc/bgateway/internal/site.(*Network).deliver
+    0.7% 0.01 cores github.com/lightwebinc/bgateway/internal/site.(*Network).egress
+    0.6% 0.01 cores github.com/lightwebinc/bgateway/internal/realtree.(*Home).saveStamps
+== steady-red-ba-p1 host-b1 other 0.004 s; send-path stamp reservation fsync 1.059 s; stamps-used log fsync 0.369 s; idle 121.849 s; 
+== steady-red-ba-p1 host-a1 other 0.006 s; send-path stamp reservation fsync 0.548 s; stamps-used log fsync 0.102 s; idle 119.012 s; 
+== steady-red-ab-p4 host-a2 other 0.004 s; send-path stamp reservation fsync 1.139 s; stamps-used log fsync 0.122 s; idle 126.657 s; 
+== steady-red-ab-p4 host-b1 other 0.005 s; send-path stamp reservation fsync 0.381 s; stamps-used log fsync 0.171 s; idle 131.953 s; 
+== steady-blue-ba-p4 host-b1 other 0.003 s; send-path stamp reservation fsync 0.872 s; stamps-used log fsync 0.180 s; idle 123.593 s; 
+== steady-blue-ba-p4 host-a2 other 0.005 s; send-path stamp reservation fsync 0.553 s; stamps-used log fsync 0.120 s; idle 126.359 s; 
