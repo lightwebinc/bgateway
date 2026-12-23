@@ -63,10 +63,10 @@ type Router struct {
 	// funded-state feed into the policy's funded rule (nil when off).
 	usage *usageTap
 	feed  *fundedFeed
-	// v2 is the intake: it frames each record and checks its batch.
-	v2 *intake2
+	// in is the intake: it frames each record and checks its batch.
+	in *intake
 	// certs is the certificate checker (nil without -cert).
-	certs *certs2
+	certs *certSet
 	// maxObj bounds one object.
 	maxObj int
 }
@@ -163,7 +163,7 @@ func (r *Router) Limits() Limits { return r.lim }
 // each record afresh).
 func (r *Router) Handle(ctx context.Context, rec []byte) {
 	r.records.Add(1)
-	r.v2.handle(ctx, rec)
+	r.in.handle(ctx, rec)
 }
 
 // finish applies policy B to a checked batch and emits it.

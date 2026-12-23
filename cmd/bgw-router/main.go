@@ -44,7 +44,7 @@
 //	-record-timeout read the rest of a record within this (0 = none)
 //	-max-inflight   bytes held by records in flight across connections
 //	-park-max-age   how long a batch whose sheet is not held waits for it
-//	                before it is refused as miss (0 = the default, 2s, sized
+//	                before it is refused as sheet_miss (0 = the default, 2s, sized
 //	                from the measured repair tail)
 //	-park-max, -park-max-bytes, -park-max-per-publisher, -park-max-per-tree
 //	                the park's bounds (0 = the default); a batch evicted by
@@ -198,7 +198,7 @@ func parseArgs(args []string, stderr io.Writer) (config, error) {
 	fs.DurationVar(&c.recordTimeout, "record-timeout", DefaultRecordTimeout, "close a delivery connection that does not finish a record this long after its header (0 = never)")
 	fs.Int64Var(&c.maxInFlight, "max-inflight", DefaultMaxInFlight, "bytes held by records being read or handled, across every connection (raised to one whole record)")
 	fs.IntVar(&c.meterPublishers, "meter-publishers", DefaultMeterPublishers, fmt.Sprintf("publishers metered under their own label, by checked bytes; the rest are \"other\" (0 = every publisher is \"other\", at most %d)", maxMeterPublishers))
-	fs.DurationVar(&c.parkMaxAge, "park-max-age", park.DefaultMaxAge, fmt.Sprintf("how long a batch whose sheet is not held waits for it (a batch that carries it, or a fetch) before it is refused as miss; sized from the measured repair tail (0 = the default, at most %v)", capParkMaxAge))
+	fs.DurationVar(&c.parkMaxAge, "park-max-age", park.DefaultMaxAge, fmt.Sprintf("how long a batch whose sheet is not held waits for it (a batch that carries it, or a fetch) before it is refused as sheet_miss; sized from the measured repair tail (0 = the default, at most %v)", capParkMaxAge))
 	fs.IntVar(&c.parkMax, "park-max", park.DefaultMaxEntries, fmt.Sprintf("batches parked at once; past it the oldest is refused as park_full (0 = the default, at most %d)", capMaxParked))
 	fs.Int64Var(&c.parkMaxBytes, "park-max-bytes", park.DefaultMaxBytes, fmt.Sprintf("bytes the parked batches may hold (0 = the default, at most %d)", capMaxParkedBytes))
 	fs.IntVar(&c.parkMaxPerPub, "park-max-per-publisher", park.DefaultMaxPerPublisher, "parked batches one claimed publisher may hold (at most -park-max; 0 = the default)")
@@ -261,7 +261,7 @@ func build(c config, stderr io.Writer) (*Router, error) {
 		store = s
 	}
 	var checker policy.CertChecker
-	var certs *certs2
+	var certs *certSet
 	switch {
 	case c.bcaLabBits < 0:
 		return nil, errors.New("-bca-lab-bits must not be negative")
@@ -275,7 +275,7 @@ func build(c config, stderr io.Writer) (*Router, error) {
 			fmt.Fprintln(stderr, "bgw-router: WARNING: -bca-lab-bits checks certificates under the lab proof-of-work rule, not the paper's work")
 			params = cbca.Lab(cbca.FromStore(store), c.bcaLabBits)
 		}
-		if certs, err = loadCerts2(context.Background(), c.certs, params); err != nil {
+		if certs, err = loadCerts(context.Background(), c.certs, params); err != nil {
 			return nil, err
 		}
 		checker = certs
@@ -343,7 +343,7 @@ func build(c config, stderr io.Writer) (*Router, error) {
 		_ = out.Close()
 		return nil, err
 	}
-	if err := intake(r, c, tracker, src, pol.Listed, maxObj); err != nil {
+	if err := openIntake(r, c, tracker, src, pol.Listed, maxObj); err != nil {
 		_ = out.Close()
 		return nil, err
 	}
@@ -352,7 +352,7 @@ func build(c config, stderr io.Writer) (*Router, error) {
 
 // intake gives r its intake: the checker, the park and the record of stamps
 // used.
-func intake(r *Router, c config, tracker chaintracker.ChainTracker, src treesource.TreeSource, known func([33]byte) bool, maxObj int) error {
+func openIntake(r *Router, c config, tracker chaintracker.ChainTracker, src treesource.TreeSource, known func([33]byte) bool, maxObj int) error {
 	var seen postage.Seen = &memSeen{m: map[postage.Outpoint][32]byte{}}
 	var lg *postage.Log
 	if c.stampsLog != "" {
@@ -362,7 +362,7 @@ func intake(r *Router, c config, tracker chaintracker.ChainTracker, src treesour
 		}
 		seen = lg
 	}
-	in, err := newIntake2(r, intake2Options{
+	in, err := newIntake(r, intakeOptions{
 		Verifier: &postage.Verifier{Headers: tracker, MaxBytes: stamp.MaxProof,
 			Policy: postage.Policy{MinValue: 1, MinConf: 1, Seen: seen}},
 		Log: lg, Source: src, Known: known, MaxObject: min(maxObj, stamp.MaxProof),
@@ -378,7 +378,7 @@ func intake(r *Router, c config, tracker chaintracker.ChainTracker, src treesour
 		}
 		return err
 	}
-	r.v2 = in
+	r.in = in
 	return nil
 }
 
@@ -427,7 +427,7 @@ func serve(ctx context.Context, c config, stdin io.Reader, stderr io.Writer) err
 	if r.httpSrc != nil {
 		extra = append(extra, func(w io.Writer) { writeTreeFetchMetrics(w, r.httpSrc) })
 	}
-	extra = append(extra, r.v2.writeMetrics)
+	extra = append(extra, r.in.writeMetrics)
 	if r.certs != nil {
 		extra = append(extra, r.certs.writeMetrics)
 	}
@@ -464,8 +464,8 @@ func serve(ctx context.Context, c config, stdin io.Reader, stderr io.Writer) err
 		err := r.ReadStream(ctx, rd)
 		// Parked batches finish (released or expired) within the park's
 		// age; wait for them so the counters are whole.
-		dctx, cancel := context.WithTimeout(ctx, r.v2.park.Options().MaxAge+c.treeFetchTimeout+time.Second)
-		_ = r.v2.drain(dctx)
+		dctx, cancel := context.WithTimeout(ctx, r.in.park.Options().MaxAge+c.treeFetchTimeout+time.Second)
+		_ = r.in.drain(dctx)
 		cancel()
 		closeIntake(r, c)
 		r.WriteMetrics(stderr)
@@ -490,7 +490,7 @@ func serve(ctx context.Context, c config, stdin io.Reader, stderr io.Writer) err
 func closeIntake(r *Router, c config) {
 	ctx, cancel := context.WithTimeout(context.Background(), c.treeFetchTimeout+time.Second)
 	defer cancel()
-	if err := r.v2.close(ctx); err != nil {
+	if err := r.in.close(ctx); err != nil {
 		fmt.Fprintln(os.Stderr, "bgw-router: record of stamps used:", err)
 	}
 }

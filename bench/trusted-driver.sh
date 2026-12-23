@@ -22,6 +22,8 @@
 # and `go version -m`. The recorded run (bench/results/router/trusted.txt)
 # ran an earlier form of this driver on prebuilt binaries; what is known of
 # them is in bench/results/router/trusted-provenance.txt.
+echo "$0: this driver measured record version 1 code that is no longer in the repository; it cannot run" >&2
+exit 1
 set -uo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 BEFORE_SRC=$(cd "${BEFORE_SRC:?a copy of the repository before the change}" && pwd)

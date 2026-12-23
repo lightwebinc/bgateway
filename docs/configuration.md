@@ -113,7 +113,11 @@ is refused.
 - A sheet needs one confirmation and a face value of at least 1 satoshi a
   stamp. At most 4096 sheets are held; the oldest goes first, its batches
   then wait for it to be shown again, and the record of stamps used still
-  refuses a second use.
+  refuses a second use. The bound is one for all publishers together. So
+  under `any_funded`, one publisher that shows many valid sheets can push
+  out the sheets of others, whose batches then park until their sheet is
+  shown again (in a batch or by a fetch). An allow list keeps strangers'
+  sheets out.
 
 ### Policy, emit and metrics
 
@@ -300,7 +304,7 @@ only through `fund`, which mines it or has a wallet on the chain pay it.
 | `-lab-bits` | `register`, `prove` | `1` | LAB ONLY: the lab work rule the registration's first address is verified under against the real header. A router's `-bca-lab-bits` must not ask for more than the header carries |
 | `-forget` | `register` | off | end a pending registration that will never mine; needs only `-home` and `-asset` |
 | `-modifier`, `-count` | `cert` | `0`, `0` | the modifier (by its place in the registration) and the collision count (0 to 2) |
-| `-out` | `cert`, `topic` | `cert`: stdout, as hex; `topic`: required | the certificate file, or the ownership proof (a gateway's `-topic-proof`) |
+| `-out` | `cert`, `topic` | `cert`: stdout, as hex; `topic`: required | the certificate file, or the ownership proof (a gateway's `-topic-proof`). Both are public data and are written with mode 0644 |
 | `-timeout` | `mint`, `register`, `prove` | `10m0s` | the wait for the proof |
 | `-poll` | `mint`, `register`, `prove` | `5s` | how often the node is asked whether it mined |
 | `-from`, `-to` | `headers` | none, and the tip | the heights to export (at most 100,000) |

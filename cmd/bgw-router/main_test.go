@@ -153,7 +153,7 @@ func TestEndToEndTCP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := metricsServer(r, r.v2.writeMetrics)
+	srv := metricsServer(r, r.in.writeMetrics)
 	go func() { _ = srv.Serve(mln) }()
 	defer srv.Close()
 
@@ -237,7 +237,12 @@ func TestRunRefusesBadInvocations(t *testing.T) {
 		"retired path":  {"-in", "-", "-policy", pol, "-headers", hdr, "-sig-path", "direct"},
 		"retired trees": {"-in", "-", "-policy", pol, "-headers", hdr, "-max-trees", "4"},
 	} {
-		if code := run(context.Background(), args, strings.NewReader(""), io.Discard); code == 0 {
+		// A deadline, so a case that wrongly starts a listener ends and
+		// fails here instead of holding the test.
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		code := run(ctx, args, strings.NewReader(""), io.Discard)
+		cancel()
+		if code == 0 {
 			t.Fatalf("%s: exit 0", name)
 		}
 	}
@@ -294,11 +299,11 @@ func TestBoundFlags(t *testing.T) {
 		if !strings.Contains(m.String(), fmt.Sprintf("bgw_router_meter_publisher_slots %d\n", c.meter)) {
 			t.Fatalf("%v: slots gauge", c.args)
 		}
-		if got := r.v2.park.Options(); got != c.park {
+		if got := r.in.park.Options(); got != c.park {
 			t.Fatalf("%v: park options %+v, want %+v", c.args, got, c.park)
 		}
-		if r.v2.attempts != c.attempts {
-			t.Fatalf("%v: %d fetch attempts, want %d", c.args, r.v2.attempts, c.attempts)
+		if r.in.attempts != c.attempts {
+			t.Fatalf("%v: %d fetch attempts, want %d", c.args, r.in.attempts, c.attempts)
 		}
 		closeIntake(r, cfg)
 		r.out.Close()

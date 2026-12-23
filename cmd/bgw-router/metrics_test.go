@@ -65,7 +65,7 @@ func meterRouterWith(tb testing.TB, hs chaintracker.ChainTracker, pol *policy.Po
 	r := NewRouter(pol, rw, &emit.Discard{}, nil, carrier.MaxObjectOpen)
 	r.SetMeterPublishers(n)
 	c := defaults()
-	if err := intake(r, c, hs, nil, pol.Listed, carrier.MaxObjectOpen); err != nil {
+	if err := openIntake(r, c, hs, nil, pol.Listed, carrier.MaxObjectOpen); err != nil {
 		tb.Fatal(err)
 	}
 	tb.Cleanup(func() { closeIntake(r, c) })
@@ -115,7 +115,7 @@ func familySum(t *testing.T, text, family string) uint64 {
 }
 
 func metricsText(r *Router) string {
-	if r.v2 != nil {
+	if r.in != nil {
 		return metrics2(r)
 	}
 	var b bytes.Buffer

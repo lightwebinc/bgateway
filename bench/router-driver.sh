@@ -10,6 +10,8 @@
 # from this script's place instead of a fixed path, and OUT can be set from
 # the environment (default bench/out/router, gitignored scratch, so a re-run
 # never overwrites the recorded files).
+echo "$0: this driver measured record version 1 code that is no longer in the repository; it cannot run" >&2
+exit 1
 set -uo pipefail
 cd "$(dirname "$0")/.."
 export GOWORK=off GOPROXY=off GOFLAGS=-mod=mod

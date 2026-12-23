@@ -140,7 +140,7 @@ def e2e(path):
     groups = {}
     order = []
     for r in rows:
-        # Record versions never share a row: a line without record= is version 1.
+        # Old result files hold record version 1 lines, which carry no record=; they never share a row with version 2.
         k = (r["backend"] + ("" if r.get("record", "1") == "1" else " v" + r["record"]), r.get("path", "n/a"), r["shape"], int(r["cores"]))
         if k not in groups:
             groups[k] = []

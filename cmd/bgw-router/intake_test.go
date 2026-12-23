@@ -232,7 +232,7 @@ func router2(t *testing.T, p *pub2, set func(*config)) (*Router, func(n int) [][
 func metrics2(r *Router) string {
 	var b bytes.Buffer
 	r.WriteMetrics(&b)
-	r.v2.writeMetrics(&b)
+	r.in.writeMetrics(&b)
 	return b.String()
 }
 
@@ -273,10 +273,10 @@ func same(t *testing.T, got, want [][]byte) {
 	}
 }
 
-// TestV2EndToEnd: a first batch with its sheet, a txid-only batch with one packet the policy drops,
+// TestEndToEnd: a first batch with its sheet, a txid-only batch with one packet the policy drops,
 // its replay, another carrier on a used stamp, a bare object, and an object
 // for another network.
-func TestV2EndToEnd(t *testing.T) {
+func TestEndToEnd(t *testing.T) {
 	p := newPub2(t, 0x21)
 	st := p.sheet(t, 8)
 	r, recv := router2(t, p, nil)
@@ -322,9 +322,9 @@ func TestV2EndToEnd(t *testing.T) {
 	same(t, recv(1), [][]byte{expect(t, b1)})
 }
 
-// TestV2Park: batches that arrive before their sheet wait for it and are
+// TestPark: batches that arrive before their sheet wait for it and are
 // emitted when a later batch brings it.
-func TestV2Park(t *testing.T) {
+func TestPark(t *testing.T) {
 	p := newPub2(t, 0x22)
 	st := p.sheet(t, 8)
 	r, recv := router2(t, p, nil)
@@ -343,9 +343,9 @@ func TestV2Park(t *testing.T) {
 		`bgw_router_refused_total{reason="sheet_miss"} 0`, "bgw_router_accepted_total 3")
 }
 
-// TestV2ParkExpires: with no sheet in time the batch is refused as a miss,
+// TestParkExpires: with no sheet in time the batch is refused as a miss,
 // and its stamp is not used up.
-func TestV2ParkExpires(t *testing.T) {
+func TestParkExpires(t *testing.T) {
 	p := newPub2(t, 0x23)
 	st := p.sheet(t, 8)
 	r, recv := router2(t, p, func(c *config) { c.parkMaxAge = 50 * time.Millisecond })
@@ -359,10 +359,10 @@ func TestV2ParkExpires(t *testing.T) {
 	same(t, recv(2), [][]byte{expect(t, a), expect(t, a)})
 }
 
-// TestV2Fetch: a sheet not held is fetched from -tree-fetch-url while its
+// TestFetch: a sheet not held is fetched from -tree-fetch-url while its
 // batch waits; a sheet the source does not have is asked for again and the
 // batch then refused.
-func TestV2Fetch(t *testing.T) {
+func TestFetch(t *testing.T) {
 	p := newPub2(t, 0x24)
 	st := p.sheet(t, 8)
 	lost := p.sheet(t, 8)
@@ -391,8 +391,8 @@ func TestV2Fetch(t *testing.T) {
 	}
 }
 
-// TestV2StampsLog: the record of stamps used outlives the router.
-func TestV2StampsLog(t *testing.T) {
+// TestStampsLog: the record of stamps used outlives the router.
+func TestStampsLog(t *testing.T) {
 	p := newPub2(t, 0x25)
 	st := p.sheet(t, 8)
 	path := filepath.Join(t.TempDir(), "stamps.log")
@@ -420,7 +420,7 @@ func TestV2StampsLog(t *testing.T) {
 	same(t, receive(t, sink, 1), [][]byte{expect(t, a)})
 }
 
-func TestV2Flags(t *testing.T) {
+func TestFlags(t *testing.T) {
 	p := newPub2(t, 0x26)
 	p.sheet(t, 1)
 	base := func(set func(*config)) config {
@@ -443,9 +443,9 @@ func TestV2Flags(t *testing.T) {
 	}
 }
 
-// TestV2NotAdmitted: a publisher the policy does not admit is refused
+// TestNotAdmitted: a publisher the policy does not admit is refused
 // before anything is parked or fetched.
-func TestV2NotAdmitted(t *testing.T) {
+func TestNotAdmitted(t *testing.T) {
 	p := newPub2(t, 0x27)
 	stranger := newPub2(t, 0x28)
 	stranger.roots = p.roots
@@ -469,10 +469,10 @@ func TestV2NotAdmitted(t *testing.T) {
 	}
 }
 
-// TestV2RefusedBatchBringsSheet: after a restart a batch waits for a sheet
+// TestRefusedBatchBringsSheet: after a restart a batch waits for a sheet
 // that then arrives inside a batch refused as a duplicate. The sheet is
 // held all the same, and the waiting batch goes out.
-func TestV2RefusedBatchBringsSheet(t *testing.T) {
+func TestRefusedBatchBringsSheet(t *testing.T) {
 	p := newPub2(t, 0x29)
 	st := p.sheet(t, 8)
 	path := filepath.Join(t.TempDir(), "stamps.log")
@@ -493,23 +493,23 @@ func TestV2RefusedBatchBringsSheet(t *testing.T) {
 		`bgw_router_refused_total{reason="sheet_miss"} 0`)
 }
 
-// TestV2Known: a publisher is known to the park once a batch of its passed.
-func TestV2Known(t *testing.T) {
+// TestKnown: a publisher is known to the park once a batch of its passed.
+func TestKnown(t *testing.T) {
 	p := newPub2(t, 0x2a)
 	st := p.sheet(t, 4)
 	r, recv := router2(t, p, nil)
 	other := [33]byte{2, 9}
-	if !r.v2.isKnown(p.id) || r.v2.isKnown(other) {
+	if !r.in.isKnown(p.id) || r.in.isKnown(other) {
 		t.Fatal("the policy's list is not what is known at the start")
 	}
-	r.v2.known = func([33]byte) bool { return false }
-	if r.v2.isKnown(p.id) {
+	r.in.known = func([33]byte) bool { return false }
+	if r.in.isKnown(p.id) {
 		t.Fatal("known with no list and no batch")
 	}
 	a := udp6("[2001:db8:1::10]:4000", "[2001:db8:2::20]:5000", 64, "proof")
 	r.Handle(context.Background(), p.delivery(t, st, 0, true, a))
 	recv(1)
-	if !r.v2.isKnown(p.id) || r.v2.isKnown(other) {
+	if !r.in.isKnown(p.id) || r.in.isKnown(other) {
 		t.Fatal("a batch that passed did not make its publisher known")
 	}
 }
@@ -605,10 +605,10 @@ func (p *pub2) headersWith(t *testing.T, store *headerwork.Store, heights ...uin
 
 const certifiedSrc = `{"prefix": "2001:db8:1::/48", "certified": true}`
 
-// TestV2Certified: under a certified rule a packet goes out only from an
+// TestCertified: under a certified rule a packet goes out only from an
 // address its batch's publisher certified. Another publisher's certified
 // address, and an address nobody certified, are refused.
-func TestV2Certified(t *testing.T) {
+func TestCertified(t *testing.T) {
 	p := newPub2(t, 0x2b)
 	q := newPub2(t, 0x2c)
 	q.roots = p.roots
@@ -696,6 +696,94 @@ func TestV2Certified(t *testing.T) {
 			t.Errorf("%s: built", name)
 		case !strings.Contains(err.Error(), tc.want):
 			t.Errorf("%s: refused for another reason: %v", name, err)
+		}
+	}
+}
+
+// TestSheetNeedsTheRoutersHeaders: a sheet is held only when its Merkle path
+// leads to a block the router's -headers file names. Built through build(),
+// so the tracker the flags select is the one the checker asks. With the
+// block missing, or another root at its height, the batch that brings the
+// sheet is refused as bad_sheet, nothing is emitted and no stamp is
+// recorded.
+func TestSheetNeedsTheRoutersHeaders(t *testing.T) {
+	for name, line := range map[string]string{
+		"block not held": "899 " + strings.Repeat("11", 32) + "\n",
+		"another root":   "900 " + strings.Repeat("22", 32) + "\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newPub2(t, 0x2c)
+			st := p.sheet(t, 4) // mined at height 900
+			dir := t.TempDir()
+			hdr := writeFile(t, filepath.Join(dir, "headers.txt"), []byte(line))
+			r, _ := router2(t, p, func(c *config) { c.headers, c.stampsLog = hdr, filepath.Join(dir, "stamps.log") })
+			a := udp6("[2001:db8:1::10]:4000", "[2001:db8:2::20]:5000", 64, "unanchored")
+			r.Handle(context.Background(), p.delivery(t, st, 0, true, a))
+			text := metrics2(r)
+			for _, l := range []string{`bgw_router_refused_total{reason="bad_sheet"} 1`, "bgw_router_accepted_total 0",
+				"bgw_router_sheets_total 0", "bgw_router_emitted_packets_total 0", "bgw_router_stamps_recorded 0"} {
+				if !metric(t, text, l) {
+					t.Errorf("metrics lack %q:\n%s", l, text)
+				}
+			}
+		})
+	}
+}
+
+// TestUnknownClaimsShareThePark: a publisher the policy admits but does not
+// list, and no batch of whose has passed here, parks under the unknown
+// share (a quarter of the park), not under a share of its own.
+func TestUnknownClaimsShareThePark(t *testing.T) {
+	p := newPub2(t, 0x2d)
+	st := p.sheet(t, 4)
+	pol := writeFile(t, filepath.Join(t.TempDir(), "any.json"), []byte(fmt.Sprintf(`{
+  "publisher": {"any_funded": true},
+  "topic": [%q],
+  "inner_src": [{"prefix": "2001:db8:1::/48"}],
+  "inner_dst": {"prefixes": ["2001:db8:2::/48"]}
+}`, topic)))
+	r, _ := router2(t, p, func(c *config) { c.policy, c.parkMax, c.parkMaxAge = pol, 8, time.Minute })
+	if r.in.isKnown(p.id) {
+		t.Fatal("a publisher the policy does not list is known before any batch passed")
+	}
+	a := udp6("[2001:db8:1::10]:4000", "[2001:db8:2::20]:5000", 64, "claimed")
+	for vout := range uint32(3) {
+		r.Handle(context.Background(), p.delivery(t, st, vout, false, a))
+	}
+	text := metrics2(r)
+	for _, l := range []string{"bgw_router_park_batches 2", `bgw_router_refused_total{reason="park_full"} 1`} {
+		if !metric(t, text, l) {
+			t.Errorf("metrics lack %q:\n%s", l, text)
+		}
+	}
+}
+
+// TestReleasedMissIsRefused: a batch the park hands back whose sheet is
+// still not held is refused as sheet_miss. It is not parked a second time.
+func TestReleasedMissIsRefused(t *testing.T) {
+	p := newPub2(t, 0x2e)
+	st := p.sheet(t, 4)
+	r, _ := router2(t, p, func(c *config) { c.parkMaxAge = time.Minute })
+	a := udp6("[2001:db8:1::10]:4000", "[2001:db8:2::20]:5000", 64, "handed back")
+	r.Handle(context.Background(), p.delivery(t, st, 0, false, a))
+	if text := metrics2(r); !metric(t, text, "bgw_router_park_batches 1") {
+		t.Fatalf("the batch did not park:\n%s", text)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		r.in.release(*st.Sheet.TxID())
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the release did not end: the batch was parked again")
+	}
+	text := metrics2(r)
+	for _, l := range []string{"bgw_router_park_batches 0", "bgw_router_parked_total 1",
+		`bgw_router_refused_total{reason="sheet_miss"} 1`, "bgw_router_park_released_refused_total 1"} {
+		if !metric(t, text, l) {
+			t.Errorf("metrics lack %q:\n%s", l, text)
 		}
 	}
 }

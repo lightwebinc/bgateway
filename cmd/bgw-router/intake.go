@@ -26,7 +26,7 @@ import (
 // A batch whose sheet is not held and did not come with it parks, bounded
 // (-park-*), while the sheet is fetched (-tree-fetch-url, GET /tree/<txid>).
 // It is checked again when the sheet arrives, by a fetch or inside another
-// batch, and refused as miss when it does not within -park-max-age. A batch
+// batch, and refused as sheet_miss when it does not within -park-max-age. A batch
 // that arrives while others wait for its sheet is not held behind them:
 // batches of one sheet may be emitted out of arrival order across a park.
 //
@@ -36,9 +36,9 @@ import (
 
 // Refusal reasons the intake adds to the checker's (fabric.Reason).
 const (
-	v2Delivery = "delivery"  // the delivery record does not frame
-	v2ParkFull = "park_full" // no room to wait for the sheet
-	v2Panic    = "panic"     // a panic was recovered
+	reasonDelivery = "delivery"  // the delivery record does not frame
+	reasonParkFull = "park_full" // no room to wait for the sheet
+	reasonPanic    = "panic"     // a panic was recovered
 )
 
 // DefaultStampsSync is how often the record of stamps used is made durable.
@@ -57,8 +57,8 @@ type held struct {
 	topic    string
 }
 
-// intake2 is the intake of a Router.
-type intake2 struct {
+// intake is the intake of a Router.
+type intake struct {
 	r     *Router
 	chk   *fabric.Checker
 	park  *park.Park[*held]
@@ -110,8 +110,8 @@ func (s *memSeen) Add(o postage.Outpoint, c [32]byte, _ uint32) error {
 func (*memSeen) Sync() error   { return nil }
 func (*memSeen) Floor() uint32 { return 0 }
 
-// intake2Options configure newIntake2.
-type intake2Options struct {
+// intakeOptions configure newIntake.
+type intakeOptions struct {
 	Verifier     *postage.Verifier
 	Log          *postage.Log
 	Source       treesource.TreeSource
@@ -123,8 +123,8 @@ type intake2Options struct {
 	SyncEvery    time.Duration
 }
 
-func newIntake2(r *Router, o intake2Options) (*intake2, error) {
-	in := &intake2{
+func newIntake(r *Router, o intakeOptions) (*intake, error) {
+	in := &intake{
 		r: r, src: o.Source, known: o.Known, log: o.Log,
 		maxRec:       objfmt.BEEFDeliveryHeaderSize + objfmt.BEEFRecordMaxEnvelope + o.MaxObject,
 		fetchTimeout: o.FetchTimeout, attempts: o.Attempts,
@@ -150,7 +150,7 @@ func newIntake2(r *Router, o intake2Options) (*intake2, error) {
 	in.chk = chk
 	in.park = park.New(o.Park, func(h *held, why park.Reason) {
 		if why == park.Full {
-			in.refuse(h.rec, v2ParkFull, nil)
+			in.refuse(h.rec, reasonParkFull, nil)
 			return
 		}
 		in.refuseReason(h.rec, &fabric.Refusal{Reason: fabric.Miss, Why: "the sheet did not arrive"})
@@ -163,7 +163,7 @@ func newIntake2(r *Router, o intake2Options) (*intake2, error) {
 	return in, nil
 }
 
-func (in *intake2) syncLoop(every time.Duration) {
+func (in *intake) syncLoop(every time.Duration) {
 	defer in.wg.Done()
 	t := time.NewTicker(every)
 	defer t.Stop()
@@ -181,7 +181,7 @@ func (in *intake2) syncLoop(every time.Duration) {
 
 // split frames a delivery record: its object, the TopicID it was delivered
 // under, and the topic's name when a submission record names it.
-func (in *intake2) split(rec []byte) (*held, error) {
+func (in *intake) split(rec []byte) (*held, error) {
 	if len(rec) > in.maxRec {
 		return nil, fmt.Errorf("delivery record of %d bytes", len(rec))
 	}
@@ -208,10 +208,10 @@ func (in *intake2) split(rec []byte) (*held, error) {
 
 // handle takes one whole delivery record. rec is retained while it is
 // parked.
-func (in *intake2) handle(ctx context.Context, rec []byte) {
+func (in *intake) handle(ctx context.Context, rec []byte) {
 	h, err := in.split(rec)
 	if err != nil {
-		in.refuse(rec, v2Delivery, nil)
+		in.refuse(rec, reasonDelivery, nil)
 		if in.r.trace != nil {
 			in.r.trace.Printf("%s refuse delivery: %v, %d bytes", traceNow(), err, len(rec))
 		}
@@ -222,10 +222,10 @@ func (in *intake2) handle(ctx context.Context, rec []byte) {
 
 // guarded runs fn; a panic in it is metered as a refusal of rec and does not
 // end the process.
-func (in *intake2) guarded(rec []byte, fn func()) {
+func (in *intake) guarded(rec []byte, fn func()) {
 	defer func() {
 		if p := recover(); p != nil {
-			in.refuse(rec, v2Panic, nil)
+			in.refuse(rec, reasonPanic, nil)
 			if in.r.trace != nil {
 				in.r.trace.Printf("%s refuse panic: %v, %d bytes", traceNow(), p, len(rec))
 			}
@@ -237,7 +237,7 @@ func (in *intake2) guarded(rec []byte, fn func()) {
 // check checks h and finishes it: emitted, refused, or (unless released,
 // which is a batch handed back by the park) parked for its sheet. It
 // reports whether the batch passed.
-func (in *intake2) check(ctx context.Context, h *held, released bool) bool {
+func (in *intake) check(ctx context.Context, h *held, released bool) bool {
 	b, rf := in.chk.Check(ctx, h.obj, h.id)
 	if rf != nil {
 		if rf.Reason == fabric.Miss && !released {
@@ -271,7 +271,7 @@ func (in *intake2) check(ctx context.Context, h *held, released bool) bool {
 const maxProven = 4096
 
 // prove remembers a publisher a batch of whose passed here.
-func (in *intake2) prove(pub [33]byte) {
+func (in *intake) prove(pub [33]byte) {
 	in.provenMu.RLock()
 	_, ok := in.proven[pub]
 	in.provenMu.RUnlock()
@@ -289,7 +289,7 @@ func (in *intake2) prove(pub [33]byte) {
 // policy lists the publisher, or a batch of the publisher's passed here.
 // The claim itself is not proven when a batch parks: its sheet is what is
 // missing. See docs/configuration.md, "Park and sheet fetch".
-func (in *intake2) isKnown(pub [33]byte) bool {
+func (in *intake) isKnown(pub [33]byte) bool {
 	if in.known(pub) {
 		return true
 	}
@@ -299,9 +299,9 @@ func (in *intake2) isKnown(pub [33]byte) bool {
 	return ok
 }
 
-func (in *intake2) parkFor(h *held, rf *fabric.Refusal) {
+func (in *intake) parkFor(h *held, rf *fabric.Refusal) {
 	if !in.park.Put(rf.Sheet, rf.Publisher, in.isKnown(rf.Publisher), int64(len(h.rec)), h) {
-		in.refuse(h.rec, v2ParkFull, nil)
+		in.refuse(h.rec, reasonParkFull, nil)
 		return
 	}
 	// The sheet may have arrived between the check and the park.
@@ -312,7 +312,7 @@ func (in *intake2) parkFor(h *held, rf *fabric.Refusal) {
 	in.fetch(rf.Sheet, rf.Publisher)
 }
 
-func (in *intake2) release(sheet chainhash.Hash) {
+func (in *intake) release(sheet chainhash.Hash) {
 	in.park.Release(sheet, func(h *held) {
 		ok := false
 		in.guarded(h.rec, func() { ok = in.check(in.ctx, h, true) })
@@ -323,7 +323,7 @@ func (in *intake2) release(sheet chainhash.Hash) {
 // fetch asks the source for sheet while batches wait for it: one fetch per
 // sheet at a time, fetchSlots at once. With every slot busy the sheet is
 // not fetched now; the next batch that parks for it asks again.
-func (in *intake2) fetch(sheet chainhash.Hash, pub [33]byte) {
+func (in *intake) fetch(sheet chainhash.Hash, pub [33]byte) {
 	if in.src == nil {
 		return
 	}
@@ -389,39 +389,35 @@ func (in *intake2) fetch(sheet chainhash.Hash, pub [33]byte) {
 	}()
 }
 
-// refuseReason meters a refusal of the checker's. A refusal is counted
-// against a publisher only when the publisher is proven, not just claimed.
-func (in *intake2) refuseReason(rec []byte, rf *fabric.Refusal) {
+// refuseReason meters a refusal of the checker's. It is counted under no
+// publisher: a refused batch's publisher is claimed, not proven.
+func (in *intake) refuseReason(rec []byte, rf *fabric.Refusal) {
 	in.refused[rf.Reason].Add(1)
-	var pub *[33]byte
-	if !rf.Claimed && rf.Publisher != ([33]byte{}) {
-		pub = &rf.Publisher
-	}
-	in.r.meter.refusedAs(rf.Reason.String(), pub, len(rec))
+	in.r.meter.refusedAs(rf.Reason.String(), nil, len(rec))
 	if in.r.trace != nil {
 		in.r.trace.Printf("%s refuse %s, %d bytes", traceNow(), rf, len(rec))
 	}
 }
 
-func (in *intake2) refuse(rec []byte, reason string, pub *[33]byte) {
+func (in *intake) refuse(rec []byte, reason string, pub *[33]byte) {
 	switch reason {
-	case v2Delivery:
+	case reasonDelivery:
 		in.refDelivery.Add(1)
-	case v2ParkFull:
+	case reasonParkFull:
 		in.refParkFull.Add(1)
-	case v2Panic:
+	case reasonPanic:
 		in.refPanic.Add(1)
 	}
 	in.r.meter.refusedAs(reason, pub, len(rec))
 }
 
 // drain waits until nothing is parked, or ctx ends.
-func (in *intake2) drain(ctx context.Context) error { return in.park.Wait(ctx) }
+func (in *intake) drain(ctx context.Context) error { return in.park.Wait(ctx) }
 
 // close stops fetches, refuses what is still parked, waits (bounded by
 // ctx) for the goroutines, and makes the record of stamps used durable.
 // A second call does nothing.
-func (in *intake2) close(ctx context.Context) error {
+func (in *intake) close(ctx context.Context) error {
 	in.mu.Lock()
 	was := in.closed
 	in.closed = true
@@ -446,16 +442,16 @@ func (in *intake2) close(ctx context.Context) error {
 }
 
 // writeMetrics writes the intake's counters.
-func (in *intake2) writeMetrics(w io.Writer) {
+func (in *intake) writeMetrics(w io.Writer) {
 	p := printer(w)
 	p("# HELP bgw_router_accepted_total Batches that passed the check.\n# TYPE bgw_router_accepted_total counter\nbgw_router_accepted_total %d\n", in.chk.Counters.Accepted.Load())
 	p("# HELP bgw_router_refused_total Batches refused before policy, per reason (a batch that parked and then passed is not counted).\n# TYPE bgw_router_refused_total counter\n")
 	for _, rs := range fabric.Reasons() {
 		p("bgw_router_refused_total{reason=%q} %d\n", rs.String(), in.refused[rs].Load())
 	}
-	p("bgw_router_refused_total{reason=%q} %d\n", v2Delivery, in.refDelivery.Load())
-	p("bgw_router_refused_total{reason=%q} %d\n", v2ParkFull, in.refParkFull.Load())
-	p("bgw_router_refused_total{reason=%q} %d\n", v2Panic, in.refPanic.Load())
+	p("bgw_router_refused_total{reason=%q} %d\n", reasonDelivery, in.refDelivery.Load())
+	p("bgw_router_refused_total{reason=%q} %d\n", reasonParkFull, in.refParkFull.Load())
+	p("bgw_router_refused_total{reason=%q} %d\n", reasonPanic, in.refPanic.Load())
 	counter := func(name, help string, v uint64) {
 		p("# HELP %s %s\n# TYPE %s counter\n%s %d\n", name, help, name, name, v)
 	}
@@ -468,7 +464,7 @@ func (in *intake2) writeMetrics(w io.Writer) {
 	counter("bgw_router_parked_total", "Batches parked for a sheet not held yet.", st.Parked)
 	counter("bgw_router_park_released_total", "Parked batches checked again when their sheet arrived and passed.", st.ReleasedVerified)
 	counter("bgw_router_park_released_refused_total", "Parked batches checked again when their sheet arrived and refused.", st.ReleasedRefused)
-	counter("bgw_router_park_expired_total", "Parked batches refused as miss: the sheet did not arrive in time.", st.Expired)
+	counter("bgw_router_park_expired_total", "Parked batches refused as sheet_miss: the sheet did not arrive in time.", st.Expired)
 	gauge("bgw_router_park_batches", "Batches parked now.", int64(st.Len))
 	gauge("bgw_router_park_bytes", "Bytes the parked batches hold.", st.Bytes)
 	counter("bgw_router_sheet_fetches_total", "Sheet fetches started, retries included.", in.fetches.Load())

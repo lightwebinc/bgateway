@@ -62,7 +62,7 @@ func FuzzReadStream(f *testing.F) {
 		if n := r.records.Load(); n > uint64(len(data)/(objfmt.BEEFDeliveryHeaderSize+1)) {
 			t.Fatalf("%d records handled from %d bytes", n, len(data))
 		}
-		if r.v2.refused[fabric.OK].Load() != 0 {
+		if r.in.refused[fabric.OK].Load() != 0 {
 			t.Fatal("refusal counted with no reason")
 		}
 		if isWholeRecords(data) && err != nil {

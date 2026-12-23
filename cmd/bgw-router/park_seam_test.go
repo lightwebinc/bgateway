@@ -114,10 +114,10 @@ func TestParkedBatchesPassTheSeams(t *testing.T) {
 	}
 	dctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	if err := r.v2.drain(dctx); err != nil {
+	if err := r.in.drain(dctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.v2.close(dctx); err != nil {
+	if err := r.in.close(dctx); err != nil {
 		t.Fatal(err)
 	}
 	var m bytes.Buffer

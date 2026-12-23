@@ -30,20 +30,20 @@ type certKey struct {
 	addr      netip.Addr
 }
 
-// certs2 is the policy's CertChecker. It is read only once
+// certSet is the policy's CertChecker. It is read only once
 // built, and safe for concurrent use.
-type certs2 struct {
+type certSet struct {
 	held               map[certKey]struct{}
 	certified, refused atomic.Uint64
 }
 
-// loadCerts2 reads and checks the certificates. A certificate that does not
+// loadCerts reads and checks the certificates. A certificate that does not
 // verify is an error: the operator gave a file that certifies nothing.
-func loadCerts2(ctx context.Context, files []string, params cbca.Params) (*certs2, error) {
+func loadCerts(ctx context.Context, files []string, params cbca.Params) (*certSet, error) {
 	if len(files) > maxCertFiles {
 		return nil, fmt.Errorf("-cert: %d files, at most %d", len(files), maxCertFiles)
 	}
-	cs := &certs2{held: map[certKey]struct{}{}}
+	cs := &certSet{held: map[certKey]struct{}{}}
 	for _, f := range files {
 		b, err := readCert(f)
 		if err != nil {
@@ -87,7 +87,7 @@ func readCert(path string) ([]byte, error) {
 }
 
 // Certified answers the policy: did publisher certify src?
-func (c *certs2) Certified(publisher [33]byte, src netip.Addr) bool {
+func (c *certSet) Certified(publisher [33]byte, src netip.Addr) bool {
 	if _, ok := c.held[certKey{publisher, src}]; ok {
 		c.certified.Add(1)
 		return true
@@ -96,7 +96,7 @@ func (c *certs2) Certified(publisher [33]byte, src netip.Addr) bool {
 	return false
 }
 
-func (c *certs2) writeMetrics(w io.Writer) {
+func (c *certSet) writeMetrics(w io.Writer) {
 	p := printer(w)
 	p("# HELP bgw_router_certificates Certified addresses held, each checked at start.\n# TYPE bgw_router_certificates gauge\nbgw_router_certificates %d\n", len(c.held))
 	p("# HELP bgw_router_certified_total Packets whose source their publisher certified.\n# TYPE bgw_router_certified_total counter\nbgw_router_certified_total %d\n", c.certified.Load())
