@@ -28,6 +28,7 @@ import (
 
 	"github.com/lightwebinc/bgateway/internal/carrier"
 	"github.com/lightwebinc/bgateway/internal/fabric"
+	"github.com/lightwebinc/bgateway/internal/flowtap"
 	"github.com/lightwebinc/bgateway/internal/fwd"
 	"github.com/lightwebinc/bgateway/internal/grants"
 	"github.com/lightwebinc/bgateway/internal/link"
@@ -122,6 +123,7 @@ type gw struct {
 	done    chan error
 	seen    *memSeen
 	network string
+	tap     *flowtap.Tap // the link meter, when the test sets one
 }
 
 func (w *world) gateway(seed byte, topic string) *gw {
@@ -189,7 +191,7 @@ func (w *world) start(g *gw, t *grants.Table, clearTopic bool, copies ...string)
 	n, err := New(Config{Topic: g.network, Wallet: g.w, Originator: orig, Identity: g.id, Table: tab,
 		Verifier: &postage.Verifier{Headers: w.tr, MaxBytes: stamp.MaxProof, Policy: postage.Policy{MinValue: 1, MaxAge: 144, MinConf: 1, Seen: g.seen}},
 		Stamps:   g.st, Device: g.dev, MTU: 1280, Address: addr, ClearTopic: clearTopic, Plane: Plane{Copies: copies, MaxConnections: w.conns, Shared: w.shared},
-		Retry: retry, BatchWait: time.Millisecond, LinkListener: g.ll, DeliverListener: g.dl})
+		Retry: retry, BatchWait: time.Millisecond, LinkListener: g.ll, DeliverListener: g.dl, Meter: g.tap})
 	if err != nil {
 		w.t.Fatal(err)
 	}
