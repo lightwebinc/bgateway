@@ -11,19 +11,19 @@ import (
 	"github.com/bsv-blockchain/go-sdk/transaction"
 )
 
-// DefaultServedTrees bounds a TreeStore: the trees a publisher serves are
-// its recent ones (the current, the spare, and those whose batches may
-// still be in flight or under repair).
+// DefaultServedTrees bounds a TreeStore: the sheets a publisher serves are
+// its recent ones (those whose batches may still be in flight or under
+// repair).
 const DefaultServedTrees = 64
 
-// TreePath is where a TreeStore serves a tree: GET /tree/<txid>, the txid in
-// the usual reversed hex, answered with the tree as Atomic BEEF (BRC-95).
+// TreePath is where a TreeStore serves a sheet: GET /tree/<txid>, the txid
+// in the usual reversed hex, answered with the sheet as Atomic BEEF (BRC-95).
 const TreePath = "/tree/"
 
-// TreeStore holds the Atomic BEEF of the funding trees a publisher built, so
-// a router that missed a tree-carrying batch can fetch the tree by txid. It
-// serves only trees added to it (a Publisher adds each tree it mints), keeps
-// the most recent maxTrees, and is safe for concurrent use.
+// TreeStore holds the Atomic BEEF of the sheets a publisher spends from, so
+// a router that missed a batch carrying a sheet can fetch the sheet by txid.
+// It serves only sheets added to it (a Publisher adds each sheet it spends
+// from), keeps the most recent maxTrees, and is safe for concurrent use.
 type TreeStore struct {
 	mu    sync.Mutex
 	max   int

@@ -11,114 +11,21 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
-	ec "github.com/bsv-blockchain/go-sdk/primitives/ec"
-	"github.com/bsv-blockchain/go-sdk/transaction"
+	"github.com/bsv-blockchain/go-sdk/transaction/chaintracker"
 	"github.com/lightwebinc/shard-common/objfmt"
 
 	"github.com/lightwebinc/bgateway/internal/carrier"
 	"github.com/lightwebinc/bgateway/internal/emit"
 	"github.com/lightwebinc/bgateway/internal/lab"
 	"github.com/lightwebinc/bgateway/internal/policy"
-	"github.com/lightwebinc/bgateway/internal/record"
-	"github.com/lightwebinc/bgateway/internal/verify"
 )
 
-// mpub is a publisher fixture usable from tests, benchmarks and fuzz
-// targets (testing.TB).
-type mpub struct {
-	chain *lab.Chain
-	id    *ec.PrivateKey
-	s     *carrier.FlowSigner
-	tree  *transaction.Transaction
-}
-
-func newMPub(tb testing.TB, c *lab.Chain, label string, m int) *mpub {
-	tb.Helper()
-	id := lab.Key(label)
-	s, err := carrier.NewFlowSigner(id)
-	if err != nil {
-		tb.Fatal(err)
-	}
-	src, unlock, err := c.Fund(lab.Key(label+" funder"), 100_000)
-	if err != nil {
-		tb.Fatal(err)
-	}
-	tree, err := carrier.BuildTree(context.Background(), s, carrier.TreeParams{Outputs: m, Satoshis: 1, Change: src.Outputs[0].LockingScript},
-		carrier.Funding{Source: src, Vout: 0, Unlocker: unlock})
-	if err != nil {
-		tb.Fatal(err)
-	}
-	if _, _, err := c.Mine(tree); err != nil {
-		tb.Fatal(err)
-	}
-	return &mpub{chain: c, id: id, s: s, tree: tree}
-}
-
-func (p *mpub) key() [33]byte { return [33]byte(p.id.PubKey().Compressed()) }
-
-func (p *mpub) label() string { return hex.EncodeToString(p.id.PubKey().Compressed())[:pubLabelLen] }
-
-func (p *mpub) carrier(tb testing.TB, vout uint32, seq uint64, pkts ...[]byte) *transaction.Transaction {
-	tb.Helper()
-	r := &record.Record{Topic: topic, Seq: seq, Mode: record.ModeStripEmit, Created: uint64(time.Now().UnixMicro()), Salt: [8]byte{byte(seq), byte(vout)}}
-	copy(r.Publisher[:], p.id.PubKey().Compressed())
-	for _, k := range pkts {
-		r.Packets = append(r.Packets, append([]byte{}, k...))
-	}
-	rec, err := r.Encode()
-	if err != nil {
-		tb.Fatal(err)
-	}
-	k, err := carrier.BuildCarrier(context.Background(), p.s, p.tree, vout, rec)
-	if err != nil {
-		tb.Fatal(err)
-	}
-	return k
-}
-
-func wrap(tb testing.TB, k *transaction.Transaction, atomic bool) []byte {
-	tb.Helper()
-	var obj []byte
-	var err error
-	if atomic {
-		obj, err = carrier.AtomicBEEF(k)
-	} else {
-		obj, err = carrier.BEEFTxidOnly(k)
-	}
-	if err != nil {
-		tb.Fatal(err)
-	}
-	sub, err := carrier.Submission(topic, obj, carrier.MaxObjectOpen)
-	if err != nil {
-		tb.Fatal(err)
-	}
-	return objfmt.EncodeBEEFDelivery(objfmt.TopicID(topic), sub)
-}
-
-func (p *mpub) delivery(tb testing.TB, vout uint32, seq uint64, atomic bool, pkts ...[]byte) []byte {
-	tb.Helper()
-	return wrap(tb, p.carrier(tb, vout, seq, pkts...), atomic)
-}
-
-// forged is p's carrier on vout carrying the signature of another of p's
-// carriers: right key, wrong message.
-func (p *mpub) forged(tb testing.TB, vout uint32, seq uint64, pkts ...[]byte) []byte {
-	tb.Helper()
-	k := p.carrier(tb, vout, seq, pkts...)
-	donor := p.carrier(tb, vout+1, seq+1000, pkts...)
-	c := k.ShallowClone()
-	c.Inputs[0].UnlockingScript = donor.Inputs[0].UnlockingScript
-	c.Inputs[0].SourceTransaction = p.tree
-	return wrap(tb, c, true)
-}
-
-func meterPolicy(tb testing.TB, pubs ...*mpub) *policy.Policy {
+func meterPolicy(tb testing.TB, pubs ...*pub) *policy.Policy {
 	tb.Helper()
 	var keys []string
 	for _, p := range pubs {
-		keys = append(keys, fmt.Sprintf("%q", hex.EncodeToString(p.id.PubKey().Compressed())))
+		keys = append(keys, fmt.Sprintf("%q", hex.EncodeToString(p.id[:])))
 	}
 	doc := fmt.Sprintf(`{
   "publisher": {"allow": [%s]},
@@ -136,25 +43,32 @@ func meterPolicy(tb testing.TB, pubs ...*mpub) *policy.Policy {
 	return pol
 }
 
-func meterRouter(tb testing.TB, c *lab.Chain, n int, pubs ...*mpub) *Router {
+// meterRouter is a router for pubs (whose sheets share one header set),
+// with n publishers metered under their own label.
+func meterRouter(tb testing.TB, n int, pubs ...*pub) *Router {
 	tb.Helper()
-	return meterRouterWith(tb, c, meterPolicy(tb, pubs...), n)
+	hs, err := lab.LoadHeaders(pubs[0].headersFile(tb))
+	if err != nil {
+		tb.Fatal(err)
+	}
+	return meterRouterWith(tb, hs, meterPolicy(tb, pubs...), n)
 }
 
-// meterRouterWith is a fresh router (empty caches, empty meter) over an
+// meterRouterWith is a fresh router (nothing held, empty meter) over an
 // existing policy, discarding what it emits.
-func meterRouterWith(tb testing.TB, c *lab.Chain, pol *policy.Policy, n int) *Router {
+func meterRouterWith(tb testing.TB, hs chaintracker.ChainTracker, pol *policy.Policy, n int) *Router {
 	tb.Helper()
 	rw, err := emit.NewRewriter(pol.Config().Rewrite)
 	if err != nil {
 		tb.Fatal(err)
 	}
-	v, err := verify.New(verify.Options{Tracker: c.Store, Admit: pol.AdmitPublisher})
-	if err != nil {
+	r := NewRouter(pol, rw, &emit.Discard{}, nil, carrier.MaxObjectOpen)
+	r.SetMeterPublishers(n)
+	c := defaults()
+	if err := openIntake(r, c, hs, nil, pol.Listed, carrier.MaxObjectOpen); err != nil {
 		tb.Fatal(err)
 	}
-	r := NewRouter(v, pol, rw, &emit.Discard{}, nil)
-	r.SetMeterPublishers(n)
+	tb.Cleanup(func() { closeIntake(r, c) })
 	return r
 }
 
@@ -201,6 +115,9 @@ func familySum(t *testing.T, text, family string) uint64 {
 }
 
 func metricsText(r *Router) string {
+	if r.in != nil {
+		return metrics2(r)
+	}
 	var b bytes.Buffer
 	r.WriteMetrics(&b)
 	return b.String()
@@ -217,14 +134,12 @@ func wantLines(t *testing.T, text string, lines ...string) {
 
 // The labeled meter attributes each outcome to the right publisher label,
 // destination prefix class, stage and reason; with N=1 the second
-// publisher is "other"; a refusal before any tree is "unknown"; sequence
+// publisher is "other"; a refusal by the check is "unknown"; sequence
 // gaps carry the labels their HELP text promises.
 func TestMeterPerPublisher(t *testing.T) {
-	c := lab.NewChain(77, 12)
-	c.GrindBits = 1
-	a := newMPub(t, c, "meter publisher a", 8)
-	b := newMPub(t, c, "meter publisher b", 8)
-	r := meterRouter(t, c, 1, a, b)
+	a := newPubWith(t, nil, 0x71, 8)
+	b := newPubWith(t, a, 0x72, 8)
+	r := meterRouter(t, 1, a, b)
 	ctx := context.Background()
 
 	big := udp6("[2001:db8:1::10]:4000", "[2001:db8:2:5::20]:5000", 64, strings.Repeat("a", 400))
@@ -238,8 +153,8 @@ func TestMeterPerPublisher(t *testing.T) {
 	for _, rec := range [][]byte{
 		a.delivery(t, 0, 1, true, big, ssh), // forwarded 1, proto_port 1
 		second,                              // seq gap 3; forwarded 1, hop_expired 1
-		second,                              // double spend
-		a.forged(t, 2, 6, big),              // signature, attributed to a
+		second,                              // the same batch again
+		a.forged(t, 2, 6, big),              // a spend that does not pass
 		a.delivery(t, 3, 6, false, off),     // policy dst refuses the only packet
 		b.delivery(t, 0, 1, true, small),    // b: other
 		b.delivery(t, 1, 2, false, small),
@@ -253,10 +168,10 @@ func TestMeterPerPublisher(t *testing.T) {
 	wantLines(t, text,
 		fmt.Sprintf(`bgw_router_publisher_batches_forwarded_total{publisher="%s"} 2`, al),
 		`bgw_router_publisher_batches_forwarded_total{publisher="other"} 2`,
-		fmt.Sprintf(`bgw_router_publisher_batches_refused_total{publisher="%s",stage="verify",reason="double_spend"} 1`, al),
-		fmt.Sprintf(`bgw_router_publisher_batches_refused_total{publisher="%s",stage="verify",reason="signature"} 1`, al),
+		`bgw_router_publisher_batches_refused_total{publisher="unknown",stage="verify",reason="duplicate"} 1`,
+		`bgw_router_publisher_batches_refused_total{publisher="unknown",stage="verify",reason="refused"} 1`,
 		fmt.Sprintf(`bgw_router_publisher_batches_refused_total{publisher="%s",stage="emit",reason="no_packet_forwarded"} 1`, al),
-		fmt.Sprintf(`bgw_router_publisher_batch_bytes_refused_total{publisher="%s",stage="verify",reason="double_spend"} %d`, al, len(second)),
+		fmt.Sprintf(`bgw_router_publisher_batch_bytes_refused_total{publisher="unknown",stage="verify",reason="duplicate"} %d`, len(second)),
 		`bgw_router_publisher_batches_refused_total{publisher="unknown",stage="verify",reason="malformed"} 1`,
 		fmt.Sprintf(`bgw_router_publisher_packets_forwarded_total{publisher="%s",dst_class="2001:db8:2:5::/64"} 1`, al),
 		fmt.Sprintf(`bgw_router_publisher_bytes_forwarded_total{publisher="%s",dst_class="2001:db8:2:5::/64"} %d`, al, len(big)),
@@ -308,7 +223,8 @@ func TestMeterTopNBounded(t *testing.T) {
 	}
 	for i := 100; i < 20100; i++ {
 		m.accepted(pub(i), 1, tally())
-		m.refused(&verify.Refusal{Reason: verify.ReasonSignature, Publisher: pub(i), HasPublisher: true}, 50)
+		pk := pub(i)
+		m.refusedAs("signature", &pk, 50)
 		m.seqGap(pub(i), fmt.Sprintf("tm_bgw_%d", i), 1)
 	}
 	if len(m.slots) != 4 || len(m.cand) > 4 || m.promoted != 1 {
@@ -359,11 +275,9 @@ var meterFamilies = []string{
 // so its series stopped and every family's sum went down (the sequence gap
 // family from 3 to 0). Its counts now fold into "other".
 func TestMeterPromotionKeepsFamilySums(t *testing.T) {
-	c := lab.NewChain(78, 12)
-	c.GrindBits = 1
-	a := newMPub(t, c, "promotion publisher a", 8)
-	b := newMPub(t, c, "promotion publisher b", 8)
-	r := meterRouter(t, c, 1, a, b)
+	a := newPubWith(t, nil, 0x73, 8)
+	b := newPubWith(t, a, 0x74, 8)
+	r := meterRouter(t, 1, a, b)
 	ctx := context.Background()
 
 	small := udp6("[2001:db8:1::10]:4000", "[2001:db8:2::20]:5000", 64, "a")
@@ -373,7 +287,7 @@ func TestMeterPromotionKeepsFamilySums(t *testing.T) {
 	r.Handle(ctx, a.delivery(t, 0, 1, true, small, ssh))
 	second := a.delivery(t, 1, 5, false, small) // seq gap 3
 	r.Handle(ctx, second)
-	r.Handle(ctx, second) // double spend, attributed to a
+	r.Handle(ctx, second) // the same batch again
 	before := metricsText(r)
 	checkExposition(t, before)
 	if !strings.Contains(before, a.label()) {
@@ -397,7 +311,7 @@ func TestMeterPromotionKeepsFamilySums(t *testing.T) {
 	wantLines(t, after,
 		fmt.Sprintf(`bgw_router_seq_gaps_total{publisher="other",topic="%s"} 3`, topic),
 		`bgw_router_publisher_batches_forwarded_total{publisher="other"} 2`,
-		`bgw_router_publisher_batches_refused_total{publisher="other",stage="verify",reason="double_spend"} 1`,
+		`bgw_router_publisher_batches_refused_total{publisher="unknown",stage="verify",reason="duplicate"} 1`,
 		`bgw_router_publisher_packets_refused_total{publisher="other",dst_class="2001:db8:2::/48",stage="policy",reason="proto_port"} 1`,
 		fmt.Sprintf(`bgw_router_publisher_batches_forwarded_total{publisher="%s"} 1`, b.label()),
 	)
@@ -412,7 +326,7 @@ func TestMeterFoldEveryCounter(t *testing.T) {
 	tl.forward(1, 10)
 	tl.refuse(2, pktHopExpired, 7)
 	m.accepted(p1, 10, tl)
-	m.refused(&verify.Refusal{Reason: verify.ReasonSignature, Publisher: p1, HasPublisher: true}, 50)
+	m.refusedAs("signature", &p1, 50)
 	m.seqGap(p1, "tm_x", 4)
 	want := *m.slots[p1]
 	tl = m.newTally()

@@ -22,10 +22,8 @@ import (
 
 	"github.com/lightwebinc/shard-common/objfmt"
 
-	"github.com/lightwebinc/bgateway/internal/carrier"
 	"github.com/lightwebinc/bgateway/internal/policy/packet"
 	"github.com/lightwebinc/bgateway/internal/record"
-	"github.com/lightwebinc/bgateway/internal/verify"
 )
 
 // MaxPolicySize bounds a policy file.
@@ -156,10 +154,27 @@ type ModeRule struct {
 	BEEFThrough []string `json:"beef_through"`
 }
 
-// CertChecker answers whether src is an address the publisher certifies
-// under the BCA registration its tree carries.
+// CertChecker answers whether src is an address the publisher certified.
 type CertChecker interface {
-	Certified(publisher [33]byte, tree chainhash.Hash, reg carrier.Registration, src netip.Addr) bool
+	Certified(publisher [33]byte, src netip.Addr) bool
+}
+
+// Batch is a batch that passed the router's check: what the policy, the
+// rewrite, the emitter and the meters read.
+type Batch struct {
+	Publisher [33]byte
+	Topic     string
+	Seq       uint64
+	Packets   [][]byte
+	Created   uint64
+	// Sheet and Output are the stamp the carrier spent.
+	Sheet  chainhash.Hash
+	Output uint32
+	// Carrier is the carrier's txid.
+	Carrier chainhash.Hash
+	// Object is the checked BEEF object, for BEEF-through. It aliases the
+	// caller's buffer.
+	Object []byte
 }
 
 // Reason is why a packet or a batch was dropped.
@@ -405,7 +420,7 @@ func New(c Config, cert CertChecker) (*Policy, error) {
 		return nil, err
 	}
 	for _, t := range c.Topic {
-		if t == "" || len(t) > record.MaxTopicLen {
+		if t == "" || len(t) > objfmt.BEEFMaxTopicLen {
 			return nil, fmt.Errorf("policy: topic %q", t)
 		}
 		p.topics[t] = struct{}{}
@@ -532,7 +547,7 @@ func (p *Policy) Config() Config { return p.cfg }
 // SetClock replaces the clock (tests).
 func (p *Policy) SetClock(now func() time.Time) { p.now = now }
 
-// TopicName is the served topic whose TopicID is id: a version 2 record
+// TopicName is the served topic whose TopicID is id: a record
 // names its network by TopicID alone.
 func (p *Policy) TopicName(id [32]byte) (string, bool) {
 	t, ok := p.topicIDs[id]
@@ -540,7 +555,7 @@ func (p *Policy) TopicName(id [32]byte) (string, bool) {
 }
 
 // AdmitPublisher is the cheap publisher rule, run before any signature
-// (verify.Options.Admit): a blocked key is refused, then any funded
+// check: a blocked key is refused, then any funded
 // publisher passes when the policy says so, else only the allow list.
 func (p *Policy) AdmitPublisher(pub [33]byte) bool {
 	if _, ok := p.block[pub]; ok {
@@ -554,7 +569,7 @@ func (p *Policy) AdmitPublisher(pub [33]byte) bool {
 }
 
 // Listed reports whether pub is on the allow list and not blocked: a claim
-// the operator vouches for (verify.Options.Known). Under any_funded the
+// the operator vouches for. Under any_funded the
 // allow list may be empty; Listed then says false.
 func (p *Policy) Listed(pub [33]byte) bool {
 	if _, ok := p.block[pub]; ok {
@@ -575,7 +590,7 @@ func (p *Policy) Dropped(r Reason) uint64 {
 // AllowedPackets is the count of packets allowed.
 func (p *Policy) AllowedPackets() uint64 { return p.allowedCnt.Load() }
 
-func (p *Policy) dropAll(b *verify.Batch, r Reason) Decision {
+func (p *Policy) dropAll(b *Batch, r Reason) Decision {
 	d := Decision{Action: ActionDrop, Reason: r, Packets: make([]Verdict, len(b.Packets))}
 	for i := range d.Packets {
 		d.Packets[i].Reason = r
@@ -585,7 +600,7 @@ func (p *Policy) dropAll(b *verify.Batch, r Reason) Decision {
 }
 
 // Decide applies the policy to a verified batch.
-func (p *Policy) Decide(b *verify.Batch) Decision {
+func (p *Policy) Decide(b *Batch) Decision {
 	if !p.AdmitPublisher(b.Publisher) {
 		return p.dropAll(b, ReasonPublisher)
 	}
@@ -593,14 +608,14 @@ func (p *Policy) Decide(b *verify.Batch) Decision {
 		return p.dropAll(b, ReasonTopic)
 	}
 	// The funded rule reads the batch's verified publisher: a refusal is
-	// counted against the key whose tree the carrier spent.
+	// counted against the key whose stamp the carrier spent.
 	fs := FeedFunded
 	if p.funded != nil {
 		if fs = p.funded.State(b.Publisher, p.now()); fs == FeedDropped {
 			return p.dropAll(b, ReasonUnfunded)
 		}
 	}
-	action := p.action(b.Mode)
+	action := p.action()
 	if action == ActionDrop {
 		return p.dropAll(b, ReasonMode)
 	}
@@ -676,32 +691,19 @@ func (p *Policy) Decide(b *verify.Batch) Decision {
 	return d
 }
 
-func (p *Policy) action(m record.Mode) Action {
-	beef := len(p.cfg.Mode.BEEFThrough) > 0
-	switch m {
-	case record.ModeStripEmit:
-		if p.stripEmit {
-			return ActionStripEmit
-		}
-	case record.ModeBEEFThrough:
-		if beef {
-			return ActionBEEFThrough
-		}
-		if p.stripEmit {
-			return ActionStripEmit
-		}
-	case record.ModeEither:
-		if p.stripEmit {
-			return ActionStripEmit
-		}
-		if beef {
-			return ActionBEEFThrough
-		}
+// action is how this router emits: strip-and-emit when the policy allows
+// it, else BEEF-through when it names a next hop, else nothing.
+func (p *Policy) action() Action {
+	switch {
+	case p.stripEmit:
+		return ActionStripEmit
+	case len(p.cfg.Mode.BEEFThrough) > 0:
+		return ActionBEEFThrough
 	}
 	return ActionDrop
 }
 
-func (p *Policy) packet(b *verify.Batch, pkt []byte, in packet.Info) Reason {
+func (p *Policy) packet(b *Batch, pkt []byte, in packet.Info) Reason {
 	if len(pkt) > p.mtu {
 		return ReasonMTU
 	}
@@ -712,7 +714,7 @@ func (p *Policy) packet(b *verify.Batch, pkt []byte, in packet.Info) Reason {
 	matched := false
 	for _, r := range p.src {
 		if r.prefix.Contains(in.Src) {
-			if r.certified && !p.cert.Certified(b.Publisher, b.Tree, b.Registration, in.Src) {
+			if r.certified && !p.cert.Certified(b.Publisher, in.Src) {
 				return ReasonNotCertified
 			}
 			matched = true

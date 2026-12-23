@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -318,7 +317,7 @@ func TestRouterShedsUnmeteredBatch(t *testing.T) {
 	r.WriteMetrics(&m)
 	r.usage.writeMetrics(printer(&m))
 	for _, want := range []string{"bgw_router_usage_overflow_total 1", "bgw_router_usage_keys 1",
-		`bgw_router_publisher_batches_refused_total{publisher="` + hex.EncodeToString(p.id.PubKey().Compressed())[:pubLabelLen] + `",stage="forward",reason="unmetered"} 1`,
+		`bgw_router_publisher_batches_refused_total{publisher="` + p.label() + `",stage="forward",reason="unmetered"} 1`,
 		`dst_class="ff3e::/16",stage="forward",reason="unmetered"} 1`} {
 		if !strings.Contains(m.String(), want) {
 			t.Errorf("metrics lack %q", want)

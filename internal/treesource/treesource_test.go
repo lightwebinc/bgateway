@@ -6,7 +6,6 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -17,18 +16,12 @@ import (
 	"github.com/bsv-blockchain/go-sdk/transaction"
 
 	"github.com/lightwebinc/bgateway/internal/carrier"
-	"github.com/lightwebinc/bgateway/internal/flowdesc"
 	"github.com/lightwebinc/bgateway/internal/lab"
-	"github.com/lightwebinc/bgateway/internal/record"
-	"github.com/lightwebinc/bgateway/internal/verify"
 )
-
-const topic = "tm_bgw_lab"
 
 type labTree struct {
 	chain *lab.Chain
 	id    *ec.PrivateKey
-	s     *carrier.FlowSigner
 	tree  *transaction.Transaction
 	beef  []byte
 }
@@ -40,20 +33,21 @@ func newLabTree(t *testing.T, seed uint64, who string) *labTree {
 	return newLabTreeOn(t, c, who)
 }
 
+// newLabTreeOn mines a transaction on c: any proven transaction serves as
+// a sheet here, since a source checks no lock.
 func newLabTreeOn(t *testing.T, c *lab.Chain, who string) *labTree {
 	t.Helper()
 	id := lab.Key(who)
-	s, err := carrier.NewFlowSigner(id)
-	if err != nil {
-		t.Fatal(err)
-	}
 	src, unlock, err := c.Fund(lab.Key(who+" funder"), 100_000)
 	if err != nil {
 		t.Fatal(err)
 	}
-	tree, err := carrier.BuildTree(context.Background(), s, carrier.TreeParams{Outputs: 8, Satoshis: 1, Change: src.Outputs[0].LockingScript},
-		carrier.Funding{Source: src, Vout: 0, Unlocker: unlock})
-	if err != nil {
+	tree := transaction.NewTransaction()
+	tree.AddInputFromTx(src, 0, unlock)
+	for range 8 {
+		tree.AddOutput(&transaction.TransactionOutput{Satoshis: 1, LockingScript: src.Outputs[0].LockingScript})
+	}
+	if err := tree.Sign(); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := c.Mine(tree); err != nil {
@@ -63,67 +57,51 @@ func newLabTreeOn(t *testing.T, c *lab.Chain, who string) *labTree {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &labTree{chain: c, id: id, s: s, tree: tree, beef: beef}
+	return &labTree{chain: c, id: id, tree: tree, beef: beef}
 }
 
 func (l *labTree) txid() chainhash.Hash { return *l.tree.TxID() }
 func (l *labTree) pub() [33]byte        { return [33]byte(l.id.PubKey().Compressed()) }
 
-// v2 is a txid-only carrier on output vout.
-func (l *labTree) v2(t *testing.T, vout uint32) []byte {
-	t.Helper()
-	r := &record.Record{Topic: topic, Seq: uint64(vout) + 1, Mode: record.ModeStripEmit, Created: 1, Salt: [8]byte{byte(vout)}}
-	r.Publisher = l.pub()
-	r.Packets = [][]byte{{0x60, 0, 0, 0}}
-	rec, err := r.Encode()
+// TestDecodeTreeBEEF: a served sheet must be Atomic BEEF of exactly the
+// asked txid with its BUMP, within the bound.
+func TestDecodeTreeBEEF(t *testing.T) {
+	l := newLabTree(t, 74, "decode publisher")
+	id := l.txid()
+	tx, err := DecodeTreeBEEF(l.beef, id, carrier.MaxObjectOpen)
+	if err != nil || *tx.TxID() != id || tx.MerklePath == nil {
+		t.Fatalf("good tree: %v", err)
+	}
+	// A transaction that spends the sheet: Atomic BEEF whose subject is
+	// not the sheet, and the same as a bare BEEF V2 object.
+	child := transaction.NewTransaction()
+	child.AddInputFromTx(l.tree, 0, nil)
+	child.AddOutput(&transaction.TransactionOutput{Satoshis: 1, LockingScript: l.tree.Outputs[0].LockingScript})
+	childObj, err := child.AtomicBEEF(true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	k, err := carrier.BuildCarrier(context.Background(), l.s, l.tree, vout, rec)
+	v2, err := carrier.BEEFTxidOnly(child)
 	if err != nil {
 		t.Fatal(err)
 	}
-	obj, err := carrier.BEEFTxidOnly(k)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return obj
-}
-
-// TestFlowDescTreeSource answers from the descriptors' registering trees,
-// with a fresh copy each time.
-func TestFlowDescTreeSource(t *testing.T) {
-	l := newLabTree(t, 41, "flowdesc source publisher")
-	d := &flowdesc.Descriptor{
-		Publisher: l.pub(), Topic: topic, Trees: []chainhash.Hash{l.txid()},
-		Registrations: []flowdesc.Registration{{Txid: l.txid(), Tx: l.tree.Bytes(), Header: make([]byte, 80), BUMP: l.tree.MerklePath}},
-	}
-	st, err := flowdesc.NewStore(d)
-	if err != nil {
-		t.Fatal(err)
-	}
-	src, err := NewFlowDescTreeSource(st)
-	if err != nil || src.Len() != 1 {
-		t.Fatalf("source: %v", err)
-	}
-	ctx := context.Background()
-	a, err := src.FetchTree(ctx, l.txid(), [33]byte{})
-	if err != nil || *a.TxID() != l.txid() || a.MerklePath == nil || a.MerklePath.BlockHeight != l.tree.MerklePath.BlockHeight {
-		t.Fatalf("fetch: %v", err)
-	}
-	a.Outputs = nil
-	b, err := src.FetchTree(ctx, l.txid(), [33]byte{})
-	if err != nil || len(b.Outputs) == 0 {
-		t.Fatal("copies share state")
-	}
-	if _, err := src.FetchTree(ctx, chainhash.Hash{1}, [33]byte{}); !errors.Is(err, verify.ErrTreeNotFound) {
-		t.Fatalf("unknown txid: %v", err)
-	}
-	d.Registrations[0].Tx = append([]byte{}, l.tree.Bytes()...)
-	d.Registrations[0].Tx[5] ^= 1
-	st2, _ := flowdesc.NewStore(d)
-	if _, err := NewFlowDescTreeSource(st2); err == nil {
-		t.Fatal("a registration whose bytes do not hash to its txid accepted")
+	for name, c := range map[string]struct {
+		obj   []byte
+		want  chainhash.Hash
+		limit int
+	}{
+		"wrong txid":    {l.beef, chainhash.Hash{1}, carrier.MaxObjectOpen},
+		"oversize":      {l.beef, id, len(l.beef) - 1},
+		"truncated":     {l.beef[:len(l.beef)-3], id, carrier.MaxObjectOpen},
+		"child":         {childObj, id, carrier.MaxObjectOpen},
+		"child subject": {childObj, *child.TxID(), carrier.MaxObjectOpen},
+		"v2":            {v2, id, carrier.MaxObjectOpen},
+		"not beef":      {[]byte("tree"), id, carrier.MaxObjectOpen},
+		"trailing byte": {append(append([]byte{}, l.beef...), 0), id, carrier.MaxObjectOpen},
+	} {
+		if _, err := DecodeTreeBEEF(c.obj, c.want, c.limit); err == nil {
+			t.Fatalf("%s accepted", name)
+		}
 	}
 }
 
@@ -211,7 +189,7 @@ func TestHTTPTreeSourceMisses(t *testing.T) {
 			}
 			s := newHTTP(t, HTTPOptions{Base: srv.URL, MaxResponse: limit, Now: clock})
 			ctx := context.Background()
-			if _, err := s.FetchTree(ctx, l.txid(), l.pub()); !errors.Is(err, verify.ErrTreeNotFound) {
+			if _, err := s.FetchTree(ctx, l.txid(), l.pub()); !errors.Is(err, ErrTreeNotFound) {
 				t.Fatalf("first: %v", err)
 			}
 			if _, err := s.FetchTree(ctx, l.txid(), l.pub()); !errors.Is(err, ErrNegative) || srv.hits.Load() != 1 {
@@ -264,7 +242,7 @@ func TestHTTPTreeSourceSlow(t *testing.T) {
 			s := newHTTP(t, HTTPOptions{Base: srv.URL, Timeout: 100 * time.Millisecond})
 			start := time.Now()
 			_, err := s.FetchTree(context.Background(), l.txid(), l.pub())
-			if err == nil || errors.Is(err, verify.ErrTreeNotFound) {
+			if err == nil || errors.Is(err, ErrTreeNotFound) {
 				t.Fatalf("want a transient error, got %v", err)
 			}
 			if el := time.Since(start); el > 2*time.Second {
@@ -434,51 +412,5 @@ func TestHTTPTreeSourceOptions(t *testing.T) {
 	if o := s.Options(); o.Timeout != DefaultFetchTimeout || o.MaxResponse != DefaultMaxResponse || o.Rate != DefaultRate ||
 		o.UnknownRate != DefaultUnknownRate || o.UnknownBurst != DefaultUnknownBurst || o.GlobalRate != DefaultGlobalRate || o.GlobalBurst != DefaultGlobalBurst {
 		t.Fatalf("defaults %+v", o)
-	}
-}
-
-// TestHTTPTreeSourceReleasesParked: a verifier with an HTTP tree source
-// fetches a missed tree while its txid-only batches wait, checks it, and
-// releases them verified, in arrival order. The server answers only once
-// both batches have parked, so the test does not race the fetch.
-func TestHTTPTreeSourceReleasesParked(t *testing.T) {
-	l := newLabTree(t, 46, "http source publisher")
-	gate := make(chan struct{})
-	srv := newServer(t, func(w http.ResponseWriter, _ *http.Request) {
-		<-gate
-		_, _ = w.Write(l.beef)
-	})
-	src := Sources{&FlowDescTreeSource{trees: map[chainhash.Hash]flowTree{}}, newHTTP(t, HTTPOptions{Base: srv.URL})}
-	v, err := verify.New(verify.Options{Tracker: l.chain.Store, Source: src})
-	if err != nil {
-		t.Fatal(err)
-	}
-	type res struct {
-		b   *verify.Batch
-		err error
-	}
-	out := make(chan res, 2)
-	for vout := uint32(1); vout <= 2; vout++ {
-		v.VerifyTopicAsync(context.Background(), l.v2(t, vout), topic, func(b *verify.Batch, err error) { out <- res{b, err} })
-	}
-	if st := v.ParkStats(); st.Len != 2 {
-		t.Fatalf("parked %+v", st)
-	}
-	close(gate)
-	for want := uint32(1); want <= 2; want++ {
-		select {
-		case r := <-out:
-			if r.err != nil || r.b.Output != want {
-				t.Fatalf("released %d: %v", want, r.err)
-			}
-		case <-time.After(10 * time.Second):
-			t.Fatal("not released")
-		}
-	}
-	if srv.hits.Load() != 1 || v.Counters().TreesFetched.Load() != 1 {
-		t.Fatalf("%d requests, %d fetched", srv.hits.Load(), v.Counters().TreesFetched.Load())
-	}
-	if !strings.Contains(srv.URL, "127.0.0.1") {
-		t.Fatal("the test server is not on loopback")
 	}
 }

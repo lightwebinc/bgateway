@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
-	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -22,7 +21,7 @@ import (
 	"github.com/lightwebinc/bgateway/internal/realtree"
 )
 
-// home makes a lab home on node f with one version 2 sheet and returns its
+// home makes a lab home on node f with one sheet and returns its
 // directory, its identity and the "HEIGHT ROOT" line of the sheet's block.
 func home(t *testing.T, f *fakenode.Node, n realtree.Node, key byte, outputs int) (dir, identity, header string) {
 	t.Helper()
@@ -38,8 +37,7 @@ func home(t *testing.T, f *fakenode.Node, n realtree.Node, key byte, outputs int
 	}
 	f.Mine(100)
 	rec, err := h.Mint(ctx, n, realtree.MintParams{
-		Outputs: outputs, Satoshis: 1, Topic: "tm_bgw_link", Modifiers: 4, LabBits: 1,
-		Prefix:   netip.MustParsePrefix("2001:db8:0:1::/64"),
+		Outputs: outputs, Satoshis: 1, Topic: "tm_bgw_link",
 		SheetKey: &[16]byte{key}, Timeout: 2 * time.Second, Poll: 10 * time.Millisecond,
 	})
 	if err != nil {
@@ -230,7 +228,7 @@ func TestOutOfStamps(t *testing.T) {
 	}
 	// With none left it does not start, and so costs the peer nothing.
 	var out2, err2 syncBuf
-	if code := run(ctx, argsA, &out2, &err2); code != 1 || !strings.Contains(err2.String(), "no version 2 sheet") {
+	if code := run(ctx, argsA, &out2, &err2); code != 1 || !strings.Contains(err2.String(), "no sheet with stamps left") {
 		t.Fatalf("no stamps: exit %d: %s", code, err2.String())
 	}
 	cancel()

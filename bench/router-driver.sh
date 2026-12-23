@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+# This driver measured record version 1 code that is no longer in the
+# repository, so it does not run here. It is kept as the record of how
+# bench/results/router/ was produced.
+#
 # The driver of the router-change re-run (docs/measurements.md section 9).
 # Its recorded output is kept, tracked, in bench/results/router/. It was
 # saved beside that output while bench/out/ was the only copy; since moving
@@ -6,6 +10,8 @@
 # from this script's place instead of a fixed path, and OUT can be set from
 # the environment (default bench/out/router, gitignored scratch, so a re-run
 # never overwrites the recorded files).
+echo "$0: this driver measured record version 1 code that is no longer in the repository; it cannot run" >&2
+exit 1
 set -uo pipefail
 cd "$(dirname "$0")/.."
 export GOWORK=off GOPROXY=off GOFLAGS=-mod=mod

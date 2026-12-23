@@ -10,8 +10,6 @@ import (
 	"github.com/lightwebinc/bgateway/internal/lab"
 	"github.com/lightwebinc/bgateway/internal/policy"
 	"github.com/lightwebinc/bgateway/internal/policy/packet"
-	"github.com/lightwebinc/bgateway/internal/record"
-	"github.com/lightwebinc/bgateway/internal/verify"
 )
 
 // Policy B per packet: Decide on a verified batch (publisher and topic once
@@ -49,7 +47,7 @@ func benchPolicy(b *testing.B, rate bool) *policy.Policy {
 	return p
 }
 
-func benchBatch(count, size int) *verify.Batch {
+func benchBatch(count, size int) *policy.Batch {
 	var pub [33]byte
 	copy(pub[:], lab.Key("policy bench").PubKey().Compressed())
 	pkts := make([][]byte, count)
@@ -58,7 +56,7 @@ func benchBatch(count, size int) *verify.Batch {
 		dst := netip.AddrPortFrom(netip.MustParseAddr("2001:db8:2::20"), 5000)
 		pkts[i] = packet.BuildUDP(src, dst, 64, make([]byte, size-48))
 	}
-	return &verify.Batch{Publisher: pub, Topic: "tm_bgw_lab", Mode: record.ModeStripEmit, Packets: pkts, Created: 1}
+	return &policy.Batch{Publisher: pub, Topic: "tm_bgw_lab", Packets: pkts, Created: 1}
 }
 
 func BenchmarkDecide(b *testing.B) {

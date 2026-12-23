@@ -5,30 +5,26 @@ batches; each batch is a carrier transaction on a stamp, and the receiver
 delivers a batch only when its stamp checks from headers, once, and its
 body opens. The stream itself is trusted for nothing.
 
-This is the first step of the BEEF over IP work. It is a lab feature: the
-home is funded on a regtest chain you run, by mining or from a wallet on
-that chain, and the formats may still
-change before anything is published under them.
+It is a lab feature: the home is funded on a regtest chain you run, by
+mining or from a wallet on that chain, and the formats may still change
+before anything is published under them.
 
-## What is new here
+## The parts
 
 | Part | Where | What |
 |---|---|---|
-| Record version 2 | `internal/record` (`batch.go`, `body.go`) | the batch record `gwr` `0x02`: network, seq, sheet key, payload type, sealing suite, key reference, body. Keys of 64 and above must be understood |
+| The batch record | `internal/record` (`batch.go`, `body.go`) | the record `gwr` `0x02`: network, seq, sheet key, payload type, sealing suite, key reference, body. Keys of 64 and above must be understood |
 | The stamp profile | `internal/stamp` | what makes a stamp a batch stamp for bcommon `postage`: made out to no door, one stamp key per sheet |
 | Sealing | `internal/seal` | suite 1: one-time keys on secp256k1, HKDF-SHA-256, AES-256-GCM |
 | The link | `internal/link` | frames, offers, key life, parking, counters |
-| Version 2 sheets | `internal/realtree` (`stamps.go`), `bgw-pub chain mint -v2` | a sheet whose stamps are under a key of its own, and a source that never hands a stamp out twice across runs |
+| Sheets | `internal/realtree` (`stamps.go`), `bgw-pub chain mint` | a sheet whose stamps are under a key of its own, and a source that never hands a stamp out twice across runs |
 | The command | `cmd/bgw-link` | one end of a link |
 
-On the fabric the publisher (`bgw-pub -v2`) and the router
-(`bgw-router -v2`) speak record version 2 when asked, through one shared
-package (`internal/fabric`); without the flag both still speak version 1.
-Under version 2 the router answers a certified source rule from the
+On the fabric the publisher (`bgw-pub`) and the router (`bgw-router`)
+speak the same record, unsealed, through one shared package
+(`internal/fabric`). The router answers a certified source rule from the
 publishers' certificates (`-cert`), the same certificates `bgw-link` shows
-its peer. A version 1
-router does not take a version 2 sheet, and `bgw-link` does not take a
-version 1 tree.
+its peer.
 
 ## How a batch is checked
 
@@ -106,7 +102,7 @@ other end of the link, anything.
 
 ## Running one
 
-Both ends need a home with a version 2 sheet, and the headers of the
+Both ends need a home with a sheet, and the headers of the
 blocks that mined both sheets. With a regtest node (`$RPC`, `$ASSET`,
 `$ARCADE` are yours; a home can also be funded by a wallet on the chain,
 `chain fund -from-wallet`, see [configuration.md](configuration.md)):
@@ -115,7 +111,7 @@ blocks that mined both sheets. With a regtest node (`$RPC`, `$ASSET`,
 for end in a b; do
   bgw-pub chain init -home ~/bgw-$end
   bgw-pub chain fund -home ~/bgw-$end -rpc $RPC -asset $ASSET -blocks 101
-  bgw-pub chain mint -home ~/bgw-$end -asset $ASSET -settle arcade:$ARCADE -v2 -outputs 1023 -topic tm_bgw_link
+  bgw-pub chain mint -home ~/bgw-$end -asset $ASSET -settle arcade:$ARCADE -outputs 1023 -topic tm_bgw_link
 done
 bgw-pub chain status -home ~/bgw-a     # its first lines give the identity key
 bgw-pub chain headers -asset $ASSET -from HEIGHT -out headers.txt

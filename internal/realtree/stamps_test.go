@@ -47,11 +47,11 @@ func (s *seenMap) Add(o postage.Outpoint, c [32]byte, _ uint32) error {
 func (*seenMap) Sync() error   { return nil }
 func (*seenMap) Floor() uint32 { return 0 }
 
-// TestSheetV2: a version 2 sheet minted on the node is a sheet bcommon's
-// postage verifier takes under the batch profile; its stamps are handed out
-// once across runs; the version 1 source leaves it alone; and two homes'
-// gateways carry sealed packets over a link on those stamps.
-func TestSheetV2(t *testing.T) {
+// TestSheet: a sheet minted on the node is a sheet bcommon's postage
+// verifier takes under the batch profile; its stamps are handed out once
+// across runs; and two homes' gateways carry sealed packets over a link on
+// those stamps.
+func TestSheet(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	h, f, n := fundedHome(t)
@@ -91,8 +91,8 @@ func TestSheetV2(t *testing.T) {
 	recA, recB := mintV2(h, 0xa1, 40), mintV2(h2, 0xb2, 8)
 	// A sheet carries stamps and change only: the station registers once,
 	// apart from its sheets.
-	if recA.SheetKey == "" || recA.Address != "" || recA.Prefix != "" || len(recA.Modifiers) != 0 {
-		t.Fatalf("the record of a version 2 sheet: %+v", recA)
+	if recA.SheetKey == "" {
+		t.Fatalf("the record of a sheet: %+v", recA)
 	}
 	if tx, _ := recA.Transaction(); len(tx.Outputs) != recA.Outputs+1 {
 		t.Fatalf("a sheet of %d stamps has %d outputs, want the stamps and change", recA.Outputs, len(tx.Outputs))
@@ -108,10 +108,6 @@ func TestSheetV2(t *testing.T) {
 	held, code, why := v.AddSheet(ctx, proof, stamp.Profile())
 	if code != verify.Verified || len(held.Stamps()) != 40 {
 		t.Fatalf("AddSheet: %s (%s)", code, why)
-	}
-	// The version 1 source does not spend it.
-	if _, err := h.Source().NextTree(ctx); !errors.Is(err, ErrNoTree) {
-		t.Fatalf("the version 1 source took a version 2 sheet: %v", err)
 	}
 
 	// Two gateways over a loopback stream.
@@ -262,19 +258,12 @@ func TestStampsSaveFails(t *testing.T) {
 
 // TestStampsReleaseSinceVersion: a clean end gives back what it reserved
 // and did not use; sheets too old are passed over; a home with a sheet
-// says so in its state version; a sheet is no part of a flow descriptor;
-// a sheet too large for its proof is refused.
+// says so in its state version; a sheet too large for its proof is refused.
 func TestStampsReleaseSinceVersion(t *testing.T) {
 	h, dir := sheetHome(t, 20, 20)
 	ctx := context.Background()
 	if h.st.Version != stateVersionSheets {
 		t.Fatalf("state version %d with a sheet", h.st.Version)
-	}
-	if _, err := os.Stat(h.DescriptorPath("tm_bgw_lab")); err == nil {
-		raw, _ := os.ReadFile(h.DescriptorPath("tm_bgw_lab"))
-		if bytes.Contains(raw, []byte(h.st.Trees[0].Txid)) {
-			t.Fatal("a version 2 sheet is in the flow descriptor")
-		}
 	}
 	p := mintParams(MaxSheetOutputs + 1)
 	p.SheetKey = &[16]byte{9}

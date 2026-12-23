@@ -19,7 +19,7 @@ import (
 func buildLimited(t *testing.T, p *pub, limit string, l Limits) *Router {
 	t.Helper()
 	r, err := build(with(func(c *config) {
-		c.policy, c.headers, c.limit, c.maxTrees = p.policyFile(t), p.headersFile(t), limit, 4
+		c.policy, c.headers, c.limit = p.policyFile(t), p.headersFile(t), limit
 	}), io.Discard)
 	if err != nil {
 		t.Fatal(err)

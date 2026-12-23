@@ -9,8 +9,6 @@ import (
 	"time"
 
 	"github.com/lightwebinc/bgateway/internal/policy/packet"
-	"github.com/lightwebinc/bgateway/internal/record"
-	"github.com/lightwebinc/bgateway/internal/verify"
 )
 
 // feedDocFor builds a feed document naming pub in state st.
@@ -386,11 +384,7 @@ func TestDecideFundedBEEFThrough(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	beef := func() *verify.Batch {
-		b := batch(pubA, pkt, pkt, pkt, pkt)
-		b.Mode = record.ModeBEEFThrough
-		return b
-	}
+	beef := func() *Batch { return batch(pubA, pkt, pkt, pkt, pkt) }
 	apply("funded", 0, 0)
 	if d := p.Decide(beef()); d.Action != ActionBEEFThrough || d.Allowed() != 4 {
 		t.Fatalf("funded: %+v", d)

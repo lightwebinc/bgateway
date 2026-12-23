@@ -32,8 +32,7 @@ billing evidence and never leaves the host.
 | `-usage-ring-bytes` | 16 MiB | bytes the records may hold; the newest record is always kept |
 | `-usage-max-keys` | 2,048 | keys metered per epoch (at most 2,048, bflow's leaves per record) |
 
-What is counted: every inner packet the router forwarded (strip-and-emit
-emitted it, or BEEF-through handed its batch on). Bytes are the inner packet
+What is counted: every inner packet the router forwarded. Bytes are the inner packet
 bytes as the publisher sent them, before any rewrite. The key is (publisher,
 topic, destination class). The class is the one the router's metrics use:
 the longest `inner_dst` prefix or group that contains the destination, or a
@@ -51,7 +50,7 @@ period, sorted by publisher, topic and class:
  "dst_class":"2001:db8::/64","packets":2,"packets_cumulative":7,
  "period_end":"2026-09-28T00:01:00Z","period_start":"2026-09-28T00:00:00Z",
  "policy":"<64 hex: SHA-256 of the policy document>",
- "publisher":"<66 hex: the batch's verified publisher key>",
+ "publisher":"<66 hex: the batch's checked publisher key>",
  "schema":"bgw-v1","topic":"tm_bgw_lab"}
 ```
 
@@ -137,10 +136,10 @@ The router reads these members of the feed (bflow's golden,
 bflow's gate already maps its channel states to these actions. A lapsed
 channel is `throttled` (the contract's `lapse_action`), and a delinquent one
 is `dropped` when its `delinquency_action` is `suspend` or `close`. The
-router applies them after verification and after the publisher and topic
-rules, against the batch's verified publisher key. A txid-only batch that
-waited in the park for its tree (`-park-max-age`) is decided when the park
-releases it, on the same path as a batch verified at once: policy B with
+router applies them after the check and after the publisher and topic
+rules, against the batch's checked publisher key. A batch that waited in
+the park for its sheet (`-park-max-age`) is decided when the park
+releases it, on the same path as a batch checked at once: policy B with
 the `funded` rule, then the usage tap's key reservation, then emit, then
 the tap's count of what was forwarded. A parked batch is never metered or
 forwarded before its policy decision.
@@ -190,21 +189,15 @@ the held feed's `generated_at`),
 ## Running it over loopback
 
 `bgw-pub -deliver` writes each submission as the delivery record the plane
-would hand a consumer, straight to a router's `-listen` (the loopback
-relay's framing, no plane: lab only). With `-trust-any-root` on the router
-and `-identity` naming the publisher's lab key, the whole loop runs on one
-host:
+would hand a consumer, straight to a router's `-listen` (no plane: lab
+only). With the publisher's home on a regtest chain you run and that
+chain's headers on the router, the whole loop runs on one host
+([examples.md](examples.md#the-bflow-seam)).
 
-- `cmd/bgw-router/seam_test.go` runs the router over TCP with a fake feed
-  and the tap: funded, throttled, dropped, an outage held for the credit
-  window and then throttled, and recovered. It also checks that the tap's
-  leaves account for every forwarded byte.
-- bflow's `internal/seam` test runs this repository's `bgw-router` and
-  `bgw-pub` binaries against a bflow payee, payer and verify-only agent.
-  The binaries' directory is named by `BGW_SEAM_BIN`, and the test skips
-  without it. The router's tap feeds the payee and the agent, and the
-  agent's feed gates the router. A publisher that stops paying is
-  throttled, then dropped, and it is forwarded again once it pays.
+`cmd/bgw-router/seam_test.go` runs the router over TCP with a fake feed
+and the tap: funded, throttled, dropped, an outage held for the credit
+window and then throttled, and recovered. It also checks that the tap's
+leaves account for every forwarded byte.
 
 ## Left to a commercial implementation
 

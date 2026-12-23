@@ -18,7 +18,6 @@ import (
 	"github.com/lightwebinc/bcommon/nodeapi"
 	"github.com/lightwebinc/bcommon/publish"
 
-	"github.com/lightwebinc/bgateway/internal/bca"
 	"github.com/lightwebinc/bgateway/internal/lab"
 )
 
@@ -144,7 +143,7 @@ var ErrHeader = errors.New("realtree: header check failed")
 // checkWork holds a header to its own nBits target, as a node validating it
 // would.
 func checkWork(h *block.Header) error {
-	target, err := bca.CompactTarget(h.Bits)
+	target, err := lab.TargetFromBits(h.Bits)
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrHeader, err)
 	}

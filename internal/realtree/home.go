@@ -36,8 +36,6 @@ var Profile = bwallet.Profile{
 const (
 	stateFile = "bgateway.json"
 	lockFile  = "lock"
-	// FlowsDir holds one flow descriptor per topic, for a router's -flows.
-	FlowsDir = "flows"
 	// RPCAuthFile is where a home keeps the node's RPC credentials, as one
 	// line "user:password", mode 0600. It is read, never written, by this
 	// package, and never printed.
@@ -45,7 +43,7 @@ const (
 	// stateVersion is the state file's schema version.
 	stateVersion = 1
 	// stateVersionSheets is the version of a state file that holds a
-	// version 2 sheet (TreeRecord.SheetKey).
+	// sheet (TreeRecord.SheetKey).
 	stateVersionSheets = 2
 	// stateVersionPending is the version of a state file that holds a
 	// wallet payment waiting to be taken (state.PendingFunds).
@@ -70,11 +68,11 @@ var (
 	// ErrHome refuses a home directory: missing, not private, inside a
 	// repository, or in use by another process.
 	ErrHome = errors.New("realtree: home directory")
-	// ErrNoTree is a Source with no tree left to spend.
-	ErrNoTree = errors.New("realtree: no minted tree with outputs left")
+	// ErrNoTree is a home with no stamp left to spend.
+	ErrNoTree = errors.New("realtree: no minted sheet with stamps left")
 )
 
-// TreeRecord is one tree the home minted, as its state file keeps it.
+// TreeRecord is one sheet the home minted, as its state file keeps it.
 type TreeRecord struct {
 	Txid string `json:"txid"`
 	// Tx is the raw tree, hex.
@@ -90,26 +88,19 @@ type TreeRecord struct {
 	Height uint32 `json:"height,omitempty"`
 	Block  string `json:"block,omitempty"`
 	Header string `json:"header,omitempty"`
-	// ZeroBits is the header hash's leading zero bits: the most a router's
-	// -bca-lab-bits may ask of this tree's address.
+	// ZeroBits is the header hash's leading zero bits.
 	ZeroBits int `json:"zero_bits,omitempty"`
-	// Outputs is M, Satoshis each funding output's value, Fee what the tree
-	// paid.
+	// Outputs is M, Satoshis each stamp's value, Fee what the sheet paid.
 	Outputs  int    `json:"outputs"`
 	Satoshis uint64 `json:"satoshis"`
 	Fee      uint64 `json:"fee"`
-	// Topic is the descriptor the tree is registered in; Prefix the /64 its
-	// registration names; Modifiers the committed modifiers, hex, in order;
-	// Address the certified address of modifier 0 at collision count 0.
-	Topic     string   `json:"topic"`
-	Prefix    string   `json:"prefix"`
-	Modifiers []string `json:"modifiers"`
-	Address   string   `json:"address,omitempty"`
-	// Reserved is how many of the tree's outputs, from 0, a publisher has
-	// taken: outputs [0, Reserved) are never handed out again.
+	// Topic is the topic the sheet was minted for.
+	Topic string `json:"topic"`
+	// Reserved is how many of the sheet's stamps, from 0, a publisher has
+	// taken: stamps [0, Reserved) are never handed out again.
 	Reserved int `json:"reserved"`
-	// SheetKey, hex, is set on a version 2 sheet: the 16 bytes its stamps'
-	// key is derived from. A version 1 tree has none.
+	// SheetKey, hex, is the 16 bytes the stamps' key is derived from. A
+	// record without one is not a sheet and is never spent.
 	SheetKey string `json:"sheet_key,omitempty"`
 	// Interest marks a topic sheet: its stamps are topic interest stamps
 	// (bcommon postage), which prove topics (TopicProof) and carry no

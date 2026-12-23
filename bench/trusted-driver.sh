@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+# This driver measured record version 1 code that is no longer in the
+# repository, so it does not run here. It is kept as the record of how
+# bench/results/router/trusted.txt was produced.
+#
 # The record.DecodeTrusted before-and-after run (docs/measurements.md section
 # 10, steady held-tree path): BenchmarkBatch direct bdk 1x1280 and 64x1280,
 # -benchtime 2s -count 5, from two test binaries built with -tags bdk:
@@ -18,6 +22,8 @@
 # and `go version -m`. The recorded run (bench/results/router/trusted.txt)
 # ran an earlier form of this driver on prebuilt binaries; what is known of
 # them is in bench/results/router/trusted-provenance.txt.
+echo "$0: this driver measured record version 1 code that is no longer in the repository; it cannot run" >&2
+exit 1
 set -uo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 BEFORE_SRC=$(cd "${BEFORE_SRC:?a copy of the repository before the change}" && pwd)

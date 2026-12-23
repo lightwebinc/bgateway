@@ -13,25 +13,24 @@
 
 bgateway is a research prototype that carries **IP packets in batches inside
 unmined BSV carrier transactions, delivered over the BEEF object plane.** A
-publisher batches raw IP packets, signs one carrier per batch that spends one
-output of a mined funding tree, and publishes it once; the plane fans it out
-to every subscribed router. A router checks each batch with SPV (once per
-tree) and one ECDSA signature, applies its policy, strips the BEEF and emits
-the inner packets.
+publisher batches raw IP packets, signs one carrier per batch on one stamp
+of a mined sheet, and publishes it once; the plane fans it out to every
+subscribed router. A router checks each batch from headers (the sheet once,
+the stamp once ever), applies its policy, strips the BEEF and emits the
+inner packets.
 
 ```text
    publish (up)
-   IP packets ─▶ batcher ─▶ carrier (one unmined tx per batch, spending one
-                            output of a mined funding tree)
+   IP packets ─▶ batcher ─▶ carrier (one unmined tx per batch, on one stamp
+                            of a mined sheet)
               ─▶ BRC-149 submission record ══▶ plane ingress
 
    deliver (down)
    plane ══push══▶ bgw-router
-       delivery record ─▶ verify ─▶ policy B ─▶ rewrite ─▶ emit ─▶ TUN or UDP
-                          │  tree BUMP once per tree, spent set,
-                          │  ONE input signature per batch
-                          └─ tree miss ─▶ park ◀── tree source
-                                                      (flow descriptors, GET /tree/<txid>)
+       delivery record ─▶ check ─▶ policy B ─▶ rewrite ─▶ emit ─▶ TUN or UDP
+                          │  the sheet once, the stamp used once,
+                          │  the record of stamps used kept on disk
+                          └─ sheet miss ─▶ park ◀── sheet fetch (GET /tree/<txid>)
        usage tap ──▶ bflow meter          bflow funded-state feed ──▶ policy B
 ```
 
@@ -39,112 +38,100 @@ the inner packets.
 
 | | |
 | --- | --- |
-| Go | `go install github.com/lightwebinc/bgateway/cmd/bgw-router@latest` (and likewise `bgw-pub`, `bgw-link`, `bgw-sink`, `bgw-dissect`, `bgw-bench`, `bgw-bca-mainnet`; Go 1.27.2 or later) |
-| Binary | [Releases](https://github.com/lightwebinc/bgateway/releases): `bgateway_<version>_<os>_<arch>.tar.gz` for Linux and macOS, amd64 and arm64, each with all seven commands, `LICENSE`, `NOTICE`, `LICENSE-THIRD-PARTY` and this README, plus `SHA256SUMS` |
+| Go | `go install github.com/lightwebinc/bgateway/cmd/bgw-router@latest` (and likewise `bgw-pub`, `bgw-link`, `bgw-dissect`, `bgw-bench`; Go 1.27.2 or later) |
+| Binary | [Releases](https://github.com/lightwebinc/bgateway/releases): `bgateway_<version>_<os>_<arch>.tar.gz` for Linux and macOS, amd64 and arm64, each with all five commands, `LICENSE`, `NOTICE`, `LICENSE-THIRD-PARTY` and this README, plus `SHA256SUMS` |
 | Container | `docker run --rm ghcr.io/lightwebinc/bgateway:<version> bgw-router -h` (every command under `/usr/local/bin`; [configuration](docs/configuration.md#the-container-image)) |
 | Source | `make test`, then `go build -o bin/ ./cmd/...` |
 
-## Quick start: a publisher, a plane stand-in and a verifying sink
+## Quick start
 
-Everything runs on one host over loopback, on a synthetic lab chain built in
-process: no node, no coin, no network.
+With no node, `bgw-bench` runs the whole path on one host: it mints a
+sheet on a synthetic chain in process, publishes batches on its stamps
+over loopback, and checks, polices and discards them in the router stage.
 
 ```sh
 BGW=$(go env GOPATH)/bin                    # or wherever the binaries are
-cd "$(mktemp -d)"
-$BGW/bgw-sink -addr '[::1]:9171' -verify spv-anyroot -count 125 -log recv.log & SINK=$!
-$BGW/bgw-sink relay -listen '[::1]:8725' -to '[::1]:9171' & RELAY=$!
-$BGW/bgw-pub -addr '[::1]:8725' -batch-packets 8 -batch-wait 20ms -count 1000 -log send.log
-wait $SINK                                  # the sink exits after 125 batches
-$BGW/bgw-sink report -send send.log -recv recv.log
-kill $RELAY
+$BGW/bgw-bench -duration 2s -warmup 1s -runs 1 -cpus 1 -shapes 16x1280 -backends default
 ```
 
-The report includes `delivered and verified 125; lost or refused 0`. The
-publisher sent 1,000 packets as 125 signed carriers (one Atomic BEEF batch
-carrying the funding tree, 124 BEEF V2 batches naming it by txid), and the
-sink verified every one. [docs/examples.md](docs/examples.md) continues with
-the router, its policy, parking and tree fetch, certified sources, the bflow
-seam, and a live ping and web page carried both ways.
+A publisher into a router needs a sheet mined on a regtest chain you run
+(a Teranode regtest node):
+
+```sh
+$BGW/bgw-pub chain init -home $LABHOME
+$BGW/bgw-pub chain fund -home $LABHOME -rpc $RPC -asset $ASSET -blocks 101
+$BGW/bgw-pub chain mint -home $LABHOME -asset $ASSET -settle arcade:$ARCADE -outputs 1023
+$BGW/bgw-pub chain headers -asset $ASSET -from $FROM -out headers.txt
+$BGW/bgw-router -policy policy.json -headers headers.txt -stamps-log stamps.log -listen '[::1]:8740' &
+$BGW/bgw-pub -chain-home $LABHOME -deliver -addr '[::1]:8740' -count 1000
+```
+
+[docs/examples.md](docs/examples.md) has each step with its policy, and
+continues with parking and sheet fetch, certified sources, the bflow seam,
+and a live ping and web page carried both ways.
 
 ## Commands
 
 | Command | What it is |
 | --- | --- |
-| `bgw-router` | The router: BRC-149 delivery records in, verified inner packets out (TUN, UDP or discard), with policy B, parking, tree fetch, certified sources and the bflow seams |
-| `bgw-pub` | The measurement publisher: synthetic, pcap or TUN packets, batched and minted from a lab funding tree (or, with `-chain-home`, a tree mined on a regtest chain you run), written to a plane ingress; can serve its own trees. `bgw-pub chain` mints and keeps those regtest trees and exports the router's headers |
-| `bgw-sink` | The measurement sink on a consumer's BEEF lane (optionally verifying and parking); `report` joins the send and receive logs, `relay` stands in for the plane on one host |
+| `bgw-router` | The router: BRC-149 delivery records in, checked inner packets out (TUN, UDP or discard), with policy B, parking, sheet fetch, certified sources and the bflow seams |
+| `bgw-pub` | The publisher: synthetic, pcap or TUN packets, batched, each batch on a stamp of a sheet mined on a regtest chain you run, written to a plane ingress; can serve its own sheets. `bgw-pub chain` funds the home, mints and keeps the sheets, registers certified addresses and exports the router's headers |
+| `bgw-link` | One end of a unicast link between two gateways: IP packets in sealed batches, each on a stamp the other end checks from headers with bcommon's postage verifier. Needs no fabric. Lab only |
 | `bgw-dissect` | A lane capture taken apart layer by layer: outer TCP/IP, BRC-149 records, BEEF, the carrier transaction, the batch record, the inner packets |
 | `bgw-bench` | The router end to end on one host, publisher process to router over loopback, swept over backends, batch shapes and core counts |
-| `bgw-link` | One end of a unicast link between two gateways: IP packets in sealed batches, each on a stamp the other end checks from headers with bcommon's postage verifier. Needs no fabric. Lab only |
-| `bgw-bca-mainnet` | A Bitcoin-Certified Address under the paper's mainnet work rule, on a synthetic chain ground to real difficulty 1 |
 
 ## Documentation
 
 | If you want to | Read |
 | --- | --- |
-| Understand the components, the data flow, the verify pipeline, parking, policy, emit and certified addresses | [docs/architecture.md](docs/architecture.md) |
-| Look up a flag of any command, the policy document, the headers file, the flow descriptor, the container image or a metric | [docs/configuration.md](docs/configuration.md) |
-| Copy a working command (loopback runs, the router, parking, certified sources, regtest trees, the bflow seam, a live ping) | [docs/examples.md](docs/examples.md) |
-| See what was measured: router CPU on one host, the plane under load, BCA under the mainnet rule, regtest funding trees | [docs/measurements.md](docs/measurements.md) |
+| Understand the components, the data flow, the check, parking, policy, emit and certified addresses | [docs/architecture.md](docs/architecture.md) |
+| Look up a flag of any command, the policy document, the headers file, the container image or a metric | [docs/configuration.md](docs/configuration.md) |
+| Copy a working command (a home and a sheet, publisher to router, parking, certified sources, the bflow seam, a live ping) | [docs/examples.md](docs/examples.md) |
+| See what was measured | [docs/measurements.md](docs/measurements.md) |
 | Connect the router to bflow's pay-per-flow channel | [docs/bflow-seam.md](docs/bflow-seam.md) |
-| Run a sealed link between two gateways, and what the record version 2 is | [docs/link.md](docs/link.md) |
-| Read the Bitcoin-Certified Address construction and its lab relaxation | [internal/bca/README.md](internal/bca/README.md) |
+| Run a sealed link between two gateways | [docs/link.md](docs/link.md) |
 
 ## Supported networks
 
-bgateway runs on two kinds of chain, and on neither mainnet nor testnet:
+bgateway runs on neither mainnet nor testnet:
 
-- **The synthetic lab chain**, built in process (`internal/lab`): `bgw-pub`,
-  `bgw-sink`, `bgw-bench` and `bgw-bca-mainnet` mint their funding trees on
-  it. Its headers are known to no node, so a router reading those trees runs
-  with `-trust-any-root`: SPV cost is paid, trust is not anchored.
 - **A regtest chain you run** (a Teranode regtest node with its JSON-RPC and
   asset API, and an arcade or the node's `sendrawtransaction`): `bgw-pub
-  chain` mints bgateway's funding trees on it and `bgw-pub -chain-home`
-  spends them, into a router that trusts exactly that chain's exported
-  headers. The home's coin pool is funded by `bgw-pub chain fund`: from a
-  wallet on that chain (`-from-wallet`), or by mining (coinbase: only on a
-  regtest chain you run (development and tests)). Its address is the
-  testnet and regtest form and a mainnet form is refused; a wallet is asked
-  to pay only when the node is a regtest chain and the wallet and the header
-  source both hold the node's own block.
+  chain` mints bgateway's sheets on it, and `bgw-pub -chain-home` and
+  `bgw-link` spend their stamps, into a router that trusts exactly that
+  chain's exported headers. The home's coin pool is funded by `bgw-pub
+  chain fund`: from a wallet on that chain (`-from-wallet`), or by mining
+  (coinbase: only on a regtest chain you run (development and tests)). Its
+  address is the testnet and regtest form and a mainnet form is refused; a
+  wallet is asked to pay only when the node is a regtest chain and the
+  wallet and the header source both hold the node's own block.
+- **The synthetic lab chain**, built in process (`internal/lab`):
+  `bgw-bench` and the tests mint their sheets on it. Its headers are known
+  to no node.
 
-The router itself reads whatever headers its `-headers` file names, and
-`bca.Mainnet` is the paper's work rule, but no tool here mints a funding tree
-on mainnet or testnet.
+The router itself reads whatever headers its `-headers` file names, but no
+tool here mints a sheet on mainnet or testnet.
 
 ## Status
 
 This is a research prototype. What it demonstrates:
 
-- The router core: a tree check once per funding tree, a spent set, one
-  ECDSA verification per batch, strip-and-emit with NPTv6, policy B, and
-  the Bitcoin-Certified Address check, with measured costs on one host.
-- Parking and tree fetch: a txid-only batch whose tree has not arrived is
-  verified (its signature included) and parked, and the tree is fetched
-  through a bounded queue with bounded retries.
-- Over a private BSV Layered Multicast test fabric: lossless delivery at up
-  to 1 % injected loss in one region and across two regions (with 70 ms of
-  simulated distance added, 1 % loss cost 0.6 % of batches to reassembly
-  timeouts), and parking that removed every `tree_miss` refusal in the
-  measured run.
-- A certified address verified under the paper's exact mainnet work rule on
-  a synthetic difficulty-1 chain, and bgateway's own funding trees minted on
-  a regtest-difficulty chain, verified by a router trusting only that
-  chain's headers, with a spoofed inner source refused.
+- The router core: a sheet checked once, each stamp used once and
+  recorded on disk, strip-and-emit with NPTv6, policy B, and certified
+  inner sources from the publishers' certificates.
+- Parking and sheet fetch: a batch whose sheet has not arrived is parked,
+  bounded, while the sheet is fetched with bounded retries.
+- A unicast link between two gateways with sealed batches.
 - The bflow seam over loopback: a usage tap of `bgw-v1` leaves and a
   `funded` policy rule that reads bflow's funded-state feed.
 
-What it does not: any mainnet or testnet use, a geographic cross-region run
-(the measured regions are virtual machines on one host), the router's own
-parking over a real plane (the sink's was measured), BEEF-through
-forwarding, and flow descriptors fetched as committed records (they are
-local JSON files). Nothing is frozen: the tags and protocol come from
-bcommon's registry and stay provisional until first committed on chain, and
-every record, carrier and descriptor bgateway writes may change before then.
+What it does not: any mainnet or testnet use, BEEF-through forwarding, and
+pruning of the record of stamps used. Nothing is frozen: the tags and
+protocol come from bcommon's registry and stay provisional until first
+committed on chain, and every record and carrier bgateway writes may
+change before then.
 
-bgateway builds on [bcommon](https://github.com/lightwebinc/bcommon) v0.62.0
+bgateway builds on [bcommon](https://github.com/lightwebinc/bcommon) v0.68.0
 for what the overlay applications share, with go-sdk pinned at exactly
 v1.7.11 ([docs/architecture.md](docs/architecture.md#what-comes-from-bcommon)).
 

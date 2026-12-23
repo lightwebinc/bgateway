@@ -11,7 +11,6 @@ import (
 	"sync"
 
 	"github.com/lightwebinc/bgateway/internal/policy"
-	"github.com/lightwebinc/bgateway/internal/verify"
 )
 
 // Labeled metering: per publisher key and
@@ -22,21 +21,19 @@ import (
 //   - publisher: the first 16 hex characters of the compressed identity key
 //     for at most N publishers (N is DefaultMeterPublishers unless
 //     SetMeterPublishers says otherwise), plus "other" for everyone else and
-//     "unknown" for a refusal made before any tree was known. Only verified
-//     traffic (batches whose tree derivation and ONE signature verified)
-//     earns a slot or weight: a slot goes to a publisher while slots are
-//     free, and after that to the heaviest publishers by verified bytes (a
-//     publisher in "other" whose exactly counted weight passes the lightest
-//     slot's takes that slot; the lighter one's counts are folded into
-//     "other" and its own series stop being written, so a sum over any
-//     family never goes down). A refusal is attributed to the tree's verified owner
-//     (a forged carrier on a real tree counts against the tree it abuses),
-//     never to the record's unverified claim.
+//     "unknown" for a batch the check refused. Only checked traffic
+//     (batches whose stamp spend passed) earns a slot or weight: a slot goes
+//     to a publisher while slots are free, and after that to the heaviest
+//     publishers by checked bytes (a publisher in "other" whose exactly
+//     counted weight passes the lightest slot's takes that slot; the
+//     lighter one's counts are folded into "other" and its own series stop
+//     being written, so a sum over any family never goes down). A refusal
+//     by the check is never counted against the record's unproven claim.
 //   - dst_class: the longest of at most maxDstClassPrefixes of the policy's
 //     inner_dst prefixes and groups containing the inner destination, else a
 //     coarse class (ipv6_multicast, ipv6_unicast, ipv4_multicast,
 //     ipv4_unicast, unparsed).
-//   - stage and reason: fixed sets (the verifier's refusal reasons, policy
+//   - stage and reason: fixed sets (the check's refusal reasons, policy
 //     B's drop reasons, the rewriter's and emitter's failures).
 //   - topic (sequence gaps only): at most maxTopicLabels topics, then
 //     "other".
@@ -423,23 +420,6 @@ func (m *meter) refusedAs(reason string, pub *[33]byte, bytes int) {
 	s.refBB[k] += uint64(bytes)
 }
 
-// refused commits a batch the verifier refused.
-func (m *meter) refused(r *verify.Refusal, bytes int) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	s := m.unknown
-	reason := labelUnknown
-	if r != nil {
-		reason = r.Reason.String()
-		if r.HasPublisher {
-			s = m.statsLocked(r.Publisher)
-		}
-	}
-	k := refKey{stageVerify, reason}
-	s.refB[k]++
-	s.refBB[k] += uint64(bytes)
-}
-
 // seqGap counts n skipped sequence numbers for a verified publisher's topic.
 func (m *meter) seqGap(pub [33]byte, topic string, n uint64) {
 	m.mu.Lock()
@@ -509,13 +489,13 @@ func (r *Router) writeMeter(bw *bufio.Writer) {
 			fmt.Fprintf(bw, "bgw_router_publisher_batches_forwarded_total{publisher=%s} %d\n", lv(s.label), s.fwdB)
 		}
 	}
-	family("bgw_router_publisher_batches_refused_total", "Batches refused, per publisher (the tree's verified owner, or unknown), stage and reason.")
+	family("bgw_router_publisher_batches_refused_total", "Batches refused, per publisher (unknown for a batch the check refused), stage and reason.")
 	for _, s := range all {
 		for _, k := range sortedKeys(s.refB, refLess) {
 			fmt.Fprintf(bw, "bgw_router_publisher_batches_refused_total{publisher=%s,stage=%s,reason=%s} %d\n", lv(s.label), lv(k.stage), lv(k.reason), s.refB[k])
 		}
 	}
-	family("bgw_router_publisher_batch_bytes_refused_total", "Delivery record bytes of batches the verifier refused, per publisher and reason.")
+	family("bgw_router_publisher_batch_bytes_refused_total", "Delivery record bytes of batches the check refused, per publisher and reason.")
 	for _, s := range all {
 		for _, k := range sortedKeys(s.refBB, refLess) {
 			fmt.Fprintf(bw, "bgw_router_publisher_batch_bytes_refused_total{publisher=%s,stage=%s,reason=%s} %d\n", lv(s.label), lv(k.stage), lv(k.reason), s.refBB[k])

@@ -11,8 +11,7 @@ import (
 
 	"github.com/bsv-blockchain/go-sdk/block"
 	"github.com/bsv-blockchain/go-sdk/chainhash"
-
-	"github.com/lightwebinc/bgateway/internal/bca"
+	"github.com/lightwebinc/bgateway/internal/lab"
 )
 
 // MaxExport bounds one header export: a router's -headers file holds at most
@@ -20,8 +19,9 @@ import (
 const MaxExport = 100_000
 
 // ExportSummary describes an export: its heights, and the leading zero bits
-// of the headers' hashes, which bound a router's -bca-lab-bits (a certified
-// address passes Lab(n) only when its header has at least n).
+// of the headers' hashes, which bound a router's -bca-lab-bits (a
+// certificate passes the lab rule of n bits only when its header has at
+// least n).
 type ExportSummary struct {
 	From, To     uint32
 	Count        int
@@ -93,7 +93,7 @@ func ExportHeaders(ctx context.Context, n Node, from, to uint32, w io.Writer) (*
 	for i := len(got) - 1; i >= 0; i-- {
 		h := got[i]
 		raw := h.Bytes()
-		zb := bca.LeadingZeroBits(bca.HeaderHash(raw))
+		zb := lab.LeadingZeroBits(h.Hash())
 		sum.MinZeroBits = min(sum.MinZeroBits, zb)
 		sum.MaxZeroBits = max(sum.MaxZeroBits, zb)
 		sum.ZeroBits[zb]++

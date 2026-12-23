@@ -10,13 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bsv-blockchain/go-sdk/chainhash"
-
-	"github.com/lightwebinc/bgateway/internal/carrier"
 	"github.com/lightwebinc/bgateway/internal/lab"
 	"github.com/lightwebinc/bgateway/internal/policy/packet"
-	"github.com/lightwebinc/bgateway/internal/record"
-	"github.com/lightwebinc/bgateway/internal/verify"
 )
 
 var (
@@ -30,7 +25,7 @@ func hexKey(k [33]byte) string { return hex.EncodeToString(k[:]) }
 
 type certs map[netip.Addr]bool
 
-func (c certs) Certified(_ [33]byte, _ chainhash.Hash, _ carrier.Registration, src netip.Addr) bool {
+func (c certs) Certified(_ [33]byte, src netip.Addr) bool {
 	return c[src]
 }
 
@@ -71,8 +66,8 @@ func mustParse(t *testing.T, d string, c CertChecker) *Policy {
 	return p
 }
 
-func batch(pub [33]byte, pkts ...[]byte) *verify.Batch {
-	return &verify.Batch{Publisher: pub, Topic: "tm_bgw_lab", Mode: record.ModeStripEmit, Packets: pkts, Created: 1}
+func batch(pub [33]byte, pkts ...[]byte) *Batch {
+	return &Batch{Publisher: pub, Topic: "tm_bgw_lab", Packets: pkts, Created: 1}
 }
 
 func ap(s string) netip.AddrPort { return netip.MustParseAddrPort(s) }
@@ -179,30 +174,25 @@ func TestModes(t *testing.T) {
 	both := mustParse(t, doc(func(d string) string {
 		return strings.Replace(d, `"mode": {"strip_emit": true}`, `"mode": {"beef_through": ["peer"]}`, 1)
 	}), certs{})
-	cases := []struct {
+	neither := mustParse(t, doc(func(d string) string {
+		return strings.Replace(d, `"mode": {"strip_emit": true}`, `"mode": {"strip_emit": false}`, 1)
+	}), certs{})
+	for i, c := range []struct {
 		p    *Policy
-		mode record.Mode
 		want Action
 	}{
-		{strip, record.ModeStripEmit, ActionStripEmit},
-		{strip, record.ModeBEEFThrough, ActionStripEmit},
-		{strip, record.ModeEither, ActionStripEmit},
-		{beefOnly, record.ModeStripEmit, ActionDrop},
-		{beefOnly, record.ModeBEEFThrough, ActionBEEFThrough},
-		{beefOnly, record.ModeEither, ActionBEEFThrough},
-		{both, record.ModeBEEFThrough, ActionBEEFThrough},
-		{both, record.ModeEither, ActionStripEmit},
-	}
-	for i, c := range cases {
-		b := batch(pubA, pkt)
-		b.Mode = c.mode
-		if d := c.p.Decide(b); d.Action != c.want {
-			t.Fatalf("case %d: %v", i, d.Action)
+		{strip, ActionStripEmit},
+		{beefOnly, ActionBEEFThrough},
+		{both, ActionStripEmit},
+		{neither, ActionDrop},
+	} {
+		d := c.p.Decide(batch(pubA, pkt))
+		if d.Action != c.want || (c.want == ActionDrop && d.Reason != ReasonMode) {
+			t.Fatalf("case %d: %v %v", i, d.Action, d.Reason)
 		}
 	}
 	// BEEF-through cannot split a batch: one refused packet refuses all.
 	b := batch(pubA, pkt, packet.BuildUDP(ap("[2001:db8:5::1]:1"), ap("[2001:db8:2::1]:5000"), 64, nil))
-	b.Mode = record.ModeBEEFThrough
 	if d := beefOnly.Decide(b); d.Action != ActionDrop || d.Reason != ReasonSrc {
 		t.Fatalf("beef-through partial %+v", d)
 	}
