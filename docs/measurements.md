@@ -12,8 +12,9 @@ BSV Layered Multicast test fabric (section 11), a certified address under
 the paper's mainnet work rule on a synthetic chain (section 12), and
 bgateway's own funding trees on a regtest-difficulty chain (section 13).
 Sections 14 to 17 are the unicast link and the fabric path on the lab
-chain, section 18 the site gateway between three lab hosts, and section 21
-a channel sender on the lab chain.
+chain, section 18 the site gateway between three lab hosts, section 19
+postage economics, section 20 the site gateway at a steady rate and its
+shared delivery listener, and section 21 a channel sender on the lab chain.
 
 
 Measured: 2026-09-28. The first pass ran from 17:10 to 18:19 UTC. After
@@ -1824,7 +1825,7 @@ and that flows continue; it does not show what a busy stream loses.
 | Six homes | a home holds one identity and its stamps, and each network of a gateway needs its own, so three gateways with two networks took six homes, each funded and minted on its own |
 | Route protocol 201 | the first start used the default of the day, 197, which FRR holds for OpenFabric: FRR showed the gateway's routes as its own, did not redistribute them as kernel routes, and left them across its restart. The gateways were restarted with 201 and every case ran on it. The default is now 201 and the numbers routing daemons hold are refused |
 | Groups between TUN hosts | the group runs sent from the TUN attachment at A1 to the one at B1. A group from a host behind a VLAN sub-interface needs multicast routing between the sub-interface and the data device, which the gateway does not set up |
-| A copying program on the lane | the run used one delivery listener per network. A consumer has one lane, so a small copying program stood between the lane and the gateway and wrote every byte of the lane to both listeners. That is why each network counted the other's records as `topic_wrong_net`. The gateway's one shared delivery listener, which hands each record to the network it names, was built after this run and has not been run in the lab |
+| A copying program on the lane | the run used one delivery listener per network. A consumer has one lane, so a small copying program stood between the lane and the gateway and wrote every byte of the lane to both listeners. That is why each network counted the other's records as `topic_wrong_net`. The gateway's one shared delivery listener, which hands each record to the network it names, was built after this run; section 20.6 runs it in the lab |
 | Loop rule on one network | the extra-prefix case ran in blue only |
 | Receiver's source check through a patched sender | the sending gateway refuses an outside source itself, so the receiver's check never sees one. For that one case A2 ran a build with the sender's check turned off (one line), then the released build again |
 | A clean stop printed errors | the gateway closed its device before it removed its routes, so each removal failed with "Cannot find device". The order is fixed since |
@@ -1832,10 +1833,12 @@ and that flows continue; it does not show what a busy stream loses.
 ### 18.7 What it does not show
 
 - No sustained rate: every stream was under one second and inside slow
-  start, and the stamps on hand would not carry a longer one.
+  start, and the stamps on hand would not carry a longer one. Section 20
+  measures one.
 - Nothing about loss when a gateway dies under load (18.5).
 - What the 16 to 18 ms round trip is made of. It was not broken down.
-- No off-CPU profile, and no reading of what limits a longer stream.
+- No off-CPU profile, and no reading of what limits a longer stream
+  (section 20.5).
 - One plane, one edge, one consumer lane, three hosts on one network.
 - IPv6 only; no group from a VLAN host; one site with two gateways.
 - A static file ending or being replaced under traffic.
@@ -1898,6 +1901,183 @@ terms and were not measured against postage here.
 - The fee rate other miners take, and how it moves.
 - Whether the face value comes back to anyone: it is counted here as a cost.
 - A site gateway with batches larger than 8 packets: not built or run.
+
+## 20. The site gateway at a steady rate, and the shared delivery listener (2026-12-23)
+
+`bgw-site` at commit `1888865`, on the three lab hosts of section 18, on
+the lab chain. Two cases section 18 left open: a TCP stream long enough to
+reach a steady rate, under the USE method with on-CPU and off-CPU
+profiles, and the gateway's one shared `plane.deliver` with both networks'
+topics arriving on it at once. The runs took 05:13 to 07:13 UTC, after
+1 h 50 min of minting. What is kept is in `bench/results/site-steady/`,
+with host names and lab addresses replaced.
+
+### 20.1 Setup
+
+As in 18.1, with these differences:
+
+| Item | Value |
+|---|---|
+| Gateways in a steady run | one site A gateway at a time, so the stream has one path: A2 stopped for the 1-stream runs, A1 stopped for the 4-stream runs. B1 serves both networks throughout |
+| Stamps | 394 sheets of 1,023 stamps, 403,062 in all, across the six homes; mint fee 50,322 or 50,323 sat a sheet |
+| `max_age` | 0 (no limit on a sheet's age): sheets minted at the start would otherwise have aged out during the session |
+| Delivery at B1 | one top-level `plane.deliver` on the consumer lane's address, no per-network listener, no copying program; the edge connects to it directly |
+| Measurement | for each steady run, on every gateway host: a USE snapshot 3 s before, 20 s during (from second 10), 3 s after; process and per-core CPU each second for the whole run; `perf record` at 499 Hz with call graphs, 8 s from second 34; an off-CPU trace (bpftrace on `sched_switch`), 8 s from second 46 |
+| Load | `iperf3 -t 60`, one stream or four, from a host behind one site's VLAN attachment to a host behind the other's |
+
+### 20.2 Steady TCP
+
+| Run | Network, direction | Streams | Sending gateway | Sender's view | Receiver's view | Retransmissions | `out_queue_full` at the sending gateway |
+|---|---|---|---|---|---|---|---|
+| 1 | blue, A to B | 1 | A1 | 446 MiB, 62.4 Mbit/s | 441 MiB over 60.15 s, 61.5 Mbit/s | 111 | 96 |
+| 2 | red, B to A | 1 | B1 | 478 MiB, 66.8 Mbit/s | 472 MiB, 65.8 Mbit/s | 176 | 160 |
+| 3 | red, A to B | 4 | A2 | 448 MiB, 62.6 Mbit/s | 444 MiB, 62.0 Mbit/s | 215 | 215 |
+| 4 | blue, B to A | 4 | B1 | 494 MiB, 69.0 Mbit/s | 486 MiB, 67.7 Mbit/s | 255 | 216 |
+
+| Run | Mean of seconds 6 to 60 | Range of one-second figures | Four streams, each |
+|---|---|---|---|
+| 1 | 61.5 Mbit/s | 50.3 to 79.7 | |
+| 2 | 65.7 | 26.2 to 85.0 | |
+| 3 | 62.1 | 50.3 to 69.2 | 14.3, 15.7, 17.7, 14.9 |
+| 4 | 68.2 | 56.6 to 83.9 | 18.9, 15.0, 13.5, 21.7 |
+
+- The rate was steady at 62 to 69 Mbit/s a link, in both directions and
+  both networks, and four streams carried no more than one.
+- Every loss TCP saw was the sending gateway's own queue: the per-peer
+  queue of 1,024 packets filled and dropped (`out_queue_full`), 96 to 216
+  times a run against 111 to 255 retransmissions. No device, softnet or
+  host counter dropped a packet (20.4).
+- The congestion window held at about 0.9 to 1.2 MB. At about 8,000
+  packets a second, a full queue of 1,024 packets is about 130 ms of
+  waiting; the window is sized by that queue (an inference, not measured).
+- The profiles did not lower the rate: seconds 10 to 30 against seconds 34
+  to 54 gave 61.4 and 61.6, 66.7 and 67.0, 62.2 and 61.9, 68.7 and 67.8
+  Mbit/s.
+- A probe of 4 s before the runs (blue, A to B, both site A gateways up)
+  sized the minting: 76.8 Mbit/s at the sender, 61.6 at the receiver, 58
+  retransmissions, inside slow start.
+
+### 20.3 Stamps a megabyte
+
+| Run | Stamps at the sending gateway | Stamps at the gateway carrying the ACKs | Packets a stamp (sender, ACKs) | Batches a second at the sender | Stamps a megabyte (sender + ACKs) |
+|---|---|---|---|---|---|
+| 1 | 47,946 | 25,634 | 8.00, 7.94 | 799 | 102.5 + 54.8 = 157 |
+| 2 | 51,351 | 26,482 | 8.00, 7.96 | 856 | 102.5 + 52.8 = 155 |
+| 3 | 48,373 | 24,811 | 8.00, 7.98 | 806 | 103.0 + 52.8 = 156 |
+| 4 | 52,849 | 24,196 | 8.00, 7.98 | 881 | 102.0 + 46.7 = 149 |
+
+A megabyte here is 10^6 bytes of what the sender's `iperf3` wrote. Every
+batch was full (8 packets) at the sender and nearly full at the gateway
+carrying the ACKs. A steady stream takes 149 to 157 stamps a megabyte, one
+way, both gateways together: less than the 178 of section 18's short
+streams, which section 19 used. At 50.2 sat a stamp (19.1) that is 7,480 to
+7,880 sat a megabyte on the lab chain; at the mainnet rate of 5.9 sat a
+stamp, 880 to 930 sat.
+
+### 20.4 USE
+
+Each steady run's sending and receiving gateway, over the four runs. The
+third host's gateway was stopped. The full tables, with every host and
+phase, are `bench/results/site-steady/USE-tables.md`.
+
+| Resource | Before and after | During, range over the four runs |
+|---|---|---|
+| Gateway process CPU, one-second figure (100 = one core) | 0 to 2 | mean 139 to 162, highest 176 over the whole run |
+| Busiest core, average over the 20 s window | 0.3 to 3.2 % | 19.7 to 23.4 %; each second, mean 21 to 33 %, highest 68 % |
+| All 16 logical CPUs, average | 0.02 to 0.81 % | 9.97 to 11.10 % |
+| Run queue, highest | 0 to 2 | 2 to 7 |
+| Pressure (PSI some, avg10) | CPU 0.00, memory 0.00, I/O up to 2.70 | CPU 0.00, memory 0.00, I/O up to 0.72 |
+| Memory available | 11,461 to 11,859 MiB | 11,490 to 11,837 MiB |
+| Gateway resident memory | grew from run to run: A1 37 to 101 MiB, A2 38 to 100 MiB, B1 57 to 190 MiB | |
+| Host network ports and the gateway's devices | 0 errors, 0 drops | 0 errors, 0 drops |
+| Softnet drops; other drop counters (listen, backlog, IPv6 discards and no-route, UDP errors) | 0 | 0 |
+| TCP retransmissions on the host itself | 0 | 0 to 3 a window |
+| Disk (the stamp reservations and the record of stamps used) | up to 2.0 % busy | 7.6 to 27.2 % busy, up to 382 writes a second |
+| Gateway error counters | none moved | only `out_queue_full`: 13 to 65 in the window |
+
+Nothing on the hosts was saturated and nothing but the gateway's own queue
+dropped. The gateway process used about one and a half cores of sixteen.
+The resident memory growth is not explained by this run; it did not fall
+back between runs and is worth a look of its own.
+
+### 20.5 What limits the rate
+
+The sending gateway's send loop for its one peer: one goroutine per peer
+link (`sendLoop`) takes a batch from the queue, mints its stamp and writes
+it, one batch at a time.
+
+| Gateway's role | On CPU (cores; the process used 1.35 to 1.58) | Off CPU, in 8 s |
+|---|---|---|
+| Sending | `sendLoop` and `link.Send` 0.87 to 0.99; of that `carrier.Mint` 0.76 to 0.87, `DeriveChild` 0.57 to 0.64, `CreateSignature` 0.39 to 0.44 | the stamp reservation's `fsync` (`saveStamps`, every 16 stamps) 0.87 to 1.14 s, which is 11 to 14 % of the time, on the same goroutine |
+| Receiving (and sending the ACKs) | the link's read loop (`link.carrier`) 0.75 to 0.79; of that the stamp check (`Verifier.CheckOn`) 0.57 to 0.61. Its own send loop for the ACKs 0.45 to 0.52 | the record of stamps used, `fsync`, 0.10 to 0.17 s |
+
+Both processes otherwise only waited in the scheduler's idle path (119 to
+132 s of thread time in 8 s). No lock, channel or network wait showed.
+
+- The send loop is busy all the time: 0.87 to 0.99 of a core on CPU plus
+  11 to 14 % of the time in `fsync` is one goroutine's whole time, within
+  the error of the two readings. That is about 1.2 ms a batch, 800 to 880
+  batches a second, 62 to 69 Mbit/s.
+- Because it is busy, the queue in front of it stays full, every batch
+  takes 8 packets, and the queue drops what does not fit: those drops are
+  the retransmissions in 20.2.
+- Four TCP streams share one peer, one link and one send loop, so they
+  carry no more than one.
+- The next limit is the receiving gateway's read loop at 0.75 to 0.79 of a
+  core, mostly the script check of each stamp: 20 to 25 % above today's
+  rate.
+- Three-quarters of the send loop's time is the mint, and the mint is a
+  cost per stamp, not per byte. A stamp per batch of up to 64 packets
+  (`batch_packets`, within its limit of 64) or minting off the loop would
+  move the limit; neither was tried here, one change at a time.
+
+### 20.6 The shared delivery listener
+
+B1 ran with one `plane.deliver` for both networks, at the consumer lane's
+address. Both carry names were announced on the lane, the edge connected
+to the listener directly, and the lane was captured to count the records
+the edge wrote.
+
+| Case | Result |
+|---|---|
+| Both networks at once, first pass: 800 datagrams of 1,000 bytes to a group from site A in each network, sent together in 0.500 s | blue received 680 and red 784, each only its own network's datagrams. The capture held 200 whole records, 100 under each name. B1 counted `deliver_records` +200, `topic_records` +100 in each network, `topic_accepted` 85 in blue and 98 in red, `topic_refused_sheet_miss` 15 and 2, `topic_wrong_net` 0 |
+| Both networks at once, second pass | 800 of 800 in each, each only its own; `topic_accepted` +100 in each, nothing refused |
+| A record under a name no network has | `deliver_unknown_topic` +1; no network's counters moved |
+| A blue record rewrapped under red's name | red `topic_refused_not_allowed` +1; blue unchanged |
+| A broken record (100 bytes) under red's name | red `topic_refused_malformed` +1; blue unchanged |
+| An accepted blue record sent again | blue `topic_refused_duplicate` +1; red unchanged |
+| Both networks after the refusals, 50 datagrams each at once | 50 of 50 in each |
+
+- The sheet misses in the first pass were records whose sheet B1 did not
+  yet hold: A1 had moved to new sheets, and `sheet_every` 16 means a sheet
+  rides with every sixteenth batch. They are dropped, not parked, as
+  site.md says, and account for the 120 and 16 datagrams not received.
+- The first replay tried was of a record refused that way. It was
+  accepted: its stamp had never been used, so this was a late delivery,
+  once, not a duplicate. The replay of an accepted record was refused.
+- B1's process used 13 % of a core on average, 26 % at most, through
+  these cases.
+
+### 20.7 Deviations
+
+| Deviation | Why, and what it means |
+|---|---|
+| One site A gateway per steady run | with both up, OSPF spreads flows over two links and two send loops; one path gives the figure for one link |
+| The network alternates by run | runs 1 and 4 in blue, 2 and 3 in red, to spread the stamps; the two networks run the same code |
+| `max_age` 0 | the session lasted longer than the sheets' default age of 144 blocks would allow for sheets minted first |
+| Run 1 has no profile | the script waited for the stream before profiling, so its profiles caught an idle gateway and were discarded; runs 2 to 4 were profiled during the stream, and run 1's rate and USE stand |
+| A first shared-listener attempt failed | the announcement program was not on the host, so the edge delivered nothing, and a test argument was in the wrong order; it spent 850 topic stamps a network at A1 and is not a result |
+| The first replay was accepted | 20.6: the record had been refused for a sheet miss, so its stamp was unused. A replay of an accepted record was then added and refused |
+| Profiling during the run | 20.2 shows the rate with and without it is the same |
+
+### 20.8 What it does not show
+
+- More than one link at a time, or both site A gateways under a steady
+  load: the site's rate with two gateways is not measured.
+- A batch size other than 8, or any change to the send loop.
+- Why the resident memory grows.
+- A gateway dying under a steady stream (18.5's caveat stands).
+- Paths with real delay or loss: these hosts share one network.
 
 ## 21. A channel sender on the lab chain (2026-12-23)
 

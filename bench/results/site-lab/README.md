@@ -20,8 +20,8 @@ The run used one delivery listener per network (`plane.deliver` in each
 network of `cfg/b1.json`) behind a small copying program on the one lane,
 which wrote every byte of the lane to both listeners; each network
 therefore counted the other's records as `topic_wrong_net`. The gateway's
-shared delivery listener was built after this run and has not been run in
-the lab.
+shared delivery listener was built after this run; `docs/measurements.md`
+section 20.6 runs it in the lab (`bench/results/site-steady/`).
 
 The text files are the result and counter lines of the run's transcripts;
 the commands between them are left out. No home, key, proof or signed file

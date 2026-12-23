@@ -207,7 +207,10 @@ A record under a name no network of the gateway is carried under is
 counted once, for the gateway (`deliver_unknown_topic`), and shown to no
 network. Two networks carried under one name cannot share the listener:
 the gateway does not start. The name only chooses which network looks:
-each network still holds the signed record to itself.
+each network still holds the signed record to itself. The shared listener
+was run in the lab with both networks' topics arriving at once: each
+network received only its own, and refusals were counted only in the
+network named ([measurements.md](measurements.md), section 20.6).
 
 `plane.deliver` is counted apart from `link.listen`: nothing that connects
 to one closes or refuses a connection to the other. It holds at most
@@ -463,4 +466,4 @@ One JSON line per network. Each counter is one cause.
 | A stranger can hold a place at `link.listen` for 10 s | as on the link: nothing is spent on a stream until its first offer verifies |
 | The headers file is read once at start | as on the link |
 | The gateway runs `ip` | it needs the rights to make devices, VRFs and routes |
-| Not measured | no throughput figure exists yet |
+| One send loop a peer link | a link carries 62 to 69 Mbit/s of TCP on the lab hosts, in 8-packet batches; the loop mints a stamp for each batch and writes a reservation of stamps to disk every 16, and a stream past that rate fills the link's queue of 1,024 packets and loses what does not fit (`out_queue_full`). More streams to the same peer carry no more ([measurements.md](measurements.md), section 20) |
