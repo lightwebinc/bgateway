@@ -13,8 +13,12 @@
 // grants and route records (grants sign); every gateway of the network
 // reads it at start. Packets for a destination a route names go straight
 // to that route's gateway on a sealed link; with "allow_clear_topic", every
-// other packet goes to the network's topic. docs/site.md describes the
-// configuration, the static file and every counter.
+// other packet goes to the network's topic. The plane names a topic in at
+// most 64 bytes and a provable name is longer, so a network on the topic
+// is carried under a short carry name of its own ("plane.topic"); the
+// network a batch belongs to is the one its signed record names.
+// docs/site.md describes the configuration, the static file and every
+// counter.
 //
 // On exit one JSON line per network on stdout gives every counter.
 package main
@@ -235,8 +239,8 @@ func loadConfig(path string) (*config, error) {
 			return nil, fmt.Errorf(`%s: "plane.max_connections" is 1 to %d (0 is %d)`, who, maxDeliverConns, site.DefaultDeliverConns)
 		case len(n.Plane.Topic) > 64:
 			return nil, fmt.Errorf(`%s: "plane.topic" is longer than 64 bytes`, who)
-		case len(n.Plane.Topic) == 0 && len(n.Topic) > 64 && (n.Plane.Submit != "" || n.Plane.Deliver != "" || len(n.Plane.Copies) > 0):
-			return nil, fmt.Errorf(`%s: "plane.topic" is required: the network's topic name is longer than the 64 bytes a submission may name`, who)
+		case len(n.Plane.Topic) == 0 && len(n.Topic) > 64 && n.AllowClearTopic:
+			return nil, fmt.Errorf(`%s: "plane.topic" is required: the plane names a topic in at most 64 bytes, and the network's provable name is longer`, who)
 		case !n.AllowClearTopic && (n.Plane.Topic != "" || n.Plane.Submit != "" || n.Plane.Deliver != "" || len(n.Plane.Copies) > 0):
 			return nil, fmt.Errorf(`%s: "plane" is set without "allow_clear_topic": nothing on the topic is sealed, so it is used only when asked for`, who)
 		}

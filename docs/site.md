@@ -125,8 +125,11 @@ gateway and flows spread over all. When a gateway's link goes down, or a
 write to it is not taken within 5 s, its flows move to the others. Gateways of the same site do not
 link to each other.
 
-Both gateways of a site deliver what the topic brings: there is no
-election between them yet.
+Both gateways of a site deliver what the topic brings, so a group's
+receiver behind both sees a datagram twice. Choosing one forwarder per
+site for topic traffic is not built: it belongs to the virtual network
+step of the program, with the liveness between a site's gateways it
+needs.
 
 ## Forwarding
 
@@ -139,9 +142,17 @@ election between them yet.
 | inside no route and no grant, or a multicast group | to the topic, when `allow_clear_topic` is set; otherwise nowhere (`out_no_route`) |
 
 Nothing on the topic is sealed, so it is used only when the configuration
-asks for it. A provable topic name is longer than a submission record may
-name, so the plane carries the network under `plane.topic`, a shorter
-name; the network a batch belongs to is the one its signed record names.
+asks for it.
+
+The plane names a topic in at most 64 bytes, and a provable topic name is
+longer. A network on the topic is therefore carried under a carry name,
+`plane.topic`, of at most 64 bytes: that is how a network uses the plane,
+and the plane's limit stays as it is. The carry name only brings a record
+to the gateway and proves nothing; the network a batch belongs to is the
+one its signed record names, and a record for another network under the
+same carry name is refused (`topic_refused_wrong_network`). Every gateway
+of a network uses the same carry name, and two networks of one gateway
+cannot share one.
 
 One verifier and one record of stamps used serve every link and the topic
 of a network: a batch that arrives on both paths is delivered once. One
@@ -239,7 +250,7 @@ Each network:
 | `link.listen` | none | where gateways with a lower identity key open their links. Of two gateways, the lower key dials |
 | `link.period`, `link.retry` | `1h`, `5s` | how often a new one-time key is offered; how long before a failed dial is tried again |
 | `allow_clear_topic` | `false` | carry packets on the topic, unsealed |
-| `plane.topic` | none | the name the plane carries the network under, at most 64 bytes; required with any other `plane` field |
+| `plane.topic` | none | the carry name: the name the plane carries the network under, 1 to 64 bytes, the same at every gateway of the network. Required with `allow_clear_topic` when `topic` is longer than 64 bytes, as a provable name is; a longer carry name is refused |
 | `plane.submit` | none | the plane's ingress: submission records are written here |
 | `plane.deliver` | none | accept delivery records here |
 | `plane.max_connections` | `256` | connections held at `plane.deliver`, 1 to 4096; one source holds at most a quarter of them, and at least 4 |
@@ -361,7 +372,7 @@ Route:
 | 4 | locators | list of 1 to 16, each a map: 1 family, 2 address, 3 port, 4 priority (lower first), 5 weight, 6 transport (1 the link over TCP) |
 | 5 | origin AS | optional |
 | 6 | site | optional, 1 to 32 bytes: gateways with the same value serve one site |
-| 7 | preference | default 100, higher wins |
+| 7 | preference | required, 0 to 2^32 - 1, higher wins. `grants sign` writes 100 when the JSON gives none |
 | 8 | tags | list of at most 32, each 1 to 32 bytes |
 | 9 | authority | list of 1 to 8, each a map: 1 evidence kind, 2 evidence bytes |
 | 10 | terms | optional map: 1 door (bytes, at most 1024), 2 endpoint (text, at most 255) |
@@ -448,7 +459,7 @@ One JSON line per network. Each counter is one cause.
 | IPv6 only | an IPv4 prefix is good in the file and carries nothing |
 | The topic is not sealed | hence `allow_clear_topic` |
 | A topic batch whose sheet is not held is dropped | it is not parked; `sheet_every` bounds the wait |
-| Two gateways of one site both deliver topic traffic | a group's receiver behind both sees a datagram twice |
+| Two gateways of one site both deliver topic traffic | a group's receiver behind both sees a datagram twice; one forwarder per site belongs to the virtual network step |
 | A stranger can hold a place at `link.listen` for 10 s | as on the link: nothing is spent on a stream until its first offer verifies |
 | The headers file is read once at start | as on the link |
 | The gateway runs `ip` | it needs the rights to make devices, VRFs and routes |
