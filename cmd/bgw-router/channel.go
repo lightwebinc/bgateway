@@ -13,15 +13,17 @@ import (
 // Channel senders (program 39 S4, docs/bflow-seam.md "Channel senders"): a
 // publisher the funded rule registers a channel for is admitted by
 // bcommon's door, on proof kind 2, the channel id. The door asks a channel
-// source, here the funded-state feed's payers member as last applied, and
-// refuses whatever the feed cannot vouch for now. Its answer becomes the
-// funded rule's state for the batch:
+// source, here the funded-state feed's channels member as last applied (the
+// channel's own state and payer, never the payer's aggregate), and refuses
+// whatever the feed cannot vouch for now. Its answer becomes the funded
+// rule's state for the batch:
 //
 //	door                          rule        router
 //	OK, or ending and not slow    funded      forwards
 //	ending, slow (lapsed)         throttled   the feed's bucket (slow)
 //	refused (stopped, unknown)    dropped     refuses, reason unfunded (stop)
-//	unknown (no fresh feed)       throttled   never cut off by an outage alone
+//	unknown (no fresh feed)       throttled   never newly stopped by an outage
+//	  ... but stopped before      dropped     a stop is never lifted by staleness
 //
 // A payment shows in the next feed as funded, and the publisher is
 // forwarded again on its next batch.
@@ -64,6 +66,7 @@ func (s feedChannels) Channel(key [33]byte, ch [32]byte) door.ChannelAnswer {
 // channelDoor judges registered publishers through the door.
 type channelDoor struct {
 	d       *door.Door
+	f       *policy.Funded
 	regs    int
 	results [numChanResults]atomic.Uint64
 }
@@ -78,7 +81,7 @@ func newChannelDoor(f *policy.Funded, now func() time.Time) (*channelDoor, error
 	if err != nil {
 		return nil, err
 	}
-	cd := &channelDoor{d: d, regs: f.Channels()}
+	cd := &channelDoor{d: d, f: f, regs: f.Channels()}
 	f.SetJudge(cd.judge)
 	return cd, nil
 }
@@ -94,6 +97,12 @@ func (cd *channelDoor) judge(pub [33]byte, ch [32]byte) policy.FeedState {
 		return policy.FeedThrottled
 	case st == door.StatusProofUnknown:
 		cd.results[chanStale].Add(1)
+		// Staleness never lifts a stop: a channel the last fresh feed did
+		// not show paid by this publisher, or showed stopped, stays stopped
+		// until a fresh feed shows it funded (ruling of 2026-12-23).
+		if a := cd.f.Payer(pub, ch); a.Have && (!a.Listed || a.State == policy.FeedDropped) {
+			return policy.FeedDropped
+		}
 		return policy.FeedThrottled
 	}
 	cd.results[chanStopped].Add(1)

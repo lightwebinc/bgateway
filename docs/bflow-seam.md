@@ -158,9 +158,13 @@ Freshness is always measured from the feed's own `generated_at`, never from
 when it was read, so a file whose writer died keeps parsing but never keeps
 the state fresh. The last applied state holds for the credit window plus
 one second (the whole-second rounding of `generated_at`). Past it every
-publisher is throttled, under a bucket no smaller than the rule's own
-`throttle` in each field: a funded publisher is never cut off by an outage
-alone, and a dropped one is not held dropped on stale evidence. A held feed
+publisher that was funded or throttled is throttled, under a bucket no
+smaller than the rule's own `throttle` in each field: a funded publisher is
+never cut off by an outage alone. A publisher the last fresh feed dropped
+(listed `dropped`, or unlisted under `unknown: dropped`) stays dropped:
+staleness only prevents new stops and throttles, it never lifts a stop,
+which holds until a fresh feed shows the publisher funded (ruled
+2026-12-23). A held feed
 that is more than one second ahead of the router's clock (the clock stepped
 back) counts as stale, and an older genuine feed is then accepted, so no
 single document can pin the state. Before the first feed arrives every
@@ -204,30 +208,37 @@ The publisher key is the channel's payer key: one registration (the
 interest key and the payer key are one, interest-admission design 6.1). A
 registered publisher is judged by bcommon's `door` on proof kind 2, the
 channel id (`door.AdmitChannel`). The door asks its channel source, which
-is the feed's `payers` member as last applied: the payer's `state` across
-its channels, and whether its `channels` list holds the registered id. The
-answer stands for the credit window from the feed's `generated_at` (plus one
-second of rounding), and the door refuses an answer past it.
+is the feed's `channels` member as last applied: the registered channel's
+own `state` and `payer`, never the payer's aggregate in `payers` (which an
+open second channel would lift over a closed one). The answer stands for
+the credit window from the feed's `generated_at` (plus one second of
+rounding), and the door refuses an answer past it.
 
-| Feed: the payer, with this channel | Door | Router |
+| Feed: `channels.<registered id>` | Door | Router |
 | --- | --- | --- |
-| `funded` | OK | forwards under the rest of policy B |
+| `funded`, payer the publisher | OK | forwards under the rest of policy B |
 | `throttled` (bflow: a lapsed channel) | admitted, slow | slows: the feed's token bucket, reason `unfunded_throttle` |
 | `dropped` (bflow: delinquent or closed) | refused | stops: reason `unfunded` |
-| not listed, or listed without this channel | refused | stops: reason `unfunded` |
-| no feed, or none within the credit window | refused for now (stale) | slows: never stopped by an outage alone |
+| absent, or another payer's | refused | stops: reason `unfunded` |
+| no feed, or none within the credit window | refused for now (stale) | slows a sender the last fresh feed showed funded or lapsed; a sender it stopped (or did not list) stays stopped; before any feed, slows |
 
 So an unpaid sender is slowed, then stopped, as bflow's gate moves its
 channel from lapsed to delinquent, and is forwarded again on its first
-batch after the feed shows the channel funded. For a registered publisher
-the feed's `publishers` member is not read. A publisher the rule does not
-register is judged by `publishers` as above.
+batch after a fresh feed shows the channel funded. A stop is never lifted
+by staleness (ruled 2026-12-23). bflow lists a closed channel for a grace
+(one hour by default) and then leaves it out, which reads the same:
+stopped. For a registered publisher the feed's `publishers` member is not
+read. A publisher the rule does not register is judged by `publishers` as
+above.
 
-The feed's `payers` member is read with the same bounds: each payer key
-under the strict parser, `state` one of the three above, at most 64 channel
-ids a payer, each 64 lowercase hex characters, and at most 65,536 payers.
-A rule registers at most 65,536 channels; a key or an id that does not
-parse refuses the policy.
+The `channels` member is read entry by entry. An entry whose id is not 64
+lowercase hex characters, whose payer key fails the strict parser, whose
+`state` is not one of the three above, or that does not decode, is left
+out (read as not listed); it never refuses the document, which would make
+the feed stale for every publisher. More than 16,384 entries read as none
+(every registered sender stops; the rest of the document applies). The
+feed's `payers` member is not read. A rule registers at most 65,536
+channels; a key or an id that does not parse refuses the policy.
 
 Metrics: `bgw_router_channel_publishers` (registrations) and
 `bgw_router_channel_decisions_total{result="funded|slow|stopped|stale"}`,
@@ -259,9 +270,5 @@ leaves account for every forwarded byte.
 - evicting idle usage keys within an epoch (it needs a reset signal per key
   that bflow's meter honors), rather than holding them to the key bound and
   shedding past it;
-- whether a publisher that was dropped, or had no channel, before a feed
-  outage stays dropped past the credit window (bflow's own gate keeps a drop
-  the payer caused; this router throttles every publisher once the feed is
-  stale);
 - a tap reader that is not on the router's host (the tap is loopback only
   here).

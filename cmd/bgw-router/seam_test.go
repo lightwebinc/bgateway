@@ -50,7 +50,8 @@ func (f *fakeFeed) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // TestBflowSeamLoopback runs the router over TCP with a fake funded-state
 // feed on loopback and its usage tap: funded forwards everything, throttled
 // forwards the feed's token bucket, dropped forwards nothing, a feed outage
-// holds the last state for the credit window and then throttles, and a
+// keeps a drop and holds a funded state for the credit window and then
+// throttles, and a
 // funded feed restores forwarding. The tap's leaves account for every
 // forwarded byte.
 func TestBflowSeamLoopback(t *testing.T) {
@@ -161,13 +162,20 @@ func TestBflowSeamLoopback(t *testing.T) {
 	if n := send(3); n != 0 {
 		t.Fatalf("dropped: %d emitted", n)
 	}
-	// Outage: the last state holds for the credit window (600 ms), then
-	// every publisher is throttled; never dropped for the outage alone.
+	// Outage while dropped: the stop holds through it (staleness never
+	// lifts a stop).
 	feed.set("dropped", false)
-	down := time.Now()
+	time.Sleep(1700 * time.Millisecond) // past the window and the rounding
 	if n := send(2); n != 0 {
-		t.Fatalf("outage within the window: %d emitted", n)
+		t.Fatalf("outage while dropped: %d emitted", n)
 	}
+	// Outage while funded: the last state holds for the credit window
+	// (600 ms), then the publisher is throttled; never dropped for the
+	// outage alone.
+	feed.set("funded", true)
+	waitState(policy.FeedFunded)
+	feed.set("funded", false)
+	down := time.Now()
 	waitState(policy.FeedThrottled)
 	if held := time.Since(down); held < 500*time.Millisecond {
 		t.Fatalf("throttled after %v, before the credit window", held)

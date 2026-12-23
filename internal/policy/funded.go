@@ -25,10 +25,12 @@ import (
 // Fail functional: a feed that goes stale or unreachable changes nothing at
 // once. The last known state holds for the credit window, measured from the
 // feed's own generated_at (plus one second for its whole-second rounding);
-// past it every publisher is throttled (never dropped for an outage alone,
-// never funded without a feed) under a bucket no smaller than the rule's own
-// throttle. Before the first feed arrives every publisher is throttled under
-// the rule's own throttle.
+// past it every publisher is throttled (never newly dropped for an outage
+// alone, never funded without a feed) under a bucket no smaller than the
+// rule's own throttle, except one the last fresh feed stopped: staleness
+// never lifts a stop, which holds until a fresh feed shows the publisher
+// funded (ruling of 2026-12-23). Before the first feed arrives every
+// publisher is throttled under the rule's own throttle.
 
 // FundedRule is the policy document's "funded" member.
 type FundedRule struct {
@@ -102,8 +104,10 @@ const (
 	// DefaultCreditWindow applies when neither the rule nor the feed names
 	// one.
 	DefaultCreditWindow = time.Minute
-	// MaxPayerChannels bounds the channels a feed may list for one payer.
-	MaxPayerChannels = 64
+	// MaxFeedChannels bounds the channels member: a feed that lists more
+	// is read as listing none (every registered channel is then not
+	// funded); the rest of the document still applies.
+	MaxFeedChannels = 1 << 14
 	// MaxRuleChannels bounds the channels a funded rule may register.
 	MaxRuleChannels = 1 << 16
 	// FeedVersion is the feed's v.
@@ -136,25 +140,26 @@ type Feed struct {
 	CreditWindow time.Duration // zero when the feed names none
 	Throttle     FeedThrottle
 	Publishers   map[[33]byte]FeedState
-	// Payers is each payer key's state across its channels, and the
-	// channels: what the door reads for a publisher that pays by a
-	// registered channel.
-	Payers map[[33]byte]FeedPayer
+	// Channels is each channel's own payer and state (the feed's channels
+	// member): what the door reads for a publisher that pays by a
+	// registered channel. An entry that does not parse is left out, as if
+	// the feed did not list it.
+	Channels map[[32]byte]FeedChannel
 }
 
-// FeedPayer is one payer's entry in the feed.
-type FeedPayer struct {
-	State    FeedState
-	Channels [][32]byte
+// FeedChannel is one channel's entry in the feed.
+type FeedChannel struct {
+	Payer [33]byte
+	State FeedState
 }
 
 type feedDoc struct {
-	CreditWindowMS uint64               `json:"credit_window_ms"`
-	GeneratedAt    string               `json:"generated_at"`
-	Payers         map[string]payerDoc  `json:"payers"`
-	Publishers     map[string]feedEntry `json:"publishers"`
-	Throttle       FeedThrottle         `json:"throttle"`
-	V              uint64               `json:"v"`
+	CreditWindowMS uint64                     `json:"credit_window_ms"`
+	GeneratedAt    string                     `json:"generated_at"`
+	Channels       map[string]json.RawMessage `json:"channels"`
+	Publishers     map[string]feedEntry       `json:"publishers"`
+	Throttle       FeedThrottle               `json:"throttle"`
+	V              uint64                     `json:"v"`
 }
 
 type feedEntry struct {
@@ -162,11 +167,11 @@ type feedEntry struct {
 	State string `json:"state"`
 }
 
-type payerDoc struct {
-	Channels []string `json:"channels"`
-	Gate     string   `json:"gate"`
-	Since    string   `json:"since"`
-	State    string   `json:"state"`
+// channelDoc is a channel's entry, decoded one entry at a time so that an
+// entry that does not decode is left out rather than refusing the document.
+type channelDoc struct {
+	Payer string `json:"payer"`
+	State string `json:"state"`
 }
 
 // ParseFeed decodes a funded-state feed document. The byte bound comes
@@ -193,9 +198,6 @@ func ParseFeed(data []byte) (*Feed, error) {
 	if len(d.Publishers) > MaxFeedPublishers {
 		return nil, fmt.Errorf("%w: %d publishers, at most %d", ErrFeed, len(d.Publishers), MaxFeedPublishers)
 	}
-	if len(d.Payers) > MaxFeedPublishers {
-		return nil, fmt.Errorf("%w: %d payers, at most %d", ErrFeed, len(d.Payers), MaxFeedPublishers)
-	}
 	gen, err := time.Parse(feedTimeLayout, d.GeneratedAt)
 	if err != nil {
 		return nil, fmt.Errorf("%w: generated_at %q", ErrFeed, d.GeneratedAt)
@@ -220,32 +222,39 @@ func ParseFeed(data []byte) (*Feed, error) {
 		}
 		f.Publishers[pub] = st
 	}
-	if len(d.Payers) > 0 {
-		f.Payers = make(map[[33]byte]FeedPayer, len(d.Payers))
+	f.Channels = parseFeedChannels(d.Channels)
+	return f, nil
+}
+
+// parseFeedChannels reads the channels member, leaving out each entry that
+// does not parse (a channel id, a payer key or a state); past
+// MaxFeedChannels it reads none. A bad entry never refuses the document:
+// that would make the feed stale for every publisher.
+func parseFeedChannels(m map[string]json.RawMessage) map[[32]byte]FeedChannel {
+	if len(m) == 0 || len(m) > MaxFeedChannels {
+		return nil
 	}
-	for k, e := range d.Payers {
-		payer, err := parseFeedKey(k)
+	out := make(map[[32]byte]FeedChannel, len(m))
+	for k, raw := range m {
+		id, err := ParseChannelID(k)
 		if err != nil {
-			return nil, fmt.Errorf("%w: payer: %v", ErrFeed, err)
+			continue
+		}
+		var e channelDoc
+		if json.Unmarshal(raw, &e) != nil {
+			continue
+		}
+		pk, err := parseFeedKey(e.Payer)
+		if err != nil {
+			continue
 		}
 		st, err := parseFeedState(e.State)
 		if err != nil {
-			return nil, fmt.Errorf("%w: payer %s: %v", ErrFeed, k, err)
+			continue
 		}
-		if len(e.Channels) > MaxPayerChannels {
-			return nil, fmt.Errorf("%w: payer %s: %d channels, at most %d", ErrFeed, k, len(e.Channels), MaxPayerChannels)
-		}
-		fp := FeedPayer{State: st, Channels: make([][32]byte, 0, len(e.Channels))}
-		for _, c := range e.Channels {
-			id, err := ParseChannelID(c)
-			if err != nil {
-				return nil, fmt.Errorf("%w: payer %s: %v", ErrFeed, k, err)
-			}
-			fp.Channels = append(fp.Channels, id)
-		}
-		f.Payers[payer] = fp
+		out[id] = FeedChannel{Payer: pk, State: st}
 	}
-	return f, nil
+	return out
 }
 
 // ParseChannelID reads a channel id: 64 lowercase hex characters.
@@ -468,7 +477,8 @@ func (f *Funded) staleLocked(now time.Time) bool {
 
 // State is the publisher's state at now: the feed's entry (or the rule's
 // unknown state) while the feed is fresh or within its credit window, and
-// throttled once the window has passed or before any feed. A publisher the
+// throttled once the window has passed or before any feed, except that a
+// publisher the last fresh feed dropped stays dropped. A publisher the
 // rule registers a channel for is the judge's (SetJudge), asked outside the
 // rule's lock; throttled while no judge is set.
 func (f *Funded) State(pub [33]byte, now time.Time) FeedState {
@@ -482,13 +492,18 @@ func (f *Funded) State(pub [33]byte, now time.Time) FeedState {
 		return judge(pub, ch)
 	}
 	defer f.mu.Unlock()
-	if f.staleLocked(now) {
+	if f.feed == nil {
 		return FeedThrottled
 	}
-	if st, ok := f.feed.Publishers[pub]; ok {
-		return st
+	st, ok := f.feed.Publishers[pub]
+	if !ok {
+		st = f.unknown
 	}
-	return f.unknown
+	if f.staleLocked(now) && st != FeedDropped {
+		// Stale: slowed, but a stop is never lifted.
+		return FeedThrottled
+	}
+	return st
 }
 
 // throttleLocked is the bucket in force at now: the fresh feed's throttle,
@@ -557,18 +572,20 @@ func (f *Funded) Channels() int {
 type PayerAnswer struct {
 	// Have: a feed is held. GeneratedAt and Window are its generated_at
 	// and the credit window in force (plus generated_at's whole-second
-	// rounding): how long the answer stands.
+	// rounding): how long the answer stands. A held feed is always the
+	// last one that was fresh when applied.
 	Have        bool
 	GeneratedAt time.Time
 	Window      time.Duration
-	// Listed: the feed lists the payer with this channel; State is then the
-	// payer's state across its channels.
+	// Listed: the feed lists this channel with this payer; State is then
+	// the channel's own state.
 	Listed bool
 	State  FeedState
 }
 
-// Payer answers from the feed held whether it lists channel for payer, and
-// in which state. It never reads the network.
+// Payer answers from the feed held whether it lists channel, paid by
+// payer, and in which state: the channel's own, never the payer's across
+// its channels. It never reads the network.
 func (f *Funded) Payer(payer [33]byte, channel [32]byte) PayerAnswer {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -576,13 +593,8 @@ func (f *Funded) Payer(payer [33]byte, channel [32]byte) PayerAnswer {
 		return PayerAnswer{}
 	}
 	a := PayerAnswer{Have: true, GeneratedAt: f.feed.GeneratedAt, Window: f.windowLocked(f.feed) + feedRounding}
-	if e, ok := f.feed.Payers[payer]; ok {
-		for _, c := range e.Channels {
-			if c == channel {
-				a.Listed, a.State = true, e.State
-				break
-			}
-		}
+	if e, ok := f.feed.Channels[channel]; ok && e.Payer == payer {
+		a.Listed, a.State = true, e.State
 	}
 	return a
 }

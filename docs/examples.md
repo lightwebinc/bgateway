@@ -329,8 +329,9 @@ none is emitted and all 400 are counted under
 batches passed the check, so their stamps are used.
 
 The feed's freshness is measured from its own `generated_at`: a file whose
-writer stopped goes stale after the credit window, and every publisher is
-then throttled. The full contract is in [bflow-seam.md](bflow-seam.md).
+writer stopped goes stale after the credit window, and every publisher it
+showed funded or throttled is then throttled; one it dropped stays dropped
+(staleness never lifts a stop). The full contract is in [bflow-seam.md](bflow-seam.md).
 
 ## A live path: ping and a web page, both ways
 

@@ -18,11 +18,12 @@ import (
 
 	"github.com/lightwebinc/bcommon/door"
 
+	"github.com/lightwebinc/bgateway/internal/lab"
 	"github.com/lightwebinc/bgateway/internal/policy"
 )
 
-// fakeChannelFeed stands in for bflow's funded-state feed with the payer's
-// entry: its key, its channels and its state (bflow's gate maps a lapsed
+// fakeChannelFeed stands in for bflow's funded-state feed with one entry
+// of its channels member: the channel's payer and state (bflow's gate maps a lapsed
 // channel to "throttled", a delinquent one to "dropped"). It lists no
 // publishers, so a registered publisher is judged on its channel alone.
 type fakeChannelFeed struct {
@@ -48,15 +49,16 @@ func (f *fakeChannelFeed) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := time.Now().UTC().Format("2006-01-02T15:04:05Z")
-	fmt.Fprintf(w, `{"credit_window_ms":60000,"generated_at":%q,"payers":{%q:{"channels":[%q],"gate":%q,"since":%q,"state":%q}},"publishers":{},"subjects":{},"throttle":{"bytes_per_second":100000,"packets_per_second":1},"v":1}`,
-		now, f.payer, f.channel, f.gate, now, f.state)
+	fmt.Fprintf(w, `{"channels":{%q:{"gate":%q,"payer":%q,"since":%q,"state":%q}},"credit_window_ms":60000,"generated_at":%q,"payers":{},"publishers":{},"subjects":{},"throttle":{"bytes_per_second":100000,"packets_per_second":1},"v":1}`,
+		f.channel, f.gate, f.payer, now, f.state, now)
 }
 
 // TestChannelSeamLoopback: a publisher that pays the router by a channel
 // is admitted by the door on its channel id. Funded forwards everything; a
 // lapsed channel is slowed to the feed's bucket; a delinquent one is
 // stopped; paying again resumes forwarding. A feed outage holds the last
-// answer for the credit window, then slows the sender, never stops it.
+// answer for the credit window, then slows a paying sender (never stops
+// it) and keeps a stopped one stopped.
 func TestChannelSeamLoopback(t *testing.T) {
 	p := newPubOutputs(t, 32)
 	pubHex := hex.EncodeToString(p.id[:])
@@ -164,12 +166,26 @@ func TestChannelSeamLoopback(t *testing.T) {
 	// the second of generated_at's rounding), then slows; never stops.
 	feed.set("funded", "funded", false)
 	waitState(policy.FeedThrottled)
+	// A stopped sender stays stopped through an outage, and resumes on
+	// the first fresh feed that shows its channel funded.
+	feed.set("dropped", "delinquent", true)
+	waitState(policy.FeedDropped)
+	feed.set("dropped", "delinquent", false)
+	time.Sleep(2 * time.Second) // past the window and the rounding
+	if st := r.p.Funded().State(pk, time.Now()); st != policy.FeedDropped {
+		t.Fatalf("a stop lifted by an outage: %v", st)
+	}
+	if n := send(2); n != 0 {
+		t.Fatalf("stopped through the outage: %d emitted", n)
+	}
+	feed.set("funded", "funded", true)
+	waitState(policy.FeedFunded)
 
 	var m bytes.Buffer
 	r.WriteMetrics(&m)
 	r.feed.writeMetrics(printer(&m))
 	for _, want := range []string{
-		`bgw_router_policy_dropped_packets_total{reason="unfunded"} 3`,
+		`bgw_router_policy_dropped_packets_total{reason="unfunded"} 5`,
 		`bgw_router_policy_dropped_packets_total{reason="unfunded_throttle"} 2`,
 		`bgw_router_channel_publishers 1`,
 		`bgw_router_channel_decisions_total{result="funded"}`,
@@ -188,82 +204,147 @@ func TestChannelSeamLoopback(t *testing.T) {
 	}
 }
 
-// TestChannelJudge: the door's answers on the feed held, case by case.
-func TestChannelJudge(t *testing.T) {
+// judgeRig is a policy registering one publisher's channel under a rule
+// credit window, its channel door on a test clock, and a feed builder.
+type judgeRig struct {
+	t      *testing.T
+	pub    [33]byte
+	pubHex string
+	ch     string
+	f      *policy.Funded
+	now    time.Time
+}
+
+func newJudgeRig(t *testing.T, windowMs int) *judgeRig {
+	t.Helper()
 	p := newPubOutputs(t, 1)
-	pubHex := hex.EncodeToString(p.id[:])
-	ch := strings.Repeat("cd", 32)
+	j := &judgeRig{t: t, pub: p.id, pubHex: hex.EncodeToString(p.id[:]), ch: strings.Repeat("cd", 32),
+		now: time.Now().UTC().Truncate(time.Second)}
 	doc := fmt.Sprintf(`{
   "publisher": {"allow": [%q]},
   "topic": [%q],
   "inner_src": [{"prefix": "2001:db8:1::/48"}],
   "inner_dst": {"prefixes": ["2001:db8:2::/48"]},
-  "funded": {"credit_window_ms": 2000, "channels": {%q: %q}}
-}`, pubHex, topic, pubHex, ch)
+  "funded": {"credit_window_ms": %d, "channels": {%q: %q}}
+}`, j.pubHex, topic, windowMs, j.pubHex, j.ch)
 	pol, err := policy.Parse([]byte(doc), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := pol.Funded()
-	now := time.Now().UTC().Truncate(time.Second)
-	if _, err := newChannelDoor(f, func() time.Time { return now }); err != nil {
+	j.f = pol.Funded()
+	if _, err := newChannelDoor(j.f, func() time.Time { return j.now }); err != nil {
 		t.Fatal(err)
 	}
-	apply := func(gen time.Time, payers string) {
-		t.Helper()
-		fd, err := policy.ParseFeed([]byte(fmt.Sprintf(`{"credit_window_ms":60000,"generated_at":%q,"payers":{%s},"publishers":{%q:{"since":"x","state":"funded"}},"subjects":{},"throttle":{"bytes_per_second":1,"packets_per_second":1},"v":1}`,
-			gen.Format("2006-01-02T15:04:05Z"), payers, pubHex)))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := f.Apply(fd, now); err != nil {
-			t.Fatal(err)
-		}
+	return j
+}
+
+// chanEntry is a channels member entry.
+func chanEntry(id, payer, state string) string {
+	return fmt.Sprintf(`%q:{"gate":"x","payer":%q,"since":"x","state":%q}`, id, payer, state)
+}
+
+// apply applies a feed generated at gen with these channels entries; the
+// payer's aggregate in payers says funded, which the door never reads.
+func (j *judgeRig) apply(gen time.Time, channels ...string) {
+	j.t.Helper()
+	fd, err := policy.ParseFeed([]byte(fmt.Sprintf(`{"channels":{%s},"credit_window_ms":60000,"generated_at":%q,"payers":{%q:{"channels":[],"gate":"funded","since":"x","state":"funded"}},"publishers":{%q:{"since":"x","state":"funded"}},"subjects":{},"throttle":{"bytes_per_second":1,"packets_per_second":1},"v":1}`,
+		strings.Join(channels, ","), gen.Format("2006-01-02T15:04:05Z"), j.pubHex, j.pubHex)))
+	if err != nil {
+		j.t.Fatal(err)
 	}
-	entry := func(state, chans string) string {
-		return fmt.Sprintf(`%q:{"channels":[%s],"gate":"x","since":"x","state":%q}`, pubHex, chans, state)
+	if err := j.f.Apply(fd, j.now); err != nil {
+		j.t.Fatal(err)
+	}
+}
+
+func (j *judgeRig) state() policy.FeedState { return j.f.State(j.pub, j.now) }
+
+// TestChannelJudge: the door's answers on the feed held, case by case. The
+// registered channel's own state decides, never its payer's aggregate.
+func TestChannelJudge(t *testing.T) {
+	j := newJudgeRig(t, 2000)
+	other := strings.Repeat("01", 32)
+	stranger := hex.EncodeToString(lab.Key("channel judge stranger").PubKey().Compressed())
+	if stranger == j.pubHex {
+		t.Fatal("keys")
 	}
 	// No feed yet: slowed.
-	if st := f.State(p.id, now); st != policy.FeedThrottled {
+	if st := j.state(); st != policy.FeedThrottled {
 		t.Fatalf("no feed: %v", st)
 	}
 	for _, c := range []struct {
-		name   string
-		payers string
-		want   policy.FeedState
+		name     string
+		channels []string
+		want     policy.FeedState
 	}{
-		{"funded", entry("funded", fmt.Sprintf("%q", ch)), policy.FeedFunded},
-		{"lapsed", entry("throttled", fmt.Sprintf("%q", ch)), policy.FeedThrottled},
-		{"delinquent", entry("dropped", fmt.Sprintf("%q", ch)), policy.FeedDropped},
-		{"one of several", entry("funded", fmt.Sprintf("%q,%q", strings.Repeat("01", 32), ch)), policy.FeedFunded},
-		// The publishers member says funded; a registered publisher is the
-		// door's, and its channel is not this payer's.
-		{"another channel", entry("funded", fmt.Sprintf("%q", strings.Repeat("ef", 32))), policy.FeedDropped},
-		{"payer not listed", "", policy.FeedDropped},
+		{"funded", []string{chanEntry(j.ch, j.pubHex, "funded")}, policy.FeedFunded},
+		{"lapsed", []string{chanEntry(j.ch, j.pubHex, "throttled")}, policy.FeedThrottled},
+		{"delinquent", []string{chanEntry(j.ch, j.pubHex, "dropped")}, policy.FeedDropped},
+		// A closed registered channel beside a funded one of the same payer
+		// (the payer's aggregate reads funded): refused.
+		{"closed beside a funded one", []string{chanEntry(j.ch, j.pubHex, "dropped"), chanEntry(other, j.pubHex, "funded")}, policy.FeedDropped},
+		{"funded beside a closed one", []string{chanEntry(j.ch, j.pubHex, "funded"), chanEntry(other, j.pubHex, "dropped")}, policy.FeedFunded},
+		{"another payer's channel", []string{chanEntry(j.ch, stranger, "funded")}, policy.FeedDropped},
+		{"channel absent", []string{chanEntry(other, j.pubHex, "funded")}, policy.FeedDropped},
+		{"no channels", nil, policy.FeedDropped},
 	} {
-		now = now.Add(time.Second)
-		apply(now, c.payers)
-		if st := f.State(p.id, now); st != c.want {
+		j.now = j.now.Add(time.Second)
+		j.apply(j.now, c.channels...)
+		if st := j.state(); st != c.want {
 			t.Errorf("%s: %v, want %v", c.name, st, c.want)
 		}
 	}
-	// Stale (past the rule's window of 2 s plus the rounding): slowed.
-	apply(now, entry("dropped", fmt.Sprintf("%q", ch)))
-	now = now.Add(3 * time.Second)
-	if st := f.State(p.id, now); st != policy.FeedThrottled {
-		t.Fatalf("stale: %v", st)
+
+	// Stale (past the rule's window of 2 s plus the rounding): a funded or
+	// lapsed channel is slowed; a stopped one stays stopped until a fresh
+	// feed shows it funded.
+	j.now = j.now.Add(time.Second)
+	j.apply(j.now, chanEntry(j.ch, j.pubHex, "funded"))
+	j.now = j.now.Add(3 * time.Second)
+	if st := j.state(); st != policy.FeedThrottled {
+		t.Fatalf("stale, was funded: %v", st)
 	}
-	now = now.Add(-3 * time.Second)
+	j.apply(j.now, chanEntry(j.ch, j.pubHex, "dropped"))
+	j.now = j.now.Add(3 * time.Second)
+	if st := j.state(); st != policy.FeedDropped {
+		t.Fatalf("stale, was stopped: %v", st)
+	}
+	j.apply(j.now, chanEntry(other, j.pubHex, "funded"))
+	j.now = j.now.Add(3 * time.Second)
+	if st := j.state(); st != policy.FeedDropped {
+		t.Fatalf("stale, was absent: %v", st)
+	}
+	j.apply(j.now, chanEntry(j.ch, j.pubHex, "funded"))
+	if st := j.state(); st != policy.FeedFunded {
+		t.Fatalf("paid: %v", st)
+	}
 
 	// The source maps the feed to the door's states.
-	src := feedChannels{f}
-	var k [33]byte
-	copy(k[:], p.id[:])
+	src := feedChannels{j.f}
 	var id [32]byte
-	_, _ = hex.Decode(id[:], []byte(ch))
-	apply(now.Add(time.Second), entry("throttled", fmt.Sprintf("%q", ch)))
-	if a := src.Channel(k, id); a.State != door.ChannelLapsed || a.Window != 3*time.Second {
+	_, _ = hex.Decode(id[:], []byte(j.ch))
+	j.apply(j.now, chanEntry(j.ch, j.pubHex, "throttled"))
+	if a := src.Channel(j.pub, id); a.State != door.ChannelLapsed || a.Window != 3*time.Second {
 		t.Fatalf("source: %+v", a)
+	}
+}
+
+// TestChannelJudgeLongWindow: under a credit window of five minutes a
+// funded channel stays funded for the whole window, past the door's own
+// one-minute default, and is slowed only once the window has passed.
+func TestChannelJudgeLongWindow(t *testing.T) {
+	j := newJudgeRig(t, 300_000)
+	gen := j.now
+	j.apply(gen, chanEntry(j.ch, j.pubHex, "funded"))
+	for _, d := range []time.Duration{0, 2 * time.Minute, 4 * time.Minute, 5 * time.Minute} {
+		j.now = gen.Add(d)
+		if st := j.state(); st != policy.FeedFunded {
+			t.Fatalf("t+%v: %v", d, st)
+		}
+	}
+	j.now = gen.Add(5*time.Minute + time.Second)
+	if st := j.state(); st != policy.FeedThrottled {
+		t.Fatalf("past the window: %v", st)
 	}
 }
 
