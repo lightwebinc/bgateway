@@ -1331,10 +1331,17 @@ func TestDialCost(t *testing.T) {
 	began := time.Now()
 	w.start(dial, tab, false)
 	wait(t, "four tries", func() bool { return accepts.Load() >= 4 })
+	four := time.Since(began)
 	// Three waits of a second to a second and a quarter. Were each put off
 	// twice as long as the last, the fourth try would come after seven.
-	if d := time.Since(began); d > 5500*time.Millisecond {
+	if d := four; d > 5500*time.Millisecond {
 		t.Fatalf("four tries took %s: a stream closed before any answer put the next try off", d)
+	}
+	// The fourth in a row with no answer puts the fifth off: it does not
+	// come a second and a quarter later, as the others did.
+	time.Sleep(1600 * time.Millisecond)
+	if n := accepts.Load(); n != 4 {
+		t.Fatalf("%d tries: the wait did not grow after streams that were not answered", n)
 	}
 	if s, n := spent(), accepts.Load(); s < n || s > n+1 {
 		t.Fatalf("%d stamps spent on %d streams that were closed before any answer", s, n)
@@ -1427,8 +1434,10 @@ func TestDisplacement(t *testing.T) {
 		t.Fatal("the link changed streams twice in a moment")
 	}
 	linked(t, dial, ans)
-	if ans.n.Counters.LinkDisplaced.Load() != 2 {
-		t.Fatalf("%d streams displaced", ans.n.Counters.LinkDisplaced.Load())
+	// The moment is no longer than the peer's wait between tries (a second
+	// here): its own next stream was not refused.
+	if ans.n.Counters.LinkDisplaced.Load() != 2 || ans.n.Counters.LinkTooSoon.Load() != 1 {
+		t.Fatalf("%d streams displaced, %d refused", ans.n.Counters.LinkDisplaced.Load(), ans.n.Counters.LinkTooSoon.Load())
 	}
 }
 
@@ -1477,5 +1486,145 @@ func TestClearBatchAsOpening(t *testing.T) {
 	if ans.n.Counters.InDelivered.Load() != before+1 {
 		t.Fatalf("the batch was not delivered by the topic after it was shown as an opening: %d replays",
 			ans.n.chk.Counters.Refused[fabric.Duplicate].Load())
+	}
+}
+
+// Streams that open and are not answered cost a stamp each, so the wait
+// between them grows: over a day against a peer that takes every stream and
+// answers none, a gateway spends a few hundred stamps, not one a second.
+// The first three in a row cost no more wait: a stream lost to a flood is
+// tried again at once.
+func TestUnansweredDay(t *testing.T) {
+	for k := range flatTries + 1 {
+		if w := retryWait(time.Second, k); w != time.Second {
+			t.Fatalf("after %d unanswered streams the wait is %s", k, w)
+		}
+	}
+	if retryWait(time.Second, flatTries+1) != 2*time.Second || retryWait(time.Second, 1000) != unansweredWait ||
+		retryWait(10*time.Minute, 1000) != 10*time.Minute {
+		t.Fatal("the wait does not double up to its limit")
+	}
+	streams := 0
+	for at := time.Duration(0); at < 24*time.Hour; at += retryWait(time.Second, streams) {
+		streams++
+	}
+	if streams > 24*12+flatTries+10 {
+		t.Fatalf("%d stamps in a day on a peer that answers nothing", streams)
+	}
+}
+
+// The end that opens waits for the peer's answer no longer than the end
+// that answers waits for an opening: a peer that takes the stream and says
+// nothing is left, and the next locator tried.
+func TestSilentPeer(t *testing.T) {
+	was := firstAnswer
+	firstAnswer = 300 * time.Millisecond
+	t.Cleanup(func() { firstAnswer = was })
+	w, a, b1, b2, _ := three(t, "tm_site_test", false, 0x78)
+	dial, ans, _ := ends(a, b1, b2)
+	second, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := objfmt.TopicID("tm_site_test")
+	tab := &grants.Table{Network: id, Sequence: 1, Issued: 1, Expiry: 1 << 40,
+		Grants: []grants.Grant{grantOf(id, a, "2001:db8:a::/48"), grantOf(id, b1, "2001:db8:b::/48")},
+		Routes: []grants.Route{routeOf(id, a, "a", "2001:db8:a::/64"), routeOf(id, b1, "b", "2001:db8:b::/64")}}
+	for i := range tab.Routes {
+		if tab.Routes[i].Gateway == ans.id {
+			tab.Routes[i].Locators = append(tab.Routes[i].Locators,
+				grants.Locator{Addr: netip.MustParseAddrPort(second.Addr().String()), Priority: 2, Weight: 1, Transport: grants.TransportLink})
+		}
+	}
+	var got [2]atomic.Int64
+	for i, ln := range []net.Listener{ans.ll, second} {
+		t.Cleanup(func() { ln.Close() })
+		go func() {
+			for {
+				c, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				got[i].Add(1)
+				t.Cleanup(func() { c.Close() }) // held, and silent
+			}
+		}()
+	}
+	w.start(dial, tab, false)
+	wait(t, "both locators to be tried", func() bool { return got[0].Load() >= 1 && got[1].Load() >= 1 })
+	if got[0].Load() != 1 || got[1].Load() != 1 {
+		t.Fatalf("the locators were tried %d and %d times", got[0].Load(), got[1].Load())
+	}
+}
+
+// An opening kept from a try that did not connect is not sent once it is
+// too old for the peer to answer: the stream opens with a new offer.
+func TestStaleOpeningNotSent(t *testing.T) {
+	life := openingLife
+	openingLife = 200 * time.Millisecond
+	t.Cleanup(func() { openingLife = life })
+	w, a, b1, b2, _ := three(t, "tm_site_test", false, 0x88)
+	dial, ans, _ := ends(a, b1, b2)
+	id := objfmt.TopicID("tm_site_test")
+	tab := &grants.Table{Network: id, Sequence: 1, Issued: 1, Expiry: 1 << 40,
+		Grants: []grants.Grant{grantOf(id, a, "2001:db8:a::/48"), grantOf(id, b1, "2001:db8:b::/48")},
+		Routes: []grants.Route{routeOf(id, a, "a", "2001:db8:a::/64"), routeOf(id, b1, "b", "2001:db8:b::/64")}}
+	addr := ans.ll.Addr().String()
+	_ = ans.ll.Close() // the peer is away
+	spent := func() uint32 { dial.st.mu.Lock(); defer dial.st.mu.Unlock(); return dial.st.next }
+	w.start(dial, tab, false)
+	wait(t, "the opening", func() bool { return spent() == 1 })
+	time.Sleep(1500 * time.Millisecond) // a try or two more, the opening too old by then
+	if spent() != 1 {
+		t.Fatalf("%d stamps spent on a peer that is away", spent())
+	}
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		t.Skipf("the peer's address could not be taken again: %v", err)
+	}
+	defer ln.Close()
+	c, err := ln.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, _, err := link.ReadFrame(c); err != nil {
+		t.Fatal(err)
+	}
+	if spent() != 2 {
+		t.Fatalf("%d stamps spent: the stream opened with the offer made %s before", spent(), "the peer came back")
+	}
+}
+
+// One source holds at most its share of the delivery connections: one more
+// from it closes its own most silent, and no other source's.
+func TestDeliverShare(t *testing.T) {
+	w, a, _, _, tab := three(t, "tm_site_test", true, 0x98)
+	w.conns = 32
+	w.start(a, tab, true)
+	if a.n.feedShare() != 8 {
+		t.Fatalf("a share of %d in 32", a.n.feedShare())
+	}
+	other := from(t, a.dl, "127.0.0.8") // the most silent of all
+	wait(t, "the other source", func() bool { return a.feeds() == 1 })
+	var mine []net.Conn
+	for i := range 8 {
+		mine = append(mine, from(t, a.dl, "127.0.0.7"))
+		wait(t, "a connection", func() bool { return a.feeds() == i+2 })
+	}
+	from(t, a.dl, "127.0.0.7")
+	wait(t, "the source's own to make room", func() bool { return a.n.Counters.TopicEvicted.Load() == 1 })
+	_ = mine[0].SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, err := mine[0].Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+		t.Fatalf("the source's most silent connection was kept: %v", err)
+	}
+	rec := objfmt.EncodeBEEFDelivery(objfmt.TopicID("tm_other"), []byte("x"))
+	if _, err := other.Write(rec); err != nil {
+		t.Fatal(err)
+	}
+	wait(t, "the other source's record", func() bool { return a.n.Counters.TopicRecords.Load() == 1 })
+	if a.feeds() != 9 {
+		t.Fatalf("%d connections held", a.feeds())
 	}
 }

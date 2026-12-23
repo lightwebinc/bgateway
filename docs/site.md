@@ -125,7 +125,7 @@ rules added:
 | Rule | Why |
 |---|---|
 | A stream takes a link only after its opening frames (sheets, then one carrier) have verified: the peer's signature, a stamp not used before, and an offer made out to this gateway within the last 70 s | until then a stream touches no link, so a stranger can neither hold a peer's link nor keep the peer from it. Everything is read before anything is checked: a stream that stops short costs no check |
-| A stream that verifies takes the link from the stream that had it, at most once in 5 s | a peer that restarted is back at once (`link_displaced`); a second change inside 5 s is refused (`link_too_soon`) and the peer tries again after `link.retry`, so a link cannot be made to flap |
+| A stream that verifies takes the link from the stream that had it, at most once in 5 s, or in `link.retry` when that is shorter | a peer that restarted is back at once (`link_displaced`); a second change inside that time is refused (`link_too_soon`) and the peer tries again after `link.retry`, so a link cannot be made to flap and a peer's own next try is not refused for its last |
 | A link carries traffic only once the peer has answered an offer made on that stream | an offer of the peer's proves nothing by itself: someone who read one can show it. The end that opens offers a second time, naming the answering end's offer, so both ends hold the proof |
 
 A stream costs the end that opens it one stamp when it is cut before the
@@ -136,9 +136,17 @@ answers spends nothing until that offer has verified.
 The end that opens makes its offer before it connects, so sheet and offer
 leave with the connection. A try that does not connect costs nothing more:
 the offer made for it is kept for the next try for 30 s, and none is made
-ahead again until a connection has opened. Every try comes `link.retry`
-after the last, and up to a quarter more, at random. A stream closed before
-any answer does not put the next try off.
+ahead again until a connection has opened. Such a try comes `link.retry`
+after the last, and up to a quarter more, at random.
+
+A stream that opened and brought no offer of the peer's back has cost its
+stamp, whether the peer closed it or said nothing for 10 s (the end that
+opens waits no longer for an answer, and starts its next try at the next
+locator). The first three such streams in a row are tried again after
+`link.retry`, so a stream lost to a flood costs no wait. From the fourth the
+wait doubles each time, up to 5 minutes, and an offer of the peer's taken
+sets it back. A peer that takes every stream and answers none, as one still
+on an older static file does, costs about 300 stamps a day.
 
 The end that answers bounds what it does for streams it does not know yet:
 
@@ -150,8 +158,10 @@ The end that answers bounds what it does for streams it does not know yet:
 
 `plane.deliver` is counted apart from `link.listen`: nothing that connects
 to one closes or refuses a connection to the other. It holds at most
-`plane.max_connections`; one more closes the connection that has been
-silent longest (`topic_evicted`).
+`plane.max_connections`, and of those at most a quarter (and at least 4)
+from one source, an IPv4 address or an IPv6 /64. One more closes the
+connection that has been silent longest, of that source's own when it is
+the source that is full (`topic_evicted`).
 
 ## The configuration file
 
@@ -188,7 +198,7 @@ Each network:
 | `plane.topic` | none | the name the plane carries the network under, at most 64 bytes; required with any other `plane` field |
 | `plane.submit` | none | the plane's ingress: submission records are written here |
 | `plane.deliver` | none | accept delivery records here |
-| `plane.max_connections` | `256` | connections held at `plane.deliver`, 1 to 4096 |
+| `plane.max_connections` | `256` | connections held at `plane.deliver`, 1 to 4096; one source holds at most a quarter of them, and at least 4 |
 | `plane.copies` | none | other gateways' `plane.deliver` addresses: each topic batch is also written to each (a lab without a plane) |
 | `batch_packets`, `batch_wait` | `8`, `5ms` | packets in a batch, and the longest one waits |
 | `sheet_every` | `16` | every this many topic batches carry the sheet's proof |
@@ -377,11 +387,14 @@ One JSON line per network. Each counter is one cause.
 |---|---|
 | The static file is read once at start | a new file needs a restart; a network stops itself when its file or the gateway's grant ends |
 | A network that cannot be attached at start ends the gateway | only files that do not check are skipped; a device, VRF or listener that cannot be opened is an error for the whole start |
+| A network that stopped alone stays down | it starts again only with the gateway, on a restart |
+| The line of openings to verify is not shared out by source | one source that knows the name of a gateway this one answers can fill the 64 places, and others are then ended unchecked until it empties (`link_check_busy`) |
+| A plane that delivers from one address is held to a quarter of `plane.max_connections` | raise `plane.max_connections` for a plane that opens more |
 | A flood from many addresses can cost a peer a try | a peer's opening leaves with its connection, so it is seldom still waited on when a stream is chosen to make room; when it is, the peer tries again after `link.retry`, at one stamp |
 | A flood from a peer's own address, or IPv6 /64, shares its two places | gateways behind one address with a flooding host can lose tries to it |
 | The first stream after a peer could not be reached for 30 s is slower to speak | its offer is made after the connection opens, not before, so it is waited on for longer |
 | A stream cut on its way can be shown once | an offer made out to this gateway within the last 70 s that it never read takes the link's stream from the peer until the peer opens the next one (`link.retry`); it carries no traffic meanwhile, and costs this gateway one stamp |
-| The end that opens pays for every stream | one stamp for each stream that connects and is not answered, one every `link.retry` for as long as that lasts; two for a stream that is answered |
+| The end that opens pays for every stream | one stamp for each stream that connects and is not answered: three at `link.retry`, then at a wait that doubles up to 5 minutes, about 300 a day; two for a stream that is answered |
 | A silent `plane.deliver` connection is closed after 10 minutes | the sender opens a new one; this gateway's own `plane.copies` do so before they write |
 | A killed gateway leaves its VRF and, until it starts again, its VLAN sub-interface | the next start takes both over; the VRF then stays after a clean stop |
 | The owner signs the whole table | envelope kinds 2 and 3 (one grant, one route signed on its own) are named and not read |

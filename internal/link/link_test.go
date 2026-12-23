@@ -1291,4 +1291,13 @@ func TestOpening(t *testing.T) {
 	if spent() != 3 { // the discarded one, this one, and the offer that confirms
 		t.Fatalf("%d stamps spent", spent())
 	}
+	// An opening a stream has taken is the stream's: discarding it does
+	// nothing.
+	a.g.Discard(op)
+	a.g.mu.Lock()
+	kept := a.g.offers[op.ref] != nil
+	a.g.mu.Unlock()
+	if !kept {
+		t.Fatal("a discard took the key of an offer a stream runs on")
+	}
 }

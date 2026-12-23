@@ -297,7 +297,7 @@ type Network struct {
 	pendMu  sync.Mutex
 	pending []waiter
 	feedMu  sync.Mutex
-	feeds   map[net.Conn]*atomic.Int64 // each delivery connection's last record, unix nanoseconds
+	feeds   map[net.Conn]*feed // the delivery connections
 
 	checks chan struct{} // one token for each opening being verified
 	queued atomic.Int64  // openings waiting for a token
@@ -365,7 +365,7 @@ func New(cfg Config) (*Network, error) {
 		return nil, fmt.Errorf("%w: the gateway's address %v is outside every prefix it holds a grant for", ErrConfig, cfg.Address)
 	}
 	n := &Network{cfg: cfg, network: objfmt.TopicID(cfg.Topic), profile: stamp.Profile(), peers: map[[33]byte]*peer{},
-		icmpTokens: tooBigPerSecond, icmpAt: now, feeds: map[net.Conn]*atomic.Int64{}, checks: make(chan struct{}, MaxChecks)}
+		icmpTokens: tooBigPerSecond, icmpAt: now, feeds: map[net.Conn]*feed{}, checks: make(chan struct{}, MaxChecks)}
 	if n.cfg.Plane.MaxConnections <= 0 {
 		n.cfg.Plane.MaxConnections = DefaultDeliverConns
 	}
@@ -658,26 +658,47 @@ func (n *Network) admitLink(c net.Conn) func() {
 	}
 }
 
-// admitFeed counts a connection at the delivery listener, at most
-// Plane.MaxConnections: one more closes the one that has been silent
-// longest.
+// feed is one delivery connection: where it came from and when it last
+// brought a record, in unix nanoseconds.
+type feed struct {
+	src  netip.Prefix
+	last atomic.Int64
+}
+
+// feedShare is how many delivery connections one source may hold: a
+// quarter of them all, and at least 4.
+func (n *Network) feedShare() int { return max(n.cfg.Plane.MaxConnections/4, 4) }
+
+// admitFeed counts a connection at the delivery listener: at most
+// feedShare from one source and Plane.MaxConnections in all. One more
+// closes the one that has been silent longest, of its own source's when
+// that is what is full.
 func (n *Network) admitFeed(c net.Conn) func() {
-	last := &atomic.Int64{}
-	last.Store(time.Now().UnixNano())
+	f := &feed{src: sourceOf(c)}
+	f.last.Store(time.Now().UnixNano())
 	n.feedMu.Lock()
-	if len(n.feeds) >= n.cfg.Plane.MaxConnections {
+	same := 0
+	for _, o := range n.feeds {
+		if o.src == f.src {
+			same++
+		}
+	}
+	if own := same >= n.feedShare(); own || len(n.feeds) >= n.cfg.Plane.MaxConnections {
 		var idle net.Conn
 		var since int64
-		for f, at := range n.feeds {
-			if t := at.Load(); idle == nil || t < since {
-				idle, since = f, t
+		for k, o := range n.feeds {
+			if own && o.src != f.src {
+				continue
+			}
+			if t := o.last.Load(); idle == nil || t < since {
+				idle, since = k, t
 			}
 		}
 		_ = idle.Close()
 		delete(n.feeds, idle)
 		n.Counters.TopicEvicted.Add(1)
 	}
-	n.feeds[c] = last
+	n.feeds[c] = f
 	n.feedMu.Unlock()
 	var once sync.Once
 	return func() {
@@ -729,7 +750,9 @@ func (n *Network) serve(ctx context.Context, p *peer, conn net.Conn, held [][2][
 	if old := p.cur.Load(); old != nil {
 		// A link is taken from a running stream at most once in a while:
 		// whoever holds fresh offers of the peer's cannot make it flap.
-		if now := time.Now(); now.Sub(p.taken) < displaceEvery {
+		// The moment is no longer than Retry, so that a peer's own next
+		// try is never refused for its last.
+		if now := time.Now(); now.Sub(p.taken) < min(displaceEvery, n.cfg.Retry) {
 			p.take.Unlock()
 			n.Counters.LinkTooSoon.Add(1)
 			return errors.New("site: the link changed streams a moment ago")
@@ -898,8 +921,33 @@ func (n *Network) opening(ctx context.Context, held [][2][]byte, car []byte) (*p
 // variable for the tests.
 var openingLife = 30 * time.Second
 
-// dial keeps p's link open: it tries the peer's locators in order and waits
-// Retry (and up to a quarter more, at random) between tries.
+// flatTries is how many streams in a row may go unanswered before the wait
+// between tries grows, and unansweredWait the longest it grows to.
+const (
+	flatTries      = 3
+	unansweredWait = 5 * time.Minute
+)
+
+// firstAnswer is how long the end that opens waits for an offer of the
+// peer's: as long as the end that answers waits for the opening. A variable
+// for the tests.
+var firstAnswer = link.DefaultFirstFrame
+
+// retryWait is the wait before the next try after unanswered streams in a
+// row: streams that opened, were written to, and ended or timed out with no
+// offer of the peer's taken. The first flatTries cost no more wait (a
+// stream lost to a flood is tried again at once); after them the wait
+// doubles, up to unansweredWait, since each such stream costs a stamp.
+func retryWait(retry time.Duration, unanswered int) time.Duration {
+	w := retry
+	for i := flatTries; i < unanswered && w < unansweredWait; i++ {
+		w *= 2
+	}
+	return min(w, max(unansweredWait, retry))
+}
+
+// dial keeps p's link open: it tries the peer's locators in turn and waits
+// between tries, and up to a quarter more, at random.
 //
 // A stream costs this gateway a stamp for the offer it opens with: the end
 // that answers spends nothing until that offer has verified, so the one
@@ -908,12 +956,15 @@ var openingLife = 30 * time.Second
 // connected and not yet spoken. An offer whose connection did not open is
 // kept for the next try while it is fresh; after a try that did not
 // connect none is made ahead, so a peer that is away costs one stamp, not
-// one a try. A stream that was opened and closed before any answer has
-// cost its one stamp, and the next try is not put off longer for it.
+// one a try, and is tried every Retry. A stream that opened and brought no
+// offer of the peer's back, closed or silent for firstAnswer alike, has
+// cost its stamp: see retryWait. The next try then starts at the next
+// locator.
 func (n *Network) dial(ctx context.Context, p *peer) {
 	var op *link.Opening
 	defer func() { p.g.Discard(op) }()
 	reached := true
+	unanswered, at := 0, 0
 	for ctx.Err() == nil {
 		if op != nil && n.cfg.Now().Sub(op.Made()) > openingLife {
 			p.g.Discard(op)
@@ -930,7 +981,8 @@ func (n *Network) dial(ctx context.Context, p *peer) {
 			}
 		}
 		reached = false
-		for _, loc := range p.locators {
+		for i := range p.locators {
+			loc := p.locators[(at+i)%len(p.locators)]
 			conn, err := (&net.Dialer{Timeout: 10 * time.Second}).DialContext(ctx, "tcp", loc.String())
 			if err != nil {
 				continue // the next locator
@@ -938,21 +990,35 @@ func (n *Network) dial(ctx context.Context, p *peer) {
 			reached = true
 			stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 			taken := p.g.Counters.Offers.Load()
+			late := time.AfterFunc(firstAnswer, func() {
+				if p.g.Counters.Offers.Load() == taken {
+					_ = conn.Close() // the peer did not answer
+				}
+			})
 			err = n.serve(ctx, p, conn, nil, nil, op)
-			op = nil
+			late.Stop()
 			stop()
+			p.g.Discard(op) // if the stream ended before it was written
+			op = nil
 			if ctx.Err() == nil {
 				n.cfg.Logf("link to %x at %v ended: %v", p.key[:8], loc, err)
 			}
-			if p.g.Counters.Offers.Load() != taken || n.fatal.Load() != nil {
-				break
+			if p.g.Counters.Offers.Load() != taken {
+				unanswered = 0
+			} else {
+				unanswered++
+				at = (at + i + 1) % len(p.locators)
 			}
 			break // one stream a turn: each costs a stamp
 		}
 		if n.fatal.Load() != nil {
 			return
 		}
-		wait := n.cfg.Retry + time.Duration(rand.Int64N(int64(n.cfg.Retry)/4+1)) //nolint:gosec // jitter
+		wait := n.cfg.Retry
+		if reached {
+			wait = retryWait(n.cfg.Retry, unanswered)
+		}
+		wait += time.Duration(rand.Int64N(int64(wait)/4 + 1)) //nolint:gosec // jitter
 		select {
 		case <-ctx.Done():
 		case <-time.After(wait):
@@ -1095,7 +1161,7 @@ func (n *Network) deliveries(ctx context.Context, conn net.Conn) {
 		}
 		n.Counters.TopicRecords.Add(1)
 		if last != nil {
-			last.Store(time.Now().UnixNano())
+			last.last.Store(time.Now().UnixNano())
 		}
 		n.Delivery(ctx, rec.Bytes())
 	}
