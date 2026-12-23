@@ -130,9 +130,31 @@ func TestNext(t *testing.T) {
 	if g, v := tab.Next(a("2001:db8:c::9"), 1, t0, all); v != Unicast || g != gwC {
 		t.Fatalf("known: %v", v)
 	}
-	// The route's grant has ended: it reaches nothing.
-	if _, v := tab.Next(a("2001:db8:c::9"), 1, t0.Add(500*time.Second), all); v != Topic {
-		t.Fatalf("an ended grant: %v", v)
+	// The route's grant has ended: it reaches nothing, and what it named is
+	// not sent in the clear instead.
+	if _, v := tab.Next(a("2001:db8:c::9"), 1, t0.Add(500*time.Second), all); v != NoPath {
+		t.Fatalf("an ended route's destination: %v", v)
+	}
+	// Inside a member's grant and inside no route: no path, never the topic.
+	if _, v := tab.Next(a("2001:db8:b:1::9"), 1, t0, all); v != NoPath {
+		t.Fatalf("another member's grant with no route: %v", v)
+	}
+	if _, v := tab.Next(a("2001:db8:c:1::9"), 1, t0.Add(500*time.Second), all); v != NoPath {
+		t.Fatalf("an ended grant with no route: %v", v)
+	}
+	// A route no grant stands under reaches nothing, and what it names is
+	// still not sent in the clear.
+	loose := table()
+	loose.Routes = append(loose.Routes, rt(gwC, "c", 100, end, "[2001:db8:ffff::c]:8750", "2001:db8:e::/64"))
+	lt, err := New(loose, gwA, 7, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, v := lt.Next(a("2001:db8:e::9"), 1, t0, all); v != NoPath {
+		t.Fatalf("a route with no grant under it: %v", v)
+	}
+	if _, v := tab.Next(a("2001:db8:a:1::9"), 1, t0, all); v != Local {
+		t.Fatalf("this gateway's grant with no route: %v", v)
 	}
 	if _, v := tab.Next(a("2001:db8:c::9"), 1, t0, func([33]byte) bool { return false }); v != NoPath {
 		t.Fatalf("down: %v", v)
@@ -289,6 +311,17 @@ func TestTooBig(t *testing.T) {
 	// No answer to an error, or to a source nothing can be sent to.
 	if _, ok := TooBig(ans, ai, 1280, from); ok {
 		t.Fatal("an error answered with an error")
+	}
+	// A fragment after the first is never answered, whatever it carries.
+	later := in
+	later.Fragment, later.Later = true, true
+	if _, ok := TooBig(pkt, later, 1280, from); ok {
+		t.Fatal("a later fragment was answered")
+	}
+	first := in
+	first.Fragment = true
+	if _, ok := TooBig(pkt, first, 1280, from); !ok {
+		t.Fatal("a first fragment was not answered")
 	}
 	for _, src := range []string{"::", "ff02::1", "::1"} {
 		p, pi := udp(src, "2001:db8:b::10", 1, 2, 3000)

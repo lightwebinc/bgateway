@@ -212,7 +212,9 @@ func (t *Table) Prefixes(now time.Time) []netip.Prefix {
 
 // Next says where a packet for dst goes. flow is the packet's FlowHash; up
 // reports whether a link to a gateway can carry a batch now. The longest
-// prefix with a live route decides. Among its gateways that are up, the
+// prefix with a live route decides; with none, a destination the file names
+// at all (a route that has ended, or anyone's grant) has no path, and only
+// one it does not name goes to the topic. Among its gateways that are up, the
 // highest preference wins, and of several with that preference the flow
 // picks one: the same one for every packet of the flow, and when a gateway
 // stops, only its flows move.
@@ -222,6 +224,7 @@ func (t *Table) Next(dst netip.Addr, flow uint64, now time.Time, up func([33]byt
 		return none, Topic
 	}
 	at := unix(now)
+	named := false
 	for _, n := range t.bits {
 		if n > dst.BitLen() {
 			continue
@@ -231,6 +234,7 @@ func (t *Table) Next(dst netip.Addr, flow uint64, now time.Time, up func([33]byt
 			continue
 		}
 		rs := t.routes[p]
+		named = named || len(rs) > 0
 		live := false
 		var best *route
 		var bestScore uint64
@@ -258,6 +262,23 @@ func (t *Table) Next(dst netip.Addr, flow uint64, now time.Time, up func([33]byt
 			return none, NoPath
 		}
 	}
+	// What the static file names is never sent in the clear: a destination
+	// inside any route of the file, ended or not, or inside any member's
+	// grant, has no path until a sealed one exists. Only what no route and
+	// no grant covers goes to the topic.
+	if named {
+		return none, NoPath
+	}
+	for key, hs := range t.grants {
+		for _, h := range hs {
+			if h.prefix.Contains(dst) {
+				if key == t.self {
+					return none, Local
+				}
+				return none, NoPath
+			}
+		}
+	}
 	return none, Topic
 }
 
@@ -272,7 +293,7 @@ func mix(x uint64) uint64 {
 
 // FlowHash is the hash a sender shares load by: the inner source and
 // destination, the upper-layer protocol and, where the packet shows them,
-// its ports. Every packet of a flow gives the same value, so a flow keeps
+// its ports (the flow label is not read). Every packet of a flow gives the same value, so a flow keeps
 // to one gateway and its packets keep their order. A fragment shows no
 // ports that its later fragments would also show, so no fragment's ports
 // are read.
@@ -308,8 +329,13 @@ func TooBig(pkt []byte, in packet.Info, mtu int, from netip.Addr) ([]byte, bool)
 	if in.Src.IsUnspecified() || in.Src.IsMulticast() || in.Src.IsLoopback() {
 		return nil, false
 	}
+	// A fragment after the first shows no upper-layer header: it may be a
+	// piece of an error, and it is never answered.
+	if in.Later {
+		return nil, false
+	}
 	// An error is never answered with an error (RFC 4443 section 2.4 (e)).
-	if in.Proto == packet.ProtoICMPv6 && !in.Later && (len(pkt) <= in.L4 || pkt[in.L4] < 128 || pkt[in.L4] == 137) {
+	if in.Proto == packet.ProtoICMPv6 && (len(pkt) <= in.L4 || pkt[in.L4] < 128 || pkt[in.L4] == 137) {
 		return nil, false
 	}
 	quoted := min(len(pkt), MinMTU-40-8)

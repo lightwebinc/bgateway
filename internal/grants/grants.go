@@ -523,8 +523,10 @@ func Open(file []byte) (*Envelope, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := critical(f); err != nil {
-		return nil, err
+	// The signature covers the kind and the body, and nothing else of the
+	// envelope: a key it does not know is one nobody signed.
+	for _, e := range f.Extra {
+		return nil, fmt.Errorf("%w: envelope key %v", ErrCritical, e.Key)
 	}
 	kind, err := f.Uint(1, 1, 254)
 	if err != nil {
@@ -563,7 +565,8 @@ func Open(file []byte) (*Envelope, error) {
 // signature under the signer's key; the signer is owner; the kind is a
 // table; the table's form, and every grant's and route's; every record
 // names network; the table is issued no later than Skew ahead of now and
-// not expired; its sequence is at least minSequence; every prefix of every
+// not expired (the expiry has no slack); no grant by evidence kind 1 carries
+// evidence bytes; its sequence is at least minSequence; every prefix of every
 // route lies inside a prefix an owner's grant (evidence kind 1, role
 // gateway) of the file gives that route's gateway, no longer than the
 // grant's maximum length, and the route shows evidence kind 1.
@@ -596,6 +599,11 @@ func Verify(file []byte, owner [33]byte, network [32]byte, now time.Time, minSeq
 		return nil, fmt.Errorf("%w: expired at %d", ErrExpired, t.Expiry)
 	case t.Sequence < minSequence:
 		return nil, fmt.Errorf("%w: %d, below %d", ErrSequence, t.Sequence, minSequence)
+	}
+	for i := range t.Grants {
+		if g := &t.Grants[i]; g.Evidence == EvidenceGrant && len(g.EvidenceData) != 0 {
+			return nil, fmt.Errorf("%w: a grant by evidence kind 1 carries no bytes: the owner's signature on the table is the evidence", ErrField)
+		}
 	}
 	for i := range t.Routes {
 		if err := t.covered(&t.Routes[i]); err != nil {

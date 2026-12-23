@@ -42,9 +42,24 @@ The kind is a field of the configuration, not a different gateway.
 | `tun` | The network's data device itself is the attachment: the host, or anything routed to it, reaches the network through the VRF. `addresses` are put on the data device | `addresses` |
 | `vlan` | An 802.1Q sub-interface of `parent` with number `vlan` (1 to 4094), made by the gateway, placed in the VRF. `addresses` are the gateway's addresses on that segment. The host must forward IPv6 (`net.ipv6.conf.all.forwarding`); the gateway warns when it does not and never sets it | `parent`, `vlan`, `interface` (default `parent.vlan`), `addresses` |
 
-A VLAN sub-interface that already exists is refused, not adopted. A VRF
-that already exists with the same table is adopted and left in place at the
-end; one with another table is refused.
+A network needs at least one attachment.
+
+The gateway marks each VLAN sub-interface it makes with the alias
+`bgw-site:<parent>.<vlan>`. A sub-interface of that name that already
+exists is refused, unless it carries that mark for the same parent and
+number: that one is what a killed gateway left, and it is removed and made
+again. A VRF that already exists with the same table is used as found and
+left in place at the end, with its closing routes; one with another table
+is refused. After a kill the gateway's own VRF is such a one, so it stays
+until an operator removes it.
+
+A tenant does not reach the gateway host through its attachment: with the
+host's default settings (`net.ipv4.tcp_l3mdev_accept` and
+`net.ipv4.udp_l3mdev_accept` at 0, which also govern IPv6) an address of
+the host outside the VRF answers no echo from a tenant, and a TCP
+connection to a service there, the gateway's own listeners included, is
+reset. A host that sets either to 1 opens its unbound services to every
+tenant; the gateway does not change or check them.
 
 ## Routes and the loop rule
 
@@ -72,9 +87,10 @@ larger packet from the network is dropped (`in_oversize`).
 Routes that carry the same `site` value belong to one site. A sender
 chooses among the gateways that hold the longest matching prefix: those
 with the highest `preference` whose link is up, then one of them by a hash
-of the flow (source, destination, next header, ports, flow label), so a
-flow stays on one gateway and flows spread over all. When a gateway's link
-goes down its flows move to the others. Gateways of the same site do not
+of the flow (source, destination, upper-layer protocol and, except for
+fragments, ports; the flow label is not read), so a flow stays on one
+gateway and flows spread over all. When a gateway's link goes down, or a
+write to it is not taken within 5 s, its flows move to the others. Gateways of the same site do not
 link to each other.
 
 Both gateways of a site deliver what the topic brings: there is no
@@ -85,8 +101,10 @@ election between them yet.
 | The destination | Goes |
 |---|---|
 | inside a route of another site, a gateway of it up | to that gateway, sealed, on its link |
-| inside a route, no gateway of it up | nowhere (`out_no_path`) |
-| inside no route, or a multicast group | to the topic, when `allow_clear_topic` is set; otherwise nowhere (`out_no_route`) |
+| inside a live route, no gateway of it up | nowhere (`out_no_path`) |
+| inside a route that has ended, or inside any other member's grant | nowhere (`out_no_path`): what the static file names is never sent in the clear |
+| inside this gateway's own grant | nowhere (`out_local`) |
+| inside no route and no grant, or a multicast group | to the topic, when `allow_clear_topic` is set; otherwise nowhere (`out_no_route`) |
 
 Nothing on the topic is sealed, so it is used only when the configuration
 asks for it. A provable topic name is longer than a submission record may
@@ -94,7 +112,31 @@ name, so the plane carries the network under `plane.topic`, a shorter
 name; the network a batch belongs to is the one its signed record names.
 
 One verifier and one record of stamps used serve every link and the topic
-of a network: a batch that arrives on both paths is delivered once.
+of a network: a batch that arrives on both paths is delivered once. One
+count numbers a gateway's batches on every link and on the topic, so a
+number, which is also the seal's nonce, is never used twice.
+
+## Links
+
+Of two gateways, the one with the lower identity key opens the link and
+the other answers. A link is a stream of [link.md](link.md) with three
+rules added:
+
+| Rule | Why |
+|---|---|
+| A stream takes a link only after its opening frames (sheets, then one carrier) have verified: the peer's signature, a stamp not used before, and an offer made out to this gateway within the last 70 s | until then a stream touches no link, so a stranger can neither hold a peer's link nor keep the peer from it. Everything is read before anything is checked: a stream that stops short costs no check |
+| A stream that verifies takes the link from the stream that had it | a peer that restarted is back at once (`link_displaced`) |
+| A link carries traffic only once the peer has answered an offer made on that stream | an offer of the peer's proves nothing by itself: someone who read one can show it. The end that opens offers a second time, naming the answering end's offer, so both ends hold the proof |
+
+A stream costs the end that opens it two stamps (its offer, and the one
+that confirms) and the end that answers one. The end that opens must pay
+first: the end that answers spends nothing until that offer has verified.
+A try that does not connect costs nothing and is made again after
+`link.retry`; one that connected and brought no offer back is waited out
+twice as long each time, up to `link.period`.
+
+At most 16 streams are waited on at once for their opening frames, each
+for at most 10 s; one more ends the oldest of them (`link_evicted`).
 
 ## The configuration file
 
@@ -124,7 +166,7 @@ Each network:
 | `device_mtu` | `mtu` | the data device's MTU. With the default the host's own stack answers an oversize packet; set it higher and the gateway does |
 | `address` | required | the gateway's address in the network, inside its grant: the source of its "packet too big" answers |
 | `route_protocol` | `197` | the mark on the routes it installs |
-| `attachments` | none | see [Attachments](#attachments) |
+| `attachments` | required | at least one; see [Attachments](#attachments) |
 | `link.listen` | none | where gateways with a lower identity key open their links. Of two gateways, the lower key dials |
 | `link.period`, `link.retry` | `1h`, `5s` | how often a new one-time key is offered; how long before a failed dial is tried again |
 | `allow_clear_topic` | `false` | carry packets on the topic, unsealed |
@@ -137,6 +179,25 @@ Each network:
 
 `-check` reads and checks everything and opens nothing. `-stats 10s` writes
 the counters to stderr that often; they are always written once at the end.
+
+`-metrics ADDR` serves the same counters as Prometheus text at `/metrics`.
+A bare port is that port on 127.0.0.1; it is off by default. Every counter
+of [the table below](#what-is-refused-and-the-counters) is
+`bgw_site_<name>_total{network="<name>"}`; the gauges are `bgw_site_links`,
+`bgw_site_links_up`, `bgw_site_stamps_left`, `bgw_site_table_sequence` and
+`bgw_site_table_expiry_seconds` (seconds until the static file ends).
+
+## When the static file ends
+
+A gateway says so on stderr one hour and five minutes ahead. At the end it
+stops cleanly (routes and devices removed, unused stamps given back) and
+exits with status 1, so that a supervisor starts it again; it starts only
+on a file that has not ended. One network's file ending stops the whole
+gateway. A new file is read at start only: there is no reload.
+
+`state/grants.seq` holds the highest sequence taken and the hash of that
+table, written durably. A file below that sequence is refused, and so is a
+different table under the same sequence.
 
 ## The static file
 
@@ -155,12 +216,16 @@ shortest form of every number, no indefinite lengths. A file is at most
 | 128 to 191 | first come, first served |
 | 192 to 254 | private and experimental |
 
-A value above 255 is refused. A value in range that this gateway does not
-know is kept and grants or reaches nothing.
+A value above 255 is refused. A role, evidence kind or transport in range
+that this gateway does not know is kept and grants or reaches nothing. A
+family other than 1 or 2 refuses the file, and so does an envelope kind
+other than 1.
 
-**Unknown keys.** A map key above the last one listed and below 64 is kept
-out of the way; 64 and above is refused. Every list is in ascending order
-of its elements' encodings, with no element twice.
+**Unknown keys.** Inside the signed body, a map key above the last one
+listed and below 64 is kept out of the way; 64 and above is refused. The
+envelope takes no key but the five listed: the signature covers the kind
+and the body only. Every list is in ascending order of its elements'
+encodings, with no element twice.
 
 Envelope:
 
@@ -195,13 +260,13 @@ Grant:
 | 0 | magic | `67 77 67 01` |
 | 1 | network | 32 bytes |
 | 2 | member | 33-byte key |
-| 3 | prefixes | list of 1 to 64, each a map: 1 family (1 IPv4, 2 IPv6), 2 address bytes (only the bytes the length needs), 3 length, 4 max length |
+| 3 | prefixes | list of 1 to 64, each a map: 1 family (1 IPv4, 2 IPv6), 2 address bytes (only the bytes the length needs), 3 length, 4 max length. An IPv4-mapped address under family 2 is refused |
 | 4 | role | 1 gateway |
 | 5 | evidence kind | 1 the owner's grant, 2 an RPKI attestation, 3 a ROA agreement |
-| 6 | evidence | bytes, at most 4096 |
+| 6 | evidence | bytes, at most 4096; empty for kind 1 |
 | 7 | AS number | optional |
-| 8 | expiry | Unix seconds |
-| 9 | sequence | number |
+| 8 | expiry | Unix seconds, 1 or more |
+| 9 | sequence | 1 or more |
 
 Route:
 
@@ -218,16 +283,17 @@ Route:
 | 8 | tags | list of at most 32, each 1 to 32 bytes |
 | 9 | authority | list of 1 to 8, each a map: 1 evidence kind, 2 evidence bytes |
 | 10 | terms | optional map: 1 door (bytes, at most 1024), 2 endpoint (text, at most 255) |
-| 11 | expiry | Unix seconds |
-| 12 | sequence | number |
+| 11 | expiry | Unix seconds, 1 or more |
+| 12 | sequence | 1 or more |
 
 A file is good when, in this order: it fits; the envelope parses; the
 signature is the signer's; the signer is the topic's owner; the kind is 1;
-the table parses; it names this network; the time is between issued and
-expiry (five minutes of slack); the sequence is not below the floor; and
-every prefix of every route lies inside a grant of the owner's (evidence
-kind 1, role gateway, no longer than its max length) to that route's
-gateway. Anything else refuses the whole file.
+the table parses; it names this network; it was issued no more than five
+minutes ahead of the clock and has not expired (the expiry has no slack);
+the sequence is not below the floor; no grant of evidence kind 1 carries
+evidence bytes; and every prefix of every route lies inside a grant of the
+owner's (evidence kind 1, role gateway, no longer than its max length) to
+that route's gateway. Anything else refuses the whole file.
 
 ### Making one
 
@@ -240,7 +306,10 @@ bgw-site grants show   -in network.grants
 bgw-site grants verify -in network.grants -topic tm_pt_..._0 -topic-proof topic.proof -headers headers.txt
 ```
 
-`show` prints the table and checks nothing; `verify` runs the checks above.
+`show` checks the file's form and the signer's signature and prints the
+table; it does not say the signer owns the network. `verify` runs every
+check above, and adds a `note:` line for each pair of grants to different
+members that overlap (two gateways of one site, or a mistake).
 
 ## What is refused, and the counters
 
@@ -253,13 +322,15 @@ One JSON line per network. Each counter is one cause.
 | `out_source_routed` | carries a routing header with segments left |
 | `out_too_big`, `out_too_big_quiet` | is over the limit: answered, or not (rate, or a packet that must not be answered) |
 | `out_local` | is for this site's own routes |
-| `out_no_route`, `out_no_path` | has no route and no topic; has routes and no gateway of them up |
+| `out_no_route`, `out_no_path` | is named by nothing in the file and the topic is not allowed; is named by the file and has no sealed path now |
 | `out_malformed`, `out_not_ipv6` | is not a whole IPv6 packet |
 | `out_queue_full`, `out_no_offer`, `out_send_errors`, `topic_write_errs` | could not be sent |
 | `in_source` | arrived with a source outside the grant of the gateway that signed its batch |
 | `in_not_ours` | arrived for a destination outside this gateway's grant |
 | `in_oversize`, `in_source_routed`, `in_malformed`, `in_not_ipv6` | arrived over the limit, source routed, or not IPv6 |
-| `link_strangers`, `link_busy` | a stream that named no gateway this one answers, or one whose link is up |
+| `link_strangers` | a stream that did not open with a good offer, made out to this gateway, of a gateway it answers |
+| `link_displaced`, `link_evicted` | a stream ended because the peer opened a newer one that verified; a stream still waited on, ended to make room |
+| `link_other_offer` | an offer made out to another gateway |
 | `link_screened` | a carrier on a link for another network, or packets in the clear: dropped before its stamp is looked at |
 | `link_double_use`, `topic_refused_double_use` | a stamp used before, on either path |
 | `link_*`, `topic_refused_*` | the link's and the topic checker's own refusals, summed over the network's links |
@@ -273,7 +344,12 @@ One JSON line per network. Each counter is one cause.
 
 | Limit | Why |
 |---|---|
-| The static file is read once at start | a new file needs a restart; the sequence floor in `state` then refuses an older one |
+| The static file is read once at start | a new file needs a restart; the gateway stops itself when its file ends |
+| A flood of connections can delay a link | more than 16 new streams inside the moment a peer's opening frames take to arrive push the peer's stream out; it tries again after `link.retry`, at two stamps a try |
+| A stream cut on its way can be shown once | an offer made out to this gateway within the last 70 s that it never read takes the link's stream from the peer until the peer opens the next one (`link.retry`); it carries no traffic meanwhile, and costs this gateway one stamp |
+| The end that opens pays for every stream | two stamps, also when the other end does not answer; the wait between tries grows up to `link.period` |
+| A silent `plane.deliver` connection is closed after 10 minutes | the sender opens a new one; this gateway's own `plane.copies` do so before they write |
+| A killed gateway leaves its VRF and, until it starts again, its VLAN sub-interface | the next start takes both over; the VRF then stays after a clean stop |
 | The owner signs the whole table | envelope kinds 2 and 3 (one grant, one route signed on its own) are named and not read |
 | Only evidence kind 1 gives anything | kinds 2 and 3 are carried in the format and checked by nothing |
 | IPv6 only | an IPv4 prefix is good in the file and carries nothing |

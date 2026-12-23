@@ -56,6 +56,7 @@ func TestBindSyncClose(t *testing.T) {
 		"-6 addr add 2001:db8:a::2/128 dev bgwblue nodad",
 		"-6 addr add 2001:db8:a:1::1/64 dev bgwblue nodad",
 		"link add link eth1 name eth1.100 type vlan id 100",
+		"link set dev eth1.100 alias bgw-site:eth1.100",
 		"link set dev eth1.100 master blue",
 		"link set dev eth1.100 up",
 		"-6 addr add 2001:db8:a::1/64 dev eth1.100 nodad",
@@ -123,6 +124,31 @@ func TestBindExisting(t *testing.T) {
 	}
 	if got := f.calls[len(f.calls)-1]; got != "link del dev blue" {
 		t.Fatalf("not undone: %s", got)
+	}
+	// What a killed gateway left is taken over; a sub-interface with another
+	// parent, another number or no mark is not.
+	own := "7: eth1.100@eth1: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc noqueue master blue state UP mode DEFAULT group default qlen 1000\n" +
+		"    link/ether 02:00:00:00:00:01 brd ff:ff:ff:ff:ff:ff promiscuity 0\n" +
+		"    vlan protocol 802.1Q id 100 <REORDER_HDR> \n    vrf_slave table 1001 addrgenmode eui64\n    alias bgw-site:eth1.100\n"
+	f = &fake{exists: map[string]string{"eth1.100": own}}
+	if _, err := Bind(context.Background(), f, network()); err != nil {
+		t.Fatalf("a gateway's own leftover: %v", err)
+	}
+	all := strings.Join(f.calls, "\n")
+	if !strings.Contains(all, "link del dev eth1.100\nlink add link eth1 name eth1.100 type vlan id 100\nlink set dev eth1.100 alias bgw-site:eth1.100") {
+		t.Fatalf("the leftover was not made again:\n%s", all)
+	}
+	for name, out := range map[string]string{
+		"no mark":        strings.Replace(own, "alias bgw-site:eth1.100", "", 1),
+		"another mark":   strings.Replace(own, "bgw-site:eth1.100", "bgw-site:eth2.100", 1),
+		"another parent": strings.Replace(own, "eth1.100@eth1:", "eth1.100@eth2:", 1),
+		"another number": strings.Replace(own, "802.1Q id 100", "802.1Q id 101", 1),
+		"802.1ad":        strings.Replace(own, "protocol 802.1Q", "protocol 802.1ad", 1),
+	} {
+		f = &fake{exists: map[string]string{"eth1.100": out}}
+		if _, err := Bind(context.Background(), f, network()); !errors.Is(err, ErrConfig) {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }
 

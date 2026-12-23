@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -241,13 +242,13 @@ type gateway struct {
 	done   chan int
 }
 
-func start(t *testing.T, cfg string) *gateway {
+func start(t *testing.T, cfg string, more ...string) *gateway {
 	t.Helper()
 	g := &gateway{dev: newFakeDevice(), kernel: &fakeKernel{}, done: make(chan int, 1)}
 	ctx, cancel := context.WithCancel(context.Background())
 	g.cancel = cancel
 	e := env{kernel: g.kernel, device: func(string) (site.Device, error) { return g.dev, nil }}
-	go func() { g.done <- run(ctx, []string{"-config", cfg}, &g.out, &g.errs, e) }()
+	go func() { g.done <- run(ctx, append([]string{"-config", cfg}, more...), &g.out, &g.errs, e) }()
 	t.Cleanup(func() { g.stop() })
 	return g
 }
@@ -443,5 +444,105 @@ func TestConfigRefused(t *testing.T) {
 	}
 	if code := run(context.Background(), []string{"grants", "frobnicate"}, &so, &se, env{}); code != 1 {
 		t.Fatalf("an unknown grants command: exit %d", code)
+	}
+}
+
+// TestFloorAndMetrics: the counters are served as Prometheus text; the
+// sequence floor is kept with the hash of the table taken, so that another
+// table under the same sequence is refused; and the owner is told of grants
+// that overlap.
+func TestFloorAndMetrics(t *testing.T) {
+	x := newFixture(t)
+	homeA, idA := x.home("a", 64, 1)
+	_, idB := x.home("b", 64, 1)
+	topic, proof := x.topic(homeA, 0)
+	headers := x.headersFile()
+	la, lb := freePort(t), freePort(t)
+	members := []member{{idA, "a", "2001:db8:a::/48", "2001:db8:a::/64", la}, {idB, "b", "2001:db8:b::/48", "2001:db8:b::/64", lb}}
+	file := x.sign(homeA, topic, "blue.grants", table(5, members...))
+	state := filepath.Join(x.dir, "a-state")
+	config := func(name, grants string) string {
+		return x.write(name+".json", m{"headers": headers, "max_age": 0, "networks": []m{{
+			"name": "blue", "topic": topic, "topic_proof": proof, "grants": grants, "home": homeA, "state": state,
+			"vrf": "blue", "table": 1001, "device": "bgwblue", "address": "2001:db8:a::2",
+			"attachments": []m{{"kind": "tun"}}, "link": m{"listen": la, "retry": "1s"},
+		}}})
+	}
+	port := freePort(t)
+	_, port, _ = strings.Cut(port, ":")
+	g := start(t, config("a", file), "-metrics", port)
+	var body string
+	for range 500 {
+		if strings.Contains(g.errs.String(), "metrics at http://127.0.0.1:"+port) {
+			resp, err := http.Get("http://127.0.0.1:" + port + "/metrics")
+			if err == nil {
+				b, _ := io.ReadAll(resp.Body)
+				resp.Body.Close()
+				body = string(b)
+				break
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	for _, want := range []string{
+		"# TYPE bgw_site_stamps_left gauge\nbgw_site_stamps_left{network=\"blue\"} 6",
+		"# TYPE bgw_site_links gauge\nbgw_site_links{network=\"blue\"} 1\n",
+		"bgw_site_links_up{network=\"blue\"} 0\n",
+		"# TYPE bgw_site_out_packets_total counter\nbgw_site_out_packets_total{network=\"blue\"} 0\n",
+		"bgw_site_in_source_total{network=\"blue\"} 0\n",
+		"bgw_site_link_other_offer_total{network=\"blue\"} 0\n",
+		"bgw_site_table_sequence{network=\"blue\"} 5\n",
+		"# TYPE bgw_site_table_expiry_seconds gauge\nbgw_site_table_expiry_seconds{network=\"blue\"} 86",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("metrics lack %q", want)
+		}
+	}
+	if t.Failed() {
+		t.Fatalf("metrics:\n%s\nstderr: %s", body, g.errs.String())
+	}
+	if code := g.stop(); code != 0 {
+		t.Fatalf("exit %d: %s", code, g.errs.String())
+	}
+
+	floor, err := os.ReadFile(filepath.Join(state, "grants.seq"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f := strings.Fields(string(floor)); len(f) != 2 || f[0] != "5" || len(f[1]) != 64 {
+		t.Fatalf("the floor: %q", floor)
+	}
+	var so, se bytes.Buffer
+	if code := run(context.Background(), []string{"-config", config("a2", file), "-check"}, &so, &se, env{}); code != 0 {
+		t.Fatalf("the file taken before was refused: %s", se.String())
+	}
+	members[1].route = "2001:db8:b:1::/64"
+	other := x.sign(homeA, topic, "other.grants", table(5, members...))
+	se.Reset()
+	if code := run(context.Background(), []string{"-config", config("a3", other), "-check"}, &so, &se, env{}); code == 0 ||
+		!strings.Contains(se.String(), "sequence 5 was taken before with another table") {
+		t.Fatalf("another table under the sequence taken: %s", se.String())
+	}
+	if err := os.WriteFile(filepath.Join(state, "grants.seq"), []byte("5 zz\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code := run(context.Background(), []string{"-config", config("a4", file), "-check"}, &so, &se, env{}); code == 0 {
+		t.Fatal("a floor that does not read was passed over")
+	}
+
+	// Two members that hold one prefix.
+	members[1].grant = "2001:db8:a::/56"
+	members[1].route = "2001:db8:a:1::/64"
+	both := x.sign(homeA, topic, "both.grants", table(6, members...))
+	so.Reset()
+	se.Reset()
+	if code := run(context.Background(), []string{"grants", "verify", "-in", both, "-topic", topic, "-topic-proof", proof, "-headers", headers}, &so, &se, env{}); code != 0 ||
+		!strings.Contains(so.String(), "note: ") || !strings.Contains(so.String(), "overlaps") {
+		t.Fatalf("overlapping grants: exit %d\n%s%s", code, so.String(), se.String())
+	}
+	so.Reset()
+	if code := run(context.Background(), []string{"grants", "verify", "-in", file, "-topic", topic, "-topic-proof", proof, "-headers", headers}, &so, &se, env{}); code != 0 ||
+		strings.Contains(so.String(), "note: ") {
+		t.Fatalf("grants that do not overlap: exit %d\n%s%s", code, so.String(), se.String())
 	}
 }

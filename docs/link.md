@@ -85,8 +85,26 @@ after. The end that opened the stream offers first; the end that accepted
 it offers once that first offer has verified, so a stranger who connects
 costs it no stamp, and it ends a stream that brings no offer within 10 s.
 That first offer must have been made within the last 70 s: an offer names
-no stream, so an older one would otherwise serve anyone who had seen it. An offer is itself a stamped batch record, so it is signed like any
-other and costs a stamp. The sender makes a one-time key of its own for
+no stream, so an older one would otherwise serve anyone who had seen it.
+An offer names the gateway it is made out to, and no other gateway takes
+it (`other_offer`): one read off another stream of the same publisher is
+worth nothing elsewhere. An offer is itself a stamped batch record, so it
+is signed like any other and costs a stamp.
+
+The offer is the body of payload type 2, 87 bytes:
+
+| Offset | Bytes | Field |
+|---|---|---|
+| 0 | 1 | version, `02` |
+| 1 | 33 | the one-time key, compressed |
+| 34 | 33 | the receiver: the identity key of the gateway the offer is made out to |
+| 67 | 16 | the offer this one answers: the reference (as in a sealed record's key reference) of the receiver's one-time key that the sender had taken on this stream when it made this offer, or zero |
+| 83 | 4 | the end of the offer, Unix seconds, big-endian |
+
+An end holds proof that the peer is there, now, once the peer has sent an
+offer that answers one this end made on the stream, or a sealed batch that
+opens under one. `bgw-link` does not ask for that proof; the site gateway
+([site.md](site.md)) carries nothing on a link without it. The sender makes a one-time key of its own for
 each offer; its public half rides in every sealed record. Neither private
 half is ever written to disk.
 
@@ -142,7 +160,7 @@ kernel routes into the device, both ways.
 | One peer for a link | the list of publishers allowed is the one key |
 | Age is measured against the headers file | `-max-age` counts from the highest block in the file, which does not move while the gateway runs |
 | The record of stamps used is never pruned | the `-seen` file grows with every batch taken |
-| A fresh offer of the peer's can be shown by someone else | an offer made within the last 70 s that this end has not recorded (the peer runs a second link under the same identity and topic, or a stream died before this end read it) makes this end answer: one stamp, and the stream held. Nothing sealed can be read or forged that way |
+| A fresh offer of the peer's, made out to this end, can be shown by someone else | an offer made within the last 70 s that this end has not recorded (a stream that died before this end read it) makes this end answer: one stamp, and the stream held. Nothing sealed can be read or forged that way, and `bgw-link` has one peer and takes one stream at a time |
 | An end spends its oldest sheet first | and passes over sheets older than its own `-max-age`, taking the peer to hold the same headers and limit; with different ones the peer counts `stale` and the sender is not told |
 | A killed run loses up to 15 stamps | stamps are reserved in the home 16 at a time; a clean end gives the unused ones back |
 | The headers file is read once at start | a sheet mined later is refused as unknown until the file is extended and the gateway restarted |

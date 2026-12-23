@@ -20,8 +20,10 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
@@ -29,6 +31,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"net/netip"
 	"os"
 	"os/signal"
@@ -246,28 +249,96 @@ func kernelOf(n *network) attach.Network {
 	return an
 }
 
-// seqFile is where the highest sequence of a static file taken is kept.
+// seqFile is where the highest sequence of a static file taken is kept, with
+// the hash of that file's table: "SEQUENCE HASH".
 const seqFile = "grants.seq"
 
-func lastSequence(state string) (uint64, error) {
+// lastSequence reads the floor: the highest sequence taken and the hash of
+// the table taken under it (nil when the file holds none).
+func lastSequence(state string) (uint64, []byte, error) {
 	b, err := os.ReadFile(filepath.Join(state, seqFile)) //nolint:gosec // the gateway's own file
 	if errors.Is(err, os.ErrNotExist) {
-		return 0, nil
+		return 0, nil, nil
 	}
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	// A file that does not read fails closed: nothing is taken until an
 	// operator has looked.
-	return strconv.ParseUint(strings.TrimSpace(string(b)), 10, 64)
+	f := strings.Fields(string(b))
+	if len(f) < 1 || len(f) > 2 {
+		return 0, nil, errors.New("not a sequence and a hash")
+	}
+	seq, err := strconv.ParseUint(f[0], 10, 64)
+	if err != nil {
+		return 0, nil, err
+	}
+	var sum []byte
+	if len(f) == 2 {
+		if sum, err = hex.DecodeString(f[1]); err != nil || len(sum) != sha256.Size {
+			return 0, nil, errors.New("not a sequence and a hash")
+		}
+	}
+	return seq, sum, nil
 }
 
-func keepSequence(state string, seq uint64) error {
+// keepSequence writes the floor so that it survives a crash: the file is
+// synced, renamed into place, and the directory synced.
+func keepSequence(state string, seq uint64, sum []byte) error {
 	tmp := filepath.Join(state, seqFile+".tmp")
-	if err := os.WriteFile(tmp, []byte(strconv.FormatUint(seq, 10)+"\n"), 0o600); err != nil {
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600) //nolint:gosec // the gateway's own file
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, filepath.Join(state, seqFile))
+	if _, err = fmt.Fprintf(f, "%d %x\n", seq, sum); err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, filepath.Join(state, seqFile)); err != nil {
+		return err
+	}
+	d, err := os.Open(state) //nolint:gosec // the gateway's own directory
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return d.Sync()
+}
+
+// tableHash is the hash of a table's one encoding.
+func tableHash(t *grants.Table) ([]byte, error) {
+	body, err := t.Encode()
+	if err != nil {
+		return nil, err
+	}
+	sum := sha256.Sum256(body)
+	return sum[:], nil
+}
+
+// overlaps lists the prefixes two different members both hold a grant for.
+func overlaps(t *grants.Table) []string {
+	var out []string
+	for i := range t.Grants {
+		for j := i + 1; j < len(t.Grants); j++ {
+			a, b := &t.Grants[i], &t.Grants[j]
+			if a.Member == b.Member {
+				continue
+			}
+			for _, pa := range a.Prefixes {
+				for _, pb := range b.Prefixes {
+					if pa.Prefix.Overlaps(pb.Prefix) {
+						out = append(out, fmt.Sprintf("%v of %x overlaps %v of %x", pa.Prefix, a.Member[:8], pb.Prefix, b.Member[:8]))
+					}
+				}
+			}
+		}
+	}
+	return out
 }
 
 // ready is a network whose files all checked.
@@ -280,6 +351,7 @@ type ready struct {
 	stamps  *realtree.Stamps
 	id      [33]byte
 	network [32]byte
+	sum     []byte // the hash of the table taken
 }
 
 // proveTopic checks a topic's ownership proof against the headers.
@@ -308,7 +380,7 @@ func prepare(ctx context.Context, c *config, n *network, tracker *lab.HeaderStor
 	if err != nil {
 		return nil, err
 	}
-	last, err := lastSequence(n.State)
+	last, lastSum, err := lastSequence(n.State)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", filepath.Join(n.State, seqFile), err)
 	}
@@ -316,11 +388,20 @@ func prepare(ctx context.Context, c *config, n *network, tracker *lab.HeaderStor
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", n.Grants, err)
 	}
+	sum, err := tableHash(table)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", n.Grants, err)
+	}
+	// One sequence is one table: a second table under the sequence already
+	// taken is the owner's mistake or someone's old key at work.
+	if table.Sequence == last && lastSum != nil && !bytes.Equal(sum, lastSum) {
+		return nil, fmt.Errorf("%s: %w: sequence %d was taken before with another table", n.Grants, grants.ErrSequence, last)
+	}
 	h, err := realtree.Open(n.Home)
 	if err != nil {
 		return nil, err
 	}
-	r := &ready{cfg: n, topic: topic, table: table, home: h, network: topic.ID}
+	r := &ready{cfg: n, topic: topic, table: table, home: h, network: topic.ID, sum: sum}
 	copy(r.id[:], h.Signer().Identity.Compressed())
 	var seed [8]byte
 	if _, err := rand.Read(seed[:]); err != nil {
@@ -406,6 +487,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, e env) in
 	path := fs.String("config", "", "the gateway's configuration, a JSON file (required; docs/site.md)")
 	check := fs.Bool("check", false, "check the configuration and every file it names, print what the gateway would do, and open nothing")
 	stats := fs.Duration("stats", 0, "write the counters to stderr this often (0 = only on exit)")
+	metrics := fs.String("metrics", "", "serve the counters as Prometheus text at /metrics on this address; a bare port is that port on 127.0.0.1 (empty = off)")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -416,7 +498,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, e env) in
 		fmt.Fprintln(stderr, "bgw-site: -config FILE is required, and takes no other argument")
 		return 2
 	}
-	if err := serve(ctx, *path, *check, *stats, stdout, stderr, e); err != nil {
+	if err := serve(ctx, *path, *check, *stats, *metrics, stdout, stderr, e); err != nil {
 		fmt.Fprintf(stderr, "bgw-site: %v\n", err)
 		return 1
 	}
@@ -440,7 +522,7 @@ type running struct {
 	done    chan error
 }
 
-func serve(ctx context.Context, path string, check bool, stats time.Duration, stdout, stderr io.Writer, e env) error {
+func serve(ctx context.Context, path string, check bool, stats time.Duration, metrics string, stdout, stderr io.Writer, e env) error {
 	c, err := loadConfig(path)
 	if err != nil {
 		return err
@@ -503,7 +585,7 @@ func serve(ctx context.Context, path string, check bool, stats time.Duration, st
 		if err := os.MkdirAll(n.State, 0o700); err != nil {
 			return err
 		}
-		if err := keepSequence(n.State, r.table.Sequence); err != nil {
+		if err := keepSequence(n.State, r.table.Sequence, r.sum); err != nil {
 			return fmt.Errorf("network %s: %w", n.Name, err)
 		}
 		if r.seen, err = postage.OpenLog(filepath.Join(n.State, "stamps-used.log")); err != nil {
@@ -532,6 +614,16 @@ func serve(ctx context.Context, path string, check bool, stats time.Duration, st
 		}
 		fmt.Fprintf(stderr, "bgw-site: network %s: gateway %x, %d stamps, %d links, static file sequence %d\n",
 			n.Name, r.id, r.stamps.Left(), len(r.fwd.Peers()), r.table.Sequence)
+	}
+	if metrics != "" {
+		ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", metricsAddr(metrics))
+		if err != nil {
+			return fmt.Errorf("metrics: %w", err)
+		}
+		srv := metricsServer(up)
+		go func() { _ = srv.Serve(ln) }()
+		defer srv.Close()
+		fmt.Fprintf(stderr, "bgw-site: metrics at http://%s/metrics\n", ln.Addr())
 	}
 	for _, r := range up {
 		r.done = make(chan error, 1)
@@ -576,8 +668,10 @@ func serve(ctx context.Context, path string, check bool, stats time.Duration, st
 			first = fmt.Errorf("network %s: %w", r.cfg.Name, err)
 		}
 	}
-	if first == nil {
-		// A clean end: stamps reserved and not used go back.
+	if first == nil || errors.Is(first, site.ErrExpired) {
+		// A clean end, which the end of a static file is too (the error
+		// then makes a supervisor start the gateway again, on a newer
+		// file): stamps reserved and not used go back.
 		for _, r := range up {
 			if err := r.stamps.Release(); err != nil {
 				fmt.Fprintf(stderr, "bgw-site: %s: %v\n", r.cfg.Name, err)
@@ -654,8 +748,9 @@ func grantsCmd(ctx context.Context, args []string, stdout, stderr io.Writer) err
 		if err != nil {
 			return err
 		}
-		// The signature is the signer's; whether the signer owns the
-		// network is what verify says.
+		// The file's form and the signer's signature have been checked;
+		// whether the signer owns the network, the times, the sequence
+		// and the routes against the grants are what verify says.
 		fmt.Fprintf(stderr, "signed by %x (not checked against the topic's owner: use verify)\n", env.Signer)
 		enc := json.NewEncoder(stdout)
 		enc.SetIndent("", "  ")
@@ -689,6 +784,16 @@ func grantsCmd(ctx context.Context, args []string, stdout, stderr io.Writer) err
 		}
 		fmt.Fprintf(stdout, "good: signed by the owner %x of %s; sequence %d, %d grants, %d routes, until %s\n",
 			tp.Owner, tp.Name, t.Sequence, len(t.Grants), len(t.Routes), time.Unix(int64(min(t.Expiry, 1<<62)), 0).UTC().Format(time.RFC3339)) //nolint:gosec // bounded
+		// Two members that hold one prefix are two gateways of one site, or
+		// a mistake: the file is good either way, and the owner is told.
+		ov := overlaps(t)
+		for i, o := range ov {
+			if i == 32 {
+				fmt.Fprintf(stdout, "note: and %d more overlaps\n", len(ov)-i)
+				break
+			}
+			fmt.Fprintf(stdout, "note: %s\n", o)
+		}
 		return nil
 	}
 	return fmt.Errorf("unknown command %q: one of sign, show, verify", args[0])

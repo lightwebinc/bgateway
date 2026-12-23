@@ -3,6 +3,7 @@ package site
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -29,6 +30,8 @@ import (
 	"github.com/lightwebinc/bgateway/internal/grants"
 	"github.com/lightwebinc/bgateway/internal/link"
 	"github.com/lightwebinc/bgateway/internal/policy/packet"
+	"github.com/lightwebinc/bgateway/internal/record"
+	"github.com/lightwebinc/bgateway/internal/seal"
 	"github.com/lightwebinc/bgateway/internal/stamp"
 )
 
@@ -453,12 +456,14 @@ func TestTopic(t *testing.T) {
 	// Known destinations still go direct while the topic is in use.
 	a.n.Out(udp("2001:db8:a::10", "2001:db8:b::10", 1, 10))
 	wait(t, "the known destination", func() bool { return a.n.Counters.OutUnicast.Load() == 1 })
+	wait(t, "its delivery", func() bool { return b1.n.Counters.InDelivered.Load()+b2.n.Counters.InDelivered.Load() == 3 })
+	delivered := b1.n.Counters.InDelivered.Load()
 
 	// The same record again: a duplicate, dropped quietly.
 	wait(t, "the capture", func() bool { return len(cap.records(t)) == 2 })
 	recs := cap.records(t)
 	b1.n.Delivery(context.Background(), recs[0])
-	if b1.n.chk.Counters.Refused[fabric.Duplicate].Load() != 1 || b1.n.Counters.InDelivered.Load() != 1 {
+	if b1.n.chk.Counters.Refused[fabric.Duplicate].Load() != 1 || b1.n.Counters.InDelivered.Load() != delivered {
 		t.Fatal("a batch shown twice was not a duplicate")
 	}
 	// The same carrier on the other path. The link's screen drops it, since
@@ -498,6 +503,23 @@ func TestTopic(t *testing.T) {
 	if b1.n.Counters.TopicWrongNet.Load() != 1 {
 		t.Fatal("another topic's record was taken")
 	}
+	// A batch of a gateway that holds no grant in the network is not taken,
+	// though its stamp and its signature are good.
+	x := w.gateway(0x4f, "tm_site_test")
+	xst, _ := x.st.Next(context.Background())
+	xobj, _, err := fabric.Mint(context.Background(), x.w, orig, x.id, xst, objfmt.TopicID("tm_site_test"), 1, uint64(time.Now().UnixMicro()), //nolint:gosec // a test time
+		[][]byte{udp("2001:db8:a::10", "2001:db8:b::10", 1, 10)}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	xsub, err := carrier.Submission("tm_site_test", xobj, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b1.n.Delivery(context.Background(), objfmt.EncodeBEEFDelivery(objfmt.TopicID("tm_site_test"), xsub))
+	if b1.n.chk.Counters.Refused[fabric.NotAllowed].Load() != 1 || b1.n.Counters.InDelivered.Load() != delivered {
+		t.Fatalf("a batch of no member: %d refused as not allowed", b1.n.chk.Counters.Refused[fabric.NotAllowed].Load())
+	}
 	// Its own batch, come back from the fabric, is not delivered.
 	a.n.Delivery(context.Background(), recs[0])
 	if a.n.chk.Counters.Refused[fabric.NotAllowed].Load() != 1 || a.n.Counters.InPackets.Load() != 0 {
@@ -536,6 +558,27 @@ func TestScreen(t *testing.T) {
 	}
 	if b1.n.pass(link.KindCarrier, tx.Bytes()) {
 		t.Fatal("another network's carrier passed the screen")
+	}
+	// Sealed, for another network and for this one.
+	sealed := func(network string) []byte {
+		_, e, _ := seal.OneTime()
+		_, car := a.frames(t, &record.Batch{Network: objfmt.TopicID(network), Seq: 7, Type: record.TypeIPPackets, Suite: record.SuiteOneTime,
+			KeyRef: seal.KeyRef(e, e), Body: make([]byte, 64)})
+		return car
+	}
+	if b1.n.pass(link.KindCarrier, sealed("tm_other")) {
+		t.Fatal("another network's sealed carrier passed the screen")
+	}
+	if !b1.n.pass(link.KindCarrier, sealed("tm_site_test")) {
+		t.Fatal("this network's sealed carrier did not pass the screen")
+	}
+	// No link of a site gateway delivers a batch that is not sealed.
+	for _, g := range []*gw{a, b1, b2} {
+		for _, p := range g.n.peers {
+			if !p.g.Sealed() {
+				t.Fatal("a link that takes batches in the clear")
+			}
+		}
 	}
 	if !b1.n.pass(link.KindSheet, []byte("anything")) || !b1.n.pass(link.KindCarrier, []byte("not a carrier")) {
 		t.Fatal("the screen judged what is the link's to judge")
@@ -633,7 +676,7 @@ func TestSnapshot(t *testing.T) {
 	linked(t, a, b1, b2)
 	a.n.Out(udp("2001:db8:f::10", "2001:db8:b::11", 1, 10))
 	s := a.n.Snapshot()
-	if s["out_source"] != 1 || s["links"] != 2 || s["links_up"] != 2 || s["link_offers"] != 2 {
+	if s["out_source"] != 1 || s["links"] != 2 || s["links_up"] != 2 || s["link_offers"] < 2 {
 		t.Fatalf("snapshot: %v", s)
 	}
 	for _, k := range []string{"in_source", "link_double_use", "link_duplicates", "topic_refused_duplicate", "topic_refused_double_use", "out_too_big", "in_not_ours"} {
@@ -641,4 +684,386 @@ func TestSnapshot(t *testing.T) {
 			t.Errorf("no counter %s", k)
 		}
 	}
+}
+
+// frames mints a carrier of g's for r on its next stamp, as a link does, and
+// returns what a stream opens with: g's sheet, then the carrier.
+func (g *gw) frames(t *testing.T, r *record.Batch) (sheet, car []byte) {
+	t.Helper()
+	st, err := g.st.Next(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Publisher, r.SheetKey = g.id, st.Key
+	if r.Created == 0 {
+		r.Created = uint64(time.Now().UnixMicro()) //nolint:gosec // a test time
+	}
+	payload, err := r.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := bcarrier.Mint(context.Background(), g.w, orig, stamp.Params(st.Key), payload, st.Sheet, st.Vout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sheet, err = st.Sheet.AtomicBEEF(false); err != nil {
+		t.Fatal(err)
+	}
+	return sheet, c.Bytes()
+}
+
+// offer is an offer of from's made out to the gateway to.
+func offer(from *gw, to [33]byte, made time.Time) *record.Batch {
+	_, pub, _ := seal.OneTime()
+	return &record.Batch{Network: objfmt.TopicID(from.network), Seq: uint64(made.UnixNano()), Type: record.TypeOffer, //nolint:gosec // a test time
+		Created: uint64(made.UnixMicro()),                                                                             //nolint:gosec // a test time
+		Body:    record.Offer{OneTime: pub, Receiver: to, NotAfter: uint32(time.Now().Add(time.Hour).Unix())}.Bytes()} //nolint:gosec // a test time
+}
+
+// show opens a stream to a gateway's link listener and writes frames to it.
+func show(t *testing.T, to *gw, frames ...[]byte) net.Conn {
+	t.Helper()
+	c, err := net.Dial("tcp", to.ll.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.Close() })
+	for i, f := range frames {
+		kind := link.KindSheet
+		if i == len(frames)-1 {
+			kind = link.KindCarrier
+		}
+		if err := link.WriteFrame(c, kind, f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return c
+}
+
+// ends names, of a and one gateway of site b, the one that opens their link
+// and the one that answers, and the gateway left over.
+func ends(a, b1, b2 *gw) (dial, ans, third *gw) {
+	if bytes.Compare(a.id[:], b1.id[:]) < 0 {
+		return a, b1, b2
+	}
+	return b1, a, b2
+}
+
+// An offer names its receiver. One a gateway made out to another gateway of
+// the network, read off that stream and shown here, takes no link and costs
+// nothing; and one made out to this gateway that it never saw (a stream cut
+// on its way) can take the link's stream, and still attracts no traffic: a
+// link carries only once the peer has answered an offer made on that stream.
+func TestOfferShownElsewhere(t *testing.T) {
+	w, a, b1, b2, tab := three(t, "tm_site_test", false, 0xb0)
+	for _, g := range []*gw{a, b1, b2} {
+		w.start(g, tab, false)
+	}
+	linked(t, a, b1, b2)
+	dial, ans, third := ends(a, b1, b2)
+	p := ans.n.peers[dial.id]
+	if !p.answer {
+		t.Fatal("the test chose the wrong end")
+	}
+	spent := func() uint32 { ans.st.mu.Lock(); defer ans.st.mu.Unlock(); return ans.st.next }
+	before := spent()
+
+	sheet, car := dial.frames(t, offer(dial, third.id, time.Now()))
+	c := show(t, ans, sheet, car)
+	wait(t, "the offer made out to another gateway", func() bool { return ans.n.Counters.LinkStrangers.Load() == 1 })
+	_, _ = io.ReadAll(c) // the gateway closed it
+	if p.g.Counters.OtherOffer.Load() != 1 || ans.n.Counters.LinkDisplaced.Load() != 0 || !p.up() || spent() != before {
+		t.Fatalf("an offer made out to another gateway: %d refused as another's, %d links displaced, link up %v, %d stamps spent",
+			p.g.Counters.OtherOffer.Load(), ans.n.Counters.LinkDisplaced.Load(), p.up(), spent()-before)
+	}
+
+	// The peer is gone; someone who read an offer it made for this gateway
+	// shows it.
+	dial.stop()
+	third.stop() // so that nothing else reaches the peer's site
+	wait(t, "the link to end", func() bool { return p.cur.Load() == nil })
+	taken := p.g.Counters.Offers.Load()
+	sheet, car = dial.frames(t, offer(dial, ans.id, time.Now()))
+	show(t, ans, sheet, car)
+	wait(t, "the shown offer to be taken", func() bool { return p.g.Counters.Offers.Load() == taken+1 && p.cur.Load() != nil })
+	noPath := ans.n.Counters.OutNoPath.Load()
+	src, dst := "2001:db8:b::10", "2001:db8:a::10"
+	if ans == a {
+		src, dst = dst, src
+	}
+	for range 30 {
+		if p.up() {
+			t.Fatal("a shown offer made the link carry traffic")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	ans.n.Out(udp(src, dst, 1, 10))
+	if ans.n.Counters.OutNoPath.Load() != noPath+1 || ans.n.Counters.OutUnicast.Load() != 0 {
+		t.Fatalf("traffic for the peer's prefix went to a stream the peer does not hold: %d with no path, %d sent",
+			ans.n.Counters.OutNoPath.Load()-noPath, ans.n.Counters.OutUnicast.Load())
+	}
+}
+
+// Strangers cannot keep a link down. Streams that say nothing, that stop
+// after a sheet, that show an old offer of the peer's, or that open in the
+// name of the end that answers, hold no link and keep no peer from its own:
+// the real link comes up while they are still connected, and more of them
+// than the gateway reads at once only push the oldest out.
+func TestStrangersCannotKeepALinkDown(t *testing.T) {
+	w, a, b1, b2, tab := three(t, "tm_site_test", false, 0xc0)
+	dial, ans, third := ends(a, b1, b2)
+	w.start(ans, tab, false)
+	w.start(third, tab, false)
+
+	for range MaxStreams + 2 {
+		show(t, ans) // silent
+	}
+	wait(t, "the oldest silent streams to be pushed out", func() bool { return ans.n.Counters.LinkEvicted.Load() >= 2 })
+	sheet, _ := dial.frames(t, offer(dial, ans.id, time.Now()))
+	show(t, ans, sheet, []byte("not a carrier"))
+	_, old := dial.frames(t, offer(dial, ans.id, time.Now().Add(-10*time.Minute)))
+	show(t, ans, sheet, old)
+	wait(t, "the old offer to be refused", func() bool { return ans.n.Counters.LinkStrangers.Load() >= 2 })
+	if ans.n.peers[dial.id].cur.Load() != nil {
+		t.Fatal("a stranger holds the link")
+	}
+
+	began := time.Now()
+	w.start(dial, tab, false)
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() { // and they keep coming
+		defer wg.Done()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-time.After(20 * time.Millisecond):
+				if c, err := net.Dial("tcp", ans.ll.Addr().String()); err == nil {
+					_ = link.WriteFrame(c, link.KindSheet, sheet)
+					defer c.Close()
+				}
+			}
+		}
+	}()
+	linked(t, dial, ans)
+	close(stop)
+	wg.Wait()
+	if d := time.Since(began); d > link.DefaultFirstFrame/2 {
+		t.Fatalf("the link took %s to come up under strangers", d)
+	}
+	dial.st.mu.Lock()
+	spent := dial.st.next
+	dial.st.mu.Unlock()
+	// Two test offers above; then, for each link it opens, an offer and the
+	// one that confirms, and one for each link it answers.
+	if spent > 3+4 {
+		t.Fatalf("the gateway that opens spent %d stamps", spent)
+	}
+	if ans.n.Counters.LinkDisplaced.Load() != 0 {
+		t.Fatal("a stranger displaced a link")
+	}
+
+	// A stream in the name of the end that answers, at the end that opens:
+	// that end answers nobody on this link.
+	sheet, car := ans.frames(t, offer(ans, dial.id, time.Now()))
+	strangers := dial.n.Counters.LinkStrangers.Load()
+	show(t, dial, sheet, car)
+	wait(t, "the stream at the end that opens", func() bool { return dial.n.Counters.LinkStrangers.Load() == strangers+1 })
+	if dial.n.Counters.LinkDisplaced.Load() != 0 || !dial.n.peers[ans.id].up() {
+		t.Fatal("the end that opens a link let a stream take it")
+	}
+
+	// The peer opens a new stream (it restarted): it verifies, and takes
+	// the link from the old one.
+	dial.stop()
+	dial2 := *dial
+	dial2.dev, dial2.cancel = newDevice(), nil
+	var err error
+	if dial2.ll, err = net.Listen("tcp", "127.0.0.1:0"); err != nil {
+		t.Fatal(err)
+	}
+	if dial2.dl, err = net.Listen("tcp", "127.0.0.1:0"); err != nil {
+		t.Fatal(err)
+	}
+	w.start(&dial2, tab, false)
+	wait(t, "the link again", func() bool { return dial2.n.peers[ans.id].up() && ans.n.peers[dial.id].up() })
+}
+
+// routed is a packet with a Routing header that has a segment left.
+func routed(src, dst string) []byte {
+	u := udp(src, dst, 1, 10)
+	ext := make([]byte, 24)
+	ext[0], ext[1], ext[2], ext[3] = 17, 2, 4, 1
+	p := append(append(bytes.Clone(u[:40]), ext...), u[40:]...)
+	p[6] = 43
+	binary.BigEndian.PutUint16(p[4:], uint16(len(p)-40)) //nolint:gosec // a small test packet
+	return p
+}
+
+// What is refused for its shape, at both doors.
+func TestShapeRefusals(t *testing.T) {
+	w, a, b1, _, tab := three(t, "tm_site_test", false, 0xd0)
+	w.start(a, tab, false)
+	w.start(b1, tab, false)
+	a.n.Out(routed("2001:db8:a::10", "2001:db8:b::10"))
+	if a.n.Counters.OutSourceRouted.Load() != 1 {
+		t.Fatal("a source-routed packet from the site was not counted")
+	}
+	c := &b1.n.Counters
+	good := udp("2001:db8:a::10", "2001:db8:b::10", 1, 10)
+	b1.n.deliver(a.id, [][]byte{routed("2001:db8:a::10", "2001:db8:b::10"), udp("2001:db8:a::10", "2001:db8:b::10", 1, 1280-48+1), good,
+		udp("2001:db8:a::10", "2001:db8:b::10", 1, 1280-48)})
+	if c.InSourceRouted.Load() != 1 || c.InOversize.Load() != 1 || c.InDelivered.Load() != 2 || c.InPackets.Load() != 4 {
+		t.Fatalf("from the network: %d source routed, %d oversize, %d delivered of %d", c.InSourceRouted.Load(), c.InOversize.Load(),
+			c.InDelivered.Load(), c.InPackets.Load())
+	}
+	// A later fragment over the limit, and an ICMPv6 error over the limit,
+	// are dropped without an answer.
+	frag := udp("2001:db8:a::10", "2001:db8:b::10", 1, 3000)
+	fh := []byte{17, 0, 0x00, 0xb9, 0, 0, 0, 1} // offset 23, more fragments
+	later := append(append(bytes.Clone(frag[:40]), fh...), frag[40:]...)
+	later[6] = 44
+	binary.BigEndian.PutUint16(later[4:], uint16(len(later)-40)) //nolint:gosec // a test packet
+	a.n.Out(later)
+	ans, ok := fwd.TooBig(frag, mustParse(t, frag), 1280, netip.MustParseAddr("2001:db8:a::10"))
+	if !ok {
+		t.Fatal("no error to test with")
+	}
+	bigErr := append(bytes.Clone(ans), make([]byte, 600)...)       // an error, made larger than the limit
+	binary.BigEndian.PutUint16(bigErr[4:], uint16(len(bigErr)-40)) //nolint:gosec // a test packet
+	a.n.Out(bigErr)
+	if a.n.Counters.OutTooBig.Load() != 0 || a.n.Counters.OutTooBigQuiet.Load() != 2 || len(drain(a.dev)) != 0 {
+		t.Fatalf("a later fragment or an error was answered: %d answers, %d quiet", a.n.Counters.OutTooBig.Load(), a.n.Counters.OutTooBigQuiet.Load())
+	}
+}
+
+func mustParse(t *testing.T, p []byte) packet.Info {
+	t.Helper()
+	in, err := packet.Parse(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return in
+}
+
+// seqOf is the seq of the batch record in one delivery record.
+func seqOf(t *testing.T, rec []byte) uint64 {
+	t.Helper()
+	_, payload, _, err := objfmt.DecodeBEEFDelivery(rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	obj, _, err := objfmt.SplitBEEFPayload(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, _, _, err := carrier.DecodeBEEFWithID(obj, stamp.MaxProof)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pk, err := postage.PeekCarrier(tx.Bytes(), stamp.MaxProof, stamp.Profile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := record.DecodeBatch(pk.Payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r.Seq
+}
+
+// A gateway's batches are numbered by one counter, whatever they travel on:
+// the number is the seal's nonce and a stamp's record names it, so one used
+// on a link is never used again on another link or on the topic.
+func TestSeqNeverRepeats(t *testing.T) {
+	w, a, b1, b2, tab := three(t, "tm_site_test", true, 0xe0)
+	cap := newCapture(t)
+	w.start(a, tab, true, cap.ln.Addr().String())
+	w.start(b1, tab, true)
+	w.start(b2, tab, true)
+	linked(t, a, b1, b2)
+	group := udp("2001:db8:a::10", "ff15::97", 1, 10)
+	a.n.Out(group)
+	wait(t, "the first topic batch", func() bool { return len(cap.records(t)) == 1 })
+	const flows = 16 // enough to use both links
+	for i := range flows {
+		a.n.Out(udp("2001:db8:a::10", "2001:db8:b::10", uint16(i), 10))
+		wait(t, "a sealed batch", func() bool { return a.n.Counters.OutUnicast.Load() == uint64(i+1) }) //nolint:gosec // a small count
+	}
+	a.n.Out(group)
+	wait(t, "the second topic batch", func() bool { return len(cap.records(t)) == 2 })
+	recs := cap.records(t)
+	s1, s2 := seqOf(t, recs[0]), seqOf(t, recs[1])
+	if s2 != s1+flows+1 {
+		t.Fatalf("topic batches numbered %d and %d around %d sealed batches on the links: the links and the topic do not share one count", s1, s2, flows)
+	}
+	a.st.mu.Lock()
+	spent := uint64(a.st.next)
+	a.st.mu.Unlock()
+	if got := a.n.seq.Load(); got != spent || got != s2 {
+		t.Fatalf("%d stamps spent, the count at %d, the last batch numbered %d: a number was used twice or not at all", spent, got, s2)
+	}
+}
+
+// The static file's end stops the gateway, cleanly, with an error a
+// supervisor can act on.
+func TestExpiry(t *testing.T) {
+	w, a, _, _, tab := three(t, "tm_site_test", false, 0xf0)
+	short := *tab
+	short.Expiry = uint64(time.Now().Add(2 * time.Second).Unix()) //nolint:gosec // a test time
+	var mu sync.Mutex
+	var said []string
+	ft, err := fwd.New(&short, a.id, 7, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := New(Config{Topic: a.network, Wallet: a.w, Originator: orig, Identity: a.id, Table: ft,
+		Verifier: &postage.Verifier{Headers: w.tr, MaxBytes: stamp.MaxProof, Policy: postage.Policy{MinValue: 1, MaxAge: 144, MinConf: 1, Seen: a.seen}},
+		Stamps:   a.st, Device: a.dev, MTU: 1280, Address: netip.MustParseAddr("2001:db8:a::2"), LinkListener: a.ll,
+		Logf: func(f string, args ...any) { mu.Lock(); said = append(said, fmt.Sprintf(f, args...)); mu.Unlock() }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer n.Close()
+	done := make(chan error, 1)
+	go func() { done <- n.Run(context.Background()) }()
+	select {
+	case err := <-done:
+		if !errors.Is(err, ErrExpired) {
+			t.Fatalf("the gateway ended with %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the gateway ran on past the end of its static file")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	warned, ended := false, false
+	for _, s := range said {
+		warned = warned || bytes.Contains([]byte(s), []byte("WARNING: the static file expires in"))
+		ended = ended || bytes.Contains([]byte(s), []byte("HAS EXPIRED"))
+	}
+	if !warned || !ended {
+		t.Fatalf("not said: %q", said)
+	}
+}
+
+// A connection to the delivery listener that says nothing is closed.
+func TestDeliverIdle(t *testing.T) {
+	was := deliverIdle
+	deliverIdle = 200 * time.Millisecond
+	t.Cleanup(func() { deliverIdle = was })
+	w, a, _, _, tab := three(t, "tm_site_test", true, 0x08)
+	w.start(a, tab, true)
+	c, err := net.Dial("tcp", a.dl.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, err := c.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+		t.Fatalf("a silent delivery connection was kept: %v", err)
+	}
+	a.stop() // before the limit is put back
 }

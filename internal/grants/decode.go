@@ -99,6 +99,10 @@ func decodePrefix(v cbor.Value, grant bool) (Prefix, error) {
 	full := make([]byte, size)
 	copy(full, raw)
 	a, _ := netip.AddrFromSlice(full)
+	if a.Is4In6() {
+		// An IPv4 prefix has one form, family 1: the encoder writes no other.
+		return p, fmt.Errorf("%w: an IPv4-mapped prefix under family 2", ErrField)
+	}
 	p.Prefix = netip.PrefixFrom(a, int(n)) //nolint:gosec // at most 128
 	if p.Masked() != p.Prefix {
 		return p, fmt.Errorf("%w: bits set past the prefix length", ErrField)

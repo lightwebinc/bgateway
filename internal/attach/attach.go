@@ -227,8 +227,12 @@ func (b *Binding) proto() string {
 // Bind binds n: it makes the VRF (or takes one that exists with the same
 // table), closes the table with an unreachable default route, puts the
 // device in it with its MTU and address, and makes each VLAN attachment's
-// sub-interface there. The device must exist: the gateway has it open. A
-// VLAN sub-interface that exists already is refused, never taken over. If
+// sub-interface there, marked as the gateway's. The device must exist: the
+// gateway has it open. A sub-interface that exists already is refused,
+// unless it is one a killed gateway left (leftover): that one is removed
+// and made again. A VRF that was there is used and left when the gateway
+// stops, with its closing routes; after a kill the gateway's own VRF is
+// such a one. If
 // any step fails, what was done is undone.
 func Bind(ctx context.Context, r Runner, n Network) (*Binding, error) {
 	if err := Validate([]Network{n}); err != nil {
@@ -307,11 +311,23 @@ func Bind(ctx context.Context, r Runner, n Network) (*Binding, error) {
 			continue
 		}
 		name := a.name(&n)
-		if _, err := r.Run(ctx, "link", "show", "dev", name); err == nil {
-			return fail(fmt.Errorf("%w: interface %s exists already: a gateway makes its own sub-interface", ErrConfig, name))
+		if out, err := r.Run(ctx, "-d", "link", "show", "dev", name); err == nil {
+			// One a gateway left behind when it was killed (the same parent
+			// and number, and the mark a gateway puts on what it makes) is
+			// removed and made again; any other interface of that name is
+			// someone else's.
+			if !leftover(out, name, a.Parent, a.VLAN) {
+				return fail(fmt.Errorf("%w: interface %s exists already and is not this gateway's: a gateway makes its own sub-interface", ErrConfig, name))
+			}
+			if _, err := r.Run(ctx, "link", "del", "dev", name); err != nil {
+				return fail(err)
+			}
 		}
 		if err := run([]string{"link", "del", "dev", name},
 			"link", "add", "link", a.Parent, "name", name, "type", "vlan", "id", strconv.Itoa(a.VLAN)); err != nil {
+			return fail(err)
+		}
+		if err := run(nil, "link", "set", "dev", name, "alias", mark(a.Parent, a.VLAN)); err != nil {
 			return fail(err)
 		}
 		if err := up(name, 0, a.Addresses); err != nil {
@@ -319,6 +335,28 @@ func Bind(ctx context.Context, r Runner, n Network) (*Binding, error) {
 		}
 	}
 	return b, nil
+}
+
+// mark is the alias a gateway sets on a sub-interface it makes.
+func mark(parent string, vlan int) string { return "bgw-site:" + parent + "." + strconv.Itoa(vlan) }
+
+// leftover reports whether `ip -d link show` describes a sub-interface a
+// gateway made: name on parent, an 802.1Q VLAN of that number, carrying the
+// gateway's mark for exactly that parent and number.
+func leftover(out []byte, name, parent string, vlan int) bool {
+	f := strings.Fields(string(out))
+	on, id, marked := false, false, false
+	for i, w := range f {
+		switch {
+		case w == name+"@"+parent+":":
+			on = true
+		case w == "vlan" && i+4 < len(f) && f[i+1] == "protocol" && f[i+2] == "802.1Q" && f[i+3] == "id" && f[i+4] == strconv.Itoa(vlan):
+			id = true
+		case w == "alias" && i+1 < len(f) && f[i+1] == mark(parent, vlan):
+			marked = true
+		}
+	}
+	return on && id && marked
 }
 
 // vrfTable reports whether `ip -d link show` describes a VRF of the table.

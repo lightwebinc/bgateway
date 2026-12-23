@@ -412,7 +412,7 @@ one count for each reason something was dropped or put off:
 | `sends_without_offer` | batches from `-tun` dropped because the peer's offer was not held or no stream was up |
 | `tun_dropped` | packets from `-tun` dropped because the link was slower than the traffic |
 | `send_errors` | batches not sent for any other reason |
-| `duplicates`, `double_use`, `stale`, `refused`, `not_allowed`, `wrong_network`, `clear_refused`, `unopened`, `bad_body`, `bad_offer` | arriving records refused, by reason ([link.md](link.md)) |
+| `duplicates`, `double_use`, `stale`, `refused`, `not_allowed`, `wrong_network`, `clear_refused`, `unopened`, `bad_body`, `bad_offer`, `other_offer` | arriving records refused, by reason ([link.md](link.md)) |
 | `parked`, `park_full`, `park_aged` | carriers held for their sheet; dropped because too many were held; dropped because the sheet did not come within 30 s |
 | `skipped` | frames of a kind, payload type or suite this build does not know; a certificate where none is asked for |
 | `certificates_taken`, `certificates_refused`, `certificates_early` | the peer's certificates that verified; that did not, or came after the 16th; that came before its first offer and were not looked at |
@@ -496,7 +496,7 @@ from a file, `bgw-pub chain -rpc-auth`). Around them:
 ## bgw-site
 
 ```text
-bgw-site -config FILE [-check] [-stats DURATION]
+bgw-site -config FILE [-check] [-stats DURATION] [-metrics ADDR]
 bgw-site grants sign   -home DIR -topic NAME -in table.json -out FILE
 bgw-site grants show   -in FILE
 bgw-site grants verify -in FILE -topic NAME -topic-proof FILE -headers FILE [flags]
@@ -510,12 +510,16 @@ routes with `ip`, so it needs the rights for that (Linux).
 | `-config` | required | the JSON configuration: every field is in [site.md](site.md#the-configuration-file) |
 | `-check` | off | check the configuration and every file it names, print what the gateway would do, and open nothing |
 | `-stats` | `0` | write each network's counters to stderr this often; 0 is only at the end |
+| `-metrics` | none | serve the counters as Prometheus text at `/metrics` on this address; a bare port is that port on 127.0.0.1 ([site.md](site.md#the-configuration-file)) |
 
 | `grants` subcommand | Does |
 |---|---|
 | `sign` | signs a table written as JSON with the home's identity, which must own `-topic`, and writes the static file |
-| `show` | prints a static file's table as JSON; it checks nothing |
-| `verify` | checks a static file as a gateway does at start: signature, owner, network, times, sequence, and every route against the grants |
+| `show` | checks a static file's form and its signer's signature and prints the table as JSON; it does not say the signer owns the network |
+| `verify` | checks a static file as a gateway does at start: signature, owner, network, times, sequence, and every route against the grants; notes grants to different members that overlap |
+
+The gateway exits with status 1 when a network's static file ends
+([site.md](site.md#when-the-static-file-ends)).
 
 `ghcr.io/lightwebinc/bgateway:<version>` is published by a manual workflow
 for a released version (linux/amd64), so not every release has an image;

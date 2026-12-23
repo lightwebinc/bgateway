@@ -185,6 +185,15 @@ func helper(a []string) error {
 		}
 		fmt.Printf("got %s from %s\n", b[:n], from.(*net.UDPAddr).IP)
 		return nil
+	case "connect": // connect ADDR: say whether a TCP connection opens
+		c, err := net.DialTimeout("tcp", a[1], 2*time.Second)
+		if err != nil {
+			fmt.Printf("refused %v\n", err)
+			return nil
+		}
+		c.Close()
+		fmt.Println("connected")
+		return nil
 	case "msend": // msend SRC GROUP PORT DEV TEXT
 		ifi, err := net.InterfaceByName(a[4])
 		if err != nil {
@@ -454,6 +463,20 @@ func netnsInner(t *testing.T) {
 		return strings.Contains(rx.out.String(), "got hello-group from 2001:db8:a::10")
 	})
 
+	// A tenant does not reach the gateway host outside its network: an
+	// address of the host's own routing domain (where the gateway's link
+	// listener is) answers no echo and takes no connection.
+	if out, err := l.try("ip", "netns", "exec", ha, "ping", "-6", "-c", "1", "-W", "1", "2001:db8:ffff::a"); err == nil {
+		t.Fatalf("a tenant host reached the gateway host's own address:\n%s", out)
+	}
+	cp := l.help(ha, "connect", "[2001:db8:ffff::a]:8750")
+	if err := cp.wait(10 * time.Second); err != nil || !strings.Contains(cp.out.String(), "refused") {
+		t.Fatalf("a tenant host and the gateway's link listener: %v %s %s", err, cp.out.String(), cp.err.String())
+	}
+	if out := l.ns(ga, "sysctl", "-n", "net.ipv4.tcp_l3mdev_accept"); strings.TrimSpace(out) != "0" {
+		t.Fatalf("tcp_l3mdev_accept is %s here: the check above says nothing", out)
+	}
+
 	// A source outside the gateway's grant does not cross.
 	l.ns(ha, "ip", "-6", "addr", "add", "2001:db8:f::10/128", "dev", "eth0.100", "nodad")
 	if out, err := l.try("ip", "netns", "exec", ha, "ping", "-6", "-c", "2", "-i", "0.2", "-W", "1", "-I", "2001:db8:f::10", "2001:db8:b::10"); err == nil {
@@ -495,6 +518,22 @@ func netnsInner(t *testing.T) {
 		}
 	}
 	t.Logf("before one gateway of site b was killed it had delivered %v packets and the other %v", b1Before, b2Before)
+
+	// The killed gateway starts again over what it left: its marked VLAN
+	// sub-interface is taken over, its VRFs are used as found.
+	if left := l.ns(gb1, "ip", "-d", "link", "show", "dev", "trk0.100"); !strings.Contains(left, "alias bgw-site:trk0.100") {
+		t.Fatalf("the killed gateway's sub-interface carries no mark:\n%s", left)
+	}
+	pB1 = gate(gb1, cfgB1)
+	l.until("the killed gateway to come back", 30*time.Second, func() bool { return last(pB1.err.String(), "blue")["links_up"] >= 1 })
+	_ = pB1.cmd.Process.Signal(syscall.SIGTERM)
+	if err := pB1.wait(20 * time.Second); err != nil {
+		t.Fatalf("%v: %v\n%s", pB1.cmd.Args, err, pB1.err.String())
+	}
+	after := l.ns(gb1, "ip", "-o", "link", "show")
+	if strings.Contains(after, "trk0.100") || !strings.Contains(after, "l97s3vb") {
+		t.Fatalf("after the restarted gateway stopped (its sub-interface goes, the VRF it found stays):\n%s", after)
+	}
 
 	// A clean stop takes back everything the gateway made.
 	for _, p := range []*proc{pA, pB2} {

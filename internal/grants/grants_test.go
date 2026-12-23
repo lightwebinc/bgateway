@@ -307,6 +307,31 @@ func TestVerifyRefuses(t *testing.T) {
 	}
 	alias := bytes.Clone(a[:])
 	alias[0] = 0x04
+	mapped := mp(map[uint64][]byte{1: u(2), 2: bs(append(append(make([]byte, 10), 0xff, 0xff), 192, 0, 2)), 3: u(120), 4: u(128)})
+	// An envelope with one more key than the signature covers.
+	extraKey := func() []byte {
+		body := vectorBody()
+		msg := append(binary.BigEndian.AppendUint16([]byte("gwf\x01"), 1), body...)
+		d := Derivation()
+		res, err := w.CreateSignature(context.Background(), wallet.CreateSignatureArgs{
+			EncryptionArgs: wallet.EncryptionArgs{ProtocolID: d.Protocol, KeyID: d.KeyID, Counterparty: d.Party()}, Data: msg}, orig)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return mp(map[uint64][]byte{0: bs([]byte("gwf\x01")), 1: u(1), 2: bs(body), 3: bs(owner[:]), 4: bs(res.Signature.Serialize()), 5: u(1)})
+	}()
+	otherNetRoute := mp(map[uint64][]byte{0: bs([]byte("gwo\x01")), 1: bs(wrongNet[:]), 2: bs(a[:]), 3: arr(pfx("2001:db8:a:1::/64", -1)),
+		4: arr(loc("[2001:db8:ffff::a]:8750", 1, 1)), 7: u(100), 8: arr(), 9: arr(mp(map[uint64][]byte{1: u(1), 2: bs(nil)})), 11: u(vecExpiry), 12: u(1)})
+	sameNetRoute := mp(map[uint64][]byte{0: bs([]byte("gwo\x01")), 1: bs(vecNetwork[:]), 2: bs(a[:]), 3: arr(pfx("2001:db8:a:1::/64", -1)),
+		4: arr(loc("[2001:db8:ffff::a]:8750", 1, 1)), 7: u(100), 8: arr(), 9: arr(mp(map[uint64][]byte{1: u(1), 2: bs(nil)})), 11: u(vecExpiry), 12: u(1)})
+	withRoute := func(r []byte) map[uint64][]byte {
+		m := base()
+		m[5], m[6] = arr(badGrant(pfx("2001:db8:a::/48", 64))), arr(r)
+		return m
+	}
+	if _, err := Verify(raw(withRoute(sameNetRoute)), owner, vecNetwork, at, 0); err != nil {
+		t.Fatalf("the hand-encoded route, for this network: %v", err)
+	}
 	for _, tc := range []struct {
 		name string
 		file []byte
@@ -327,6 +352,11 @@ func TestVerifyRefuses(t *testing.T) {
 		{"a route past its grant", sign(func(t *Table) { t.Routes[0].Prefixes[0] = rp("2001:db8:c::/64") }), owner, vecNetwork, at, 0, ErrAuthority},
 		{"a route longer than the maximum length", sign(func(t *Table) { t.Routes[0].Prefixes[0] = rp("2001:db8:b::/65") }), owner, vecNetwork, at, 0, ErrAuthority},
 		{"a route shorter than its grant", sign(func(t *Table) { t.Routes[0].Prefixes[0] = rp("2001:db8::/32") }), owner, vecNetwork, at, 0, ErrAuthority},
+		{"a route shorter than its grant, at the grant's own address", sign(func(t *Table) { t.Routes[0].Prefixes[0] = rp("2001:db8:b::/63") }), owner, vecNetwork, at, 0, ErrAuthority},
+		{"a route for another network", raw(withRoute(otherNetRoute)), owner, vecNetwork, at, 0, ErrNetwork},
+		{"an IPv4-mapped prefix under family 2", raw(with(5, arr(badGrant(mapped)))), owner, vecNetwork, at, 0, ErrField},
+		{"a kind 1 grant with evidence bytes", sign(func(t *Table) { t.Grants[0].EvidenceData = []byte{1} }), owner, vecNetwork, at, 0, ErrField},
+		{"an envelope key outside the signature", extraKey, owner, vecNetwork, at, 0, ErrCritical},
 		{"a route under another member's grant", sign(func(t *Table) { t.Routes[0].Prefixes[0] = rp("2001:db8:a:1::/64") }), owner, vecNetwork, at, 0, ErrAuthority},
 		{"a route with no owner's evidence", sign(func(t *Table) { t.Routes[0].Authority = []Authority{{Kind: EvidenceOrigin}} }), owner, vecNetwork, at, 0, ErrAuthority},
 		{"a grant of a role not known", sign(func(t *Table) { t.Grants[0].Role = 9 }), owner, vecNetwork, at, 0, ErrAuthority},
@@ -426,6 +456,13 @@ func FuzzVerify(f *testing.F) {
 	f.Add(envelope(f, w, owner, 1, body))
 	f.Add(body)
 	f.Add([]byte{0xa0})
+	_, ga := keyOf(0x21)
+	// An IPv4-mapped prefix written as family 2: the decoder refuses what
+	// the encoder would not write.
+	f.Add(mp(map[uint64][]byte{0: bs([]byte("gwt\x01")), 1: bs(vecNetwork[:]), 2: u(7), 3: u(vecIssued), 4: u(vecExpiry), 6: arr(),
+		5: arr(mp(map[uint64][]byte{0: bs([]byte("gwg\x01")), 1: bs(vecNetwork[:]), 2: bs(ga[:]),
+			3: arr(mp(map[uint64][]byte{1: u(2), 2: bs(append(append(make([]byte, 10), 0xff, 0xff), 192, 0, 2)), 3: u(120), 4: u(128)})),
+			4: u(1), 5: u(1), 6: bs(nil), 8: u(vecExpiry), 9: u(1)}))}))
 	f.Fuzz(func(t *testing.T, b []byte) {
 		_, _ = Verify(b, owner, vecNetwork, at, 0)
 		tab, err := DecodeTable(b)

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
 	"sync"
 	"testing"
 	"time"
@@ -483,7 +484,7 @@ func TestOfferBounds(t *testing.T) {
 	} {
 		before := b.g.Counters.BadOffer.Load()
 		b.g.takeOffer(&record.Batch{Publisher: a.id, Network: network,
-			Body: record.Offer{OneTime: pub, NotAfter: uint32(end.Unix())}.Bytes()}) //nolint:gosec // a test time
+			Body: record.Offer{OneTime: pub, Receiver: b.id, NotAfter: uint32(end.Unix())}.Bytes()}) //nolint:gosec // a test time
 		if b.g.Counters.BadOffer.Load() != before+1 {
 			t.Errorf("%s: taken", name)
 		}
@@ -958,5 +959,144 @@ func TestAnswerOutOfStamps(t *testing.T) {
 	go func() { _ = a.g.Run(ctx, ca) }()
 	if err := b.g.Run(ctx, cb); !errors.Is(err, ErrStamps) {
 		t.Fatalf("Run: %v, want ErrStamps", err)
+	}
+}
+
+// TestOfferToAnother: an offer names its receiver. One the peer made out to
+// another gateway of the network, read off that stream and shown here, is
+// refused and costs nothing.
+func TestOfferToAnother(t *testing.T) {
+	a, b, ck, network, _ := pair(t, false)
+	_, pub, _ := seal.OneTime()
+	other := newEnd(t, a.chain, 0x63, 1)
+	end := ck.Now().Add(time.Hour)
+	taken := b.g.Counters.Offers.Load()
+	b.g.takeOffer(&record.Batch{Publisher: a.id, Network: network, Created: uint64(ck.Now().UnixMicro()), //nolint:gosec // a test time
+		Body: record.Offer{OneTime: pub, Receiver: other.id, NotAfter: uint32(end.Unix())}.Bytes()}) //nolint:gosec // a test time
+	if b.g.Counters.OtherOffer.Load() != 1 || b.g.Counters.Offers.Load() != taken {
+		t.Fatalf("an offer made out to another gateway: %d refused, %d taken", b.g.Counters.OtherOffer.Load(), b.g.Counters.Offers.Load()-taken)
+	}
+	rec := &record.Batch{Publisher: a.id, Network: network, Seq: 9, Type: record.TypeOffer, Created: uint64(ck.Now().UnixMicro()), //nolint:gosec // a test time
+		Body: record.Offer{OneTime: pub, Receiver: other.id, NotAfter: uint32(end.Unix())}.Bytes()} //nolint:gosec // a test time
+	payload, err := rec.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b.g.FirstOffer(payload) {
+		t.Fatal("FirstOffer took an offer made out to another gateway")
+	}
+	rec.Body = record.Offer{OneTime: pub, Receiver: b.id, NotAfter: uint32(end.Unix())}.Bytes() //nolint:gosec // a test time
+	if payload, err = rec.Encode(); err != nil || !b.g.FirstOffer(payload) {
+		t.Fatalf("FirstOffer refused a good offer: %v", err)
+	}
+	rec.Created -= uint64((FirstFrameSkew(b.g) + time.Second).Microseconds()) //nolint:gosec // a test time
+	if payload, err = rec.Encode(); err != nil || b.g.FirstOffer(payload) {
+		t.Fatalf("FirstOffer took an old offer: %v", err)
+	}
+}
+
+// TestProven: a link is proven at an end only once the peer has answered an
+// offer made on the stream that runs; taking the peer's offer proves nothing,
+// since anyone who read one can show it.
+func TestProven(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	c := newChain()
+	a, b := newEnd(t, c, 0x61, 12), newEnd(t, c, 0x62, 12)
+	network := sha256.Sum256([]byte("tm_lab_net"))
+	ck := &clock{t: time.Unix(1_800_000_000, 0)}
+	a.tune = func(c *Config) { c.Confirm = true }
+	b.tune = func(c *Config) { c.Answer = true }
+	a.start(t, b.id, network, ck, false)
+	b.start(t, a.id, network, ck, false)
+	if a.g.Proven() || b.g.Proven() {
+		t.Fatal("proven with no stream")
+	}
+	connect(t, ctx, a.g, b.g)
+	wait(t, "both ends proven", func() bool { return a.g.Proven() && b.g.Proven() })
+	// The end that opened paid for two offers, the other for one.
+	wait(t, "the second offer", func() bool { a.st.mu.Lock(); defer a.st.mu.Unlock(); return a.st.next == 2 })
+	b.st.mu.Lock()
+	if b.st.next != 1 {
+		t.Fatalf("the answering end spent %d stamps", b.st.next)
+	}
+	b.st.mu.Unlock()
+
+	// Without the second offer the answering end has taken an offer and
+	// holds no proof.
+	c2 := newChain()
+	x, y := newEnd(t, c2, 0x61, 12), newEnd(t, c2, 0x62, 12)
+	y.tune = func(c *Config) { c.Answer = true }
+	x.start(t, y.id, network, ck, false)
+	y.start(t, x.id, network, ck, false)
+	connect(t, ctx, x.g, y.g)
+	wait(t, "both offers", func() bool { return x.g.Counters.Offers.Load() == 1 && y.g.Counters.Offers.Load() == 1 })
+	wait(t, "the opener's proof", x.g.Proven)
+	time.Sleep(100 * time.Millisecond)
+	if y.g.Proven() {
+		t.Fatal("an end that only took an offer calls the link proven")
+	}
+	// A sealed batch under its offer of this stream is proof too.
+	if err := x.g.Send(ctx, [][]byte{bytes.Repeat([]byte{0x60}, 60)}, 0); err != nil {
+		t.Fatal(err)
+	}
+	wait(t, "proof by a sealed batch", y.g.Proven)
+}
+
+// slowConn is a connection whose writes never finish.
+type slowConn struct {
+	net.Conn
+	mu       sync.Mutex
+	deadline time.Time
+	closed   chan struct{}
+	once     sync.Once
+}
+
+func (s *slowConn) SetWriteDeadline(t time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.deadline = t
+	return nil
+}
+
+func (s *slowConn) Write([]byte) (int, error) {
+	s.mu.Lock()
+	d := time.Until(s.deadline)
+	s.mu.Unlock()
+	select {
+	case <-s.closed:
+		return 0, net.ErrClosed
+	case <-time.After(d):
+		return 0, os.ErrDeadlineExceeded
+	}
+}
+
+func (s *slowConn) Close() error {
+	s.once.Do(func() { close(s.closed) })
+	return s.Conn.Close()
+}
+
+// TestWriteTimeout: with Config.WriteTimeout a peer that stops reading ends
+// the stream, where without it the write would wait for ever.
+func TestWriteTimeout(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	c := newChain()
+	a, b := newEnd(t, c, 0x61, 12), newEnd(t, c, 0x62, 12)
+	network := sha256.Sum256([]byte("tm_lab_net"))
+	ck := &clock{t: time.Unix(1_800_000_000, 0)}
+	a.tune = func(c *Config) { c.WriteTimeout = 100 * time.Millisecond }
+	a.start(t, b.id, network, ck, false)
+	p1, p2 := net.Pipe()
+	defer p2.Close()
+	done := make(chan error, 1)
+	go func() { done <- a.g.Run(ctx, &slowConn{Conn: p1, closed: make(chan struct{})}) }()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("the stream ended without an error")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("a write that never finishes held the stream")
 	}
 }
