@@ -346,10 +346,10 @@ pending, and `chain prove` waits for it again.
 
 **Publishing** from the home (`bgw-pub -chain-home DIR`) spends the proven
 sheets oldest first, each from its first stamp no earlier run took. Stamps
-are reserved in the home 16 at a time before they are spent, so a later
-run never reuses one (a router refuses a second carrier on one stamp as
-`double_use`); a run that is killed leaves at most 15 reserved stamps
-unspent. A publisher that runs out of stamps stops; it never mints.
+are reserved in the home 32 at a time before they are spent, the next 32
+written ahead, so a later run never reuses one (a router refuses a second
+carrier on one stamp as `double_use`); a run that is killed leaves at most
+63 reserved stamps unspent. A publisher that runs out of stamps stops; it never mints.
 
 **Headers.** `chain headers` writes the router's `-headers` file for a
 height range: the block the node names at the top height, every header back

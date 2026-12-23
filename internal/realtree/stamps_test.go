@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -114,16 +115,19 @@ func TestSheet(t *testing.T) {
 	network := sha256.Sum256([]byte("tm_bgw_lab"))
 	var mu sync.Mutex
 	var got [][]byte
+	var srcs []*Stamps
 	gw := func(h, peer *Home, deliver func([][]byte)) *link.Gateway {
 		t.Helper()
 		var id, pid [33]byte
 		copy(id[:], h.Signer().Identity.Compressed())
 		copy(pid[:], peer.Signer().Identity.Compressed())
+		src := h.Stamps()
+		srcs = append(srcs, src)
 		g, err := link.New(link.Config{
 			Wallet: h.Wallet(), Originator: "bgateway", Identity: id, Peer: pid, Network: network,
 			Verifier: &postage.Verifier{Headers: tr, MaxBytes: stamp.MaxProof,
 				Policy: postage.Policy{MinValue: 1, MaxAge: 144, Seen: &seenMap{m: map[postage.Outpoint][32]byte{}}}},
-			Stamps: h.Stamps(), Deliver: deliver,
+			Stamps: src, Deliver: deliver,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -170,9 +174,13 @@ func TestSheet(t *testing.T) {
 	cancel()
 
 	// Four stamps went (an offer and three batches); the reservation on disk
-	// covers them, so a second run starts past it and never repeats one.
-	if r := h.Trees()[0].Reserved; r != DefaultReserve {
-		t.Fatalf("reserved %d, want %d", r, DefaultReserve)
+	// covers them and the one written ahead, so a second run starts past
+	// both and never repeats one.
+	for _, src := range srcs {
+		src.Settle()
+	}
+	if r := h.Trees()[0].Reserved; r != 40 {
+		t.Fatalf("reserved %d, want 40: %d and the next %d, of 40", r, DefaultReserve, DefaultReserve)
 	}
 	dir := h.Dir()
 	h.Close()
@@ -182,17 +190,8 @@ func TestSheet(t *testing.T) {
 	}
 	defer again.Close()
 	st := again.Stamps()
-	if left := st.Left(); left != 40-DefaultReserve {
-		t.Fatalf("%d stamps left for the second run, want %d", left, 40-DefaultReserve)
-	}
-	first, err := st.Next(ctx)
-	if err != nil || int(first.Vout) != DefaultReserve || first.Key != [16]byte{0xa1, 1, 2, 3} {
-		t.Fatalf("the second run's first stamp: output %d, %v", first.Vout, err)
-	}
-	for i := DefaultReserve + 1; i < 40; i++ {
-		if s, err := st.Next(ctx); err != nil || int(s.Vout) != i {
-			t.Fatalf("stamp %d: output %d, %v", i, s.Vout, err)
-		}
+	if left := st.Left(); left != 0 {
+		t.Fatalf("%d stamps left for the second run, want 0", left)
 	}
 	if _, err := st.Next(ctx); !errors.Is(err, ErrNoTree) {
 		t.Fatalf("a spent sheet: %v", err)
@@ -253,13 +252,63 @@ func TestStampsHoldOneSheet(t *testing.T) {
 	}
 }
 
+// TestStampsAhead: callers at once get every stamp once, and each only
+// after the reservation that holds it is on disk, while the next is
+// written ahead of them.
+func TestStampsAhead(t *testing.T) {
+	h, dir := sheetHome(t, 600)
+	defer h.Close()
+	ctx := context.Background()
+	s := h.Stamps()
+	onDisk := func() int {
+		raw, err := os.ReadFile(filepath.Join(dir, stampFile))
+		if err != nil {
+			t.Error(err)
+			return 0
+		}
+		var ss stampState
+		if err := json.Unmarshal(raw, &ss); err != nil {
+			t.Error(err)
+		}
+		return ss.Reserved[h.st.Trees[0].Txid]
+	}
+	var mu sync.Mutex
+	seen := map[uint32]bool{}
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			for range 70 {
+				st, err := s.Next(ctx)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				if d := onDisk(); int(st.Vout) >= d {
+					t.Errorf("output %d handed out with %d reserved on disk", st.Vout, d)
+				}
+				mu.Lock()
+				if seen[st.Vout] {
+					t.Errorf("output %d handed out twice", st.Vout)
+				}
+				seen[st.Vout] = true
+				mu.Unlock()
+			}
+		})
+	}
+	wg.Wait()
+	s.Settle()
+	if len(seen) != 560 || onDisk() > 560+2*DefaultReserve {
+		t.Fatalf("%d handed out, %d reserved", len(seen), onDisk())
+	}
+}
+
 // TestStampsSaveFails: a reservation that cannot be written hands out
 // nothing, then or later, and the next run repeats no stamp.
 func TestStampsSaveFails(t *testing.T) {
 	if os.Getuid() == 0 {
 		t.Skip("root writes to a read-only directory")
 	}
-	h, dir := sheetHome(t, 40)
+	h, dir := sheetHome(t, 200)
 	ctx := context.Background()
 	s := h.Stamps()
 	for i := range 16 {
@@ -268,8 +317,27 @@ func TestStampsSaveFails(t *testing.T) {
 			t.Fatalf("stamp %d: %+v %v", i, st.Vout, err)
 		}
 	}
+	s.Settle() // two reservations on disk: the first and the one ahead
 	if err := os.Chmod(dir, 0o500); err != nil {
 		t.Fatal(err)
+	}
+	// What is on disk is handed out; the reservation written ahead of it
+	// fails, and then nothing more is.
+	handed := 16
+	for ; handed < 200; handed++ {
+		st, err := s.Next(ctx)
+		if err != nil {
+			if !errors.Is(err, ErrReserve) {
+				t.Fatalf("read-only home: %v", err)
+			}
+			break
+		}
+		if int(st.Vout) != handed {
+			t.Fatalf("stamp %d: output %d", handed, st.Vout)
+		}
+	}
+	if handed > 2*DefaultReserve {
+		t.Fatalf("%d stamps handed out on %d reserved", handed, 2*DefaultReserve)
 	}
 	for range 3 {
 		if _, err := s.Next(ctx); !errors.Is(err, ErrReserve) {
@@ -288,8 +356,8 @@ func TestStampsSaveFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer h2.Close()
-	if st, err := h2.Stamps().Next(ctx); err != nil || st.Vout != 16 {
-		t.Fatalf("next run: output %d, %v; want 16, never handed out", st.Vout, err)
+	if st, err := h2.Stamps().Next(ctx); err != nil || st.Vout != 2*DefaultReserve {
+		t.Fatalf("next run: output %d, %v; want %d, never handed out", st.Vout, err, 2*DefaultReserve)
 	}
 }
 
@@ -479,7 +547,8 @@ func TestMintCoinOfSeveral(t *testing.T) {
 // home whose stamp file is gone, or holds less than the state file, is
 // refused; a clean end writes both.
 func TestStampFile(t *testing.T) {
-	h, dir := sheetHome(t, 80)
+	const r = DefaultReserve
+	h, dir := sheetHome(t, 200)
 	ctx := context.Background()
 	state := filepath.Join(dir, stateFile)
 	s := h.Stamps()
@@ -493,11 +562,12 @@ func TestStampFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for i := 1; i < 40; i++ { // three reservations of 16 in all
+	for i := 1; i < r+8; i++ { // three reservations in all: the first, and two ahead
 		if st, err := s.Next(ctx); err != nil || int(st.Vout) != i {
 			t.Fatalf("stamp %d: output %d, %v", i, st.Vout, err)
 		}
 	}
+	s.Settle()
 	after, err := os.ReadFile(state)
 	if err != nil || !bytes.Equal(before, after) {
 		t.Fatalf("the state file was written for a reservation: %v", err)
@@ -515,7 +585,7 @@ func TestStampFile(t *testing.T) {
 		}
 		return st.Trees[0].Reserved
 	}
-	if got := onDisk(); got != 16 {
+	if got := onDisk(); got != r {
 		t.Fatalf("the state file holds %d reserved, want the first reservation alone", got)
 	}
 	// The run ends without a release: the next starts past all it reserved.
@@ -525,8 +595,8 @@ func TestStampFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	s2 := h2.Stamps()
-	if st, err := s2.Next(ctx); err != nil || st.Vout != 48 {
-		t.Fatalf("next run: output %d, %v; want 48", st.Vout, err)
+	if st, err := s2.Next(ctx); err != nil || st.Vout != 3*r {
+		t.Fatalf("next run: output %d, %v; want %d", st.Vout, err, 3*r)
 	}
 	// A clean end: the unused part of the reservation is given back, and
 	// both files hold what was handed out.
@@ -534,22 +604,24 @@ func TestStampFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	h2.Close()
-	if got := onDisk(); got != 49 {
-		t.Fatalf("the state file holds %d reserved after a release, want 49", got)
+	if got := onDisk(); got != 3*r+1 {
+		t.Fatalf("the state file holds %d reserved after a release, want %d", got, 3*r+1)
 	}
 	h3, err := Open(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if st, err := h3.Stamps().Next(ctx); err != nil || st.Vout != 49 {
-		t.Fatalf("after a release: output %d, %v; want 49", st.Vout, err)
+	s3 := h3.Stamps()
+	if st, err := s3.Next(ctx); err != nil || st.Vout != 3*r+1 {
+		t.Fatalf("after a release: output %d, %v; want %d", st.Vout, err, 3*r+1)
 	}
+	s3.Settle()
 	h3.Close()
 	// A stamp file that holds less than the state file is not this home's.
 	txid := h3.st.Trees[0].Txid
 	for _, bad := range []string{
 		`{"version":2,"reserved":{}}`, `{`, `{"version":1}`, `{"version":1,"reserved":{}}`,
-		`{"version":1,"reserved":{"` + txid + `":48}}`, `{"version":1,"reserved":{"` + txid + `":-1}}`,
+		`{"version":1,"reserved":{"` + txid + `":` + strconv.Itoa(3*r) + `}}`, `{"version":1,"reserved":{"` + txid + `":-1}}`,
 	} {
 		if err := os.WriteFile(filepath.Join(dir, stampFile), []byte(bad), 0o600); err != nil {
 			t.Fatal(err)

@@ -646,6 +646,7 @@ func (r *running) close(stderr io.Writer, release bool) {
 	if r.seen != nil {
 		_ = r.seen.Close()
 	}
+	r.stamps.Settle()
 	r.home.Close()
 }
 

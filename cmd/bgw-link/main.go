@@ -236,6 +236,7 @@ func serve(ctx context.Context, c config, stdout, stderr io.Writer) error {
 	var id [33]byte
 	copy(id[:], h.Signer().Identity.Compressed())
 	stamps := h.Stamps()
+	defer stamps.Settle() // before the home closes
 	// A sheet the peer would refuse as too old is not spent: the peer is
 	// taken to hold the same headers and the same -max-age.
 	if c.maxAge > 0 {

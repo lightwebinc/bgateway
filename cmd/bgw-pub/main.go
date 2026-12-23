@@ -251,6 +251,7 @@ func run(c config) error {
 	}
 	defer h.Close()
 	stamps := h.Stamps()
+	defer stamps.Settle() // before the home closes
 	if stamps.Left() == 0 {
 		return fmt.Errorf("%w in %s: no sheet with stamps left (bgw-pub chain mint mints one)", realtree.ErrNoTree, c.chainHome)
 	}
