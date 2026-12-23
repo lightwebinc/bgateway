@@ -1027,7 +1027,9 @@ func TestExpiry(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			w, a, _, _, tab := three(t, "tm_site_test", false, 0xf0)
 			short := *tab
-			soon := uint64(time.Now().Add(2 * time.Second).Unix()) //nolint:gosec // a test time
+			// Five seconds ahead: the end is truncated to the second, and the
+			// first check (which warns) must land before it even on a busy host.
+			soon := uint64(time.Now().Add(5 * time.Second).Unix()) //nolint:gosec // a test time
 			if c.own {
 				short.Grants = append([]grants.Grant(nil), tab.Grants...)
 				short.Grants[0].Expiry = soon

@@ -407,6 +407,11 @@ func bflowSeams(r *Router, c config) error {
 		if c.fundedPoll < 0 {
 			return errors.New("-funded-poll must not be negative")
 		}
+		if r.p.Funded().Channels() > 0 {
+			if ff.channels, err = newChannelDoor(r.p.Funded(), nil); err != nil {
+				return err
+			}
+		}
 		r.feed = ff
 	case r.p.Funded() != nil:
 		return errors.New("the policy has a \"funded\" rule, which needs -funded-feed (bflow's funded-state feed)")

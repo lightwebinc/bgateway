@@ -378,7 +378,10 @@ at two points, both HTTP/JSON on loopback, and imports nothing from it:
   by the policy's `funded` rule. Funded publishers pass, throttled ones get
   the feed's token bucket, dropped ones are refused. A feed that stays
   stale or unreachable past its credit window throttles every publisher
-  rather than cutting any off.
+  it showed funded or throttled rather than cutting any off, and keeps a
+  dropped one dropped (staleness never lifts a stop). A publisher that
+  pays by a registered channel is admitted by the door on that channel's
+  own state.
 
 The whole contract, its bounds and its failure behavior are in
 [bflow-seam.md](bflow-seam.md).

@@ -111,13 +111,18 @@ func TestFundedStates(t *testing.T) {
 	}
 	// The rule's window (2 s) wins over the feed's (60 s). Within it (plus
 	// the whole-second rounding of generated_at) the last known state
-	// holds; past it everyone is throttled, never dropped.
+	// holds; past it a funded publisher is throttled, and a dropped one
+	// (listed, or unknown under the rule's unknown "dropped") stays dropped:
+	// staleness never lifts a stop.
 	if st := f.State(pubB, t0.Add(3*time.Second)); st != FeedDropped {
 		t.Fatalf("within the window: %v", st)
 	}
-	for _, p := range [][33]byte{pubA, pubB, unknown} {
-		if st := f.State(p, t0.Add(3*time.Second+time.Millisecond)); st != FeedThrottled {
-			t.Fatalf("past the window: %v", st)
+	for _, c := range []struct {
+		pub  [33]byte
+		want FeedState
+	}{{pubA, FeedThrottled}, {pubB, FeedDropped}, {unknown, FeedDropped}} {
+		if st := f.State(c.pub, t0.Add(3*time.Second+time.Millisecond)); st != c.want {
+			t.Fatalf("past the window %x: %v, want %v", c.pub[:4], st, c.want)
 		}
 	}
 	// A regressed feed and a stale document change nothing.
@@ -206,12 +211,22 @@ func TestDecideFunded(t *testing.T) {
 	if d := p.Decide(batch(pubA, pkt, pkt)); d.Allowed() != 1 {
 		t.Fatalf("throttle refill: %d allowed", d.Allowed())
 	}
-	// A dropped publisher whose feed went silent is throttled once the
-	// credit window passes: fail functional, never dropped on an outage.
+	// A throttled publisher whose feed went silent stays throttled past
+	// the credit window; a dropped one stays dropped (a stop is never
+	// lifted by staleness) until a fresh feed shows it funded.
 	apply("dropped", 100_000, 1)
 	now = now.Add(6*time.Second + time.Millisecond)
-	if d := p.Decide(batch(pubA, pkt)); d.Allowed() != 1 {
+	if d := p.Decide(batch(pubA, pkt)); d.Allowed() != 0 || d.Reason != ReasonUnfunded {
 		t.Fatalf("outage past the window: %+v", d)
+	}
+	apply("funded", 100_000, 1)
+	if d := p.Decide(batch(pubA, pkt)); d.Allowed() != 1 {
+		t.Fatalf("funded again: %+v", d)
+	}
+	apply("throttled", 100_000, 1)
+	now = now.Add(6*time.Second + time.Millisecond)
+	if d := p.Decide(batch(pubA, pkt)); d.Allowed() != 1 {
+		t.Fatalf("throttled through an outage: %+v", d)
 	}
 	if Reason(ReasonUnfunded).String() != "unfunded" || ReasonUnfundedThrottle.String() != "unfunded_throttle" {
 		t.Fatal("reason names")
@@ -283,26 +298,30 @@ func TestFundedFutureFeed(t *testing.T) {
 }
 
 // A document whose writer died, re-read every second, holds the state for
-// one credit window (plus the rounding) from its generated_at, not longer.
+// one credit window (plus the rounding) from its generated_at, not longer:
+// past it a funded publisher is throttled; a dropped one stays dropped.
 func TestFundedStaleFileHoldsOneWindow(t *testing.T) {
 	f, err := newFunded(FundedRule{CreditWindowMs: 5000}, 1280)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t0 := time.Date(2026, 9, 28, 0, 0, 0, 0, time.UTC)
-	fd, err := ParseFeed([]byte(feedDocFor(t0, 0, 1, 1, map[[33]byte]string{pubA: "dropped"})))
+	fd, err := ParseFeed([]byte(feedDocFor(t0, 0, 1, 1, map[[33]byte]string{pubA: "funded", pubB: "dropped"})))
 	if err != nil {
 		t.Fatal(err)
 	}
 	for i := 0; i <= 12; i++ {
 		now := t0.Add(time.Duration(i) * time.Second)
 		_ = f.Apply(fd, now)
-		want := FeedDropped
+		want := FeedFunded
 		if i > 6 { // 5 s window + 1 s rounding
 			want = FeedThrottled
 		}
 		if st := f.State(pubA, now); st != want {
 			t.Fatalf("t+%ds: %v, want %v", i, st, want)
+		}
+		if st := f.State(pubB, now); st != FeedDropped {
+			t.Fatalf("t+%ds: a stop lifted: %v", i, st)
 		}
 	}
 	if st := f.Status(t0.Add(12 * time.Second)); !st.Stale || st.Age != 12*time.Second {
@@ -416,5 +435,126 @@ func TestDecideFundedBEEFThrough(t *testing.T) {
 	apply("throttled", 1_000_000, 1)
 	if d := p.Decide(beef()); d.Action != ActionBEEFThrough {
 		t.Fatalf("after the debt refilled: %+v", d)
+	}
+}
+
+func TestParseFeedChannels(t *testing.T) {
+	raw, err := os.ReadFile("testdata/bflow-feed-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := ParseFeed(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	funded, _ := parseFeedKey("02540319a515c4f9133cc39774f82cdf5f63d03e54a4bf4d679fbcd1008112dec8")
+	lapsed, _ := parseFeedKey("02a18943a025bdb7368315b16536c42b36681f8b9899475e30ff2726398e27c596")
+	ab, _ := ParseChannelID(strings.Repeat("ab", 32))
+	cd, _ := ParseChannelID(strings.Repeat("cd", 32))
+	if len(f.Channels) != 2 || f.Channels[ab] != (FeedChannel{Payer: funded, Schema: "usage-v1", State: FeedFunded}) ||
+		f.Channels[cd] != (FeedChannel{Payer: lapsed, Schema: ChannelSchema, State: FeedThrottled}) {
+		t.Fatalf("channels %+v", f.Channels)
+	}
+}
+
+// A bad entry in the channels member (or in payers, which the router does
+// not read) is left out; it never refuses the document, which would make
+// the feed stale and lift every stop.
+func TestParseFeedBadChannelEntry(t *testing.T) {
+	gen := time.Date(2026, 9, 28, 0, 0, 0, 0, time.UTC)
+	a := hexKey(pubA)
+	entry := func(id, payer, state string) string {
+		return fmt.Sprintf(`%q:{"gate":"x","payer":%q,"since":"x","state":%q}`, id, payer, state)
+	}
+	good := strings.Repeat("ab", 32)
+	bad := []string{
+		entry(strings.Repeat("CD", 32), a, "funded"),
+		entry(strings.Repeat("ab", 31), a, "funded"),
+		entry(strings.Repeat("01", 32), a[:64], "funded"),
+		entry(strings.Repeat("02", 32), a, "lapsed"),
+		fmt.Sprintf(`%q:{"gate":1,"payer":7,"since":"x","state":[]}`, strings.Repeat("03", 32)),
+		fmt.Sprintf(`%q:"x"`, strings.Repeat("04", 32)),
+	}
+	chans := strings.Join(append([]string{entry(good, a, "funded")}, bad...), ",")
+	doc := strings.Replace(feedDocFor(gen, 1000, 1, 1, map[[33]byte]string{pubB: "dropped"}), `"payers":{}`,
+		`"channels":{`+chans+`},"payers":{"`+a[:10]+`":{"channels":"x","state":7}}`, 1)
+	f, err := ParseFeed([]byte(doc))
+	if err != nil {
+		t.Fatalf("a bad entry refused the document: %v", err)
+	}
+	id, _ := ParseChannelID(good)
+	if len(f.Channels) != 1 || f.Channels[id].State != FeedFunded || f.Publishers[pubB] != FeedDropped {
+		t.Fatalf("channels %+v publishers %+v", f.Channels, f.Publishers)
+	}
+}
+
+// Past MaxFeedChannels the channels member is not read (ChannelsOver); the
+// rest of the document applies.
+func TestParseFeedChannelsCap(t *testing.T) {
+	gen := time.Date(2026, 9, 28, 0, 0, 0, 0, time.UTC)
+	a := hexKey(pubA)
+	var b strings.Builder
+	for i := 0; i <= MaxFeedChannels; i++ {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		fmt.Fprintf(&b, `"%064x":{"gate":"funded","payer":%q,"since":"x","state":"funded"}`, i, a)
+	}
+	doc := strings.Replace(feedDocFor(gen, 1000, 1, 1, map[[33]byte]string{pubB: "dropped"}), `"payers":{}`,
+		`"channels":{`+b.String()+`},"payers":{}`, 1)
+	f, err := ParseFeed([]byte(doc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(f.Channels) != 0 || !f.ChannelsOver || f.Publishers[pubB] != FeedDropped {
+		t.Fatalf("over the cap: %d channels, over %v", len(f.Channels), f.ChannelsOver)
+	}
+}
+
+func TestFundedChannels(t *testing.T) {
+	ch := strings.Repeat("ab", 32)
+	for _, bad := range []map[string]string{
+		{hexKey(pubA): strings.Repeat("ab", 31)},
+		{hexKey(pubA)[:64]: ch},
+	} {
+		if _, err := newFunded(FundedRule{Channels: bad}, 1280); err == nil {
+			t.Errorf("%v accepted", bad)
+		}
+	}
+	f, err := newFunded(FundedRule{Channels: map[string]string{hexKey(pubA): ch}}, 1280)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.Channels() != 1 {
+		t.Fatalf("channels %d", f.Channels())
+	}
+	t0 := time.Date(2026, 9, 28, 0, 0, 0, 0, time.UTC)
+	feed, _ := ParseFeed([]byte(feedDocFor(t0, 60_000, 0, 0, map[[33]byte]string{pubA: "funded", pubB: "funded"})))
+	if err := f.Apply(feed, t0); err != nil {
+		t.Fatal(err)
+	}
+	// Registered with no judge: slowed, whatever the publishers member says.
+	if st := f.State(pubA, t0); st != FeedThrottled {
+		t.Fatalf("no judge: %v", st)
+	}
+	id, _ := ParseChannelID(ch)
+	var asked [32]byte
+	// The judge is asked outside the rule's lock: it may read the feed.
+	f.SetJudge(func(pub [33]byte, c [32]byte) FeedState {
+		asked = c
+		if a := f.Payer(pub, c); !a.Have || a.Listed {
+			t.Errorf("payer answer %+v", a)
+		}
+		return FeedDropped
+	})
+	if st := f.State(pubA, t0); st != FeedDropped || asked != id {
+		t.Fatalf("judge: %v asked %x", st, asked)
+	}
+	// An unregistered publisher reads the publishers member as before.
+	if st := f.State(pubB, t0); st != FeedFunded {
+		t.Fatalf("unregistered: %v", st)
+	}
+	if a := (&Funded{}).Payer(pubA, id); a.Have {
+		t.Fatal("an answer with no feed")
 	}
 }
