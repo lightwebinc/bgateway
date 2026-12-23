@@ -169,10 +169,11 @@ it, and the lower settles.
 flow: `src` and `dst` are `::`, ports and protocol 0, meaning every inner
 packet. `a` is always the sender, so `bytes_ab` and `packets_ab` carry the
 link's volume and `bytes_ba` and `packets_ba` are 0. The other direction is
-a link of its own. bflow's sovereign station is two prepay half-channels,
-one for the carriage each station receives, and each half names the link
-ids of the direction it pays for. A contract that names both ids of a
-link pays for both directions.
+a link of its own. bflow's sovereign station is two half-channels, one for
+the carriage each station receives, and each half names the link ids of
+the direction it pays for. The two halves run `prepay`, each with its own
+deposit, or `net-settle`, one net transaction per period and no deposit. A
+contract that names both ids of a link pays for both directions.
 
 ```json
 {"bytes_ab":1000,"bytes_ab_cumulative":1000,"bytes_ba":0,"bytes_ba_cumulative":0,
@@ -213,11 +214,11 @@ GET /v1/usage?since=<seq>&limit=<1..256>          JSON lines; headers Bgw-Usage-
 The JSON lines carry no period bounds: a reader that needs them reads the
 tap document.
 
-**The bflow side.** bflow's tap reader (`meter.BgwTap`, `-meter
-bgw-tap:<url>`) takes only a `bgw-v1` contract, and checks that each leaf
-carries its record's period, which a `flow5-v1` leaf does not. Reading this
-meter needs bflow to take the same document under a `flow5-v1` contract.
-Until then the meter is read by hand or recorded.
+**The bflow side.** bflow's tap reader (`meter.BgwTap`) reads this meter
+under a `flow5-v1` contract with `-meter flow5-tap:<url>`, for example
+`-meter flow5-tap:http://127.0.0.1:9751`. It reads the same tap document
+as the router's tap. A `flow5-v1` leaf carries no period, so the reader
+takes the period from the record.
 
 **Agreement.** `internal/site` `TestMetersAgree` runs three gateways
 (site b has two) with a meter each: under every link id, the sender's leaf
@@ -416,4 +417,5 @@ leaves account for every forwarded byte.
 - per-flow detail on a link (one `flow5-v1` leaf per inner 5-tuple), which
   needs a bound on flows per epoch that both meters of a link apply alike;
 - the session between the two stations of a link (BRC-103 and BRC-104),
-  and one net transaction per period in place of the two half-channels.
+  and a bflow daemon that runs net settlement (bflow's daemons take only
+  `prepay` today).
