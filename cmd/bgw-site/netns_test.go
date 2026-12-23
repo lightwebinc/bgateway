@@ -185,6 +185,8 @@ func helper(a []string) error {
 		}
 		fmt.Printf("got %s from %s\n", b[:n], from.(*net.UDPAddr).IP)
 		return nil
+	case "get": // get URL FILE: fetch a URL into a file (TestPerf)
+		return perfGet(a[1], a[2])
 	case "connect": // connect ADDR: say whether a TCP connection opens
 		c, err := net.DialTimeout("tcp", a[1], 2*time.Second)
 		if err != nil {

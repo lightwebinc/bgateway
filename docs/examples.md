@@ -162,7 +162,7 @@ instead of a list. `-emit tun:NAME` writes the same packets into a Linux
 TUN device instead, and needs `CAP_NET_ADMIN`.
 
 Each run starts at the first stamp no earlier run took (they are reserved
-in the home 16 at a time), so a router never sees one stamp used twice.
+in the home 32 at a time, the next 32 written ahead), so a router never sees one stamp used twice.
 The publisher never mines or mints: with no stamp left it stops, and
 `bgw-pub chain mint` makes the next sheet.
 
