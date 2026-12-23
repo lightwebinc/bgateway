@@ -65,9 +65,41 @@ tenant; the gateway does not change or check them.
 
 The gateway installs, in the network's table only, one route per prefix
 that another site's gateway holds in the static file, toward the data
-device, marked with the gateway's route protocol number (default 197). It
-removes them when they expire and when it stops. It never reads the table:
-it keeps what it installed and changes only that.
+device, marked with the gateway's route protocol number (default 201). It
+removes them when they expire and when it stops, before it closes the
+device they point at. It never reads the table: it keeps what it installed
+and changes only that.
+
+The mark must be a number no routing daemon on the host calls its own. A
+daemon treats routes under its own number as its own: with FRR on the
+host, routes marked 197 show as OpenFabric routes, `redistribute kernel`
+exports none of them, and a restart of FRR leaves them in place. The
+gateway refuses at start every number in this table:
+
+| Numbers | Whose |
+|---|---|
+| 0 to 4 | the kernel's (unspec, redirect, kernel, boot, static) |
+| 8 to 18, 42, 84, 99 | named by iproute2 and the Linux headers: gated, ra, mrt, zebra, bird, dnrouted, xorp, ntk, dhcp, mrouted, keepalived, babel, ovn, openr |
+| 186 to 198 | FRR's daemons: bgp, isis, ospf, rip, ripng, nhrp, eigrp, ldp, sharp, pbr, static, openfabric, srte |
+
+BIRD marks its routes 12. A host with another daemon may name more in
+`/etc/iproute2/rt_protos.d/`; check there before choosing a number.
+
+A site's routing daemon carries the routes on by redistributing the
+kernel routes of the network's table. That table also holds the route that
+closes it, an unreachable default, and `redistribute kernel` sees that one
+too: filter it out. In FRR, for a network in VRF `blue`:
+
+```text
+ipv6 prefix-list SITE-NODEFAULT seq 5 deny ::/0
+ipv6 prefix-list SITE-NODEFAULT seq 10 permit ::/0 le 128
+route-map SITE-GATEWAY permit 10
+ match ipv6 address prefix-list SITE-NODEFAULT
+exit
+router ospf6 vrf blue
+ redistribute kernel route-map SITE-GATEWAY
+exit
+```
 
 Three rules keep a packet from circling:
 
@@ -156,6 +188,16 @@ The end that answers bounds what it does for streams it does not know yet:
 | 2 of those from one source: an IPv4 address, or an IPv6 /64 | one more from that source ends one of that source's own |
 | 4 openings verified at once, 64 more in line for at most 2 s | the stream is ended unchecked and its stamp is not used (`link_check_busy`); only a stream that names a gateway this one answers gets in line |
 
+A gateway with several networks on one plane connection sets
+`plane.deliver` once, at the top of the configuration, in place of one in
+each network. Every network with `allow_clear_topic` takes its records
+from it; a network may still have a `plane.deliver` of its own beside it.
+A record under a name no network of the gateway is carried under is
+counted once, for the gateway (`deliver_unknown_topic`), and shown to no
+network. Two networks carried under one name cannot share the listener:
+the gateway does not start. The name only chooses which network looks:
+each network still holds the signed record to itself.
+
 `plane.deliver` is counted apart from `link.listen`: nothing that connects
 to one closes or refuses a connection to the other. It holds at most
 `plane.max_connections`, and of those at most a quarter (and at least 4)
@@ -174,6 +216,8 @@ from the file's own directory.
 | `min_value` | `1` | least face value of a stamp, in satoshis |
 | `max_age` | `144` | how many blocks below the tip a sheet may lie; 0 is any |
 | `networks` | required | 1 to 64 networks |
+| `plane.deliver` | none | one delivery listener for the whole gateway: each record goes to the network whose `plane.topic` (or `topic`) it names. For a plane that brings every topic down one connection |
+| `plane.max_connections` | `256` | connections held at the gateway's `plane.deliver`, 1 to 4096, with the same share for one source as a network's own |
 
 Each network:
 
@@ -190,7 +234,7 @@ Each network:
 | `mtu` | `1280` | the inner size limit |
 | `device_mtu` | `mtu` | the data device's MTU. With the default the host's own stack answers an oversize packet; set it higher and the gateway does |
 | `address` | required | the gateway's address in the network, inside its grant: the source of its "packet too big" answers |
-| `route_protocol` | `197` | the mark on the routes it installs |
+| `route_protocol` | `201` | the mark on the routes it installs; a number a routing daemon holds is refused ([the table above](#routes-and-the-loop-rule)) |
 | `attachments` | required | at least one; see [Attachments](#attachments) |
 | `link.listen` | none | where gateways with a lower identity key open their links. Of two gateways, the lower key dials |
 | `link.period`, `link.retry` | `1h`, `5s` | how often a new one-time key is offered; how long before a failed dial is tried again |
@@ -371,6 +415,7 @@ One JSON line per network. Each counter is one cause.
 | `link_too_soon` | a verified stream refused: the link had changed streams less than 5 s before |
 | `link_check_busy` | a stream ended unchecked: too many openings were being verified |
 | `topic_evicted` | a `plane.deliver` connection closed to make room: the one silent longest |
+| `deliver_records`, `deliver_unknown_topic`, `deliver_stopped`, `deliver_framing`, `deliver_evicted` | the gateway's shared `plane.deliver`, in a line of its own (`bgw_site_deliver_<name>_total`, no label): records read, records under a name no network has, records for a network that has stopped, connections ended on a record that did not parse, connections closed to make room |
 | `link_other_offer` | an offer made out to another gateway |
 | `link_screened` | a carrier on a link for another network, or packets in the clear: dropped before its stamp is looked at |
 | `link_double_use`, `topic_refused_double_use` | a stamp used before, on either path |
@@ -399,6 +444,7 @@ One JSON line per network. Each counter is one cause.
 | A killed gateway leaves its VRF and, until it starts again, its VLAN sub-interface | the next start takes both over; the VRF then stays after a clean stop |
 | The owner signs the whole table | envelope kinds 2 and 3 (one grant, one route signed on its own) are named and not read |
 | Only evidence kind 1 gives anything | kinds 2 and 3 are carried in the format and checked by nothing |
+| A group sent by a host behind a VLAN sub-interface does not reach the network | the kernel forwards a group only where multicast routing is set up between the sub-interface and the data device, and the gateway sets none up. Hosts on the TUN attachment send groups; a site that needs groups from a VLAN runs its own multicast routing there |
 | IPv6 only | an IPv4 prefix is good in the file and carries nothing |
 | The topic is not sealed | hence `allow_clear_topic` |
 | A topic batch whose sheet is not held is dropped | it is not parked; `sheet_every` bounds the wait |

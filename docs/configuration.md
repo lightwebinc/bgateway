@@ -479,20 +479,6 @@ batch record, and the inner packets. It decodes only; it checks nothing.
 | `-redact` | `false` | print the outer addresses as `[edge]` and `[consumer lane]` |
 | `-color` | `auto` | `auto` (on a terminal), `always` or `never` |
 
-## Environment
-
-The commands read no environment variables (a node's RPC credentials come
-from a file, `bgw-pub chain -rpc-auth`). Around them:
-
-- The Makefile sets `GOWORK=off`, so a Go workspace above the checkout is
-  ignored; modules come from the public Go module proxy. `FUZZTIME` sets
-  `make fuzz`'s time per target; `IMAGE` and `VERSION` set the local image
-  name and tag of `make docker-build`.
-- `scripts/docker-smoke.sh` and `bench/run.sh` read their own settings from
-  the environment; each script's header lists them.
-
-## The container image
-
 ## bgw-site
 
 ```text
@@ -520,6 +506,20 @@ routes with `ip`, so it needs the rights for that (Linux).
 
 The gateway exits with status 1 when a network's static file ends
 ([site.md](site.md#when-the-static-file-ends)).
+
+## Environment
+
+The commands read no environment variables (a node's RPC credentials come
+from a file, `bgw-pub chain -rpc-auth`). Around them:
+
+- The Makefile sets `GOWORK=off`, so a Go workspace above the checkout is
+  ignored; modules come from the public Go module proxy. `FUZZTIME` sets
+  `make fuzz`'s time per target; `IMAGE` and `VERSION` set the local image
+  name and tag of `make docker-build`.
+- `scripts/docker-smoke.sh` and `bench/run.sh` read their own settings from
+  the environment; each script's header lists them.
+
+## The container image
 
 `ghcr.io/lightwebinc/bgateway:<version>` is published by a manual workflow
 for a released version (linux/amd64), so not every release has an image;

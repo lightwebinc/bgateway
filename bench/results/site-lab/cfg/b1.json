@@ -1,0 +1,83 @@
+{
+ "headers": "headers.txt",
+ "networks": [
+  {
+   "name": "blue",
+   "topic": "tm_pt_7a380d8859a034d35262ac660eaba42a245ad97586e93c37a8ee9038efbb2c69_0",
+   "topic_proof": "blue.proof",
+   "grants": "blue.grants",
+   "home": "/scratch/l97s3/home/blue",
+   "state": "/scratch/l97s3/state/blue",
+   "vrf": "l97s3vb",
+   "table": 1101,
+   "device": "l97s3tb",
+   "device_mtu": 1500,
+   "route_protocol": 201,
+   "address": "2001:db8:b::2",
+   "attachments": [
+    {
+     "kind": "vlan",
+     "parent": "l97s3trk",
+     "vlan": 100,
+     "addresses": [
+      "2001:db8:b::1/64"
+     ]
+    },
+    {
+     "kind": "tun",
+     "addresses": [
+      "2001:db8:b:1::10/128"
+     ]
+    }
+   ],
+   "link": {
+    "listen": "[2001:db8:ffff:10::31]:8750"
+   },
+   "allow_clear_topic": true,
+   "plane": {
+    "topic": "tm_bgw_site_blue",
+    "submit": "192.0.2.24:8725",
+    "deliver": "[::1]:8761"
+   }
+  },
+  {
+   "name": "red",
+   "topic": "tm_pt_7d1dfb1780478f07177b2bda79c345c34cf9e986d415cc3d0ff62bd57b622ed3_0",
+   "topic_proof": "red.proof",
+   "grants": "red.grants",
+   "home": "/scratch/l97s3/home/red",
+   "state": "/scratch/l97s3/state/red",
+   "vrf": "l97s3vr",
+   "table": 1102,
+   "device": "l97s3tr",
+   "device_mtu": 1500,
+   "route_protocol": 201,
+   "address": "2001:db8:b::2",
+   "attachments": [
+    {
+     "kind": "vlan",
+     "parent": "l97s3trk",
+     "vlan": 200,
+     "addresses": [
+      "2001:db8:b::1/64"
+     ]
+    },
+    {
+     "kind": "tun",
+     "addresses": [
+      "2001:db8:b:1::10/128"
+     ]
+    }
+   ],
+   "link": {
+    "listen": "[2001:db8:ffff:10::31]:8751"
+   },
+   "allow_clear_topic": true,
+   "plane": {
+    "topic": "tm_bgw_site_red",
+    "submit": "192.0.2.24:8725",
+    "deliver": "[::1]:8762"
+   }
+  }
+ ]
+}

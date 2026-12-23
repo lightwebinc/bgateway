@@ -1,0 +1,141 @@
+=== 03:34:24Z start echo servers at site B (same address in both networks)
+=== 03:34:27Z counters before
+a1 blue  in_delivered_total=13 links_up=1 out_topic_total=0 out_unicast_total=897 stamps_left=898
+a1 red  in_delivered_total=0 links_up=1 out_topic_total=0 out_unicast_total=3 stamps_left=1017
+a2 blue  in_delivered_total=605 links_up=1 out_topic_total=0 out_unicast_total=5 stamps_left=1016
+a2 red  in_delivered_total=6 links_up=1 out_topic_total=0 out_unicast_total=3 stamps_left=1018
+b1 blue  in_delivered_total=902 links_up=2 out_topic_total=0 out_unicast_total=618 stamps_left=920
+b1 red  in_delivered_total=6 links_up=2 out_topic_total=0 out_unicast_total=6 stamps_left=1007
+=== 03:34:28Z blue: ping host A -> host B, host B -> host A (VLAN attachments), 5 each
+--- 2001:db8:b::10 ping statistics ---
+5 packets transmitted, 5 received, 0% packet loss, time 804ms
+rtt min/avg/max/mdev = 17.142/17.984/19.577/0.871 ms
+--- 2001:db8:a::10 ping statistics ---
+5 packets transmitted, 5 received, 0% packet loss, time 804ms
+rtt min/avg/max/mdev = 16.879/18.426/22.676/2.150 ms
+=== 03:34:30Z blue: ping between the TUN attachments (the gateway hosts in the VRF), both ways, and host A -> TUN host B
+--- 2001:db8:b:1::10 ping statistics ---
+3 packets transmitted, 3 received, 0% packet loss, time 401ms
+rtt min/avg/max/mdev = 15.958/16.109/16.273/0.128 ms
+--- 2001:db8:a:1::10 ping statistics ---
+3 packets transmitted, 3 received, 0% packet loss, time 402ms
+rtt min/avg/max/mdev = 16.038/17.904/20.953/2.173 ms
+--- 2001:db8:b:1::10 ping statistics ---
+3 packets transmitted, 3 received, 0% packet loss, time 402ms
+rtt min/avg/max/mdev = 16.968/17.230/17.679/0.318 ms
+=== 03:34:32Z blue: who answers at [2001:db8:b::10]:7000 (each network as itself)
+=== 03:34:32Z blue: the site host's routes (learned by OSPFv3, no static route) and the gateway VRF tables
+=== 03:34:33Z red: ping host A -> host B, host B -> host A (VLAN attachments), 5 each
+--- 2001:db8:b::10 ping statistics ---
+5 packets transmitted, 5 received, 0% packet loss, time 804ms
+rtt min/avg/max/mdev = 16.795/17.303/17.606/0.290 ms
+--- 2001:db8:a::10 ping statistics ---
+5 packets transmitted, 5 received, 0% packet loss, time 804ms
+rtt min/avg/max/mdev = 16.695/18.119/21.987/1.949 ms
+=== 03:34:36Z red: ping between the TUN attachments (the gateway hosts in the VRF), both ways, and host A -> TUN host B
+--- 2001:db8:b:1::10 ping statistics ---
+3 packets transmitted, 3 received, 0% packet loss, time 401ms
+rtt min/avg/max/mdev = 16.184/16.380/16.638/0.190 ms
+--- 2001:db8:a:1::10 ping statistics ---
+3 packets transmitted, 3 received, 0% packet loss, time 402ms
+rtt min/avg/max/mdev = 15.951/16.185/16.614/0.303 ms
+--- 2001:db8:b:1::10 ping statistics ---
+3 packets transmitted, 3 received, 0% packet loss, time 402ms
+rtt min/avg/max/mdev = 17.277/17.938/19.236/0.917 ms
+=== 03:34:38Z red: who answers at [2001:db8:b::10]:7000 (each network as itself)
+=== 03:34:38Z red: the site host's routes (learned by OSPFv3, no static route) and the gateway VRF tables
+=== 03:34:39Z tenancy: a tenant host cannot reach the gateway host's own address or its link listener
+=== 03:34:39Z counters after reachability
+a1 blue  in_delivered_total=19 links_up=1 out_topic_total=0 out_unicast_total=922 stamps_left=880
+a1 red  in_delivered_total=6 links_up=1 out_topic_total=0 out_unicast_total=33 stamps_left=996
+a2 blue  in_delivered_total=631 links_up=1 out_topic_total=0 out_unicast_total=13 stamps_left=1008
+a2 red  in_delivered_total=34 links_up=1 out_topic_total=0 out_unicast_total=8 stamps_left=1013
+b1 blue  in_delivered_total=935 links_up=2 out_topic_total=0 out_unicast_total=650 stamps_left=895
+b1 red  in_delivered_total=41 links_up=2 out_topic_total=0 out_unicast_total=40 stamps_left=982
+=== 03:34:40Z SOURCE CHECK AT THE SENDER: host A sends from 2001:db8:f::10, outside the gateways' grant (2001:db8:a::/48)
+--- blue, before
+[host-b1] bgw_site_in_delivered_total{network="blue"} 935
+--- 2001:db8:b::10 ping statistics ---
+4 packets transmitted, 0 received, 100% packet loss, time 609ms
+--- blue, after
+[host-a1] bgw_site_out_source_total{network="blue"} 4
+[host-b1] bgw_site_in_delivered_total{network="blue"} 935
+--- red, before
+[host-b1] bgw_site_in_delivered_total{network="red"} 41
+--- 2001:db8:b::10 ping statistics ---
+4 packets transmitted, 0 received, 100% packet loss, time 612ms
+--- red, after
+[host-a2] bgw_site_out_source_total{network="red"} 4
+[host-b1] bgw_site_in_delivered_total{network="red"} 41
+=== 03:34:46Z SIZE LIMIT: an oversize packet is answered with packet too big, and the host learns 1280
+--- blue, host A -> host B; before
+[host-a1] bgw_site_out_too_big_total{network="blue"} 10
+From 2001:db8:a::4 icmp_seq=1 Packet too big: mtu=1280
+--- 2001:db8:b::10 ping statistics ---
+1 packets transmitted, 0 received, +1 errors, 100% packet loss, time 0ms
+--- 2001:db8:b::10 ping statistics ---
+2 packets transmitted, 0 received, +2 errors, 100% packet loss, time 201ms
+--- 2001:db8:b::10 ping statistics ---
+2 packets transmitted, 1 received, 50% packet loss, time 203ms
+rtt min/avg/max/mdev = 16.475/16.475/16.475/0.000 ms
+--- blue, after
+[host-a1] bgw_site_out_too_big_total{network="blue"} 10
+[host-a2] bgw_site_out_too_big_total{network="blue"} 1
+--- blue, host B -> host A; before
+[host-b1] bgw_site_out_too_big_total{network="blue"} 1
+From 2001:db8:b::2 icmp_seq=1 Packet too big: mtu=1280
+--- 2001:db8:a::10 ping statistics ---
+1 packets transmitted, 0 received, +1 errors, 100% packet loss, time 0ms
+--- 2001:db8:a::10 ping statistics ---
+2 packets transmitted, 2 received, 0% packet loss, time 201ms
+rtt min/avg/max/mdev = 17.829/17.909/17.990/0.080 ms
+--- blue, after
+[host-b1] bgw_site_out_too_big_total{network="blue"} 2
+--- red, host A -> host B; before
+[host-a1] bgw_site_out_too_big_total{network="red"} 1
+From 2001:db8:a::2 icmp_seq=1 Packet too big: mtu=1280
+--- 2001:db8:b::10 ping statistics ---
+1 packets transmitted, 0 received, +1 errors, 100% packet loss, time 0ms
+--- 2001:db8:b::10 ping statistics ---
+2 packets transmitted, 0 received, +2 errors, 100% packet loss, time 202ms
+--- 2001:db8:b::10 ping statistics ---
+2 packets transmitted, 2 received, 0% packet loss, time 201ms
+rtt min/avg/max/mdev = 17.018/17.627/18.237/0.609 ms
+--- red, after
+[host-a1] bgw_site_out_too_big_total{network="red"} 2
+--- red, host B -> host A; before
+[host-b1] bgw_site_out_too_big_total{network="red"} 1
+From 2001:db8:b::2 icmp_seq=1 Packet too big: mtu=1280
+--- 2001:db8:a::10 ping statistics ---
+1 packets transmitted, 0 received, +1 errors, 100% packet loss, time 0ms
+--- 2001:db8:a::10 ping statistics ---
+2 packets transmitted, 2 received, 0% packet loss, time 201ms
+rtt min/avg/max/mdev = 16.817/16.902/16.987/0.085 ms
+--- red, after
+[host-b1] bgw_site_out_too_big_total{network="red"} 2
+=== 03:34:54Z LOOP RULE (blue): the site host announces an extra prefix 2001:db8:a:5::/64 by OSPFv3; the gateways must not offer it
+--- before: what each gateway installed (protocol 201), its static file sequence, and what the site's OSPF shows the gateway
+[host-a1] bgw_site_table_sequence{network="blue"} 1
+[host-a2] bgw_site_table_sequence{network="blue"} 1
+[host-b1] bgw_site_table_sequence{network="blue"} 1
+--- after 15 s: the gateway hosts' VRF has learned it from the site; the gateway's own routes and file are as before
+--- site B has no route to it. An operator's static route at gateway B1 toward the data device hands such packets to the gateway: it must refuse them (the file names 2001:db8:a::/48 as another member's grant and holds no route for this prefix)
+--- 2001:db8:a:5::1 ping statistics ---
+3 packets transmitted, 0 received, 100% packet loss, time 409ms
+[host-a1] bgw_site_in_delivered_total{network="blue"} 19
+[host-a1] bgw_site_table_sequence{network="blue"} 1
+[host-a2] bgw_site_in_delivered_total{network="blue"} 637
+[host-a2] bgw_site_table_sequence{network="blue"} 1
+[host-b1] bgw_site_in_delivered_total{network="blue"} 943
+[host-b1] bgw_site_out_no_path_total{network="blue"} 3
+[host-b1] bgw_site_table_sequence{network="blue"} 1
+--- and site A still reaches the prefix inside the site (host A itself holds it); withdraw it again
+1 packets transmitted, 1 received, 0% packet loss, time 0ms
+rtt min/avg/max/mdev = 0.088/0.088/0.088/0.000 ms
+=== 03:35:24Z counters at the end
+a1 blue  in_delivered_total=19 links_up=1 out_topic_total=0 out_unicast_total=926 stamps_left=878
+a1 red  in_delivered_total=6 links_up=1 out_topic_total=0 out_unicast_total=37 stamps_left=994
+a2 blue  in_delivered_total=637 links_up=1 out_topic_total=0 out_unicast_total=17 stamps_left=1006
+a2 red  in_delivered_total=42 links_up=1 out_topic_total=0 out_unicast_total=12 stamps_left=1011
+b1 blue  in_delivered_total=943 links_up=2 out_topic_total=0 out_unicast_total=656 stamps_left=892
+b1 red  in_delivered_total=49 links_up=2 out_topic_total=0 out_unicast_total=48 stamps_left=978

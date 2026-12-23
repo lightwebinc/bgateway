@@ -1,0 +1,101 @@
+{
+ "sequence": 1,
+ "issued": "2026-12-23T03:25:00Z",
+ "expiry": "2026-12-24T12:00:00Z",
+ "grants": [
+  {
+   "member": "0248a35adb58f5f435129087df3ea987ad6452776d6275315bedf0c286faaa7120",
+   "prefixes": [
+    {
+     "prefix": "2001:db8:a::/48",
+     "max_length": 64
+    }
+   ],
+   "role": 1,
+   "evidence": 1,
+   "expiry": "2026-12-24T12:00:00Z",
+   "sequence": 1
+  },
+  {
+   "member": "03612e36bd53941bf8b196858151a8de80cae6f3cb613f13b70ef82e58e4916c23",
+   "prefixes": [
+    {
+     "prefix": "2001:db8:a::/48",
+     "max_length": 64
+    }
+   ],
+   "role": 1,
+   "evidence": 1,
+   "expiry": "2026-12-24T12:00:00Z",
+   "sequence": 1
+  },
+  {
+   "member": "022c3df6c3c853ddff0e3f59ac64f4e18db4919ae29dedd71a07abd702e677c7fc",
+   "prefixes": [
+    {
+     "prefix": "2001:db8:b::/48",
+     "max_length": 64
+    }
+   ],
+   "role": 1,
+   "evidence": 1,
+   "expiry": "2026-12-24T12:00:00Z",
+   "sequence": 1
+  }
+ ],
+ "routes": [
+  {
+   "gateway": "0248a35adb58f5f435129087df3ea987ad6452776d6275315bedf0c286faaa7120",
+   "prefixes": [
+    "2001:db8:a::/64",
+    "2001:db8:a:1::/64"
+   ],
+   "site": "61",
+   "locators": [
+    {
+     "address": "[2001:db8:ffff:10::36]:8751",
+     "priority": 1,
+     "weight": 1,
+     "transport": 1
+    }
+   ],
+   "expiry": "2026-12-24T12:00:00Z",
+   "sequence": 1
+  },
+  {
+   "gateway": "03612e36bd53941bf8b196858151a8de80cae6f3cb613f13b70ef82e58e4916c23",
+   "prefixes": [
+    "2001:db8:a::/64"
+   ],
+   "site": "61",
+   "locators": [
+    {
+     "address": "[2001:db8:ffff:10::27]:8751",
+     "priority": 1,
+     "weight": 1,
+     "transport": 1
+    }
+   ],
+   "expiry": "2026-12-24T12:00:00Z",
+   "sequence": 1
+  },
+  {
+   "gateway": "022c3df6c3c853ddff0e3f59ac64f4e18db4919ae29dedd71a07abd702e677c7fc",
+   "prefixes": [
+    "2001:db8:b::/64",
+    "2001:db8:b:1::/64"
+   ],
+   "site": "62",
+   "locators": [
+    {
+     "address": "[2001:db8:ffff:10::31]:8751",
+     "priority": 1,
+     "weight": 1,
+     "transport": 1
+    }
+   ],
+   "expiry": "2026-12-24T12:00:00Z",
+   "sequence": 1
+  }
+ ]
+}

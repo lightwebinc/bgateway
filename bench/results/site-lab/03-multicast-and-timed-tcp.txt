@@ -1,0 +1,96 @@
+=== 03:38:12Z MULTICAST blue: first 5 datagrams to see the path
+[host-a1] bgw_site_stamps_left{network="blue"} 878
+[host-b1] bgw_site_in_delivered_total{network="blue"} 5102
+[host-b1] bgw_site_in_delivered_total{network="red"} 4142
+[host-b1] bgw_site_in_packets_total{network="blue"} 5102
+[host-b1] bgw_site_in_packets_total{network="red"} 4142
+03:38:15.650 sent 5 datagrams of 1000 bytes in 0.500 s, 0 send errors
+03:38:15.187 first datagram from 2001:db8:a:1::10
+received 5 datagrams, 5000 bytes, 5 distinct, from ['2001:db8:a:1::10'], over 0.373 s
+[host-a1] bgw_site_out_topic_total{network="blue"} 5
+[host-a1] bgw_site_stamps_left{network="blue"} 873
+[host-b1] bgw_site_in_delivered_total{network="blue"} 5107
+[host-b1] bgw_site_in_delivered_total{network="red"} 4142
+[host-b1] bgw_site_in_packets_total{network="blue"} 5107
+[host-b1] bgw_site_in_packets_total{network="red"} 4142
+[host-b1] bgw_site_topic_accepted_total{network="blue"} 5
+[host-b1] bgw_site_topic_records_total{network="blue"} 5
+[host-b1] bgw_site_topic_records_total{network="red"} 5
+[host-b1] bgw_site_topic_sheets_total{network="blue"} 1
+[host-b1] bgw_site_topic_wrong_net_total{network="red"} 5
+=== 03:38:18Z MULTICAST blue: 800 datagrams of 1000 bytes at 1600 a second, with USE before, during, after
+03:38:26.354 sent 800 datagrams of 1000 bytes in 0.500 s, 0 send errors
+03:38:25.863 first datagram from 2001:db8:a:1::10
+received 800 datagrams, 800000 bytes, 800 distinct, from ['2001:db8:a:1::10'], over 0.503 s
+[host-a1] bgw_site_out_topic_total{network="blue"} 805
+[host-a1] bgw_site_stamps_left{network="blue"} 773
+[host-b1] bgw_site_in_delivered_total{network="blue"} 5907
+[host-b1] bgw_site_in_delivered_total{network="red"} 4142
+[host-b1] bgw_site_in_packets_total{network="blue"} 5907
+[host-b1] bgw_site_in_packets_total{network="red"} 4142
+[host-b1] bgw_site_topic_accepted_total{network="blue"} 105
+[host-b1] bgw_site_topic_records_total{network="blue"} 105
+[host-b1] bgw_site_topic_records_total{network="red"} 105
+[host-b1] bgw_site_topic_sheets_total{network="blue"} 1
+[host-b1] bgw_site_topic_wrong_net_total{network="red"} 105
+=== 03:38:34Z MULTICAST red: first 5 datagrams to see the path
+[host-a1] bgw_site_stamps_left{network="red"} 656
+[host-b1] bgw_site_in_delivered_total{network="blue"} 5907
+[host-b1] bgw_site_in_delivered_total{network="red"} 4142
+[host-b1] bgw_site_in_packets_total{network="blue"} 5907
+[host-b1] bgw_site_in_packets_total{network="red"} 4142
+[host-b1] bgw_site_topic_accepted_total{network="blue"} 105
+[host-b1] bgw_site_topic_records_total{network="blue"} 105
+[host-b1] bgw_site_topic_records_total{network="red"} 105
+[host-b1] bgw_site_topic_sheets_total{network="blue"} 1
+[host-b1] bgw_site_topic_wrong_net_total{network="red"} 105
+03:38:37.117 sent 5 datagrams of 1000 bytes in 0.500 s, 0 send errors
+03:38:36.652 first datagram from 2001:db8:a:1::10
+received 5 datagrams, 5000 bytes, 5 distinct, from ['2001:db8:a:1::10'], over 0.375 s
+[host-a1] bgw_site_out_topic_total{network="red"} 5
+[host-a1] bgw_site_stamps_left{network="red"} 651
+[host-b1] bgw_site_in_delivered_total{network="blue"} 5907
+[host-b1] bgw_site_in_delivered_total{network="red"} 4147
+[host-b1] bgw_site_in_packets_total{network="blue"} 5907
+[host-b1] bgw_site_in_packets_total{network="red"} 4147
+[host-b1] bgw_site_topic_accepted_total{network="blue"} 105
+[host-b1] bgw_site_topic_accepted_total{network="red"} 5
+[host-b1] bgw_site_topic_records_total{network="blue"} 110
+[host-b1] bgw_site_topic_records_total{network="red"} 110
+[host-b1] bgw_site_topic_sheets_total{network="blue"} 1
+[host-b1] bgw_site_topic_sheets_total{network="red"} 1
+[host-b1] bgw_site_topic_wrong_net_total{network="blue"} 5
+[host-b1] bgw_site_topic_wrong_net_total{network="red"} 105
+=== 03:38:40Z MULTICAST red: 800 datagrams of 1000 bytes at 1600 a second, with USE before, during, after
+03:38:47.709 sent 800 datagrams of 1000 bytes in 0.500 s, 0 send errors
+03:38:47.224 first datagram from 2001:db8:a:1::10
+received 800 datagrams, 800000 bytes, 800 distinct, from ['2001:db8:a:1::10'], over 0.515 s
+[host-a1] bgw_site_out_topic_total{network="red"} 805
+[host-a1] bgw_site_stamps_left{network="red"} 551
+[host-b1] bgw_site_in_delivered_total{network="blue"} 5907
+[host-b1] bgw_site_in_delivered_total{network="red"} 4947
+[host-b1] bgw_site_in_packets_total{network="blue"} 5907
+[host-b1] bgw_site_in_packets_total{network="red"} 4947
+[host-b1] bgw_site_topic_accepted_total{network="blue"} 105
+[host-b1] bgw_site_topic_accepted_total{network="red"} 105
+[host-b1] bgw_site_topic_records_total{network="blue"} 210
+[host-b1] bgw_site_topic_records_total{network="red"} 210
+[host-b1] bgw_site_topic_sheets_total{network="blue"} 1
+[host-b1] bgw_site_topic_sheets_total{network="red"} 1
+[host-b1] bgw_site_topic_wrong_net_total{network="blue"} 105
+[host-b1] bgw_site_topic_wrong_net_total{network="red"} 105
+=== 03:38:55Z TCP red A to B, 2 MB, timed at the receiver (first byte to end of stream), USE window 2 s
+a1 blue  in_delivered_total=2642 links_up=1 out_topic_total=805 out_unicast_total=926 stamps_left=773
+a1 red  in_delivered_total=4098 links_up=1 out_topic_total=805 out_unicast_total=2661 stamps_left=551
+a2 blue  in_delivered_total=2180 links_up=1 out_topic_total=0 out_unicast_total=4176 stamps_left=463
+a2 red  in_delivered_total=71 links_up=1 out_topic_total=0 out_unicast_total=1481 stamps_left=816
+b1 blue  in_delivered_total=5907 links_up=2 out_topic_total=0 out_unicast_total=4822 stamps_left=342
+b1 red  in_delivered_total=4947 links_up=2 out_topic_total=0 out_unicast_total=4169 stamps_left=441
+connect 0.031 s; 2097152 bytes written and closed by the peer after 0.336 s: 49.91 Mbit/s
+received 2097152 bytes in 0.321 s after the first byte: 52.22 Mbit/s
+a1 blue  in_delivered_total=2642 links_up=1 out_topic_total=805 out_unicast_total=926 stamps_left=773
+a1 red  in_delivered_total=5106 links_up=1 out_topic_total=805 out_unicast_total=2661 stamps_left=551
+a2 blue  in_delivered_total=2180 links_up=1 out_topic_total=0 out_unicast_total=4176 stamps_left=463
+a2 red  in_delivered_total=71 links_up=1 out_topic_total=0 out_unicast_total=3221 stamps_left=596
+b1 blue  in_delivered_total=5907 links_up=2 out_topic_total=0 out_unicast_total=4822 stamps_left=342
+b1 red  in_delivered_total=6687 links_up=2 out_topic_total=0 out_unicast_total=5177 stamps_left=313

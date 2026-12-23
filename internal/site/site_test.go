@@ -108,6 +108,7 @@ type world struct {
 	height uint32
 	retry  time.Duration // between tries of a link; zero is a second
 	conns  int           // delivery connections; zero is the default
+	shared bool          // a shared listener brings the delivery records
 }
 
 type gw struct {
@@ -187,7 +188,7 @@ func (w *world) start(g *gw, t *grants.Table, clearTopic bool, copies ...string)
 	}
 	n, err := New(Config{Topic: g.network, Wallet: g.w, Originator: orig, Identity: g.id, Table: tab,
 		Verifier: &postage.Verifier{Headers: w.tr, MaxBytes: stamp.MaxProof, Policy: postage.Policy{MinValue: 1, MaxAge: 144, MinConf: 1, Seen: g.seen}},
-		Stamps:   g.st, Device: g.dev, MTU: 1280, Address: addr, ClearTopic: clearTopic, Plane: Plane{Copies: copies, MaxConnections: w.conns},
+		Stamps:   g.st, Device: g.dev, MTU: 1280, Address: addr, ClearTopic: clearTopic, Plane: Plane{Copies: copies, MaxConnections: w.conns, Shared: w.shared},
 		Retry: retry, BatchWait: time.Millisecond, LinkListener: g.ll, DeliverListener: g.dl})
 	if err != nil {
 		w.t.Fatal(err)
@@ -1106,9 +1107,7 @@ func from(t *testing.T, to net.Listener, src string) net.Conn {
 }
 
 func (g *gw) feeds() int {
-	g.n.feedMu.Lock()
-	defer g.n.feedMu.Unlock()
-	return len(g.n.feeds)
+	return g.n.feeds.len()
 }
 
 // The two listeners are counted apart. Strangers at the link listener close
@@ -1603,8 +1602,8 @@ func TestDeliverShare(t *testing.T) {
 	w, a, _, _, tab := three(t, "tm_site_test", true, 0x98)
 	w.conns = 32
 	w.start(a, tab, true)
-	if a.n.feedShare() != 8 {
-		t.Fatalf("a share of %d in 32", a.n.feedShare())
+	if a.n.feeds.share() != 8 {
+		t.Fatalf("a share of %d in 32", a.n.feeds.share())
 	}
 	other := from(t, a.dl, "127.0.0.8") // the most silent of all
 	wait(t, "the other source", func() bool { return a.feeds() == 1 })
@@ -1626,5 +1625,228 @@ func TestDeliverShare(t *testing.T) {
 	wait(t, "the other source's record", func() bool { return a.n.Counters.TopicRecords.Load() == 1 })
 	if a.feeds() != 9 {
 		t.Fatalf("%d connections held", a.feeds())
+	}
+}
+
+// orderDevice is a device that says when it is closed.
+type orderDevice struct {
+	*device
+	say func(string)
+}
+
+func (d *orderDevice) Close() error { d.say("device closed"); return d.device.Close() }
+
+// A network that stops takes its routes back while its device is there:
+// they point at it, and are gone with it.
+func TestRoutesBeforeDevice(t *testing.T) {
+	w, a, _, _, tab := three(t, "tm_site_test", false, 0xa8)
+	var mu sync.Mutex
+	var said []string
+	say := func(s string) { mu.Lock(); said = append(said, s); mu.Unlock() }
+	ft, err := fwd.New(tab, a.id, 7, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := New(Config{Topic: a.network, Wallet: a.w, Originator: orig, Identity: a.id, Table: ft,
+		Verifier: &postage.Verifier{Headers: w.tr, MaxBytes: stamp.MaxProof, Policy: postage.Policy{MinValue: 1, MaxAge: 144, MinConf: 1, Seen: a.seen}},
+		Stamps:   a.st, Device: &orderDevice{a.dev, say}, MTU: 1280, Address: netip.MustParseAddr("2001:db8:a::2"), LinkListener: a.ll,
+		Routes: func(_ context.Context, want []netip.Prefix) error {
+			say(fmt.Sprintf("%d routes", len(want)))
+			return nil
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer n.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- n.Run(ctx) }()
+	wait(t, "the routes", func() bool { mu.Lock(); defer mu.Unlock(); return len(said) > 0 })
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	n.routes(context.Background()) // and none comes back
+	mu.Lock()
+	defer mu.Unlock()
+	if len(said) != 3 || said[0] != "1 routes" || said[1] != "0 routes" || said[2] != "device closed" {
+		t.Fatalf("on the way down: %q", said)
+	}
+}
+
+// One delivery listener for two networks. A record goes to the network the
+// plane carries under its name and to no other; a name no network has is
+// counted once, by the listener; and a network that has stopped is passed
+// over.
+func TestLane(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wb, ab, bb, _, tabb := three(t, "tm_site_blue", true, 0xb8)
+	wr, ar, br, _, tabr := three(t, "tm_site_red", true, 0xc8)
+	wb.start(ab, tabb, true)
+	wr.start(ar, tabr, true)
+	wb.start(bb, tabb, true, ln.Addr().String())
+	wr.start(br, tabr, true, ln.Addr().String())
+	if _, err := NewLane(0, ab.n, bb.n); err == nil {
+		t.Fatal("two networks under one name share a listener")
+	}
+	_, sealed, _, _, tabs := three(t, "tm_site_sealed", false, 0xd8)
+	wb.shared = true // asked for, and still nothing is taken from a topic that is not allowed
+	wb.start(sealed, tabs, false)
+	wb.shared = false
+	if _, err := NewLane(0, ab.n, sealed.n); err == nil || sealed.n.chk != nil {
+		t.Fatal("a network that takes nothing from its topic is on a shared listener")
+	}
+	if _, err := NewLane(0); err == nil {
+		t.Fatal("a shared listener with no network")
+	}
+	lane, err := NewLane(0, ab.n, ar.n)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lane.feeds.max != DefaultDeliverConns {
+		t.Fatalf("%d connections", lane.feeds.max)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	served := make(chan struct{})
+	go func() { lane.Serve(ctx, ln); close(served) }()
+	t.Cleanup(func() { cancel(); <-served })
+
+	bb.n.Out(udp("2001:db8:b::10", "ff15::97", 1, 10))
+	wait(t, "blue's group", func() bool { return ab.n.Counters.InDelivered.Load() == 1 })
+	br.n.Out(udp("2001:db8:b::10", "ff15::97", 1, 10))
+	wait(t, "red's group", func() bool { return ar.n.Counters.InDelivered.Load() == 1 })
+	br.n.Out(udp("2001:db8:b::10", "ff15::98", 1, 10))
+	wait(t, "red's second", func() bool { return ar.n.Counters.InDelivered.Load() == 2 })
+	c := from(t, ln, "127.0.0.1")
+	if _, err := c.Write(objfmt.EncodeBEEFDelivery(objfmt.TopicID("tm_other"), []byte("x"))); err != nil {
+		t.Fatal(err)
+	}
+	wait(t, "the unknown name", func() bool { return lane.Counters.UnknownTopic.Load() == 1 })
+	for _, g := range []*gw{ab, ar} {
+		if g.n.Counters.TopicWrongNet.Load() != 0 || g.n.Counters.TopicFraming.Load() != 0 {
+			t.Fatal("a network was shown a record that was not under its name")
+		}
+	}
+	if ab.n.Counters.TopicRecords.Load() != 1 || ar.n.Counters.TopicRecords.Load() != 2 || ab.n.Counters.InDelivered.Load() != 1 ||
+		lane.Counters.Records.Load() != 4 || lane.Snapshot()["deliver_unknown_topic"] != 1 {
+		t.Fatalf("blue took %d records, red %d, of %d", ab.n.Counters.TopicRecords.Load(), ar.n.Counters.TopicRecords.Load(), lane.Counters.Records.Load())
+	}
+	ar.stop()
+	br.n.Out(udp("2001:db8:b::10", "ff15::97", 1, 10))
+	wait(t, "the record for a network that has stopped", func() bool { return lane.Counters.Stopped.Load() == 1 })
+	if ar.n.Counters.TopicRecords.Load() != 2 {
+		t.Fatal("a stopped network was handed a record")
+	}
+}
+
+// The delivery listener holds no more connections than its limit, however
+// many sources they come from; and the one closed to make room is the one
+// whose last record is oldest, not the one that connected first.
+func TestDeliverCap(t *testing.T) {
+	w, a, _, _, tab := three(t, "tm_site_test", true, 0xe8)
+	w.conns = 8 // a source's share is 4
+	w.start(a, tab, true)
+	var conns []net.Conn
+	for i := range 8 {
+		conns = append(conns, from(t, a.dl, fmt.Sprintf("127.0.6.%d", i+1)))
+		wait(t, "a connection", func() bool { return a.feeds() == i+1 })
+	}
+	rec := objfmt.EncodeBEEFDelivery(objfmt.TopicID("tm_other"), []byte("x"))
+	for i, c := range conns {
+		if i == 3 {
+			continue // connected fourth, and silent
+		}
+		time.Sleep(2 * time.Millisecond)
+		if _, err := c.Write(rec); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wait(t, "the records", func() bool { return a.n.Counters.TopicRecords.Load() == 7 })
+	from(t, a.dl, "127.0.6.9")
+	wait(t, "room to be made", func() bool { return a.n.Counters.TopicEvicted.Load() == 1 })
+	_ = conns[3].SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, err := conns[3].Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+		t.Fatalf("the silent connection was kept: %v", err)
+	}
+	for i, c := range conns {
+		if i != 3 {
+			if _, err := c.Write(rec); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	wait(t, "the others to be read still", func() bool { return a.n.Counters.TopicRecords.Load() == 14 })
+	if a.feeds() != 8 {
+		t.Fatalf("%d connections held of 8", a.feeds())
+	}
+}
+
+// holdDevice is a device whose reader does not return until it is let go.
+type holdDevice struct {
+	*device
+	held    chan struct{}
+	reading atomic.Bool
+}
+
+func (d *holdDevice) Read(b []byte) (int, error) {
+	d.reading.Store(true)
+	n, err := d.device.Read(b)
+	if err != nil {
+		<-d.held
+	}
+	return n, err
+}
+
+// A network that is stopping is handed nothing more by a shared listener,
+// from the moment it is told to stop and not only once it has stopped.
+func TestLaneStopping(t *testing.T) {
+	w, a, _, _, tab := three(t, "tm_site_test", true, 0xf8)
+	ft, err := fwd.New(tab, a.id, 7, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dev := &holdDevice{device: a.dev, held: make(chan struct{})}
+	n, err := New(Config{Topic: a.network, Wallet: a.w, Originator: orig, Identity: a.id, Table: ft,
+		Verifier: &postage.Verifier{Headers: w.tr, MaxBytes: stamp.MaxProof, Policy: postage.Policy{MinValue: 1, MaxAge: 144, MinConf: 1, Seen: a.seen}},
+		Stamps:   a.st, Device: dev, MTU: 1280, Address: netip.MustParseAddr("2001:db8:a::2"), LinkListener: a.ll,
+		ClearTopic: true, Plane: Plane{Shared: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer n.Close()
+	lane, err := NewLane(0, n)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- n.Run(ctx) }()
+	rec := objfmt.EncodeBEEFDelivery(n.carry, []byte("x"))
+	lane.take(context.Background(), rec)
+	if n.Counters.TopicRecords.Load() != 1 {
+		t.Fatal("a running network was not handed its record")
+	}
+	wait(t, "the device's reader", dev.reading.Load)
+	cancel()
+	wait(t, "the network to be marked as stopping", func() bool {
+		n.life.RLock()
+		defer n.life.RUnlock()
+		return n.ended
+	})
+	select {
+	case <-done:
+		t.Fatal("the network had stopped already: the test shows nothing")
+	default:
+	}
+	lane.take(context.Background(), rec)
+	if lane.Counters.Stopped.Load() != 1 || n.Counters.TopicRecords.Load() != 1 {
+		t.Fatal("a stopping network was handed a record")
+	}
+	close(dev.held)
+	if err := <-done; err != nil {
+		t.Fatal(err)
 	}
 }

@@ -1,0 +1,44 @@
+=== 03:39:28Z A2: stop the real gateway, start the patched one
+[host-b1] bgw_site_links_up{network="blue"} 2
+[host-b1] bgw_site_links_up{network="red"} 2
+[host-a2] bgw_site_links_up{network="blue"} 1
+[host-a2] bgw_site_links_up{network="red"} 1
+=== 03:39:39Z blue: host A sends 4 echo requests from 2001:db8:f::10 (outside 2001:db8:a::/48) through A2
+--- before
+[host-b1] bgw_site_in_delivered_total{network="blue"} 5907
+[host-b1] bgw_site_in_packets_total{network="blue"} 5907
+--- 2001:db8:b::10 ping statistics ---
+4 packets transmitted, 0 received, 100% packet loss, time 610ms
+2 packets transmitted, 2 received, 0% packet loss, time 201ms
+rtt min/avg/max/mdev = 17.247/17.491/17.736/0.244 ms
+--- after (the 2 further requests from the host's granted address are the control: they are delivered)
+[host-a2] bgw_site_out_unicast_total{network="blue"} 6
+[host-b1] bgw_site_in_delivered_total{network="blue"} 5909
+[host-b1] bgw_site_in_packets_total{network="blue"} 5913
+[host-b1] bgw_site_in_source_total{network="blue"} 4
+=== 03:39:42Z red: host A sends 4 echo requests from 2001:db8:f::10 (outside 2001:db8:a::/48) through A2
+--- before
+[host-b1] bgw_site_in_delivered_total{network="red"} 6687
+[host-b1] bgw_site_in_packets_total{network="red"} 6687
+--- 2001:db8:b::10 ping statistics ---
+4 packets transmitted, 0 received, 100% packet loss, time 608ms
+2 packets transmitted, 2 received, 0% packet loss, time 201ms
+rtt min/avg/max/mdev = 17.928/18.750/19.572/0.822 ms
+--- after (the 2 further requests from the host's granted address are the control: they are delivered)
+[host-a2] bgw_site_out_unicast_total{network="red"} 6
+[host-b1] bgw_site_in_delivered_total{network="red"} 6689
+[host-b1] bgw_site_in_packets_total{network="red"} 6693
+[host-b1] bgw_site_in_source_total{network="red"} 4
+=== 03:39:46Z A2: stop the patched gateway, start the real one
+[host-b1] bgw_site_links_up{network="blue"} 2
+[host-b1] bgw_site_links_up{network="red"} 2
+[host-a2] bgw_site_links_up{network="blue"} 1
+[host-a2] bgw_site_links_up{network="red"} 1
+3 packets transmitted, 3 received, 0% packet loss, time 402ms
+rtt min/avg/max/mdev = 16.686/17.123/17.494/0.333 ms
+a1 blue  in_delivered_total=2642 links_up=1 out_topic_total=805 out_unicast_total=929 stamps_left=770
+a1 red  in_delivered_total=5106 links_up=1 out_topic_total=805 out_unicast_total=2661 stamps_left=551
+a2 blue  in_delivered_total=3 links_up=1 out_topic_total=0 out_unicast_total=0 stamps_left=455
+a2 red  in_delivered_total=0 links_up=1 out_topic_total=0 out_unicast_total=0 stamps_left=588
+b1 blue  in_delivered_total=5912 links_up=2 out_topic_total=0 out_unicast_total=4827 stamps_left=333
+b1 red  in_delivered_total=6689 links_up=2 out_topic_total=0 out_unicast_total=5179 stamps_left=307

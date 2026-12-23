@@ -1,0 +1,173 @@
+=== 03:40:42Z before: site host routes (both gateways expected), gateway counters
+[host-a1] bgw_site_in_delivered_total{network="blue"} 2642
+[host-a1] bgw_site_in_delivered_total{network="red"} 5106
+[host-a1] bgw_site_link_streams_total{network="blue"} 2
+[host-a1] bgw_site_link_streams_total{network="red"} 2
+[host-a1] bgw_site_links_up{network="blue"} 1
+[host-a1] bgw_site_links_up{network="red"} 1
+[host-a1] bgw_site_out_unicast_total{network="blue"} 929
+[host-a1] bgw_site_out_unicast_total{network="red"} 2661
+[host-a1] bgw_site_stamps_left{network="blue"} 770
+[host-a1] bgw_site_stamps_left{network="red"} 551
+[host-a2] bgw_site_in_delivered_total{network="blue"} 3
+[host-a2] bgw_site_link_streams_total{network="blue"} 1
+[host-a2] bgw_site_link_streams_total{network="red"} 1
+[host-a2] bgw_site_links_up{network="blue"} 1
+[host-a2] bgw_site_links_up{network="red"} 1
+[host-a2] bgw_site_stamps_left{network="blue"} 455
+[host-a2] bgw_site_stamps_left{network="red"} 588
+[host-b1] bgw_site_in_delivered_total{network="blue"} 5912
+[host-b1] bgw_site_in_delivered_total{network="red"} 6689
+[host-b1] bgw_site_link_streams_total{network="blue"} 4
+[host-b1] bgw_site_link_streams_total{network="red"} 4
+[host-b1] bgw_site_links_up{network="blue"} 2
+[host-b1] bgw_site_links_up{network="red"} 2
+[host-b1] bgw_site_out_no_path_total{network="blue"} 3
+[host-b1] bgw_site_out_unicast_total{network="blue"} 4827
+[host-b1] bgw_site_out_unicast_total{network="red"} 5179
+[host-b1] bgw_site_stamps_left{network="blue"} 333
+[host-b1] bgw_site_stamps_left{network="red"} 307
+=== 03:40:44Z start route monitors in the site hosts and at the gateways' VRFs, then the flows
+--- counters 3.5 s into the flows, just before the kill
+[host-a1] bgw_site_in_delivered_total{network="blue"} 2682
+[host-a1] bgw_site_in_delivered_total{network="red"} 5129
+[host-a1] bgw_site_link_streams_total{network="blue"} 2
+[host-a1] bgw_site_link_streams_total{network="red"} 2
+[host-a1] bgw_site_links_up{network="blue"} 1
+[host-a1] bgw_site_links_up{network="red"} 1
+[host-a1] bgw_site_out_unicast_total{network="blue"} 981
+[host-a1] bgw_site_out_unicast_total{network="red"} 2687
+[host-a1] bgw_site_stamps_left{network="blue"} 758
+[host-a1] bgw_site_stamps_left{network="red"} 539
+[host-a2] bgw_site_in_delivered_total{network="blue"} 12
+[host-a2] bgw_site_in_delivered_total{network="red"} 16
+[host-a2] bgw_site_link_streams_total{network="blue"} 1
+[host-a2] bgw_site_link_streams_total{network="red"} 1
+[host-a2] bgw_site_links_up{network="blue"} 1
+[host-a2] bgw_site_links_up{network="red"} 1
+[host-a2] bgw_site_out_unicast_total{network="blue"} 30
+[host-a2] bgw_site_out_unicast_total{network="red"} 37
+[host-a2] bgw_site_stamps_left{network="blue"} 441
+[host-a2] bgw_site_stamps_left{network="red"} 564
+[host-b1] bgw_site_in_delivered_total{network="blue"} 6002
+[host-b1] bgw_site_in_delivered_total{network="red"} 6756
+[host-b1] bgw_site_link_streams_total{network="blue"} 4
+[host-b1] bgw_site_link_streams_total{network="red"} 4
+[host-b1] bgw_site_links_up{network="blue"} 2
+[host-b1] bgw_site_links_up{network="red"} 2
+[host-b1] bgw_site_out_no_path_total{network="blue"} 3
+[host-b1] bgw_site_out_unicast_total{network="blue"} 4881
+[host-b1] bgw_site_out_unicast_total{network="red"} 5220
+[host-b1] bgw_site_stamps_left{network="blue"} 316
+[host-b1] bgw_site_stamps_left{network="red"} 279
+--- 03:40:50.670Z KILL A1 (SIGKILL)
+03:40:50.247Z
+03:40:51.345Z
+--- 1.5 s after the kill
+=== 03:40:57Z the flows
+[blue flow 1] 03:40:46.205 port 44014 label blue
+[blue flow 1] 03:40:56.269 done 14 worst round trip 0.023 s
+[blue flow 2] 03:40:46.205 port 43964 label blue
+[blue flow 2] 03:40:56.269 done 14 worst round trip 0.019 s
+[blue flow 3] 03:40:46.205 port 43940 label blue
+[blue flow 3] 03:40:56.269 done 14 worst round trip 0.023 s
+[blue flow 4] 03:40:46.205 port 43966 label blue
+[blue flow 4] 03:40:56.269 done 14 worst round trip 0.019 s
+[blue flow 5] 03:40:46.205 port 43990 label blue
+[blue flow 5] 03:40:56.269 done 14 worst round trip 0.023 s
+[blue flow 6] 03:40:46.205 port 43956 label blue
+[blue flow 6] 03:40:56.269 done 14 worst round trip 0.023 s
+[red flow 1] 03:40:46.205 port 43988 label red
+[red flow 1] 03:40:56.274 done 14 worst round trip 0.024 s
+[red flow 2] 03:40:47.233 port 43990 label red
+[red flow 2] 03:40:57.301 done 14 worst round trip 0.018 s
+[red flow 3] 03:40:47.233 port 43940 label red
+[red flow 3] 03:40:57.301 done 14 worst round trip 0.018 s
+[red flow 4] 03:40:46.206 port 43998 label red
+[red flow 4] 03:40:56.274 done 14 worst round trip 0.024 s
+[red flow 5] 03:40:46.205 port 44030 label red
+[red flow 5] 03:40:56.274 done 14 worst round trip 0.024 s
+[red flow 6] kex_exchange_identification: read: Connection reset by peer
+[red flow 6] Connection reset by 192.0.2.26 port 22
+=== 03:40:57Z after the flows, A1 still dead
+[host-a2] bgw_site_in_delivered_total{network="blue"} 66
+[host-a2] bgw_site_in_delivered_total{network="red"} 64
+[host-a2] bgw_site_link_streams_total{network="blue"} 1
+[host-a2] bgw_site_link_streams_total{network="red"} 1
+[host-a2] bgw_site_links_up{network="blue"} 1
+[host-a2] bgw_site_links_up{network="red"} 1
+[host-a2] bgw_site_out_unicast_total{network="blue"} 138
+[host-a2] bgw_site_out_unicast_total{network="red"} 135
+[host-a2] bgw_site_stamps_left{network="blue"} 423
+[host-a2] bgw_site_stamps_left{network="red"} 524
+[host-b1] bgw_site_in_delivered_total{network="blue"} 6110
+[host-b1] bgw_site_in_delivered_total{network="red"} 6854
+[host-b1] bgw_site_link_streams_total{network="blue"} 4
+[host-b1] bgw_site_link_streams_total{network="red"} 4
+[host-b1] bgw_site_links_up{network="blue"} 1
+[host-b1] bgw_site_links_up{network="red"} 1
+[host-b1] bgw_site_out_no_path_total{network="blue"} 3
+[host-b1] bgw_site_out_unicast_total{network="blue"} 4935
+[host-b1] bgw_site_out_unicast_total{network="red"} 5269
+[host-b1] bgw_site_stamps_left{network="blue"} 306
+[host-b1] bgw_site_stamps_left{network="red"} 257
+3 packets transmitted, 3 received, 0% packet loss, time 401ms
+rtt min/avg/max/mdev = 16.272/16.926/17.575/0.531 ms
+3 packets transmitted, 3 received, 0% packet loss, time 402ms
+rtt min/avg/max/mdev = 16.996/17.203/17.523/0.229 ms
+3 packets transmitted, 3 received, 0% packet loss, time 402ms
+rtt min/avg/max/mdev = 16.638/17.515/18.256/0.667 ms
+2 packets transmitted, 0 received, 100% packet loss, time 203ms
+[host-b1] bgw_site_out_no_path_total{network="blue"} 5
+=== 03:41:13Z the route monitors (what the site's OSPF did; times are host local = UTC)
+[2026-12-23T03:40:50.417756] 2001:db8:b::/64 nhid 13 via fe80::1 dev eth0.100 proto ospf metric 20 pref medium
+[2026-12-23T03:40:50.418369] 2001:db8:b:1::/64 nhid 13 via fe80::1 dev eth0.100 proto ospf metric 20 pref medium
+[2026-12-23T03:40:50.327651] 2001:db8:b::/64 nhid 11 via fe80::1 dev eth0.200 proto ospf metric 20 pref medium
+[2026-12-23T03:40:50.327883] 2001:db8:b:1::/64 nhid 11 via fe80::1 dev eth0.200 proto ospf metric 20 pref medium
+--- A1 host
+[2026-12-23T03:40:50.307076] Deleted local 2001:db8:a::2 dev l97s3tr table 1102 proto kernel metric 0 pref medium
+[2026-12-23T03:40:50.308293] Deleted 2001:db8:a::2 dev l97s3tr table 1102 proto kernel metric 256 pref medium
+[2026-12-23T03:40:50.308311] Deleted local 2001:db8:a:1::10 dev l97s3tr table 1102 proto kernel metric 0 pref medium
+[2026-12-23T03:40:50.308320] Deleted 2001:db8:a:1::10 dev l97s3tr table 1102 proto kernel metric 256 pref medium
+[2026-12-23T03:40:50.308328] Deleted 2001:db8:b::/64 dev l97s3tr table 1102 proto 201 metric 1024 pref medium
+[2026-12-23T03:40:50.309269] Deleted 2001:db8:b:1::/64 dev l97s3tr table 1102 proto 201 metric 1024 pref medium
+[2026-12-23T03:40:50.309283] Deleted anycast fe80:: dev l97s3tr table 1102 proto kernel metric 0 pref medium
+[2026-12-23T03:40:50.309290] Deleted local fe80::3 dev l97s3tr table 1102 proto kernel metric 0 pref medium
+[2026-12-23T03:40:50.309298] Deleted fe80::/64 dev l97s3tr table 1102 proto kernel metric 256 pref medium
+[2026-12-23T03:40:50.309305] Deleted multicast ff00::/8 dev l97s3tr table 1102 proto kernel metric 256 pref medium
+[2026-12-23T03:40:50.317267] 2001:db8:b::/64 nhid 114 via fe80::1 dev l97s3trk.200 table 1102 proto ospf metric 20 pref medium
+[2026-12-23T03:40:50.317298] 2001:db8:b:1::/64 nhid 114 via fe80::1 dev l97s3trk.200 table 1102 proto ospf metric 20 pref medium
+[2026-12-23T03:40:50.396792] Deleted local 2001:db8:a::2 dev l97s3tb table 1101 proto kernel metric 0 pref medium
+[2026-12-23T03:40:50.396883] Deleted 2001:db8:a::2 dev l97s3tb table 1101 proto kernel metric 256 pref medium
+[2026-12-23T03:40:50.396894] Deleted local 2001:db8:a:1::10 dev l97s3tb table 1101 proto kernel metric 0 pref medium
+[2026-12-23T03:40:50.396903] Deleted 2001:db8:a:1::10 dev l97s3tb table 1101 proto kernel metric 256 pref medium
+[2026-12-23T03:40:50.396913] Deleted 2001:db8:b::/64 dev l97s3tb table 1101 proto 201 metric 1024 pref medium
+[2026-12-23T03:40:50.396924] Deleted 2001:db8:b:1::/64 dev l97s3tb table 1101 proto 201 metric 1024 pref medium
+[2026-12-23T03:40:50.396935] Deleted anycast fe80:: dev l97s3tb table 1101 proto kernel metric 0 pref medium
+[2026-12-23T03:40:50.396944] Deleted local fe80::2 dev l97s3tb table 1101 proto kernel metric 0 pref medium
+[2026-12-23T03:40:50.396955] Deleted fe80::/64 dev l97s3tb table 1101 proto kernel metric 256 pref medium
+[2026-12-23T03:40:50.396965] Deleted multicast ff00::/8 dev l97s3tb table 1101 proto kernel metric 256 pref medium
+[2026-12-23T03:40:50.407239] 2001:db8:b::/64 nhid 113 via fe80::1 dev l97s3trk.100 table 1101 proto ospf metric 20 pref medium
+[2026-12-23T03:40:50.407284] 2001:db8:b:1::/64 nhid 113 via fe80::1 dev l97s3trk.100 table 1101 proto ospf metric 20 pref medium
+=== 03:41:14Z RESTART A1
+03:41:14.432Z
+03:41:16.266Z B1 links up (blue+red) 2; site host next hops (blue red) 0 0
+03:41:18.551Z B1 links up (blue+red) 3; site host next hops (blue red) 0 0
+03:41:21.721Z B1 links up (blue+red) 4; site host next hops (blue red) 0 0
+03:41:23.549Z B1 links up (blue+red) 4; site host next hops (blue red) 0 0
+03:41:26.525Z B1 links up (blue+red) 4; site host next hops (blue red) 2 2
+=== 03:41:26Z A1 carries traffic again: 8 short flows per network, then the TUN host behind A1
+--- before
+2 packets transmitted, 2 received, 0% packet loss, time 201ms
+rtt min/avg/max/mdev = 15.834/16.068/16.303/0.234 ms
+--- after
+[host-a1] bgw_site_in_delivered_total{network="blue"} 27
+[host-a1] bgw_site_in_delivered_total{network="red"} 20
+[host-a1] bgw_site_out_unicast_total{network="blue"} 26
+[host-a1] bgw_site_out_unicast_total{network="red"} 30
+a1 blue  in_delivered_total=27 links_up=1 out_topic_total=0 out_unicast_total=26 stamps_left=727
+a1 red  in_delivered_total=20 links_up=1 out_topic_total=0 out_unicast_total=30 stamps_left=500
+a2 blue  in_delivered_total=87 links_up=1 out_topic_total=0 out_unicast_total=168 stamps_left=397
+a2 red  in_delivered_total=87 links_up=1 out_topic_total=0 out_unicast_total=156 stamps_left=506
+b1 blue  in_delivered_total=6166 links_up=2 out_topic_total=0 out_unicast_total=4983 stamps_left=265
+b1 red  in_delivered_total=6905 links_up=2 out_topic_total=0 out_unicast_total=5312 stamps_left=221
