@@ -1,0 +1,302 @@
+package fwd
+
+import (
+	"bytes"
+	"encoding/binary"
+	"errors"
+	"net/netip"
+	"testing"
+	"time"
+
+	ec "github.com/bsv-blockchain/go-sdk/primitives/ec"
+
+	"github.com/lightwebinc/bgateway/internal/grants"
+	"github.com/lightwebinc/bgateway/internal/policy/packet"
+)
+
+func key(seed byte) [33]byte {
+	k, _ := ec.PrivateKeyFromBytes(bytes.Repeat([]byte{seed}, 32))
+	var id [33]byte
+	copy(id[:], k.PubKey().Compressed())
+	return id
+}
+
+var (
+	gwA, gwB1, gwB2, gwC = key(1), key(2), key(3), key(4)
+	t0                   = time.Unix(1_800_000_000, 0)
+	end                  = uint64(1_800_001_000)
+)
+
+func gp(s string, maxLen int) grants.Prefix {
+	return grants.Prefix{Prefix: netip.MustParsePrefix(s), MaxLen: maxLen}
+}
+
+func grant(m [33]byte, exp uint64, ps ...grants.Prefix) grants.Grant {
+	return grants.Grant{Member: m, Prefixes: ps, Role: grants.RoleGateway, Evidence: grants.EvidenceGrant, Expiry: exp, Sequence: 1}
+}
+
+func rt(gw [33]byte, site string, pref uint32, exp uint64, loc string, ps ...string) grants.Route {
+	r := grants.Route{Gateway: gw, Site: []byte(site), Preference: pref, Expiry: exp, Sequence: 1,
+		Locators:  []grants.Locator{{Addr: netip.MustParseAddrPort(loc), Priority: 1, Weight: 1, Transport: grants.TransportLink}},
+		Authority: []grants.Authority{{Kind: grants.EvidenceGrant}}}
+	for _, p := range ps {
+		r.Prefixes = append(r.Prefixes, grants.Prefix{Prefix: netip.MustParsePrefix(p)})
+	}
+	return r
+}
+
+func table() *grants.Table {
+	return &grants.Table{Sequence: 1, Issued: 1, Expiry: end + 1000,
+		Grants: []grants.Grant{
+			grant(gwA, end, gp("2001:db8:a::/48", 64)),
+			grant(gwB1, end, gp("2001:db8:b::/48", 64)),
+			grant(gwB2, end, gp("2001:db8:b::/48", 64)),
+			grant(gwC, end-500, gp("2001:db8:c::/48", 64)),
+		},
+		Routes: []grants.Route{
+			rt(gwA, "a", 100, end, "[2001:db8:ffff::a]:8750", "2001:db8:a::/64"),
+			rt(gwB1, "b", 100, end, "[2001:db8:ffff::b1]:8750", "2001:db8:b::/64"),
+			rt(gwB2, "b", 100, end, "[2001:db8:ffff::b2]:8750", "2001:db8:b::/64"),
+			rt(gwC, "c", 100, end, "[2001:db8:ffff::c]:8750", "2001:db8:c::/64", "2001:db8:c:0:8000::/65"),
+		}}
+}
+
+func all([33]byte) bool { return true }
+
+func udp(src, dst string, sport, dport uint16, size int) ([]byte, packet.Info) {
+	b := packet.BuildUDP(netip.AddrPortFrom(netip.MustParseAddr(src), sport), netip.AddrPortFrom(netip.MustParseAddr(dst), dport), 64, make([]byte, size))
+	in, err := packet.Parse(b)
+	if err != nil {
+		panic(err)
+	}
+	return b, in
+}
+
+func TestMembersAndSources(t *testing.T) {
+	tab, err := New(table(), gwA, 1, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := netip.MustParseAddr
+	for _, tc := range []struct {
+		key  [33]byte
+		src  string
+		at   time.Time
+		want bool
+	}{
+		{gwA, "2001:db8:a:5::1", t0, true},
+		{gwA, "2001:db8:b::1", t0, false},
+		{gwB1, "2001:db8:b::1", t0, true},
+		{gwB1, "2001:db8:a::1", t0, false},
+		{gwB1, "fe80::1", t0, false},
+		{gwC, "2001:db8:c::1", t0, true},
+		{gwC, "2001:db8:c::1", t0.Add(500 * time.Second), false}, // its grant has ended
+		{gwA, "2001:db8:a::1", t0.Add(1000 * time.Second), false},
+		{key(9), "2001:db8:a::1", t0, false},
+	} {
+		if got := tab.Granted(tc.key, a(tc.src), tc.at); got != tc.want {
+			t.Errorf("Granted(%x, %s, +%v) = %v", tc.key[:4], tc.src, tc.at.Sub(t0), got)
+		}
+	}
+	if !tab.Member(gwC, t0) || tab.Member(gwC, t0.Add(500*time.Second)) || tab.Member(key(9), t0) {
+		t.Fatal("Member")
+	}
+	if _, err := New(table(), key(9), 1, t0); !errors.Is(err, ErrNotMember) {
+		t.Fatalf("a stranger's table: %v", err)
+	}
+	// A grant of a role or a kind this gateway does not read grants nothing.
+	odd := table()
+	odd.Grants[0].Role = 9
+	if _, err := New(odd, gwA, 1, t0); !errors.Is(err, ErrNotMember) {
+		t.Fatalf("an unknown role: %v", err)
+	}
+}
+
+func TestNext(t *testing.T) {
+	tab, err := New(table(), gwA, 7, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := netip.MustParseAddr
+	if _, v := tab.Next(a("2001:db8:a::9"), 1, t0, all); v != Local {
+		t.Fatalf("own prefix: %v", v)
+	}
+	if _, v := tab.Next(a("2001:db8:d::9"), 1, t0, all); v != Topic {
+		t.Fatalf("unknown: %v", v)
+	}
+	if _, v := tab.Next(a("ff15::97"), 1, t0, all); v != Topic {
+		t.Fatalf("multicast: %v", v)
+	}
+	if g, v := tab.Next(a("2001:db8:c::9"), 1, t0, all); v != Unicast || g != gwC {
+		t.Fatalf("known: %v", v)
+	}
+	// The route's grant has ended: it reaches nothing.
+	if _, v := tab.Next(a("2001:db8:c::9"), 1, t0.Add(500*time.Second), all); v != Topic {
+		t.Fatalf("an ended grant: %v", v)
+	}
+	if _, v := tab.Next(a("2001:db8:c::9"), 1, t0, func([33]byte) bool { return false }); v != NoPath {
+		t.Fatalf("down: %v", v)
+	}
+	// Two gateways, one site: flows are shared, and each keeps its gateway.
+	n := map[[33]byte]int{}
+	choice := map[uint64][33]byte{}
+	for f := uint64(0); f < 2000; f++ {
+		g, v := tab.Next(a("2001:db8:b::9"), mix(f), t0, all)
+		if v != Unicast {
+			t.Fatal(v)
+		}
+		if g2, _ := tab.Next(a("2001:db8:b::9"), mix(f), t0, all); g2 != g {
+			t.Fatal("a flow moved")
+		}
+		n[g]++
+		choice[f] = g
+	}
+	if n[gwB1] < 800 || n[gwB2] < 800 {
+		t.Fatalf("shares: %d and %d", n[gwB1], n[gwB2])
+	}
+	// One stops: every flow goes on, and none that was on the other moves.
+	b2only := func(k [33]byte) bool { return k != gwB1 }
+	for f, was := range choice {
+		g, v := tab.Next(a("2001:db8:b::9"), mix(f), t0, b2only)
+		if v != Unicast || g != gwB2 {
+			t.Fatal("traffic stopped with one gateway down")
+		}
+		_ = was
+	}
+	// Preference: the higher wins while it is up.
+	pt := table()
+	pt.Routes[1].Preference = 200
+	ptab, err := New(pt, gwA, 7, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for f := uint64(0); f < 50; f++ {
+		if g, _ := ptab.Next(a("2001:db8:b::9"), mix(f), t0, all); g != gwB1 {
+			t.Fatal("the lower preference was chosen")
+		}
+		if g, _ := ptab.Next(a("2001:db8:b::9"), mix(f), t0, b2only); g != gwB2 {
+			t.Fatal("no fall to the lower preference")
+		}
+	}
+	// Seen from a gateway of site b, the other gateway's route is the
+	// site's own.
+	btab, err := New(table(), gwB1, 7, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, v := btab.Next(a("2001:db8:b::9"), 1, t0, all); v != Local {
+		t.Fatalf("the site's own prefix: %v", v)
+	}
+	for _, p := range btab.Peers() {
+		if p.Key == gwB2 || p.Key == gwB1 {
+			t.Fatal("a gateway of this site is a peer")
+		}
+	}
+	want := []string{"2001:db8:a::/64", "2001:db8:c:0:8000::/65", "2001:db8:c::/64"}
+	got := btab.Prefixes(t0)
+	if len(got) != len(want) {
+		t.Fatalf("prefixes: %v", got)
+	}
+	for i := range want {
+		if got[i].String() != want[i] {
+			t.Fatalf("prefixes: %v", got)
+		}
+	}
+	if got := btab.Prefixes(t0.Add(500 * time.Second)); len(got) != 1 {
+		t.Fatalf("prefixes after a grant ended: %v", got)
+	}
+	// The longest prefix decides.
+	if g, v := tab.Next(a("2001:db8:c:0:8000::1"), 1, t0, all); v != Unicast || g != gwC {
+		t.Fatal("longest prefix")
+	}
+}
+
+func TestPeersOrder(t *testing.T) {
+	tb := table()
+	tb.Routes[3].Locators = []grants.Locator{
+		{Addr: netip.MustParseAddrPort("[2001:db8:ffff::c2]:1"), Priority: 2, Weight: 9, Transport: grants.TransportLink},
+		{Addr: netip.MustParseAddrPort("[2001:db8:ffff::c1]:1"), Priority: 1, Weight: 1, Transport: grants.TransportLink},
+		{Addr: netip.MustParseAddrPort("[2001:db8:ffff::c0]:1"), Priority: 1, Weight: 5, Transport: grants.TransportLink},
+		{Addr: netip.MustParseAddrPort("[2001:db8:ffff::c9]:1"), Priority: 0, Weight: 5, Transport: 77},
+	}
+	tab, err := New(tb, gwA, 1, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range tab.Peers() {
+		if p.Key != gwC {
+			continue
+		}
+		if len(p.Locators) != 3 || p.Locators[0].Addr().String() != "2001:db8:ffff::c0" || p.Locators[2].Addr().String() != "2001:db8:ffff::c2" {
+			t.Fatalf("locators: %v", p.Locators)
+		}
+		return
+	}
+	t.Fatal("no peer")
+}
+
+func TestFlowHash(t *testing.T) {
+	tab, _ := New(table(), gwA, 42, t0)
+	_, a := udp("2001:db8:a::1", "2001:db8:b::1", 1000, 2000, 10)
+	_, a2 := udp("2001:db8:a::1", "2001:db8:b::1", 1000, 2000, 900)
+	_, b := udp("2001:db8:a::1", "2001:db8:b::1", 1001, 2000, 10)
+	_, c := udp("2001:db8:a::2", "2001:db8:b::1", 1000, 2000, 10)
+	if tab.FlowHash(a) != tab.FlowHash(a2) {
+		t.Fatal("one flow, two hashes")
+	}
+	if tab.FlowHash(a) == tab.FlowHash(b) || tab.FlowHash(a) == tab.FlowHash(c) {
+		t.Fatal("two flows, one hash")
+	}
+	// Fragments of one packet agree, whether or not they show ports.
+	first, later := a, a
+	first.Fragment = true
+	later.Fragment, later.Later, later.HasPorts = true, true, false
+	if tab.FlowHash(first) != tab.FlowHash(later) {
+		t.Fatal("fragments of one packet hash apart")
+	}
+	other, _ := New(table(), gwA, 43, t0)
+	if other.FlowHash(a) == tab.FlowHash(a) {
+		t.Fatal("the seed does not key the hash")
+	}
+}
+
+func TestTooBig(t *testing.T) {
+	from := netip.MustParseAddr("2001:db8:a::2")
+	pkt, in := udp("2001:db8:a::10", "2001:db8:b::10", 1, 2, 3000)
+	ans, ok := TooBig(pkt, in, 1280, from)
+	if !ok {
+		t.Fatal("no answer")
+	}
+	if len(ans) != 1280 {
+		t.Fatalf("answer of %d bytes", len(ans))
+	}
+	ai, err := packet.Parse(ans)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ai.Src != from || ai.Dst != in.Src || ai.Proto != packet.ProtoICMPv6 || ans[40] != 2 || ans[41] != 0 ||
+		binary.BigEndian.Uint32(ans[44:]) != 1280 || !bytes.Equal(ans[48:], pkt[:1232]) {
+		t.Fatalf("answer: % x", ans[:56])
+	}
+	if ok, err := packet.L4ChecksumValid(ans); err != nil || !ok {
+		t.Fatalf("checksum: %v %v", ok, err)
+	}
+	// A short packet is quoted whole.
+	small, si := udp("2001:db8:a::10", "2001:db8:b::10", 1, 2, 100)
+	if ans, ok := TooBig(small, si, 1280, from); !ok || len(ans) != 48+len(small) {
+		t.Fatal("short quote")
+	}
+	// No answer to an error, or to a source nothing can be sent to.
+	if _, ok := TooBig(ans, ai, 1280, from); ok {
+		t.Fatal("an error answered with an error")
+	}
+	for _, src := range []string{"::", "ff02::1", "::1"} {
+		p, pi := udp(src, "2001:db8:b::10", 1, 2, 3000)
+		if _, ok := TooBig(p, pi, 1280, from); ok {
+			t.Fatalf("answered %s", src)
+		}
+	}
+	if _, ok := TooBig(pkt, in, 1280, netip.MustParseAddr("192.0.2.1")); ok {
+		t.Fatal("an IPv4 source for an ICMPv6 message")
+	}
+}

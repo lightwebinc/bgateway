@@ -1,0 +1,330 @@
+// Package fwd is a site gateway's forwarding table for one network, built
+// from the network's verified static file (package grants): where a
+// destination's gateway is, which gateway of several carries a flow, and
+// which sources a gateway may sign for. It also writes the ICMPv6 "packet
+// too big" answer. Nothing here touches a socket or the kernel.
+package fwd
+
+import (
+	"crypto/sha256"
+	"encoding/binary"
+	"errors"
+	"net/netip"
+	"sort"
+	"time"
+
+	"github.com/lightwebinc/bgateway/internal/grants"
+	"github.com/lightwebinc/bgateway/internal/policy/packet"
+)
+
+// Verdict is what the table says of a destination.
+type Verdict uint8
+
+// Verdicts.
+const (
+	// Unicast: a route names a gateway that is up; send to it.
+	Unicast Verdict = iota
+	// Topic: no route names the destination, or it is a multicast group.
+	Topic
+	// Local: the destination is inside a prefix this gateway, or another
+	// gateway of its site, holds a route for. It is the site's own to
+	// carry; sending it into the network would loop.
+	Local
+	// NoPath: routes name the destination and none of their gateways is up.
+	NoPath
+)
+
+// ErrNotMember is a table with no live grant for this gateway.
+var ErrNotMember = errors.New("fwd: the static file grants this gateway nothing")
+
+// Peer is another gateway this one may open a link to.
+type Peer struct {
+	Key [33]byte
+	// Locators are where it is reached, in the order to try them: lowest
+	// priority first, then highest weight.
+	Locators []netip.AddrPort
+}
+
+type held struct {
+	prefix netip.Prefix
+	expiry uint64
+}
+
+type route struct {
+	gateway [33]byte
+	salt    uint64 // of the gateway's key, for the flow's choice
+	pref    uint32
+	local   bool // this gateway's, or its site's
+	expiry  uint64
+}
+
+// Table is the forwarding table of one network at one gateway. It does not
+// change once made, and is safe for concurrent use.
+type Table struct {
+	self   [33]byte
+	expiry uint64 // the static file's
+	grants map[[33]byte][]held
+	routes map[netip.Prefix][]route
+	bits   []int // prefix lengths present, longest first
+	peers  []Peer
+	seed   uint64
+}
+
+// New builds the table of a verified static file for the gateway self.
+// seed keys the flow hash; a gateway picks it at random when it starts.
+func New(t *grants.Table, self [33]byte, seed uint64, now time.Time) (*Table, error) {
+	tab := &Table{self: self, expiry: t.Expiry, grants: map[[33]byte][]held{}, routes: map[netip.Prefix][]route{}, seed: seed}
+	for i := range t.Grants {
+		g := &t.Grants[i]
+		if g.Role != grants.RoleGateway || g.Evidence != grants.EvidenceGrant {
+			continue // a role or a kind of evidence this gateway does not read grants nothing
+		}
+		for _, p := range g.Prefixes {
+			tab.grants[g.Member] = append(tab.grants[g.Member], held{p.Prefix, min(g.Expiry, t.Expiry)})
+		}
+	}
+	if !tab.Member(self, now) {
+		return nil, ErrNotMember
+	}
+	var site []byte
+	for i := range t.Routes {
+		if r := &t.Routes[i]; r.Gateway == self && len(r.Site) > 0 {
+			site = r.Site
+		}
+	}
+	seenLen := map[int]bool{}
+	peers := map[[33]byte]*Peer{}
+	for i := range t.Routes {
+		r := &t.Routes[i]
+		local := r.Gateway == self || (len(site) > 0 && string(r.Site) == string(site))
+		h := sha256.Sum256(r.Gateway[:])
+		for _, p := range r.Prefixes {
+			// A route lives no longer than the grant under it.
+			exp := min(r.Expiry, t.Expiry, tab.cover(r.Gateway, p.Prefix))
+			tab.routes[p.Prefix] = append(tab.routes[p.Prefix], route{gateway: r.Gateway, salt: binary.BigEndian.Uint64(h[:8]),
+				pref: r.Preference, local: local, expiry: exp})
+			if !seenLen[p.Bits()] {
+				seenLen[p.Bits()] = true
+				tab.bits = append(tab.bits, p.Bits())
+			}
+		}
+		if local {
+			continue
+		}
+		ls := make([]grants.Locator, 0, len(r.Locators))
+		for _, l := range r.Locators {
+			if l.Transport == grants.TransportLink {
+				ls = append(ls, l)
+			}
+		}
+		if len(ls) == 0 {
+			continue
+		}
+		sort.SliceStable(ls, func(i, j int) bool {
+			if ls[i].Priority != ls[j].Priority {
+				return ls[i].Priority < ls[j].Priority
+			}
+			if ls[i].Weight != ls[j].Weight {
+				return ls[i].Weight > ls[j].Weight
+			}
+			return ls[i].Addr.Compare(ls[j].Addr) < 0
+		})
+		p := peers[r.Gateway]
+		if p == nil {
+			p = &Peer{Key: r.Gateway}
+			peers[r.Gateway] = p
+		}
+		for _, l := range ls {
+			p.Locators = append(p.Locators, l.Addr)
+		}
+	}
+	sort.Sort(sort.Reverse(sort.IntSlice(tab.bits)))
+	for _, p := range peers {
+		tab.peers = append(tab.peers, *p)
+	}
+	sort.Slice(tab.peers, func(i, j int) bool { return string(tab.peers[i].Key[:]) < string(tab.peers[j].Key[:]) })
+	return tab, nil
+}
+
+// cover is the latest expiry of a grant of key's that holds all of p, or 0.
+func (t *Table) cover(key [33]byte, p netip.Prefix) uint64 {
+	var exp uint64
+	for _, h := range t.grants[key] {
+		if h.prefix.Addr().BitLen() == p.Addr().BitLen() && h.prefix.Bits() <= p.Bits() && h.prefix.Contains(p.Addr()) {
+			exp = max(exp, h.expiry)
+		}
+	}
+	return exp
+}
+
+func unix(now time.Time) uint64 { return uint64(max(now.Unix(), 0)) } //nolint:gosec // not negative
+
+// Expiry is when the static file ends: nothing is granted or reached after.
+func (t *Table) Expiry() time.Time { return time.Unix(int64(min(t.expiry, 1<<62)), 0) } //nolint:gosec // bounded
+
+// Member reports whether key holds a live grant.
+func (t *Table) Member(key [33]byte, now time.Time) bool {
+	at := unix(now)
+	for _, h := range t.grants[key] {
+		if at < h.expiry {
+			return true
+		}
+	}
+	return false
+}
+
+// Granted reports whether key may sign for a packet from src: src is inside
+// a prefix a live grant gives it.
+func (t *Table) Granted(key [33]byte, src netip.Addr, now time.Time) bool {
+	at := unix(now)
+	for _, h := range t.grants[key] {
+		if at < h.expiry && h.prefix.Contains(src) {
+			return true
+		}
+	}
+	return false
+}
+
+// Peers lists the gateways of other sites that have a route and a locator
+// this gateway can use, in key order.
+func (t *Table) Peers() []Peer { return t.peers }
+
+// Prefixes lists the prefixes other sites' gateways hold a live route for:
+// what this gateway installs in the network's routing table.
+func (t *Table) Prefixes(now time.Time) []netip.Prefix {
+	at := unix(now)
+	var out []netip.Prefix
+	for p, rs := range t.routes {
+		live, local := false, false
+		for _, r := range rs {
+			if at < r.expiry {
+				live = true
+				local = local || r.local
+			}
+		}
+		if live && !local {
+			out = append(out, p)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].String() < out[j].String() })
+	return out
+}
+
+// Next says where a packet for dst goes. flow is the packet's FlowHash; up
+// reports whether a link to a gateway can carry a batch now. The longest
+// prefix with a live route decides. Among its gateways that are up, the
+// highest preference wins, and of several with that preference the flow
+// picks one: the same one for every packet of the flow, and when a gateway
+// stops, only its flows move.
+func (t *Table) Next(dst netip.Addr, flow uint64, now time.Time, up func([33]byte) bool) ([33]byte, Verdict) {
+	var none [33]byte
+	if dst.IsMulticast() {
+		return none, Topic
+	}
+	at := unix(now)
+	for _, n := range t.bits {
+		if n > dst.BitLen() {
+			continue
+		}
+		p, err := dst.Prefix(n)
+		if err != nil {
+			continue
+		}
+		rs := t.routes[p]
+		live := false
+		var best *route
+		var bestScore uint64
+		for i := range rs {
+			r := &rs[i]
+			if at >= r.expiry {
+				continue
+			}
+			live = true
+			if r.local {
+				return none, Local
+			}
+			if !up(r.gateway) {
+				continue
+			}
+			score := mix(flow ^ r.salt)
+			if best == nil || r.pref > best.pref || (r.pref == best.pref && score > bestScore) {
+				best, bestScore = r, score
+			}
+		}
+		if best != nil {
+			return best.gateway, Unicast
+		}
+		if live {
+			return none, NoPath
+		}
+	}
+	return none, Topic
+}
+
+// mix is the finalizer of SplitMix64.
+func mix(x uint64) uint64 {
+	x ^= x >> 30
+	x *= 0xbf58476d1ce4e5b9
+	x ^= x >> 27
+	x *= 0x94d049bb133111eb
+	return x ^ x>>31
+}
+
+// FlowHash is the hash a sender shares load by: the inner source and
+// destination, the upper-layer protocol and, where the packet shows them,
+// its ports. Every packet of a flow gives the same value, so a flow keeps
+// to one gateway and its packets keep their order. A fragment shows no
+// ports that its later fragments would also show, so no fragment's ports
+// are read.
+func (t *Table) FlowHash(in packet.Info) uint64 {
+	h := t.seed ^ 0xcbf29ce484222325
+	add := func(b []byte) {
+		for _, c := range b {
+			h = (h ^ uint64(c)) * 0x100000001b3
+		}
+	}
+	s, d := in.Src.As16(), in.Dst.As16()
+	add(s[:])
+	add(d[:])
+	add([]byte{in.Proto})
+	if in.HasPorts && !in.Fragment {
+		add([]byte{byte(in.SrcPort >> 8), byte(in.SrcPort), byte(in.DstPort >> 8), byte(in.DstPort)})
+	}
+	return mix(h)
+}
+
+// MinMTU is the least inner size limit a network may have: IPv6's minimum
+// link MTU.
+const MinMTU = 1280
+
+// TooBig is the ICMPv6 "packet too big" message (RFC 4443 section 3.2)
+// that answers pkt, an IPv6 packet larger than mtu, from the gateway's
+// address from. It reports false when no answer is due: pkt is an ICMPv6
+// error or redirect, or its source is not an address an answer can go to.
+func TooBig(pkt []byte, in packet.Info, mtu int, from netip.Addr) ([]byte, bool) {
+	if in.Version != 6 || len(pkt) < 40 || !from.Is6() || from.Is4In6() {
+		return nil, false
+	}
+	if in.Src.IsUnspecified() || in.Src.IsMulticast() || in.Src.IsLoopback() {
+		return nil, false
+	}
+	// An error is never answered with an error (RFC 4443 section 2.4 (e)).
+	if in.Proto == packet.ProtoICMPv6 && !in.Later && (len(pkt) <= in.L4 || pkt[in.L4] < 128 || pkt[in.L4] == 137) {
+		return nil, false
+	}
+	quoted := min(len(pkt), MinMTU-40-8)
+	b := make([]byte, 40+8+quoted)
+	b[0] = 0x60
+	binary.BigEndian.PutUint16(b[4:], uint16(8+quoted)) //nolint:gosec // at most 1240
+	b[6], b[7] = packet.ProtoICMPv6, 64
+	s, d := from.As16(), in.Src.As16()
+	copy(b[8:], s[:])
+	copy(b[24:], d[:])
+	b[40] = 2                                       // packet too big
+	binary.BigEndian.PutUint32(b[44:], uint32(mtu)) //nolint:gosec // an MTU
+	copy(b[48:], pkt[:quoted])
+	sum := packet.Checksum16(0, b[8:40])
+	sum = packet.Checksum16(sum+uint32(len(b)-40)+packet.ProtoICMPv6, b[40:]) //nolint:gosec // at most 1240
+	binary.BigEndian.PutUint16(b[42:], ^uint16(sum))                          //nolint:gosec // folded to 16 bits
+	return b, true
+}

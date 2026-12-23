@@ -138,6 +138,10 @@ type Config struct {
 	// this gateway's first offer on every stream: at most MaxCerts, each at
 	// most MaxCert bytes.
 	Certs [][]byte
+	// Seq, when set, numbers this gateway's batches in place of a count of
+	// its own: a gateway with several links on one network shares one, so
+	// a seq never repeats across them while it runs.
+	Seq *atomic.Uint64
 	// Now is the clock; nil is time.Now.
 	Now func() time.Time
 }
@@ -654,6 +658,9 @@ func (g *Gateway) mint(ctx context.Context, r *record.Batch, gen uint64) error {
 
 // next uses up a seq. The caller holds mu.
 func (g *Gateway) next() uint64 {
+	if g.cfg.Seq != nil {
+		return g.cfg.Seq.Add(1)
+	}
 	g.seq++
 	return g.seq
 }
