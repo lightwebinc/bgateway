@@ -228,7 +228,7 @@ from the file's own directory.
 |---|---|---|
 | `headers` | required | the blocks this gateway trusts (the headers file of [configuration.md](configuration.md#the-headers-file)) |
 | `min_value` | `1` | least face value of a stamp, in satoshis |
-| `max_age` | `144` | how many blocks below the tip a sheet may lie; 0 is any |
+| `max_age` | `144` | how many blocks below the tip a sheet may lie; 0 is any. At start the record of stamps used forgets stamps older than this, so it stays bounded; with 0 it is never pruned |
 | `networks` | required | 1 to 64 networks |
 | `plane.deliver` | none | one delivery listener for the whole gateway: each record goes to the network whose `plane.topic` (or `topic`) it names. For a plane that brings every topic down one connection |
 | `plane.max_connections` | `256` | connections held at the gateway's `plane.deliver`, 1 to 4096, with the same share for one source as a network's own |

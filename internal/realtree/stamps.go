@@ -110,11 +110,21 @@ func (s *Stamps) Release() error {
 	return s.h.saveStamps()
 }
 
-// Settle waits for a reservation being written: call it before the home
-// is closed.
+// Settle waits for a reservation being written and then refuses every
+// later stamp, so no write can start after the home is closed and land
+// over another process's reservation: call it last, after Release, before
+// the home is closed.
 func (s *Stamps) Settle() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.waitLocked()
+	if s.failed == nil {
+		s.failed = errors.New("realtree: the stamp source was settled")
+	}
+}
+
+// waitLocked waits for a reservation being written (s.mu held).
+func (s *Stamps) waitLocked() {
 	for s.saving {
 		s.done.Wait()
 	}

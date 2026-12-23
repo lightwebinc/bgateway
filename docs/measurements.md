@@ -2255,10 +2255,10 @@ memory. "ga" sends the stream, "gb" receives it and sends the ACKs.
 | Run of 30 s | 1 | 2 | 3 | 4 |
 |---|---|---|---|---|
 | ga resident memory, MiB, before the change | 39 to 59 | 71 | 78 | 92 |
-| ga live heap at the last collection, before | 23.7 MB | 30.2 | 33.8 | 42.1 |
+| ga live heap at the last collection, before | 23.7 MiB | 30.2 | 33.8 | 42.1 |
 | ga resident memory, MiB, after the change | 39 to 56 | 62 | 67 | 76 |
-| ga live heap, after | 23.3 MB | 26.9 | 27.4 | 31.7 |
-| gb live heap, after | 26.5 MB | 33.9 | 36.4 | 42.1 |
+| ga live heap, after | 23.3 MiB | 26.9 | 27.4 | 31.7 |
+| gb live heap, after | 26.5 MiB | 33.9 | 36.4 | 42.1 |
 
 What grew in the heap from run 1 to run 4 (`go tool pprof -base`):
 

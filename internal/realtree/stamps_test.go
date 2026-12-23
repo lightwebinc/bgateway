@@ -317,7 +317,9 @@ func TestStampsSaveFails(t *testing.T) {
 			t.Fatalf("stamp %d: %+v %v", i, st.Vout, err)
 		}
 	}
-	s.Settle() // two reservations on disk: the first and the one ahead
+	s.mu.Lock() // two reservations on disk: the first and the one ahead
+	s.waitLocked()
+	s.mu.Unlock()
 	if err := os.Chmod(dir, 0o500); err != nil {
 		t.Fatal(err)
 	}
@@ -635,5 +637,21 @@ func TestStampFile(t *testing.T) {
 	}
 	if _, err := Open(dir); err == nil || !strings.Contains(err.Error(), stampFile) {
 		t.Fatalf("a home without its stamp file: %v", err)
+	}
+}
+
+// TestStampsSettleRefuses: after Settle no stamp is handed out, so no
+// write can begin once the home is closed.
+func TestStampsSettleRefuses(t *testing.T) {
+	h, _ := sheetHome(t, 600)
+	defer h.Close()
+	ctx := context.Background()
+	s := h.Stamps()
+	if _, err := s.Next(ctx); err != nil {
+		t.Fatalf("Next before Settle: %v", err)
+	}
+	s.Settle()
+	if _, err := s.Next(ctx); err == nil {
+		t.Fatal("Next after Settle handed out a stamp")
 	}
 }
