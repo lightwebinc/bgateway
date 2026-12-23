@@ -453,7 +453,9 @@ func TestConfigRefused(t *testing.T) {
 	}
 	with := func(n m, k string, v any) m { n[k] = v; return n }
 	for name, nets := range map[string][]m{
-		"a name that proves nothing":       {with(base(), "topic", "tm_bgw_link")},
+		"a name that proves nothing": {with(base(), "topic", "tm_bgw_link")},
+		"two networks under one plane name": {with(with(base(), "allow_clear_topic", true), "plane", m{"topic": "lane"}),
+			with(with(second(), "allow_clear_topic", true), "plane", m{"topic": "lane"})},
 		"no attachment":                    {with(base(), "attachments", []m{})},
 		"an attachment kind not built":     {with(base(), "attachments", []m{{"kind": "vxlan"}})},
 		"a limit under IPv6's":             {with(base(), "mtu", 1000)},
@@ -806,15 +808,15 @@ func TestSharedDeliver(t *testing.T) {
 		}
 		return n
 	}
-	config := func(clear bool, plane m) string {
+	config := func(clear, redToo bool, plane m) string {
 		return x.write("shared.json", m{"headers": headers, "max_age": 0, "plane": plane, "networks": []m{
 			network("blue", blue, blueProof, blueFile, homeA, "2001:db8:a::2", la, 1001, clear),
-			network("red", red, redProof, redFile, homeC, "2001:db8:c::2", lc, 1002, clear)}})
+			network("red", red, redProof, redFile, homeC, "2001:db8:c::2", lc, 1002, clear && redToo)}})
 	}
 	for name, cfg := range map[string]string{
-		"no network takes from its topic": config(false, m{"deliver": shared}),
-		"a limit and no listener":         config(true, m{"max_connections": 8}),
-		"a limit out of range":            config(true, m{"deliver": shared, "max_connections": 5000}),
+		"no network takes from its topic": config(false, false, m{"deliver": shared}),
+		"a limit and no listener":         config(true, true, m{"max_connections": 8}),
+		"a limit out of range":            config(true, true, m{"deliver": shared, "max_connections": 5000}),
 	} {
 		var so, se bytes.Buffer
 		if code := run(context.Background(), []string{"-config", cfg, "-check"}, &so, &se, env{}); code != 1 || !strings.Contains(se.String(), "plane.") {
@@ -827,7 +829,7 @@ func TestSharedDeliver(t *testing.T) {
 	g.cancel = cancel
 	e := env{kernel: g.kernel, device: func(string) (site.Device, error) { return newFakeDevice(), nil }}
 	go func() {
-		g.done <- run(ctx, []string{"-config", config(true, m{"deliver": shared, "max_connections": 8}), "-metrics", port}, &g.out, &g.errs, e)
+		g.done <- run(ctx, []string{"-config", config(true, false, m{"deliver": shared, "max_connections": 8}), "-metrics", port}, &g.out, &g.errs, e)
 	}()
 	t.Cleanup(func() { g.stop() })
 	var c net.Conn
@@ -842,9 +844,11 @@ func TestSharedDeliver(t *testing.T) {
 		t.Fatalf("the shared listener did not open:\n%s", g.errs.String())
 	}
 	defer c.Close()
-	// One record under a name no network is carried under, and one under
-	// blue's that is no batch: blue alone looks at it.
-	for _, name := range []string{"lane_green", "lane_blue"} {
+	// Red does not take from its topic, so it is not on the listener (were
+	// it, the gateway would not have started). One record under a name no
+	// network is carried under, one under a name red would have, and one
+	// under blue's that is no batch: blue alone looks at it.
+	for _, name := range []string{"lane_green", "lane_red", "lane_blue"} {
 		if _, err := c.Write(objfmt.EncodeBEEFDelivery(objfmt.TopicID(name), []byte("x"))); err != nil {
 			t.Fatal(err)
 		}
@@ -861,8 +865,8 @@ func TestSharedDeliver(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	for _, want := range []string{
-		"# TYPE bgw_site_deliver_records_total counter\nbgw_site_deliver_records_total 2\n",
-		"bgw_site_deliver_unknown_topic_total 1\n",
+		"# TYPE bgw_site_deliver_records_total counter\nbgw_site_deliver_records_total 3\n",
+		"bgw_site_deliver_unknown_topic_total 2\n",
 		"bgw_site_topic_records_total{network=\"blue\"} 1\n",
 		"bgw_site_topic_records_total{network=\"red\"} 0\n",
 		"bgw_site_topic_wrong_net_total{network=\"blue\"} 0\n",
@@ -880,7 +884,7 @@ func TestSharedDeliver(t *testing.T) {
 	}
 	lines := strings.Split(strings.TrimSpace(g.out.String()), "\n")
 	var last m
-	if err := json.Unmarshal([]byte(lines[len(lines)-1]), &last); err != nil || len(lines) != 3 || last["plane"] != shared || last["deliver_unknown_topic"].(float64) != 1 {
+	if err := json.Unmarshal([]byte(lines[len(lines)-1]), &last); err != nil || len(lines) != 3 || last["plane"] != shared || last["deliver_unknown_topic"].(float64) != 2 {
 		t.Fatalf("the counters on exit: %v\n%s", err, g.out.String())
 	}
 }

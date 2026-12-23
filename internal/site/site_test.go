@@ -108,6 +108,7 @@ type world struct {
 	height uint32
 	retry  time.Duration // between tries of a link; zero is a second
 	conns  int           // delivery connections; zero is the default
+	shared bool          // a shared listener brings the delivery records
 }
 
 type gw struct {
@@ -187,7 +188,7 @@ func (w *world) start(g *gw, t *grants.Table, clearTopic bool, copies ...string)
 	}
 	n, err := New(Config{Topic: g.network, Wallet: g.w, Originator: orig, Identity: g.id, Table: tab,
 		Verifier: &postage.Verifier{Headers: w.tr, MaxBytes: stamp.MaxProof, Policy: postage.Policy{MinValue: 1, MaxAge: 144, MinConf: 1, Seen: g.seen}},
-		Stamps:   g.st, Device: g.dev, MTU: 1280, Address: addr, ClearTopic: clearTopic, Plane: Plane{Copies: copies, MaxConnections: w.conns},
+		Stamps:   g.st, Device: g.dev, MTU: 1280, Address: addr, ClearTopic: clearTopic, Plane: Plane{Copies: copies, MaxConnections: w.conns, Shared: w.shared},
 		Retry: retry, BatchWait: time.Millisecond, LinkListener: g.ll, DeliverListener: g.dl})
 	if err != nil {
 		w.t.Fatal(err)
@@ -1692,8 +1693,10 @@ func TestLane(t *testing.T) {
 		t.Fatal("two networks under one name share a listener")
 	}
 	_, sealed, _, _, tabs := three(t, "tm_site_sealed", false, 0xd8)
+	wb.shared = true // asked for, and still nothing is taken from a topic that is not allowed
 	wb.start(sealed, tabs, false)
-	if _, err := NewLane(0, ab.n, sealed.n); err == nil {
+	wb.shared = false
+	if _, err := NewLane(0, ab.n, sealed.n); err == nil || sealed.n.chk != nil {
 		t.Fatal("a network that takes nothing from its topic is on a shared listener")
 	}
 	if _, err := NewLane(0); err == nil {
@@ -1736,5 +1739,114 @@ func TestLane(t *testing.T) {
 	wait(t, "the record for a network that has stopped", func() bool { return lane.Counters.Stopped.Load() == 1 })
 	if ar.n.Counters.TopicRecords.Load() != 2 {
 		t.Fatal("a stopped network was handed a record")
+	}
+}
+
+// The delivery listener holds no more connections than its limit, however
+// many sources they come from; and the one closed to make room is the one
+// whose last record is oldest, not the one that connected first.
+func TestDeliverCap(t *testing.T) {
+	w, a, _, _, tab := three(t, "tm_site_test", true, 0xe8)
+	w.conns = 8 // a source's share is 4
+	w.start(a, tab, true)
+	var conns []net.Conn
+	for i := range 8 {
+		conns = append(conns, from(t, a.dl, fmt.Sprintf("127.0.6.%d", i+1)))
+		wait(t, "a connection", func() bool { return a.feeds() == i+1 })
+	}
+	rec := objfmt.EncodeBEEFDelivery(objfmt.TopicID("tm_other"), []byte("x"))
+	for i, c := range conns {
+		if i == 3 {
+			continue // connected fourth, and silent
+		}
+		time.Sleep(2 * time.Millisecond)
+		if _, err := c.Write(rec); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wait(t, "the records", func() bool { return a.n.Counters.TopicRecords.Load() == 7 })
+	from(t, a.dl, "127.0.6.9")
+	wait(t, "room to be made", func() bool { return a.n.Counters.TopicEvicted.Load() == 1 })
+	_ = conns[3].SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, err := conns[3].Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+		t.Fatalf("the silent connection was kept: %v", err)
+	}
+	for i, c := range conns {
+		if i != 3 {
+			if _, err := c.Write(rec); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	wait(t, "the others to be read still", func() bool { return a.n.Counters.TopicRecords.Load() == 14 })
+	if a.feeds() != 8 {
+		t.Fatalf("%d connections held of 8", a.feeds())
+	}
+}
+
+// holdDevice is a device whose reader does not return until it is let go.
+type holdDevice struct {
+	*device
+	held    chan struct{}
+	reading atomic.Bool
+}
+
+func (d *holdDevice) Read(b []byte) (int, error) {
+	d.reading.Store(true)
+	n, err := d.device.Read(b)
+	if err != nil {
+		<-d.held
+	}
+	return n, err
+}
+
+// A network that is stopping is handed nothing more by a shared listener,
+// from the moment it is told to stop and not only once it has stopped.
+func TestLaneStopping(t *testing.T) {
+	w, a, _, _, tab := three(t, "tm_site_test", true, 0xf8)
+	ft, err := fwd.New(tab, a.id, 7, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dev := &holdDevice{device: a.dev, held: make(chan struct{})}
+	n, err := New(Config{Topic: a.network, Wallet: a.w, Originator: orig, Identity: a.id, Table: ft,
+		Verifier: &postage.Verifier{Headers: w.tr, MaxBytes: stamp.MaxProof, Policy: postage.Policy{MinValue: 1, MaxAge: 144, MinConf: 1, Seen: a.seen}},
+		Stamps:   a.st, Device: dev, MTU: 1280, Address: netip.MustParseAddr("2001:db8:a::2"), LinkListener: a.ll,
+		ClearTopic: true, Plane: Plane{Shared: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer n.Close()
+	lane, err := NewLane(0, n)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- n.Run(ctx) }()
+	rec := objfmt.EncodeBEEFDelivery(n.carry, []byte("x"))
+	lane.take(context.Background(), rec)
+	if n.Counters.TopicRecords.Load() != 1 {
+		t.Fatal("a running network was not handed its record")
+	}
+	wait(t, "the device's reader", dev.reading.Load)
+	cancel()
+	wait(t, "the network to be marked as stopping", func() bool {
+		n.life.RLock()
+		defer n.life.RUnlock()
+		return n.ended
+	})
+	select {
+	case <-done:
+		t.Fatal("the network had stopped already: the test shows nothing")
+	default:
+	}
+	lane.take(context.Background(), rec)
+	if lane.Counters.Stopped.Load() != 1 || n.Counters.TopicRecords.Load() != 1 {
+		t.Fatal("a stopping network was handed a record")
+	}
+	close(dev.held)
+	if err := <-done; err != nil {
+		t.Fatal(err)
 	}
 }

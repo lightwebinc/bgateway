@@ -16,6 +16,13 @@ and lab addresses replaced by documentation ones (`host-a1`, `host-a2`,
 | `cfg/a1.json`, `cfg/a2.json`, `cfg/b1.json` | the gateways' configurations as run |
 | `cfg/blue.table.json`, `cfg/red.table.json` | the two networks' tables before signing |
 
+The run used one delivery listener per network (`plane.deliver` in each
+network of `cfg/b1.json`) behind a small copying program on the one lane,
+which wrote every byte of the lane to both listeners; each network
+therefore counted the other's records as `topic_wrong_net`. The gateway's
+shared delivery listener was built after this run and has not been run in
+the lab.
+
 The text files are the result and counter lines of the run's transcripts;
 the commands between them are left out. No home, key, proof or signed file
 is here.

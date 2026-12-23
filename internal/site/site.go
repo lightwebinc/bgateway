@@ -517,11 +517,13 @@ func (n *Network) Run(ctx context.Context) error {
 	}
 	start(func() { n.egress(ctx) })
 	<-ctx.Done()
-	wg.Wait()
-	n.unroute()
+	// A shared listener hands this network nothing more from here on; a
+	// record it is handing over now is waited for.
 	n.life.Lock()
 	n.ended = true
 	n.life.Unlock()
+	wg.Wait()
+	n.unroute()
 	if n.chk != nil {
 		_ = n.chk.Sync()
 	}

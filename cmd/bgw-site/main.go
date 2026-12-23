@@ -240,7 +240,17 @@ func loadConfig(path string) (*config, error) {
 		case !n.AllowClearTopic && (n.Plane.Topic != "" || n.Plane.Submit != "" || n.Plane.Deliver != "" || len(n.Plane.Copies) > 0):
 			return nil, fmt.Errorf(`%s: "plane" is set without "allow_clear_topic": nothing on the topic is sealed, so it is used only when asked for`, who)
 		}
-		for _, k := range []string{"name " + n.Name, "topic " + n.Topic, "home " + n.Home, "state " + n.State} {
+		keys := []string{"name " + n.Name, "topic " + n.Topic, "home " + n.Home, "state " + n.State}
+		if n.AllowClearTopic {
+			// The plane tells networks apart by the name it carries each
+			// under: two under one name would each be shown the other's.
+			carry := n.Plane.Topic
+			if carry == "" {
+				carry = n.Topic
+			}
+			keys = append(keys, `the plane's name `+carry)
+		}
+		for _, k := range keys {
 			if was, ok := once[k]; ok {
 				return nil, fmt.Errorf("%s and %s share %s", was, who, k)
 			}
