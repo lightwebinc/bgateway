@@ -1,0 +1,25 @@
+
+=== 17:38:23Z run 3c: silent path, two locators, no traffic
+$ [host-a1] sudo -n ip -6 addr add 2001:db8:ffff:10::136/128 dev bond0 nodad 2>&1; true
+Error: ipv6: address already assigned.
+B1's link to A1 uses [2001:db8:ffff:10::36]:8750
+cut at 1798133924.137856592 (17:38:44)
+$ [host-a1] sudo -n ip6tables -I INPUT -d 2001:db8:ffff:10::36 -p tcp --dport 8750 -j DROP -m comment --comment l97s6
+links_dead before: 1
++1.1 s failovers_total=0 link_probes_answered_total=36 link_probes_taken_total=48 link_streams_total=5 links_dead_total=1 links_up=2 
++7.2 s failovers_total=0 link_probes_answered_total=36 link_probes_taken_total=50 link_streams_total=5 links_dead_total=1 links_up=2 
++37.6 s failovers_total=0 link_probes_answered_total=37 link_probes_taken_total=50 link_streams_total=5 links_dead_total=1 links_up=2 
++68.2 s failovers_total=0 link_probes_answered_total=37 link_probes_taken_total=51 link_streams_total=5 links_dead_total=2 links_up=1 
++73.0 s failovers_total=0 link_probes_answered_total=37 link_probes_taken_total=51 link_streams_total=6 links_dead_total=2 links_up=2 
+bgw-site: blue: link to 03fbb3920815973d at [2001:db8:ffff:10::136]:8750 ended: link: no sign of life from the peer
+bgw-site: blue: link to 03fbb3920815973d at [2001:db8:ffff:10::36]:8750 ended: link: no sign of life from the peer
+0      0      [2001:db8:ffff:10::31]:35206 [2001:db8:ffff:10::136]:8750
+0      0      [2001:db8:ffff:10::31]:57706  [2001:db8:ffff:10::27]:8750
+host-a1 blue  links_dead_total=2 links_up=1
+host-a1 red  links_up=1
+host-a2 blue  links_up=1
+host-a2 red  links_up=1
+host-b1 blue  links_dead_total=2 links_up=2
+host-b1 red  links_up=2
+$ [host-a1] sudo -n ip6tables -D INPUT -d 2001:db8:ffff:10::36 -p tcp --dport 8750 -j DROP -m comment --comment l97s6; sudo -n ip6tables -S INPUT | grep -c l97s6
+0

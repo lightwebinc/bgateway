@@ -1,0 +1,75 @@
+
+=== 17:54:01Z run 2: network record period 1 h -> 2 min (blue)
+$ bvpc network create [blue] -home bgw-site-a1/blue -group-hall lab_lsixnetgrp -group-origin 000000000000000000000000000000000000000000000000000000000000000000000000 -group-id 00000000000000000000000000000001 -period 2m -lifetime 24h
+network record: signed by 03fbb3920815973d0130b558e67583aa0c0cda30a10ae02ff6d2e311f06fd56324, sequence 2, until 2026-12-25T17:54:01Z, on stamp 51c78be95a5149b9efa50c6da99ca45f3de8f527c72af35ed2cf64f84c21f9c3.9 (54 stamps left)
+  http://[2001:db8:ffff:10::36]:8380: taken
+  http://[2001:db8:ffff:10::31]:8380: taken
+rc=0
+$ [host-b1] grep -iE 'period|network record' /scratch/l97s6/log/gw.err | tail -3
+bgw-site: network blue: gateway 02dd5faef679c2a0a245ff75e66e1564b78b8ea8203e49da3edbdebf136d51a8f1, 21063 stamps, 2 links, records from 2 hosts, 3 grants and 3 routes in force; network record 1: period 1h0m0s, packets in the clear on the topic not allowed by the owner and not allowed here
+bgw-site: network red: gateway 022c3df6c3c853ddff0e3f59ac64f4e18db4919ae29dedd71a07abd702e677c7fc, 23274 stamps, 2 links, records from 2 hosts, 3 grants and 3 routes in force; network record 1: period 1h0m0s, packets in the clear on the topic not allowed by the owner and not allowed here
+bgw-site: blue: network record 2: size limit 1280, period 2m0s, packets in the clear on the topic not allowed by the owner
+host-a1 blue  handovers_sent_total=8 link_handovers_total=2 link_offers_total=9 records_network=1 topic_keys_dropped_total=1 topic_keys_total=1
+host-a1 red  handovers_sent_total=1 link_handovers_total=1 link_offers_total=1 records_network=1 topic_keys_total=1
+host-a2 blue  handovers_sent_total=1 link_handovers_total=1 link_offers_total=1 records_network=1 topic_keys_total=1
+host-a2 red  handovers_sent_total=1 link_handovers_total=1 link_offers_total=1 records_network=1 topic_keys_total=1
+host-b1 blue  handovers_sent_total=9 link_handovers_total=3 link_offers_total=9 records_network=1 topic_keys_dropped_total=1 topic_keys_total=2
+host-b1 red  handovers_sent_total=2 link_handovers_total=2 link_offers_total=2 records_network=1 topic_keys_total=2
+
+=== 17:54:47Z topic stream 240 s at 10 a second, A2's grant withdrawn at 180 s
+--- +60 s
+host-a1 blue  handovers_sent_total=8 link_handovers_total=2 topic_accepted_total=3600 topic_keys_dropped_total=1 topic_keys_total=1
+host-a1 red  handovers_sent_total=1 link_handovers_total=1 topic_keys_total=1
+host-a2 blue  handovers_sent_total=1 link_handovers_total=1 topic_accepted_total=3603 topic_keys_total=1
+host-a2 red  handovers_sent_total=1 link_handovers_total=1 topic_keys_total=1
+host-b1 blue  handovers_sent_total=9 link_handovers_total=3 topic_keys_dropped_total=1 topic_keys_total=2
+host-b1 red  handovers_sent_total=2 link_handovers_total=2 topic_keys_total=2
+--- +120 s
+host-a1 blue  handovers_sent_total=8 link_handovers_total=2 topic_accepted_total=4207 topic_keys_dropped_total=1 topic_keys_total=1
+host-a1 red  handovers_sent_total=1 link_handovers_total=1 topic_keys_total=1
+host-a2 blue  handovers_sent_total=1 link_handovers_total=1 topic_accepted_total=4210 topic_keys_total=1
+host-a2 red  handovers_sent_total=1 link_handovers_total=1 topic_keys_total=1
+host-b1 blue  handovers_sent_total=9 link_handovers_total=3 topic_keys_dropped_total=1 topic_keys_total=2
+host-b1 red  handovers_sent_total=2 link_handovers_total=2 topic_keys_total=2
+
+=== 17:57:58Z withdraw A2's grant (blue)
+withdraw at 1798135078.199778590
+$ bvpc grant withdraw [blue] -home bgw-site-a1/blue -member 03b24bdc64c46ebdb8b5b82f2adbe7b5eb4a5e6e23e81bec0200e1a46d77ddd73b
+grant to 03b24bdc64c46ebdb8b5b82f2adbe7b5eb4a5e6e23e81bec0200e1a46d77ddd73b: withdrawn by 03fbb3920815973d0130b558e67583aa0c0cda30a10ae02ff6d2e311f06fd56324, sequence 2, until 1970-01-01T00:00:01Z, on stamp 51c78be95a5149b9efa50c6da99ca45f3de8f527c72af35ed2cf64f84c21f9c3.10 (53 stamps left)
+  http://[2001:db8:ffff:10::36]:8380: taken
+  http://[2001:db8:ffff:10::31]:8380: taken
+rc=0
+1798135135.593 sent 2400 datagrams of 1000 bytes in 240.000 s, 0 send errors
+ready
+received 2400 datagrams, 2400 distinct, highest number 2399, missing below it 0, first 1798134895.601 last 1798135135.500
+ready
+received 2083 datagrams, 2083 distinct, highest number 2082, missing below it 0, first 1798134895.601 last 1798135103.801
+host-a1 blue  handovers_sent_total=8 in_delivered_total=36254 link_handovers_total=2 links=1 links_added_total=1 links_dead_total=5 links_removed_total=1 links_up=1 records_grants=2 topic_accepted_total=5400 topic_keys_dropped_total=1 topic_keys_total=1 topic_records_total=5400 topic_sheets_total=6
+host-a1 red  handovers_sent_total=1 link_handovers_total=1 links=1 links_up=1 records_grants=3 topic_keys_total=1
+host-a2 blue  handovers_sent_total=1 in_delivered_total=5083 link_handovers_total=1 links_removed_total=1 records_grants=2 topic_accepted_total=5083 topic_keys_dropped_total=1 topic_records_total=5400 topic_refused_no_key_total=317 topic_sheets_total=6
+host-a2 red  handovers_sent_total=1 link_handovers_total=1 links=1 links_up=1 records_grants=3 topic_keys_total=1
+host-b1 blue  handovers_sent_total=9 link_handovers_total=3 links=1 links_added_total=1 links_dead_total=5 links_removed_total=2 links_up=1 out_topic_total=5400 records_grants=2 topic_keys_dropped_total=2 topic_keys_total=1
+host-b1 red  handovers_sent_total=2 link_handovers_total=2 links=2 links_up=2 records_grants=3 topic_keys_total=2
+A1 alone: 2400 datagrams, 2400 distinct, numbers 0..2399, missing 0, duplicates within 0
+A2 alone: 2083 datagrams, 2083 distinct, numbers 0..2082, missing 0, duplicates within 0
+union: 2400 distinct, numbers 0..2399, gaps 0; seen at both gateways (duplicates at the receiver) 2083
+A2 last datagram 25.602 s after the withdrawal
+$ [host-a2] grep -v '^{' /scratch/l97s6/log/gw.err | tail -6
+bgw-site: blue: records: table 6: 3 grants, 3 routes, 1 links, 0 peerings in force
+bgw-site: blue: network record 2: size limit 1280, period 2m0s, packets in the clear on the topic not allowed by the owner
+bgw-site: blue: records: table 7: 2 grants, 2 routes, 0 links, 0 peerings in force
+bgw-site: blue: this gateway's routes name no one site: it delivers all the topic brings
+bgw-site: blue: the link with 02dd5faef679c2a0 ends: the table no longer names it
+bgw-site: blue: link from 02dd5faef679c2a0 ended: read tcp [2001:db8:ffff:10::27]:8750->[2001:db8:ffff:10::31]:57706: use of closed network connection
+
+=== 17:59:18Z restore: A2's grant, period 1 h
+$ bvpc grant [blue] -home bgw-site-a1/blue -member 03b24bdc64c46ebdb8b5b82f2adbe7b5eb4a5e6e23e81bec0200e1a46d77ddd73b -prefix 2001:db8:a::/48,64 -site a
+grant to 03b24bdc64c46ebdb8b5b82f2adbe7b5eb4a5e6e23e81bec0200e1a46d77ddd73b: signed by 03fbb3920815973d0130b558e67583aa0c0cda30a10ae02ff6d2e311f06fd56324, sequence 3, until 2026-12-25T17:59:18Z, on stamp 51c78be95a5149b9efa50c6da99ca45f3de8f527c72af35ed2cf64f84c21f9c3.11 (52 stamps left)
+  http://[2001:db8:ffff:10::36]:8380: taken
+  http://[2001:db8:ffff:10::31]:8380: taken
+rc=0
+$ bvpc network create [blue] -home bgw-site-a1/blue -group-hall lab_lsixnetgrp -group-origin 000000000000000000000000000000000000000000000000000000000000000000000000 -group-id 00000000000000000000000000000001 -period 1h -lifetime 24h
+network record: signed by 03fbb3920815973d0130b558e67583aa0c0cda30a10ae02ff6d2e311f06fd56324, sequence 3, until 2026-12-25T17:59:18Z, on stamp 51c78be95a5149b9efa50c6da99ca45f3de8f527c72af35ed2cf64f84c21f9c3.12 (51 stamps left)
+  http://[2001:db8:ffff:10::36]:8380: taken
+  http://[2001:db8:ffff:10::31]:8380: taken
+rc=0

@@ -1,0 +1,47 @@
+
+=== 17:30:59Z run 3b: two locators for A1 (blue), one cut under a stream
+$ [host-a1] sudo -n ip -6 addr add 2001:db8:ffff:10::136/128 dev bond0 nodad; ip -6 addr show dev bond0 | grep 136
+    inet6 2001:db8:ffff:10::136/128 scope global nodad 
+$ bvpc route publish [blue] -home bgw-site-a1/blue -prefix 2001:db8:a::/64 -prefix 2001:db8:a:1::/64 -locator [2001:db8:ffff:10::36]:8750,1,1 -locator [2001:db8:ffff:10::136]:8750,1,1 -site a -lifetime 12h
+route of 03fbb3920815973d0130b558e67583aa0c0cda30a10ae02ff6d2e311f06fd56324: signed by 03fbb3920815973d0130b558e67583aa0c0cda30a10ae02ff6d2e311f06fd56324, sequence 2, until 2026-12-25T05:31:00Z, on stamp 51c78be95a5149b9efa50c6da99ca45f3de8f527c72af35ed2cf64f84c21f9c3.7 (56 stamps left)
+  http://[2001:db8:ffff:10::36]:8380: taken
+  http://[2001:db8:ffff:10::31]:8380: taken
+rc=0
+B1's blue links now go to: 2001:db8:ffff:10::27 2001:db8:ffff:10::36 
+host-a1 blue  links=1 links_added_total=1 links_removed_total=1 links_up=1
+host-a1 red  links=1 links_up=1
+host-a2 blue  links=1 links_up=1
+host-a2 red  links=1 links_up=1
+host-b1 blue  links=2 links_added_total=1 links_removed_total=1 links_up=2
+host-b1 red  links=2 links_up=2
+
+=== 17:32:02Z cut [2001:db8:ffff:10::36]:8750 at A1's host (inbound TCP dropped)
+cut at 1798133522.861434392
+$ [host-a1] sudo -n ip6tables -I INPUT -d 2001:db8:ffff:10::36 -p tcp --dport 8750 -j DROP -m comment --comment l97s6
+B1 link now [2001:db8:ffff:10::136]:8750
+B1 link now [2001:db8:ffff:10::27]:8750
+host-a1 blue  links=1 links_added_total=1 links_removed_total=1 links_up=1
+host-a1 red  links=1 links_up=1
+host-a2 blue  links=1 links_up=1
+host-a2 red  links=1 links_up=1
+host-b1 blue  links=2 links_added_total=1 links_removed_total=1 links_up=2 out_send_errors_total=1
+host-b1 red  links=2 links_up=2
+1798133732.813 sent 4600 datagrams of 1000 bytes in 230.000 s, 0 send errors
+ready
+received 3967 datagrams, 3967 distinct, highest number 4599, missing below it 633, first 1798133502.822 last 1798133732.773
+$ [host-a1] python3 - 1798133522.861434392 <<'P'
+import sys
+tc=float(sys.argv[1]); rows=[tuple(map(float,l.split())) for l in open('/scratch/l97s6/log/r3b-rx.txt')]
+rows.sort(key=lambda r:r[2]); before=[r for r in rows if r[2]<tc]; after=[r for r in rows if r[2]>=tc]
+gap=max((after[i+1][2]-after[i][2],after[i][2],after[i+1][2]) for i in range(len(after)-1)) if len(after)>1 else None
+last=before[-1][2] if before else 0
+first_after_gap=[r for r in after if r[2]-last>1.0]
+print('last before cut %.3f; largest gap after the cut %.3f s (from %.3f to %.3f, %.3f s after the cut); datagrams %d, distinct %d, highest %d'%(last,gap[0],gap[1],gap[2],gap[2]-tc,len(rows),len(set(r[0] for r in rows)),max(r[0] for r in rows)))
+P
+last before cut 1798133522.822; largest gap after the cut 31.701 s (from 1798133523.072 to 1798133554.773, 31.912 s after the cut); datagrams 3967, distinct 3967, highest 4599
+$ [host-a1] grep -iE 'locator|dead|failover|probe|link' /scratch/l97s6/log/gw.err | tail -8
+$ [host-b1] grep -iE 'locator|dead|failover|probe|link' /scratch/l97s6/log/gw.err | tail -12
+
+=== 17:35:46Z restore: drop rule out, extra address out
+$ [host-a1] sudo -n ip6tables -D INPUT -d 2001:db8:ffff:10::36 -p tcp --dport 8750 -j DROP -m comment --comment l97s6; sudo -n ip -6 addr del 2001:db8:ffff:10::136/128 dev bond0; sudo -n ip6tables -S INPUT | grep -c l97s6
+0

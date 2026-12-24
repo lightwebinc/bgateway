@@ -1,0 +1,29 @@
+$ bvpc show [blue] 
+network tm_pt_7a380d8859a034d35262ac660eaba42a245ad97586e93c37a8ee9038efbb2c69_0
+  id 831960eadda26729fca9c967b1deefb7bc406353e1190471e7c261acd92ce266, owner 03fbb3920815973d0130b558e67583aa0c0cda30a10ae02ff6d2e311f06fd56324, carried as tm_bvpc_831960eadda26729fca9c967b1deefb7bc406353e1190471e7c261ac
+in force (7):
+  grant to 02dd5faef679c2a0a245ff75e66e1564b78b8ea8203e49da3edbdebf136d51a8f1: member, no AS number, site "b", sequence 1, until 2026-12-25T17:12:14Z
+    2001:db8:b::/48 (to /64)
+  grant to 03b24bdc64c46ebdb8b5b82f2adbe7b5eb4a5e6e23e81bec0200e1a46d77ddd73b: member, no AS number, site "a", sequence 1, until 2026-12-25T17:12:14Z
+    2001:db8:a::/48 (to /64)
+  grant to 03fbb3920815973d0130b558e67583aa0c0cda30a10ae02ff6d2e311f06fd56324: member, no AS number, site "a", sequence 1, until 2026-12-25T17:12:14Z
+    2001:db8:a::/48 (to /64)
+  route of 02dd5faef679c2a0a245ff75e66e1564b78b8ea8203e49da3edbdebf136d51a8f1 by its grant: site "b", preference 100, sequence 1, until 2026-12-25T05:12:24Z
+    2001:db8:b:1::/64, 2001:db8:b::/64 at [2001:db8:ffff:10::31]:8750 (priority 1, weight 1)
+  route of 03b24bdc64c46ebdb8b5b82f2adbe7b5eb4a5e6e23e81bec0200e1a46d77ddd73b by its grant: site "a", preference 100, sequence 1, until 2026-12-25T05:12:24Z
+    2001:db8:a::/64 at [2001:db8:ffff:10::27]:8750 (priority 1, weight 1)
+  route of 03fbb3920815973d0130b558e67583aa0c0cda30a10ae02ff6d2e311f06fd56324 by its grant: site "a", preference 100, sequence 1, until 2026-12-25T05:12:24Z
+    2001:db8:a:1::/64, 2001:db8:a::/64 at [2001:db8:ffff:10::36]:8750 (priority 1, weight 1)
+  network record: sequence 1, until 2026-12-25T17:12:07Z
+    control topic tm_pt_7a380d8859a034d35262ac660eaba42a245ad97586e93c37a8ee9038efbb2c69_1
+    group lab_lsixnetgrp 000000000000000000000000000000000000000000000000000000000000000000000000 00000000000000000000000000000001
+    inner size limit 1280, period 3600s, sealed topic only, prefix derivation 0
+routes waiting for their authority (0):
+withdrawn (0):
+expired (0):
+hosts (2):
+  http://[2001:db8:ffff:10::36]:8380: 7 records
+  http://[2001:db8:ffff:10::31]:8380: 7 records
+conflicts (0):
+differences between hosts (0):
+rc=0

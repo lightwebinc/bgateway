@@ -1,0 +1,21 @@
+
+=== 17:19:29Z run 3a: quiet links, 600 s, probe interval 30 s (default)
+host-a1 blue  link_offers_total=2 link_probes_sent_total=3 link_probes_taken_total=2 stamps_spent_total=8
+host-a1 red  link_offers_total=1 link_probes_answered_total=4 link_probes_sent_total=4 link_probes_taken_total=5 stamps_spent_total=11
+host-a2 blue  link_offers_total=1 link_probes_answered_total=3 link_probes_sent_total=5 link_probes_taken_total=6 stamps_spent_total=11
+host-a2 red  link_offers_total=1 link_probes_answered_total=4 link_probes_sent_total=4 link_probes_taken_total=5 stamps_spent_total=11
+host-b1 blue  link_offers_total=3 link_probes_answered_total=5 link_probes_sent_total=8 link_probes_taken_total=8 stamps_spent_total=7870
+host-b1 red  link_offers_total=2 link_probes_answered_total=10 link_probes_sent_total=10 link_probes_taken_total=8 stamps_spent_total=24
+host-a1 blue  link_offers_total=2 link_probes_answered_total=10 link_probes_sent_total=13 link_probes_taken_total=12 stamps_spent_total=28
+host-a1 red  link_offers_total=1 link_probes_answered_total=14 link_probes_sent_total=14 link_probes_taken_total=14 stamps_spent_total=30
+host-a2 blue  link_offers_total=1 link_probes_answered_total=12 link_probes_sent_total=14 link_probes_taken_total=16 stamps_spent_total=30
+host-a2 red  link_offers_total=1 link_probes_answered_total=14 link_probes_sent_total=14 link_probes_taken_total=14 stamps_spent_total=30
+host-b1 blue  link_offers_total=3 link_probes_answered_total=25 link_probes_sent_total=28 link_probes_taken_total=27 stamps_spent_total=7909
+host-b1 red  link_offers_total=2 link_probes_answered_total=28 link_probes_sent_total=28 link_probes_taken_total=28 stamps_spent_total=62
+window 602 s
+host-a1 blue stamps spent 20 in 602 s = 2870 a day, 2870 a day for each of its 1 links (expected 2,880 a link end at 30 s)
+host-a1 red stamps spent 19 in 602 s = 2727 a day, 2727 a day for each of its 1 links (expected 2,880 a link end at 30 s)
+host-a2 blue stamps spent 19 in 602 s = 2727 a day, 2727 a day for each of its 1 links (expected 2,880 a link end at 30 s)
+host-a2 red stamps spent 19 in 602 s = 2727 a day, 2727 a day for each of its 1 links (expected 2,880 a link end at 30 s)
+host-b1 blue stamps spent 39 in 602 s = 5597 a day, 2799 a day for each of its 2 links (expected 2,880 a link end at 30 s)
+host-b1 red stamps spent 38 in 602 s = 5454 a day, 2727 a day for each of its 2 links (expected 2,880 a link end at 30 s)

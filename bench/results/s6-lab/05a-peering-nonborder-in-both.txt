@@ -1,0 +1,95 @@
+
+=== 18:18:50Z run 5: peering records
+$ bvpc grant [blue] -home bgw-site-a1/blue -member 03fbb3920815973d0130b558e67583aa0c0cda30a10ae02ff6d2e311f06fd56324 -prefix 2001:db8:a::/48,64 -site a -role border
+grant to 03fbb3920815973d0130b558e67583aa0c0cda30a10ae02ff6d2e311f06fd56324: signed by 03fbb3920815973d0130b558e67583aa0c0cda30a10ae02ff6d2e311f06fd56324, sequence 4, until 2026-12-25T18:18:50Z, on stamp 51c78be95a5149b9efa50c6da99ca45f3de8f527c72af35ed2cf64f84c21f9c3.14 (49 stamps left)
+  http://[2001:db8:ffff:10::36]:8380: taken
+  http://[2001:db8:ffff:10::31]:8380: taken
+rc=0
+$ bvpc grant [red] -home bgw-site-a1/red -member 0248a35adb58f5f435129087df3ea987ad6452776d6275315bedf0c286faaa7120 -prefix 2001:db8:c::/48,64 -site a -role border
+grant to 0248a35adb58f5f435129087df3ea987ad6452776d6275315bedf0c286faaa7120: signed by 0248a35adb58f5f435129087df3ea987ad6452776d6275315bedf0c286faaa7120, sequence 2, until 2026-12-25T18:18:50Z, on stamp 7466b097b6c858ee63ee01bfa19b7c78153005e2ef9689c2136c44bf8de24e66.5 (58 stamps left)
+  http://[2001:db8:ffff:10::36]:8380: taken
+  http://[2001:db8:ffff:10::31]:8380: taken
+rc=0
+$ bvpc peer [blue] -home bgw-site-a1/blue -peer 26475897e5812faac2a2c41e26749bb3ec02f10ef943111ef7fb58b642994ec7 -import 2001:db8:c::/48,64 -export 2001:db8:b::/48,64 -border 03fbb3920815973d0130b558e67583aa0c0cda30a10ae02ff6d2e311f06fd56324 -border 0248a35adb58f5f435129087df3ea987ad6452776d6275315bedf0c286faaa7120
+bvpc: note: 0248a35adb58f5f435129087df3ea987ad6452776d6275315bedf0c286faaa7120 holds no grant in force with the role border; its routes for the peer wait until it does
+peering with 26475897e5812faac2a2c41e26749bb3ec02f10ef943111ef7fb58b642994ec7: signed by 03fbb3920815973d0130b558e67583aa0c0cda30a10ae02ff6d2e311f06fd56324, sequence 1, until 2026-12-25T18:18:50Z, on stamp 51c78be95a5149b9efa50c6da99ca45f3de8f527c72af35ed2cf64f84c21f9c3.15 (48 stamps left)
+  http://[2001:db8:ffff:10::36]:8380: taken
+  http://[2001:db8:ffff:10::31]:8380: taken
+rc=0
+$ bvpc peer [red] -home bgw-site-a1/red -peer 831960eadda26729fca9c967b1deefb7bc406353e1190471e7c261acd92ce266 -import 2001:db8:b::/48,64 -export 2001:db8:c:1::/64 -border 03fbb3920815973d0130b558e67583aa0c0cda30a10ae02ff6d2e311f06fd56324 -border 0248a35adb58f5f435129087df3ea987ad6452776d6275315bedf0c286faaa7120
+bvpc: note: 03fbb3920815973d0130b558e67583aa0c0cda30a10ae02ff6d2e311f06fd56324 holds no grant in force with the role border; its routes for the peer wait until it does
+peering with 831960eadda26729fca9c967b1deefb7bc406353e1190471e7c261acd92ce266: signed by 0248a35adb58f5f435129087df3ea987ad6452776d6275315bedf0c286faaa7120, sequence 1, until 2026-12-25T18:18:50Z, on stamp 7466b097b6c858ee63ee01bfa19b7c78153005e2ef9689c2136c44bf8de24e66.6 (57 stamps left)
+  http://[2001:db8:ffff:10::36]:8380: taken
+  http://[2001:db8:ffff:10::31]:8380: taken
+rc=0
+$ bvpc route publish [blue] -home bgw-site-a1/blue -peer 26475897e5812faac2a2c41e26749bb3ec02f10ef943111ef7fb58b642994ec7 -peer-topic-proof cfg/red.proof -prefix 2001:db8:c:1::/64 -locator [2001:db8:ffff:10::36]:8750 -site a -lifetime 12h
+route of 03fbb3920815973d0130b558e67583aa0c0cda30a10ae02ff6d2e311f06fd56324 for peer 26475897e5812faac2a2c41e26749bb3ec02f10ef943111ef7fb58b642994ec7: signed by 03fbb3920815973d0130b558e67583aa0c0cda30a10ae02ff6d2e311f06fd56324, sequence 1, until 2026-12-25T06:18:50Z, on stamp 51c78be95a5149b9efa50c6da99ca45f3de8f527c72af35ed2cf64f84c21f9c3.16 (47 stamps left)
+  http://[2001:db8:ffff:10::36]:8380: taken
+  http://[2001:db8:ffff:10::31]:8380: taken
+rc=0
+  peering with 26475897e5812faac2a2c41e26749bb3ec02f10ef943111ef7fb58b642994ec7: sequence 1, until 2026-12-25T18:18:50Z
+    imports 2001:db8:c::/48 (to /64)
+    exports 2001:db8:b::/48 (to /64)
+routes waiting for their authority (1):
+host-a1 blue  links_up=1 peerings=1 records_peerings=1 records_peerings_in_force=1 records_routes_by_peering=1
+host-a1 red  links_up=1 peerings=1 records_peerings=1 records_peerings_in_force=1
+host-a2 blue  links_up=1 peerings=1 records_peerings=1 records_peerings_in_force=1 records_routes_by_peering=1
+host-a2 red  links_up=1 peerings=1 records_peerings=1 records_peerings_in_force=1
+host-b1 blue  links_up=2 peerings=1 records_peerings=1 records_peerings_in_force=1 records_routes_by_peering=1
+host-b1 red  links_up=2 peerings=1 records_peerings=1 records_peerings_in_force=1
+$ [host-b1] ip -6 route show vrf l97s6vb
+2001:db8:a::/64 dev l97s6tb proto 201 metric 1024 pref medium
+2001:db8:a:1::/64 dev l97s6tb proto 201 metric 1024 pref medium
+2001:db8:b:1::1 dev l97s6tb proto kernel metric 256 pref medium
+2001:db8:b:1::10 dev l97s6tb proto kernel metric 256 pref medium
+2001:db8:c:1::/64 dev l97s6tb proto 201 metric 1024 pref medium
+anycast fe80:: dev l97s6tb proto kernel metric 0 pref medium
+fe80::/64 dev l97s6tb proto kernel metric 256 pref medium
+multicast ff00::/8 dev l97s6tb proto kernel metric 256 pref medium
+unreachable default dev lo metric 4278198272 pref medium
+
+=== 18:19:37Z crossing: blue site B -> red c:1::10, 10 a second for 60 s
+$ [host-b1] sudo -n python3 /scratch/l97s6/useq.py send 2001:db8:b:1::10 2001:db8:c:1::10 7105 l97s6tb 10 60 1000
+1798136444.011 sent 600 datagrams of 1000 bytes in 60.000 s, 0 send errors
+host-a1 blue  links_up=1 peerings=1 records_peerings=1 records_peerings_in_force=1 records_routes_by_peering=1
+host-a1 red  links_up=1 peerings=1 records_peerings=1 records_peerings_in_force=1
+host-a2 blue  links_up=1 peerings=1 records_peerings=1 records_peerings_in_force=1 records_routes_by_peering=1
+host-a2 red  links_up=1 peerings=1 records_peerings=1 records_peerings_in_force=1
+host-b1 blue  cross_no_peering_total=600 links_up=2 peerings=1 records_peerings=1 records_peerings_in_force=1 records_routes_by_peering=1
+host-b1 red  links_up=2 peerings=1 records_peerings=1 records_peerings_in_force=1
+
+=== 18:20:49Z outside red's export list: blue site B -> red c::10, 10 a second for 10 s
+$ [host-b1] sudo -n python3 /scratch/l97s6/useq.py send 2001:db8:b:1::10 2001:db8:c::10 7105 l97s6tb 10 10 1000
+1798136459.788 sent 100 datagrams of 1000 bytes in 10.000 s, 100 send errors
+host-a1 blue  links_up=1 peerings=1 records_peerings=1 records_peerings_in_force=1 records_routes_by_peering=1
+host-a1 red  links_up=1 peerings=1 records_peerings=1 records_peerings_in_force=1
+host-a2 blue  links_up=1 peerings=1 records_peerings=1 records_peerings_in_force=1 records_routes_by_peering=1
+host-a2 red  links_up=1 peerings=1 records_peerings=1 records_peerings_in_force=1
+host-b1 blue  cross_no_peering_total=600 links_up=2 peerings=1 records_peerings=1 records_peerings_in_force=1 records_routes_by_peering=1
+host-b1 red  links_up=2 peerings=1 records_peerings=1 records_peerings_in_force=1
+
+=== 18:21:00Z red's peering withdrawn under a crossing stream (10 a second for 100 s)
+withdraw at 1798136480.605593945
+$ bvpc peer withdraw [red] -home bgw-site-a1/red -peer 831960eadda26729fca9c967b1deefb7bc406353e1190471e7c261acd92ce266
+peering with 831960eadda26729fca9c967b1deefb7bc406353e1190471e7c261acd92ce266: withdrawn by 0248a35adb58f5f435129087df3ea987ad6452776d6275315bedf0c286faaa7120, sequence 2, until 1970-01-01T00:00:01Z, on stamp 7466b097b6c858ee63ee01bfa19b7c78153005e2ef9689c2136c44bf8de24e66.7 (56 stamps left)
+  http://[2001:db8:ffff:10::36]:8380: taken
+  http://[2001:db8:ffff:10::31]:8380: taken
+rc=0
+1798136560.851 sent 1000 datagrams of 1000 bytes in 100.000 s, 795 send errors
+ready
+received 0 datagrams, 0 distinct, highest number -1, missing below it 0, first 0.000 last 0.000
+$ [host-a1] awk -v tw=1798136480.605593945 '{if ($3>l) l=$3} END {printf "last crossing datagram %.3f s after the withdrawal\n", l-tw}' /scratch/l97s6/log/r5-rx.txt
+last crossing datagram -1798136480.606 s after the withdrawal
+host-a1 blue  links_up=1 records_peerings=1 records_routes_waiting=1
+host-a1 red  links_up=1
+host-a2 blue  links_up=1 records_peerings=1 records_routes_waiting=1
+host-a2 red  links_up=1
+host-b1 blue  cross_no_peering_total=805 links_up=2 records_peerings=1 records_routes_waiting=1
+host-b1 red  links_up=2
+$ [host-a1] grep -v '^{' /scratch/l97s6/log/gw.err | grep -iE 'peer|clash|cross' | tail -6
+bgw-site: blue: records: table 1: 3 grants, 3 routes, 1 links, 0 peerings in force
+bgw-site: red: records: table 1: 3 grants, 3 routes, 1 links, 0 peerings in force
+bgw-site: red: records: table 2: 3 grants, 3 routes, 1 links, 1 peerings in force
+bgw-site: blue: records: table 2: 3 grants, 4 routes, 1 links, 1 peerings in force
+bgw-site: blue: records: table 3: 3 grants, 3 routes, 1 links, 0 peerings in force
+bgw-site: red: records: table 3: 3 grants, 3 routes, 1 links, 0 peerings in force

@@ -1,0 +1,24 @@
+
+=== 17:48:50Z run 3c: silent path, two locators, no traffic
+$ [host-a1] sudo -n ip -6 addr add 2001:db8:ffff:10::136/128 dev bond0 nodad 2>&1; true
+Error: ipv6: address already assigned.
+B1's link to A1 uses [2001:db8:ffff:10::36]:8750
+cut at 1798134551.122593424 (17:49:11)
+$ [host-a1] sudo -n ip6tables -I INPUT -d 2001:db8:ffff:10::36 -p tcp --dport 8750 -j DROP -m comment --comment l97s6
+links_dead before: 3
++1.0 s failovers_total=0 link_probes_answered_total=54 link_probes_taken_total=68 link_streams_total=7 links_dead_total=3 links_up=2 
++20.5 s failovers_total=0 link_probes_answered_total=55 link_probes_taken_total=68 link_streams_total=7 links_dead_total=3 links_up=2 
++51.1 s failovers_total=0 link_probes_answered_total=55 link_probes_taken_total=69 link_streams_total=7 links_dead_total=3 links_up=2 
++62.1 s failovers_total=1 link_probes_answered_total=55 link_probes_taken_total=69 link_streams_total=8 links_dead_total=4 links_up=2 
+bgw-site: blue: link to 03fbb3920815973d at [2001:db8:ffff:10::136]:8750 ended: link: no sign of life from the peer
+bgw-site: blue: link to 03fbb3920815973d at [2001:db8:ffff:10::36]:8750 ended: link: no sign of life from the peer
+0      0      [2001:db8:ffff:10::31]:46630 [2001:db8:ffff:10::136]:8750
+0      0      [2001:db8:ffff:10::31]:57706  [2001:db8:ffff:10::27]:8750
+host-a1 blue  links_dead_total=4 links_up=1
+host-a1 red  links_up=1
+host-a2 blue  links_up=1
+host-a2 red  links_up=1
+host-b1 blue  failovers_total=1 links_dead_total=4 links_up=2
+host-b1 red  links_up=2
+$ [host-a1] sudo -n ip6tables -D INPUT -d 2001:db8:ffff:10::36 -p tcp --dport 8750 -j DROP -m comment --comment l97s6; sudo -n ip6tables -S INPUT | grep -c l97s6
+0

@@ -1,0 +1,47 @@
+
+=== 18:15:05Z run 4: shared gateway, red bounded at 50 stamps a second
+host-a1 blue  links_up=1 stamps_spent_total=2
+host-a1 red  bound_stamps_per_second=50 links_up=1 stamps_spent_total=2
+host-a2 blue  links_up=1 stamps_spent_total=3
+host-a2 red  bound_stamps_per_second=50 links_up=1 stamps_spent_total=3
+host-b1 blue  links_up=2 stamps_spent_total=8
+host-b1 red  bound_stamps_per_second=50 links_up=2 stamps_spent_total=8
+blue starts at 1798136113.229286320
+--- blue alone
+host-a1 blue  links_up=1 out_unicast_total=2396 stamps_spent_total=2400
+host-a1 red  bound_stamps_per_second=50 links_up=1 stamps_spent_total=4
+host-a2 blue  links_up=1 stamps_spent_total=4
+host-a2 red  bound_stamps_per_second=50 links_up=1 stamps_spent_total=4
+host-b1 blue  in_delivered_total=2444 links_up=2 stamps_spent_total=10
+host-b1 red  bound_stamps_per_second=50 links_up=2 stamps_spent_total=10
+red flood starts at 1798136155.508942452 (+42.279656132 s)
+--- red past its bound
+host-a1 blue  links_up=1 out_unicast_total=4579 stamps_spent_total=4583
+host-a1 red  bound_stamps_per_second=50 links_up=1 out_queue_full_total=67050 out_queued_max=1024 out_unicast_total=6352 stamp_wait_millis_total=13344 stamp_waits_total=741 stamps_spent_total=798
+host-a2 blue  links_up=1 stamps_spent_total=5
+host-a2 red  bound_stamps_per_second=50 links_up=1 stamps_spent_total=5
+host-b1 blue  in_delivered_total=4628 links_up=2 stamps_spent_total=12
+host-b1 red  bound_stamps_per_second=50 in_delivered_total=6600 links_up=2 stamps_spent_total=12
+--- red flood over
+host-a1 blue  links_up=1 out_unicast_total=7561 stamps_spent_total=7566
+host-a1 red  bound_stamps_per_second=50 links_up=1 out_queue_full_total=205576 out_unicast_total=19424 stamp_wait_millis_total=42836 stamp_waits_total=2374 stamps_spent_total=2432
+host-a2 blue  links_up=1 stamps_spent_total=7
+host-a2 red  bound_stamps_per_second=50 links_up=1 stamps_spent_total=6
+host-b1 blue  in_delivered_total=7611 links_up=2 stamps_spent_total=15
+host-b1 red  bound_stamps_per_second=50 in_delivered_total=19424 links_up=2 stamps_spent_total=14
+1798136233.483 sent 9600 datagrams of 1000 bytes in 120.000 s, 0 send errors
+1798136200.828 sent 225000 datagrams of 1000 bytes in 45.000 s, 0 send errors
+ready
+received 9600 datagrams, 9600 distinct, highest number 9599, missing below it 0, first 1798136113.492 last 1798136233.480
+ready
+received 19424 datagrams, 19424 distinct, highest number 224921, missing below it 205498, first 1798136155.833 last 1798136203.393
+host-a1 blue  links_up=1 out_unicast_total=9600 stamps_spent_total=9605
+host-a1 red  bound_stamps_per_second=50 links_up=1 out_queue_full_total=205576 out_unicast_total=19424 stamp_wait_millis_total=42836 stamp_waits_total=2374 stamps_spent_total=2433
+host-a2 blue  links_up=1 stamps_spent_total=8
+host-a2 red  bound_stamps_per_second=50 links_up=1 stamps_spent_total=7
+host-b1 blue  in_delivered_total=9600 links_up=2 stamps_spent_total=17
+host-b1 red  bound_stamps_per_second=50 in_delivered_total=19424 links_up=2 stamps_spent_total=16
+blue by window (red flood from 42.279656132 s for 45 s):
+window    0-  42 s: sent ~3382, received 3363 distinct, lost ~19; delay ms p50 8.96 p90 9.44 p99 9.81 max 36.49
+window   42-  87 s: sent ~3600, received 3600 distinct, lost ~0; delay ms p50 8.04 p90 8.58 p99 8.95 max 35.82
+window   87- 120 s: sent ~2618, received 2617 distinct, lost ~1; delay ms p50 8.90 p90 9.40 p99 9.75 max 37.16
