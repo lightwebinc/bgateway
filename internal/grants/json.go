@@ -27,6 +27,7 @@ type JSONGrant struct {
 	Evidence     uint8        `json:"evidence"`
 	EvidenceData string       `json:"evidence_data,omitempty"`
 	AS           *uint32      `json:"as,omitempty"`
+	Site         string       `json:"site,omitempty"`
 	Expiry       time.Time    `json:"expiry"`
 	Sequence     uint64       `json:"sequence"`
 }
@@ -122,7 +123,7 @@ func ParseJSON(b []byte, network [32]byte) (*Table, error) {
 		return nil, err
 	}
 	for i, jg := range j.Grants {
-		g := Grant{Network: network, Role: jg.Role, Evidence: jg.Evidence, Sequence: jg.Sequence}
+		g := Grant{Network: network, Role: jg.Role, Evidence: jg.Evidence, Site: []byte(jg.Site), Sequence: jg.Sequence}
 		what := fmt.Sprintf("grant %d", i)
 		if g.Member, err = key(jg.Member, what+" member"); err != nil {
 			return nil, err
@@ -199,7 +200,7 @@ func (t *Table) JSON() *JSONTable {
 		Grants: []JSONGrant{}, Routes: []JSONRoute{}}
 	for _, g := range t.Grants {
 		jg := JSONGrant{Member: hex.EncodeToString(g.Member[:]), Role: g.Role, Evidence: g.Evidence,
-			EvidenceData: hex.EncodeToString(g.EvidenceData), Expiry: when(g.Expiry), Sequence: g.Sequence}
+			EvidenceData: hex.EncodeToString(g.EvidenceData), Site: string(g.Site), Expiry: when(g.Expiry), Sequence: g.Sequence}
 		for _, p := range g.Prefixes {
 			jg.Prefixes = append(jg.Prefixes, JSONPrefix{Prefix: p.Prefix, MaxLength: &p.MaxLen})
 		}

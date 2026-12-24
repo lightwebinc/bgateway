@@ -16,6 +16,7 @@ import (
 
 	"github.com/lightwebinc/bgateway/internal/carrier"
 	"github.com/lightwebinc/bgateway/internal/fabric"
+	"github.com/lightwebinc/bgateway/internal/record"
 	"github.com/lightwebinc/bgateway/internal/stamp"
 )
 
@@ -192,8 +193,40 @@ func (p *Publisher) LogPhase(e PhaseEntry) error {
 // It takes one stamp, which is used up whether or not the build succeeds,
 // and one seq on success.
 func (p *Publisher) Build(ctx context.Context, b *Batch) (*Sent, error) {
+	return p.build(ctx, b, nil)
+}
+
+// SealFunc seals the packets body of one batch under suite 2. It draws the
+// batch's seq itself and returns it with the key reference
+// (seal.TopicSender.Seal): the publisher passes no seq in.
+type SealFunc func(plain []byte) (seq uint64, keyRef, sealed []byte, err error)
+
+// BuildSealed is Build for a batch sealed to the topic: the body is sealed
+// by seal, and the record carries the seq and key reference seal returns.
+// A body that is not sealed costs no stamp.
+func (p *Publisher) BuildSealed(ctx context.Context, b *Batch, seal SealFunc) (*Sent, error) {
+	if seal == nil {
+		return nil, fmt.Errorf("%w: no sealer", carrier.ErrParams)
+	}
+	return p.build(ctx, b, seal)
+}
+
+func (p *Publisher) build(ctx context.Context, b *Batch, seal SealFunc) (*Sent, error) {
 	if b == nil || len(b.Packets) == 0 {
 		return nil, ErrBatcherEmpty
+	}
+	var rec *record.Batch
+	if seal != nil {
+		plain, err := record.EncodePackets(b.Packets, 0)
+		if err != nil {
+			return nil, err
+		}
+		seq, ref, body, err := seal(plain)
+		if err != nil {
+			return nil, err
+		}
+		rec = &record.Batch{Publisher: p.cfg.Identity, Network: p.network, Seq: seq,
+			Type: record.TypeIPPackets, Suite: record.SuiteTopic, KeyRef: ref, Body: body}
 	}
 	st, err := p.cfg.Stamps.Next(ctx)
 	if err != nil {
@@ -204,10 +237,17 @@ func (p *Publisher) Build(ctx context.Context, b *Batch) (*Sent, error) {
 	withSheet := first || (p.cfg.SheetEvery > 0 && int(st.Vout)%p.cfg.SheetEvery == 0)
 	now := p.cfg.Now()
 	created := uint64(now.UnixMicro()) //nolint:gosec // a clock after 1970
-	if p.cfg.Seq != nil {
-		p.seq = p.cfg.Seq.Add(1)
+	var obj []byte
+	var id chainhash.Hash
+	if rec != nil {
+		p.seq, rec.Created = rec.Seq, created
+		obj, id, err = fabric.MintRecord(ctx, p.cfg.Wallet, p.cfg.Originator, st, rec, withSheet)
+	} else {
+		if p.cfg.Seq != nil {
+			p.seq = p.cfg.Seq.Add(1)
+		}
+		obj, id, err = fabric.Mint(ctx, p.cfg.Wallet, p.cfg.Originator, p.cfg.Identity, st, p.network, p.seq, created, b.Packets, withSheet)
 	}
-	obj, id, err := fabric.Mint(ctx, p.cfg.Wallet, p.cfg.Originator, p.cfg.Identity, st, p.network, p.seq, created, b.Packets, withSheet)
 	if errors.Is(err, fabric.ErrSize) {
 		return nil, fmt.Errorf("%w: %w", ErrObject, err)
 	}

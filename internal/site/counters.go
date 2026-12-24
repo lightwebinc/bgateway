@@ -37,22 +37,51 @@ func add(out map[string]uint64, prefix string, v any) {
 // summed over the gateways it has a link with ("link_..."), and the
 // topic's ("topic_...", refusals by reason).
 func (n *Network) Snapshot() map[string]uint64 {
+	if n.dead.Load() {
+		// A fault stopped the network and may have left a lock held:
+		// nothing is read that needs one.
+		return map[string]uint64{"panics": n.Counters.Panics.Load()}
+	}
 	out := map[string]uint64{}
 	add(out, "", &n.Counters)
 	up := uint64(0)
-	for _, p := range n.peers {
+	// The view is read under statMu, as retire's bookkeeping is done: a
+	// link that is ending is counted once, here or among the retired.
+	n.statMu.Lock()
+	peers := n.view.Load().peers
+	for k, v := range n.retired {
+		out[k] += v
+	}
+	for p := range n.leaving {
+		add(out, "link_", &p.g.Counters)
+	}
+	n.statMu.Unlock()
+	for _, p := range peers {
 		add(out, "link_", &p.g.Counters)
 		if p.up() {
 			up++
 		}
 	}
-	out["links"], out["links_up"] = uint64(len(n.peers)), up
+	out["links"], out["links_up"] = uint64(len(peers)), up
+	// The bounds: what waits now, and what is being checked.
+	all, most := n.queuedNow()
+	out["out_queued"], out["out_queued_max"] = uint64(all), uint64(most)                   //nolint:gosec // counts
+	out["in_queued"] = uint64(len(n.inbox) + len(n.inboxCtl))                              //nolint:gosec // a count
+	out["topic_conns"] = uint64(n.feeds.len())                                             //nolint:gosec // a count
+	out["checks_busy"], out["openings_busy"] = uint64(len(n.slots)), uint64(len(n.checks)) //nolint:gosec // counts
+	t := n.table()
+	out["site_unbound"], out["routes_two_sites"] = uint64(len(t.Unbound())), uint64(t.TwoSites()) //nolint:gosec // counts
+	out["peerings"] = uint64(t.Peerings())                                                        //nolint:gosec // a count
 	if n.chk != nil {
 		out["topic_accepted"] = n.chk.Counters.Accepted.Load()
 		out["topic_sheets"] = n.chk.Counters.Sheets.Load()
 		for _, r := range fabric.Reasons() {
+			if r == fabric.Closed {
+				continue // counted as topic_closed
+			}
 			out["topic_refused_"+r.String()] = n.chk.Counters.Refused[r].Load()
 		}
+		out["topic_keys"] = uint64(n.keys.len()) //nolint:gosec // a count
 	}
 	return out
 }

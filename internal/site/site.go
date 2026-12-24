@@ -15,6 +15,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	crand "crypto/rand"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -22,6 +23,9 @@ import (
 	"math/rand/v2"
 	"net"
 	"net/netip"
+	"runtime/debug"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -63,8 +67,14 @@ const (
 	// MaxChecksWaiting those waiting for their turn.
 	MaxChecks        = 4
 	MaxChecksWaiting = 64
-	// queue bounds the packets waiting for one destination.
-	queue = 1024
+	// DefaultQueue bounds the packets waiting for one destination: each
+	// gateway the network has a link with, and the topic.
+	DefaultQueue = 1024
+	// MaxQueue, MaxBatchChecks and MaxInbox are the most a network's
+	// bounds may be set to.
+	MaxQueue       = 1 << 16
+	MaxBatchChecks = 1024
+	MaxInbox       = 4096
 	// tooBigPerSecond bounds the "packet too big" answers (RFC 4443
 	// section 2.4 (f)).
 	tooBigPerSecond = 100
@@ -83,12 +93,24 @@ const (
 // opens a new connection before it writes. A variable for the tests.
 var deliverIdle = 10 * time.Minute
 
+// deadWait is how long Run waits for the goroutines of a network that a
+// fault stopped.
+var deadWait = 5 * time.Second
+
 // displaceEvery is the least time between two streams taking a link from a
 // stream that runs, and checkWait how long a verified-to-be opening waits
 // for its turn to be checked. Variables for the tests.
 var (
 	displaceEvery = 5 * time.Second
 	checkWait     = 2 * time.Second
+)
+
+// probeFloor is the least probe interval a network takes, and
+// soundIntervals how many probe intervals a stream must live for its end
+// not to count against its locator. Variables for the tests.
+var (
+	probeFloor     = link.MinProbe
+	soundIntervals = time.Duration(2)
 )
 
 // ErrExpired is a network at a gateway whose part in it has ended: the
@@ -98,6 +120,10 @@ var ErrExpired = errors.New("site: the static file, or this gateway's grant in i
 
 // ErrConfig is a configuration that cannot run.
 var ErrConfig = errors.New("site: bad configuration")
+
+// ErrPanic is a fault in the gateway's own code while it worked for this
+// network: the network has stopped, and the others run on.
+var ErrPanic = errors.New("site: a fault in the gateway while it worked for this network")
 
 // Device is the network's data device: a TUN.
 type Device interface {
@@ -133,6 +159,37 @@ type Plane struct {
 	Topic string
 }
 
+// Bounds are what one network may use of a gateway that several share:
+// the packets it queues, the checks it has in flight, and the stamps it
+// spends a second. A zero is the default. What a bound refuses or delays
+// is counted in the network's own counters.
+type Bounds struct {
+	// Queue bounds the packets waiting for one destination: each gateway
+	// the network has a link with, and the topic. One more is dropped
+	// (out_queue_full). Zero is DefaultQueue.
+	Queue int
+	// Checks bounds the batches and records being checked at once: topic
+	// batches, control records, and the carriers that arrive on the
+	// network's links. One more waits its turn (check_waits). The openings
+	// of new streams are bounded apart, by MaxChecks and MaxChecksWaiting,
+	// so that a flood of batches cannot keep a link from opening. Zero is
+	// MaxChecks.
+	Checks int
+	// Inbox bounds the delivery records a shared listener (Lane) has
+	// handed the network and that wait to be checked: batches of the topic
+	// and records of the control topic each have that many places. One
+	// more is dropped (in_queue_full). Zero is MaxChecksWaiting.
+	Inbox int
+	// StampsPerSecond bounds the stamps the network spends, on batches,
+	// offers, probes and handovers together. A second's worth may be spent
+	// at once (at least one stamp). A batch waits for its stamp
+	// (stamp_waits) while packets queue behind it and are dropped at Queue.
+	// An offer, a probe or a handover never waits: it may spend up to a
+	// second's worth ahead, so the batches wait for it, and past that it
+	// is not sent (stamp_refused). Zero is no bound.
+	StampsPerSecond float64
+}
+
 // Config configures one network at a gateway.
 type Config struct {
 	// Topic is the network's topic name; the network is its TopicID.
@@ -141,8 +198,18 @@ type Config struct {
 	Wallet     wallet.Interface
 	Originator string
 	Identity   [33]byte
-	// Table is the network's forwarding table.
+	// Table is the network's forwarding table at the start. Swap replaces
+	// it while the network runs.
 	Table *fwd.Table
+	// Live says the table comes from records and is replaced while the
+	// network runs (Swap): the end of this gateway's own grant then stops
+	// nothing, for a newer grant may come. Without it the table is a static
+	// file's, and its end stops the network.
+	Live bool
+	// Control, when its Take is set, is the network's control topic: each
+	// delivery record under the name Carry is handed to Take, whole and
+	// unchecked, as the object the plane carried. MaxObject bounds one.
+	Control Control
 	// Verifier checks everything that arrives for the network, on every
 	// path: one verifier, so one record of stamps used and one lock around
 	// it. Its Policy.To is nil and its MaxBytes stamp.MaxProof.
@@ -167,6 +234,13 @@ type Config struct {
 	// sealed. Without it a packet with no route is dropped and nothing is
 	// taken from the topic.
 	ClearTopic bool
+	// OwnerBarsClearTopic starts the network with the topic closed by its
+	// owner (Settings.ClearTopic false): ClearTopic is the operator's
+	// permission, and packets travel on the topic only with both.
+	OwnerBarsClearTopic bool
+	// MaxMTU, when set, is the largest inner size limit Apply takes: what
+	// the network's device carries.
+	MaxMTU int
 	// Period is how often link keys are offered; the same at every
 	// gateway of the network. Zero is link.DefaultPeriod.
 	Period time.Duration
@@ -179,6 +253,18 @@ type Config struct {
 	// Retry is the least wait between two tries to open a link; every
 	// stream costs a stamp.
 	Retry time.Duration
+	// Probe is this gateway's probe interval for the network:
+	// link.MinProbe to link.MaxProbe, and zero is link.DefaultProbe. Each
+	// link runs on the longer of its two ends' intervals. A link that is quiet one way costs the quiet end
+	// one stamp an interval, and a link with nothing from the peer for two
+	// intervals is ended and opened again at another locator.
+	Probe time.Duration
+	// Draw, when set, gives a number below n, each with the same chance: it
+	// picks the locator a link's next stream goes to, by weight. Nil draws
+	// from a generator seeded from the system's random source when the
+	// network is made, so that no peer and no third party can tell or steer
+	// which locator comes next. A test sets it.
+	Draw func(n uint64) uint64
 	// Routes, when set, is told the prefixes to hold in the network's
 	// routing table, at start and every RoutesEvery after.
 	Routes      func(ctx context.Context, want []netip.Prefix) error
@@ -189,6 +275,18 @@ type Config struct {
 	// the shape, source and destination checks.
 	// Several networks of a gateway share one.
 	Meter *flowtap.Tap
+	// Group, when set, is the network's group as this gateway reads it
+	// (package members): a key is a member only when it also holds a live
+	// grant. Nil is a network whose group is not read: every key with a
+	// live grant is then a member.
+	Group Group
+	// Bounds are what the network may use of the gateway.
+	Bounds Bounds
+	// Agreement, when set, gives this network's own peering record about
+	// another network as it is held this moment, or nil. It is asked for
+	// every packet that would cross to a network this one was joined with
+	// (Join), and must not wait. Without it nothing crosses.
+	Agreement func(peer [32]byte) *fwd.Peering
 	// Now is the clock; nil is time.Now.
 	Now func() time.Time
 	// Logf, when set, is told what an operator would want to read.
@@ -197,6 +295,22 @@ type Config struct {
 	// LinkListener and DeliverListener, when set, are used in place of
 	// listening on Listen and Plane.Deliver.
 	LinkListener, DeliverListener net.Listener
+}
+
+// Group answers whether a key is in the network's group now. It answers
+// no when it cannot tell.
+type Group interface {
+	Holds(key [33]byte, now time.Time) bool
+}
+
+// Control is where the records of a network's control topic go.
+type Control struct {
+	// Carry is the name the plane carries the control topic under.
+	Carry string
+	// Take is handed each object. It checks everything itself.
+	Take func(ctx context.Context, obj []byte)
+	// MaxObject bounds one object, in bytes.
+	MaxObject int
 }
 
 // Counters count what a network did. Each is one cause.
@@ -214,8 +328,10 @@ type Counters struct {
 	OutTooBigQuiet  atomic.Uint64 // larger, and no answer was due or allowed
 	OutLocal        atomic.Uint64 // destination inside this site's own routes
 	OutNoRoute      atomic.Uint64 // no route, and the topic is not allowed
+	OutNotMember    atomic.Uint64 // for the topic while this gateway is not a member: not sent
 	OutNoPath       atomic.Uint64 // routes, and no gateway of theirs is up
 	OutQueueFull    atomic.Uint64 // the path is slower than the traffic
+	OutRouteEnded   atomic.Uint64 // queued for a gateway that a new table no longer routes them to
 	OutNoOffer      atomic.Uint64 // the link went down under a batch
 	OutSendErrors   atomic.Uint64 // a batch was not sent
 	TopicWriteErrs  atomic.Uint64 // a batch was not written to a carrier of the topic
@@ -232,30 +348,91 @@ type Counters struct {
 	InEmitErrors   atomic.Uint64
 
 	// Streams.
-	LinkStrangers atomic.Uint64 // streams that did not open with a good offer of a gateway this one answers
-	LinkDisplaced atomic.Uint64 // streams ended because the peer opened a newer one that verified
-	LinkEvicted   atomic.Uint64 // streams still awaited that were ended to make room for a newer one
-	LinkTooSoon   atomic.Uint64 // verified streams refused: the link was taken from a running stream a moment ago
-	LinkCheckBusy atomic.Uint64 // streams ended unchecked: too many openings were being verified
-	TopicEvicted  atomic.Uint64 // delivery connections closed to make room: the one silent longest
-	LinkScreened  atomic.Uint64 // carriers not handed to a link: another network's, or packets in the clear
-	LinkStreams   atomic.Uint64 // streams served
-	TopicRecords  atomic.Uint64 // delivery records read
-	TopicFraming  atomic.Uint64 // delivery records that did not parse
-	TopicWrongNet atomic.Uint64 // delivery records under another topic
-	RouteErrors   atomic.Uint64 // the routing table could not be set
+	LinkStrangers  atomic.Uint64 // streams that did not open with a good offer of a gateway this one answers
+	LinkDisplaced  atomic.Uint64 // streams ended because the peer opened a newer one that verified
+	LinkEvicted    atomic.Uint64 // streams still awaited that were ended to make room for a newer one
+	LinkTooSoon    atomic.Uint64 // verified streams refused: the link was taken from a running stream a moment ago
+	LinkCheckBusy  atomic.Uint64 // streams ended unchecked: too many openings were being verified
+	TopicEvicted   atomic.Uint64 // delivery connections closed to make room: the one silent longest
+	LinkScreened   atomic.Uint64 // carriers not handed to a link: another network's, or packets in the clear
+	LinkStreams    atomic.Uint64 // streams served
+	TopicRecords   atomic.Uint64 // delivery records read
+	TopicFraming   atomic.Uint64 // delivery records that did not parse
+	TopicWrongNet  atomic.Uint64 // delivery records under another topic
+	TopicClosed    atomic.Uint64 // batches on the topic while the network's owner does not allow it
+	TopicNotMember atomic.Uint64 // checked batches on the topic signed by a key that is not a member
+	TopicOwnSite   atomic.Uint64 // batches on the topic that name a gateway of this gateway's own site as their signer: dropped unchecked, and also counted in topic_refused_not_allowed
+	RouteErrors    atomic.Uint64 // the routing table could not be set
+
+	// The table, when it comes from records.
+	ControlRecords atomic.Uint64 // delivery records of the control topic handed on
+	TableSwaps     atomic.Uint64 // tables swapped in while running
+	LinksAdded     atomic.Uint64 // links made for a gateway a new table named
+	LinksRemoved   atomic.Uint64 // links ended for a gateway a new table no longer named
+	LinkErrors     atomic.Uint64 // links a new table named that could not be made
+	LinksHeld      atomic.Uint64 // links a new table named that wait: the gateway's last link ended less than Retry ago
+
+	// Locators.
+	// Sealing to the topic.
+	HandoversSent    atomic.Uint64 // period secrets handed to members, one a member and stream
+	HandoverErrors   atomic.Uint64 // handovers that could not be signed or written: tried again an interval later
+	TopicKeysDropped atomic.Uint64 // period keys of other senders destroyed: ended, their sender gone, or one too many
+	RunsStarted      atomic.Uint64 // runs of this gateway's own period keys started
+
+	LinksDead atomic.Uint64 // streams ended: no sign of life from the peer for two probe intervals, three at the end that answers
+	Failovers atomic.Uint64 // links opened again at once at another locator, after such an end
+
+	// The network's bounds (Bounds).
+	StampsSpent     atomic.Uint64 // stamps taken from the home, for anything sent
+	StampWaits      atomic.Uint64 // batches that waited for a stamp: the network's stamps a second were spent
+	StampWaitMillis atomic.Uint64 // how long they waited, in all
+	StampRefused    atomic.Uint64 // offers, probes and handovers not sent: more than a second's worth of stamps was spent ahead
+	CheckWaits      atomic.Uint64 // batches and records that waited to be checked: the network's checks at once were all in use
+	CheckWaitMillis atomic.Uint64 // how long they waited, in all
+	InQueueFull     atomic.Uint64 // delivery records from the shared listener dropped: the network checks more slowly than they come
+	Panics          atomic.Uint64 // faults in the gateway's own code while it worked for this network: the network stopped
+
+	// Peering (border.go). Each is counted in the network the packet came
+	// from, but for CrossIn and CrossDelivered.
+	CrossOut         atomic.Uint64 // packets handed to a peer network's table at this gateway
+	CrossIn          atomic.Uint64 // packets taken from a peer network's table: queued for a gateway of this network, or written to its device
+	CrossDelivered   atomic.Uint64 // those of CrossIn written to this network's device
+	CrossNoPeering   atomic.Uint64 // not crossed: the two peering records are not both in force naming this gateway, or it holds no live grant as a border in both networks
+	CrossClash       atomic.Uint64 // not crossed: the peering's prefixes clash
+	CrossSource      atomic.Uint64 // not crossed: the source is not its signer's own in this network, or is outside what the peer imports
+	CrossNotExported atomic.Uint64 // not crossed: the destination is not in the export list of the peer's record about this network
+	CrossTransit     atomic.Uint64 // not crossed: the destination is not the peer's own, but a prefix the peer imports from a third network
+	CrossNoPath      atomic.Uint64 // not crossed: the peer network has no gateway that is up for the destination
+	CrossHopLimit    atomic.Uint64 // not crossed: the hop limit ran out here
+	CrossTooBig      atomic.Uint64 // not crossed: larger than the peer network's inner size limit
 }
 
 type peer struct {
-	key      [33]byte
-	locators []netip.AddrPort
-	g        *link.Gateway
-	out, in  *flowtap.Link // the link's two directions at the meter; nil without one
-	answer   bool          // this gateway waits for the peer to open the link
-	q        chan []byte
-	take     sync.Mutex              // held while a stream takes the link from another
-	cur      atomic.Pointer[session] // the stream the link runs on
-	taken    time.Time               // when a running stream last lost the link to another; under take
+	key [33]byte
+	// locs are where the peer is reached. A new table may change them
+	// under a link that runs: they are read at the next try to open it.
+	locs    atomic.Pointer[[]fwd.Locator]
+	g       *link.Gateway
+	out, in *flowtap.Link // the link's two directions at the meter; nil without one
+	answer  bool          // this gateway waits for the peer to open the link
+	q       chan []byte
+	take    sync.Mutex              // held while a stream takes the link from another
+	cur     atomic.Pointer[session] // the stream the link runs on
+	taken   time.Time               // when a running stream last lost the link to another; under take
+
+	// A table that no longer names the peer ends its link: gone is set,
+	// stop ends its loops, and done is closed when they have ended.
+	gone atomic.Bool
+	stop context.CancelFunc
+	done chan struct{}
+}
+
+// view is what a network forwards by at one moment: a table and the links
+// to the gateways it names. It does not change once made: a new table makes
+// a new view, and a peer both name is the same peer in both.
+type view struct {
+	table *fwd.Table
+	peers map[[33]byte]*peer
 }
 
 // session is one stream a link runs on.
@@ -286,13 +463,25 @@ type Network struct {
 	cfg     Config
 	network [32]byte
 	carry   [32]byte // the TopicID the plane carries the network under
+	control [32]byte // the TopicID the plane carries its control topic under
 	profile postage.Profile
-	peers   map[[33]byte]*peer
+	view    atomic.Pointer[view]
 	chk     *fabric.Checker
 	pub     *pubsink.Publisher
 	topicQ  chan []byte
 	outlets []*outlet
 	seq     atomic.Uint64
+	// send is this gateway's own run of period keys on the topic, which
+	// draws from seq and lives exactly as long; keys are the period keys
+	// other senders handed it (sealed.go).
+	send sending
+	keys keyStore
+	// What the network agrees on, which Apply changes while it runs: the
+	// inner size limit, the period (nanoseconds), and whether the network's
+	// owner lets packets travel on the topic.
+	mtu    atomic.Int64
+	period atomic.Int64
+	clear  atomic.Bool
 
 	Counters Counters
 
@@ -300,7 +489,16 @@ type Network struct {
 	icmpTokens float64
 	icmpAt     time.Time
 
+	// fatal is why the network cannot go on, and halt ends Run when it is
+	// set: a network with no stamp to be had stops at once, whichever of
+	// its loops found out.
 	fatal atomic.Pointer[error]
+	halt  atomic.Pointer[context.CancelFunc]
+	// dead says a fault (a panic) stopped the network, and deadCh is
+	// closed when it does.
+	dead     atomic.Bool
+	deadCh   chan struct{}
+	deadOnce sync.Once
 
 	// The streams at the link listener whose opening frames are still
 	// awaited. The delivery listener's connections are counted apart, so
@@ -308,7 +506,6 @@ type Network struct {
 	pendMu  sync.Mutex
 	pending []waiter
 	feeds   feeds // the delivery connections
-
 	// life is held shared by a delivery handed in from outside Run (a
 	// shared listener's), so that Run does not return under it.
 	life  sync.RWMutex
@@ -319,6 +516,39 @@ type Network struct {
 
 	checks chan struct{} // one token for each opening being verified
 	queued atomic.Int64  // openings waiting for a token
+
+	// The network's bounds (bounds.go): what is spent goes through stamps,
+	// slots holds one token for each batch or record being checked, and
+	// inbox and inboxCtl hold what a shared listener handed over.
+	// others are the other networks of this gateway a packet may cross
+	// to (Join); nil is none.
+	others atomic.Pointer[[]*Network]
+
+	bounds          Bounds
+	stamps          link.Stamps
+	budget          *budget
+	slots           chan struct{}
+	inbox, inboxCtl chan []byte
+
+	// runMu orders Swap against Run's start and end. While Run runs, spawn
+	// starts a goroutine Run waits for and runCtx is Run's context.
+	runMu  sync.Mutex
+	spawn  func(func())
+	runCtx context.Context //nolint:containedctx // Run's, for links made while it runs
+	// endedAt is when the link to a gateway last ended because a table no
+	// longer named it, for Retry after: no link to the same gateway is made
+	// sooner. again makes the links that waited. Both under runMu.
+	endedAt map[[33]byte]time.Time
+	again   *time.Timer
+	// saidSite is what the operator was last told of the site. Under runMu
+	// once the network is made.
+	saidSite string
+
+	// The counters of links that have ended, so that a sum over links
+	// never falls; leaving are the peers whose links are ending.
+	statMu  sync.Mutex
+	retired map[string]uint64
+	leaving map[*peer]struct{}
 }
 
 // waiter is one stream still awaited, and where it came from.
@@ -353,6 +583,10 @@ func New(cfg Config) (*Network, error) {
 		return nil, fmt.Errorf("%w: %d packets a batch, at most %d", ErrConfig, cfg.Batch, MaxBatch)
 	case cfg.Retry != 0 && cfg.Retry < time.Second:
 		return nil, fmt.Errorf("%w: a retry under 1s: every stream costs a stamp", ErrConfig)
+	case cfg.Period > MaxPeriod:
+		return nil, fmt.Errorf("%w: a period of %s, over %s", ErrConfig, cfg.Period, MaxPeriod)
+	case cfg.Probe != 0 && (cfg.Probe < probeFloor || cfg.Probe > link.MaxProbe):
+		return nil, fmt.Errorf("%w: a probe interval of %s, outside %s to %s", ErrConfig, cfg.Probe, probeFloor, link.MaxProbe)
 	}
 	if cfg.Now == nil {
 		cfg.Now = time.Now
@@ -366,6 +600,20 @@ func New(cfg Config) (*Network, error) {
 	if cfg.Retry == 0 {
 		cfg.Retry = DefaultRetry
 	}
+	if cfg.Probe == 0 {
+		cfg.Probe = link.DefaultProbe
+	}
+	if cfg.Draw == nil {
+		var seed [32]byte
+		_, _ = crand.Read(seed[:]) // never fails
+		var mu sync.Mutex
+		r := rand.New(rand.NewChaCha8(seed)) //nolint:gosec // seeded from crypto/rand
+		cfg.Draw = func(k uint64) uint64 {
+			mu.Lock()
+			defer mu.Unlock()
+			return r.Uint64N(k)
+		}
+	}
 	if cfg.SheetEvery <= 0 {
 		cfg.SheetEvery = DefaultSheetEvery
 	}
@@ -378,51 +626,56 @@ func New(cfg Config) (*Network, error) {
 	if cfg.Logf == nil {
 		cfg.Logf = func(string, ...any) {}
 	}
+	b, err := cfg.Bounds.filled()
+	if err != nil {
+		return nil, err
+	}
 	now := cfg.Now()
 	if !cfg.Table.Granted(cfg.Identity, cfg.Address, now) {
 		return nil, fmt.Errorf("%w: the gateway's address %v is outside every prefix it holds a grant for", ErrConfig, cfg.Address)
 	}
-	n := &Network{cfg: cfg, network: objfmt.TopicID(cfg.Topic), profile: stamp.Profile(), peers: map[[33]byte]*peer{},
-		icmpTokens: tooBigPerSecond, icmpAt: now, checks: make(chan struct{}, MaxChecks)}
+	n := &Network{cfg: cfg, network: objfmt.TopicID(cfg.Topic), profile: stamp.Profile(),
+		icmpTokens: tooBigPerSecond, icmpAt: now, checks: make(chan struct{}, MaxChecks),
+		retired: map[string]uint64{}, leaving: map[*peer]struct{}{}, endedAt: map[[33]byte]time.Time{}, deadCh: make(chan struct{}),
+		bounds: b, budget: newBudget(b.StampsPerSecond), slots: make(chan struct{}, b.Checks)}
+	n.stamps = spender{n: n, from: cfg.Stamps}
+	n.keys = keyStore{m: map[keyID]*heldKey{}, dropped: &n.Counters.TopicKeysDropped}
+	if cfg.Control.Take != nil {
+		if len(cfg.Control.Carry) < 1 || len(cfg.Control.Carry) > objfmt.BEEFMaxTopicLen || cfg.Control.MaxObject <= 0 {
+			return nil, fmt.Errorf("%w: the control topic needs a name of 1 to %d bytes and a bound", ErrConfig, objfmt.BEEFMaxTopicLen)
+		}
+		n.control = objfmt.TopicID(cfg.Control.Carry)
+		n.inboxCtl = make(chan []byte, b.Inbox)
+	}
 	if n.cfg.Plane.MaxConnections <= 0 {
 		n.cfg.Plane.MaxConnections = DefaultDeliverConns
 	}
 	n.feeds = feeds{m: map[net.Conn]*feed{}, max: n.cfg.Plane.MaxConnections, evicted: &n.Counters.TopicEvicted}
+	n.mtu.Store(int64(cfg.MTU))
+	n.period.Store(int64(cfg.Period))
+	n.clear.Store(!cfg.OwnerBarsClearTopic)
+	v := &view{table: cfg.Table, peers: map[[33]byte]*peer{}}
 	for _, tp := range cfg.Table.Peers() {
-		p := &peer{key: tp.Key, locators: tp.Locators, q: make(chan []byte, queue),
-			// One end opens the link and the other answers: the lower key
-			// opens. Both ends compute it alone.
-			answer: bytes.Compare(cfg.Identity[:], tp.Key[:]) > 0}
-		if cfg.Meter != nil {
-			var err error
-			if p.out, err = cfg.Meter.Link(n.network, cfg.Identity, tp.Key); err != nil {
-				return nil, err
-			}
-			if p.in, err = cfg.Meter.Link(n.network, tp.Key, cfg.Identity); err != nil {
-				return nil, err
-			}
-		}
-		g, err := link.New(link.Config{
-			Wallet: cfg.Wallet, Originator: cfg.Originator, Identity: cfg.Identity, Peer: tp.Key, Network: n.network,
-			Verifier: cfg.Verifier, Stamps: cfg.Stamps, Answer: p.answer, Period: cfg.Period, Seq: &n.seq, Now: cfg.Now,
-			// The end that opens offers once more when the peer's offer is
-			// taken, so both ends hold proof; a write the peer does not
-			// take in time ends the stream, and the link is then down.
-			Confirm: !p.answer, WriteTimeout: writeTimeout,
-			Deliver: func(pkts [][]byte) { n.deliver(tp.Key, pkts, p.in) },
-		})
+		p, err := n.newPeer(tp)
 		if err != nil {
 			return nil, err
 		}
-		p.g = g
-		n.peers[tp.Key] = p
+		v.peers[p.key] = p
 	}
-	if !cfg.ClearTopic {
-		return n, nil
-	}
+	n.view.Store(v)
+	n.saySite(cfg.Table)
+	// A link made later, for a gateway a new table names, must not write
+	// to the verifier while the network runs: its record is guarded here,
+	// after everything that wraps it.
+	defer link.Guard(cfg.Verifier)
 	carry := cfg.Plane.Topic
 	if carry == "" {
 		carry = cfg.Topic
+	}
+	if len(carry) > objfmt.BEEFMaxTopicLen && !cfg.ClearTopic {
+		// No name the plane could carry the network under: its topic is
+		// not used. Its control topic has a name of its own.
+		return n, nil
 	}
 	if len(carry) > objfmt.BEEFMaxTopicLen {
 		return nil, fmt.Errorf("site: the plane's topic name %q is longer than %d bytes: set a shorter one", carry, objfmt.BEEFMaxTopicLen)
@@ -432,11 +685,30 @@ func New(cfg Config) (*Network, error) {
 		chk, err := fabric.New(fabric.Config{Verifier: cfg.Verifier, Now: cfg.Now,
 			// A batch on the topic is taken from a member only, and never
 			// from this gateway: its own batches come back from the fabric.
-			Admit: func(pub [33]byte, _ [32]byte) bool { return pub != cfg.Identity && cfg.Table.Member(pub, cfg.Now()) }})
+			// Nor from a gateway of this gateway's own site: a site carries
+			// its own traffic. That is decided here, on the signer the
+			// batch names, before its signature and its stamp are looked
+			// at: it costs one lookup, and the stamp is not recorded.
+			Admit: func(pub [33]byte, _ [32]byte) bool {
+				now, t := cfg.Now(), n.table()
+				if pub != cfg.Identity && t.SameSite(pub, now) {
+					n.Counters.TopicOwnSite.Add(1)
+					return false
+				}
+				return pub != cfg.Identity && t.Member(pub, now)
+			},
+			// The topic is sealed unless owner and operator both allow
+			// clear traffic; a sealed batch opens under the period key its
+			// sender handed this gateway.
+			Clear: n.clearMode,
+			Key: func(pub [33]byte, ref [record.KeyRefSuite2]byte) fabric.Opener {
+				return n.keys.find(pub, ref, cfg.Now())
+			}})
 		if err != nil {
 			return nil, err
 		}
 		n.chk = chk
+		n.inbox = make(chan []byte, b.Inbox)
 	}
 	if cfg.Plane.Submit != "" {
 		n.outlets = append(n.outlets, &outlet{addr: cfg.Plane.Submit})
@@ -446,25 +718,361 @@ func New(cfg Config) (*Network, error) {
 	}
 	if len(n.outlets) > 0 {
 		pub, err := pubsink.NewPublisher(pubsink.PublisherConfig{Wallet: cfg.Wallet, Originator: cfg.Originator, Identity: cfg.Identity,
-			Topic: carry, Network: n.network, Stamps: cfg.Stamps, SheetEvery: cfg.SheetEvery, Seq: &n.seq, Now: cfg.Now})
+			Topic: carry, Network: n.network, Stamps: n.stamps, SheetEvery: cfg.SheetEvery, Seq: &n.seq, Now: cfg.Now})
 		if err != nil {
 			return nil, err
 		}
 		n.pub = pub
-		n.topicQ = make(chan []byte, queue)
+		n.topicQ = make(chan []byte, b.Queue)
 	}
 	return n, nil
 }
 
+// newPeer makes the link to a gateway a table names. It opens nothing.
+func (n *Network) newPeer(tp fwd.Peer) (*peer, error) {
+	cfg := &n.cfg
+	p := &peer{key: tp.Key, q: make(chan []byte, n.bounds.Queue),
+		// One end opens the link and the other answers: the lower key
+		// opens. Both ends compute it alone.
+		answer: bytes.Compare(cfg.Identity[:], tp.Key[:]) > 0}
+	locs := tp.Locators
+	p.locs.Store(&locs)
+	if cfg.Meter != nil {
+		var err error
+		if p.out, err = cfg.Meter.Link(n.network, cfg.Identity, tp.Key); err != nil {
+			return nil, err
+		}
+		if p.in, err = cfg.Meter.Link(n.network, tp.Key, cfg.Identity); err != nil {
+			return nil, err
+		}
+	}
+	// The peer's period secrets for its topic traffic. The key is derived
+	// with the peer as its sender: a link takes its peer's carriers only.
+	// A network that does not use its topic has no checker to open with
+	// and nothing that destroys keys on schedule: it takes no handover,
+	// and the link skips and counts one that comes (link_skipped).
+	take := func(h *record.Handover) link.Verdict {
+		if n.chk == nil {
+			return link.HandoverSkipped
+		}
+		return n.keys.take(tp.Key, n.network, h, cfg.Now())
+	}
+	deliver := func(pkts [][]byte) { n.deliverFrom(tp.Key, pkts, p.in, true) }
+	g, err := link.New(link.Config{
+		Wallet: cfg.Wallet, Originator: cfg.Originator, Identity: cfg.Identity, Peer: tp.Key, Network: n.network,
+		Verifier: cfg.Verifier, Stamps: n.stamps, Turn: n.turn, Guard: n.guard, Answer: p.answer, Period: time.Duration(n.period.Load()), Seq: &n.seq, Now: cfg.Now,
+		// The end that opens offers once more when the peer's offer is
+		// taken, so both ends hold proof; a write the peer does not
+		// take in time ends the stream, and the link is then down.
+		Confirm: !p.answer, WriteTimeout: writeTimeout, Probe: cfg.Probe, ProbeFloor: probeFloor,
+		Logf: func(format string, args ...any) {
+			cfg.Logf("the link with %x: "+format, append([]any{tp.Key[:8]}, args...)...)
+		},
+		Deliver:  deliver,
+		Handover: take,
+	})
+	if err != nil {
+		return nil, err
+	}
+	p.g = g
+	return p, nil
+}
+
+// Settings is what every gateway of a network agrees on, as the network's
+// owner signed it.
+type Settings struct {
+	// SizeLimit is the inner size limit, in bytes.
+	SizeLimit int
+	// Period is how often link keys are offered.
+	Period time.Duration
+	// ClearTopic is the owner's permission for packets to travel on the
+	// topic, where nothing is sealed. The operator's is Config.ClearTopic,
+	// and nothing travels on the topic without both.
+	ClearTopic bool
+}
+
+// Check reports why a gateway cannot run by the settings, or nil. max is
+// the largest size limit its device carries, or zero.
+func (s Settings) Check(max int) error {
+	switch {
+	case s.SizeLimit < fwd.MinMTU || s.SizeLimit > record.MaxPacketSize:
+		return fmt.Errorf("%w: inner size limit %d, outside %d to %d", ErrConfig, s.SizeLimit, fwd.MinMTU, record.MaxPacketSize)
+	case max > 0 && s.SizeLimit > max:
+		return fmt.Errorf("%w: inner size limit %d is above the device's MTU %d", ErrConfig, s.SizeLimit, max)
+	case s.Period < 2*link.Skew:
+		return fmt.Errorf("%w: a period of %s, under %s", ErrConfig, s.Period, 2*link.Skew)
+	case s.Period > MaxPeriod:
+		return fmt.Errorf("%w: a period of %s, over %s: a period key would live too long", ErrConfig, s.Period, MaxPeriod)
+	}
+	return nil
+}
+
+// Apply puts the network's settings in force while it runs, and ends no
+// link. The size limit and the topic's permission hold from the next
+// packet. The period holds on each link from that link's next offer: a key
+// already offered keeps its end, so no link is cut inside a period.
+//
+// Settings the gateway cannot run by are the error, and the size limit and
+// the period stay as they were. The owner's bar on the topic is taken all
+// the same: a record that closes the topic closes it here, whatever else in
+// it this gateway cannot run by. A refused record never opens the topic.
+func (n *Network) Apply(s Settings) error {
+	if err := s.Check(n.cfg.MaxMTU); err != nil {
+		if !s.ClearTopic {
+			n.clear.Store(false)
+		}
+		return err
+	}
+	n.runMu.Lock()
+	defer n.runMu.Unlock()
+	n.mtu.Store(int64(s.SizeLimit))
+	n.clear.Store(s.ClearTopic)
+	if n.period.Swap(int64(s.Period)) != int64(s.Period) {
+		for _, p := range n.view.Load().peers {
+			p.g.SetPeriod(s.Period)
+		}
+	}
+	return nil
+}
+
+// BarTopic stops packets on the topic until Apply allows them again. It is
+// for the time no network record is in force.
+func (n *Network) BarTopic() { n.clear.Store(false) }
+
+// Member reports whether key is a member of the network now: it holds a
+// live grant and, when the network's group is read, is in the group. This
+// is the one place that says who a member is.
+func (n *Network) Member(key [33]byte, now time.Time) bool {
+	return n.table().Member(key, now) && (n.cfg.Group == nil || n.cfg.Group.Holds(key, now))
+}
+
+// Members lists the members of the network now, in key order.
+func (n *Network) Members(now time.Time) [][33]byte {
+	var out [][33]byte
+	for _, k := range n.table().Holders(now) {
+		if n.Member(k, now) {
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
+// table is the table the network forwards by now.
+func (n *Network) table() *fwd.Table { return n.view.Load().table }
+
+// Table is the table the network forwards by now.
+func (n *Network) Table() *fwd.Table { return n.table() }
+
+// launch starts a peer's loops. The caller holds runMu, and Run runs.
+func (n *Network) launch(p *peer) {
+	ctx, stop := context.WithCancel(n.runCtx)
+	p.stop, p.done = stop, make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	n.spawn(func() { defer wg.Done(); n.sendLoop(ctx, p) })
+	if !p.answer {
+		wg.Add(1)
+		n.spawn(func() { defer wg.Done(); n.dial(ctx, p) })
+	}
+	n.spawn(func() { wg.Wait(); stop(); close(p.done) })
+}
+
+// retire ends the link to a gateway the table no longer names: its loops
+// stop, the stream it runs on is closed, and when both have ended its keys
+// are destroyed and its counters kept. The caller holds runMu.
+func (n *Network) retire(p *peer) {
+	n.statMu.Lock()
+	n.leaving[p] = struct{}{}
+	n.statMu.Unlock()
+	p.gone.Store(true)
+	if p.stop != nil {
+		p.stop()
+	}
+	if s := p.cur.Load(); s != nil {
+		_ = s.conn.Close()
+	}
+	later := n.spawn != nil
+	end := func() {
+		if p.done != nil {
+			<-p.done
+		}
+		for s := p.cur.Load(); s != nil; s = p.cur.Load() {
+			<-s.done
+		}
+		p.g.Close()
+		// The gateway may have a new link by now, of the other kind, and
+		// have handed a key on it: that key is not this link's to destroy.
+		// Swap makes links under runMu, which the caller holds when this
+		// runs at once.
+		if later {
+			n.runMu.Lock()
+			defer n.runMu.Unlock()
+		}
+		if n.view.Load().peers[p.key] == nil {
+			n.keys.forget(p.key)
+		}
+		n.statMu.Lock()
+		add(n.retired, "link_", &p.g.Counters)
+		delete(n.leaving, p)
+		n.statMu.Unlock()
+	}
+	if n.spawn != nil {
+		n.spawn(end)
+	} else {
+		end()
+	}
+}
+
+// Swap puts a new table in force, whole: every packet after it is judged
+// by the new table and by no part of the old one. A gateway both tables
+// name keeps its link as it is: the same stream, the same keys, the same
+// counters, and no packet of it is touched; when its locators changed, the
+// new ones are used the next time the link is opened. A gateway only the
+// new table names gets a link. One only the old table named loses its
+// link, and its keys are destroyed.
+//
+// A gateway whose link ended that way gets no new link for Retry after: a
+// link costs the end that opens it a stamp, and a member that withdraws its
+// route and announces it again, over and over, would otherwise make every
+// other gateway pay one each time. Until then the table names the gateway
+// and no link to it is up, and a stream it opens is a stranger's.
+func (n *Network) Swap(t *fwd.Table) {
+	n.runMu.Lock()
+	defer n.runMu.Unlock()
+	n.Counters.TableSwaps.Add(1)
+	n.swap(t, true)
+}
+
+// swap is Swap, and what makes the links that waited (first not set): the
+// table in force put in force again. The caller holds runMu.
+func (n *Network) swap(t *fwd.Table, first bool) {
+	old := n.view.Load()
+	now := n.cfg.Now()
+	for k, at := range n.endedAt {
+		if d := now.Sub(at); d < 0 || d >= n.cfg.Retry {
+			delete(n.endedAt, k)
+		}
+	}
+	var wait time.Duration
+	nv := &view{table: t, peers: make(map[[33]byte]*peer, len(old.peers))}
+	var added []*peer
+	for _, tp := range t.Peers() {
+		if p := old.peers[tp.Key]; p != nil {
+			if !slices.Equal(*p.locs.Load(), tp.Locators) {
+				locs := tp.Locators
+				p.locs.Store(&locs)
+			}
+			nv.peers[tp.Key] = p
+			continue
+		}
+		if at, held := n.endedAt[tp.Key]; held {
+			if left := n.cfg.Retry - now.Sub(at); wait == 0 || left < wait {
+				wait = left
+			}
+			if first {
+				n.Counters.LinksHeld.Add(1)
+				n.cfg.Logf("a link with %x waits: its last one ended less than %s ago", tp.Key[:8], n.cfg.Retry)
+			}
+			continue
+		}
+		p, err := n.newPeer(tp)
+		if err != nil {
+			n.Counters.LinkErrors.Add(1)
+			n.cfg.Logf("no link with %x: %v", tp.Key[:8], err)
+			continue
+		}
+		nv.peers[tp.Key] = p
+		added = append(added, p)
+	}
+	n.view.Store(nv)
+	if first {
+		n.saySite(t)
+	}
+	for k, p := range old.peers {
+		if nv.peers[k] == nil {
+			n.Counters.LinksRemoved.Add(1)
+			n.cfg.Logf("the link with %x ends: the table no longer names it", k[:8])
+			n.endedAt[k] = now
+			n.retire(p)
+		}
+	}
+	if n.again != nil {
+		n.again.Stop()
+		n.again = nil
+	}
+	if wait > 0 {
+		n.again = time.AfterFunc(wait, func() {
+			defer n.guard()
+			n.runMu.Lock()
+			defer n.runMu.Unlock()
+			n.swap(n.table(), false)
+		})
+	}
+	for _, p := range added {
+		n.Counters.LinksAdded.Add(1)
+		n.cfg.Logf("a link with %x: the table names it", p.key[:8])
+		if n.spawn != nil {
+			n.launch(p)
+		}
+	}
+	if n.spawn != nil && n.runCtx.Err() == nil {
+		n.routes(n.runCtx)
+	}
+}
+
 // Close destroys every key the network holds for its links.
 func (n *Network) Close() {
-	for _, p := range n.peers {
+	if n.dead.Load() {
+		// A fault may have left a lock held: nothing here waits for it.
+		go n.closeNow()
+		return
+	}
+	n.closeNow()
+}
+
+func (n *Network) closeNow() {
+	for _, p := range n.view.Load().peers {
 		p.g.Close()
 	}
+	n.forgetKeys()
+}
+
+// guard, deferred in a goroutine the network runs, keeps a panic there from
+// ending the process: the network stops as one that cannot go on, and says
+// where the fault was. A lock the fault left held stays held.
+func (n *Network) guard() {
+	if r := recover(); r != nil {
+		n.panicked(r)
+	}
+}
+
+// Guard is guard, for whoever runs code for this network in a goroutine
+// of its own: deferred there, it keeps a panic from ending the process.
+func (n *Network) Guard() {
+	if r := recover(); r != nil {
+		n.panicked(r)
+	}
+}
+
+// Dead reports whether a fault stopped the network. A lock the fault left
+// held may never be given back: Snapshot and Close then touch none, and
+// whoever reads several networks leaves this one out.
+func (n *Network) Dead() bool { return n.dead.Load() }
+
+// panicked takes in a panic recovered in the network's code.
+func (n *Network) panicked(r any) {
+	n.dead.Store(true)
+	n.deadOnce.Do(func() { close(n.deadCh) })
+	n.Counters.Panics.Add(1)
+	n.cfg.Logf("PANIC, THE NETWORK STOPS: %v\n%s", r, debug.Stack())
+	n.fail(fmt.Errorf("%w: %v", ErrPanic, r))
 }
 
 func (n *Network) fail(err error) {
 	n.fatal.CompareAndSwap(nil, &err)
+	if halt := n.halt.Load(); halt != nil {
+		(*halt)()
+	}
 }
 
 // Run carries the network's traffic until ctx ends or the gateway can no
@@ -473,15 +1081,22 @@ func (n *Network) fail(err error) {
 func (n *Network) Run(ctx context.Context) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	n.halt.Store(&cancel)
+	if n.fatal.Load() != nil {
+		cancel()
+	}
 	var wg sync.WaitGroup
 	start := func(f func()) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			defer func() {
+				if n.fatal.Load() != nil {
+					cancel()
+				}
+			}()
+			defer n.guard()
 			f()
-			if n.fatal.Load() != nil {
-				cancel()
-			}
 		}()
 	}
 	lns := []net.Listener{}
@@ -499,7 +1114,7 @@ func (n *Network) Run(ctx context.Context) error {
 		lns = append(lns, ll)
 	}
 	var dl net.Listener
-	if n.chk != nil {
+	if n.chk != nil || n.cfg.Control.Take != nil {
 		if dl, err = listen(n.cfg.DeliverListener, n.cfg.Plane.Deliver); err != nil {
 			for _, l := range lns {
 				_ = l.Close()
@@ -511,6 +1126,7 @@ func (n *Network) Run(ctx context.Context) error {
 		}
 	}
 	context.AfterFunc(ctx, func() {
+		defer n.guard()
 		for _, l := range lns {
 			_ = l.Close()
 		}
@@ -518,31 +1134,65 @@ func (n *Network) Run(ctx context.Context) error {
 	n.routes(ctx)
 	start(func() { n.keep(ctx) })
 	if ll != nil {
-		start(func() { accept(ctx, ll, n.admitLink, func(c net.Conn, settled func()) { n.answer(ctx, c, settled) }) })
+		start(func() {
+			accept(ctx, ll, n.guard, n.admitLink, func(c net.Conn, settled func()) { defer n.guard(); n.answer(ctx, c, settled) })
+		})
 	}
 	if dl != nil {
-		start(func() { accept(ctx, dl, n.feeds.admit, func(c net.Conn, _ func()) { n.deliveries(ctx, c) }) })
+		start(func() {
+			accept(ctx, dl, n.guard, n.feeds.admit, func(c net.Conn, _ func()) { defer n.guard(); n.deliveries(ctx, c) })
+		})
 	}
-	for _, p := range n.peers {
-		start(func() { n.sendLoop(ctx, p) })
-		if !p.answer {
-			start(func() { n.dial(ctx, p) })
-		}
+	n.runMu.Lock()
+	n.spawn, n.runCtx = start, ctx
+	for _, p := range n.view.Load().peers {
+		n.launch(p)
+	}
+	n.runMu.Unlock()
+	if n.inbox != nil || n.inboxCtl != nil {
+		start(func() { n.handed(ctx) })
 	}
 	if n.pub != nil {
 		start(func() { n.topicLoop(ctx) })
 	}
+	if n.pub != nil || n.chk != nil {
+		start(func() { n.sealLoop(ctx) })
+	}
 	start(func() { n.egress(ctx) })
 	<-ctx.Done()
-	// A shared listener hands this network nothing more from here on; a
-	// record it is handing over now is waited for.
-	n.life.Lock()
-	n.ended = true
-	n.life.Unlock()
-	wg.Wait()
-	n.unroute()
-	if n.chk != nil {
-		_ = n.chk.Sync()
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		// A shared listener hands this network nothing more from here on; a
+		// record it is handing over now is waited for.
+		n.life.Lock()
+		n.ended = true
+		n.life.Unlock()
+		// No link is made from here on: a table swapped in now changes the
+		// view and starts nothing.
+		n.runMu.Lock()
+		n.spawn = nil
+		if n.again != nil {
+			n.again.Stop()
+			n.again = nil
+		}
+		n.runMu.Unlock()
+		wg.Wait()
+		n.unroute()
+		if n.chk != nil {
+			_ = n.chk.Sync()
+		}
+	}()
+	select {
+	case <-ended:
+	case <-n.deadCh:
+		// A fault may have left a lock held that the end of the run, or
+		// one of the network's goroutines, now waits for, for ever: they
+		// get a moment, and then the network is left as it is.
+		select {
+		case <-ended:
+		case <-time.After(deadWait):
+		}
 	}
 	if e := n.fatal.Load(); e != nil {
 		return *e
@@ -579,7 +1229,7 @@ func (n *Network) routes(ctx context.Context) {
 	if n.unrouted {
 		return
 	}
-	if err := n.cfg.Routes(ctx, n.cfg.Table.Prefixes(n.cfg.Now())); err != nil {
+	if err := n.cfg.Routes(ctx, n.table().Prefixes(n.cfg.Now())); err != nil {
 		n.Counters.RouteErrors.Add(1)
 		n.cfg.Logf("routes: %v", err)
 	}
@@ -597,8 +1247,8 @@ func (n *Network) keep(ctx context.Context) {
 	defer expiry.Stop()
 	// The gateway's part ends with the last of its own grants, which is no
 	// later than the static file's end.
-	end, what := n.cfg.Table.End(), "this gateway's grant in the static file"
-	if !end.Before(n.cfg.Table.Expiry()) {
+	end, what := n.table().End(), "this gateway's grant in the static file"
+	if !end.Before(n.table().Expiry()) {
 		what = "the static file"
 	}
 	warned := 0
@@ -613,6 +1263,11 @@ func (n *Network) keep(ctx context.Context) {
 				_ = n.chk.Sync()
 			}
 		case <-expiry.C:
+			if n.cfg.Live {
+				// Records end one by one, each at its own expiry, and a
+				// newer one may come: nothing here stops the network.
+				continue
+			}
 			left := end.Sub(n.cfg.Now())
 			switch {
 			case left <= 0:
@@ -632,12 +1287,15 @@ func (n *Network) keep(ctx context.Context) {
 
 // Expires is when the network stops at this gateway: the end of the static
 // file, or of the gateway's own grant in it if that is earlier.
-func (n *Network) Expires() time.Time { return n.cfg.Table.End() }
+func (n *Network) Expires() time.Time { return n.table().End() }
 
 // accept hands each connection of ln that admit lets in to serve. admit
 // returns what to call when the connection is no longer counted (serve is
-// handed it too, to call early), or nil to refuse the connection.
-func accept(ctx context.Context, ln net.Listener, admit func(net.Conn) func(), serve func(c net.Conn, settled func())) {
+// handed it too, to call early), or nil to refuse the connection. guard is
+// deferred wherever a connection is closed, when it has been served and
+// when ctx ends: each runs in a goroutine of its own, and a panic there
+// must not end the process.
+func accept(ctx context.Context, ln net.Listener, guard func(), admit func(net.Conn) func(), serve func(c net.Conn, settled func())) {
 	var wg sync.WaitGroup
 	defer wg.Wait()
 	backoff := 5 * time.Millisecond
@@ -661,10 +1319,11 @@ func accept(ctx context.Context, ln net.Listener, admit func(net.Conn) func(), s
 			_ = c.Close()
 			continue
 		}
-		stop := context.AfterFunc(ctx, func() { _ = c.Close() })
+		stop := context.AfterFunc(ctx, func() { defer guard(); _ = c.Close() })
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			defer guard()
 			defer settled()
 			defer stop()
 			defer c.Close()
@@ -728,7 +1387,8 @@ type stream struct {
 func (s *stream) Read(b []byte) (int, error) { return s.Reader.Read(b) }
 
 // pass reports whether a frame goes on to the link. A carrier whose record
-// is for another network, or is packets in the clear, is dropped here,
+// is for another network, or is packets under any suite but the link's own
+// (in the clear, or sealed for the topic), is dropped here,
 // before the link's verifier would record its stamp as used: a copy of a
 // batch from the topic, shown on a link, must not use up the stamp the
 // topic's own copy needs.
@@ -744,7 +1404,7 @@ func (n *Network) pass(kind byte, obj []byte) bool {
 	if err != nil {
 		return true
 	}
-	return r.Network == n.network && (r.Type != record.TypeIPPackets || r.Suite != record.SuiteNone)
+	return r.Network == n.network && (r.Type != record.TypeIPPackets || r.Suite == record.SuiteOneTime)
 }
 
 // serve runs p's link over conn. held are frames already read from it, and
@@ -782,11 +1442,16 @@ func (n *Network) serve(ctx context.Context, p *peer, conn net.Conn, held [][2][
 		p.cur.CompareAndSwap(s, nil)
 		close(s.done)
 	}()
+	if p.gone.Load() {
+		_ = conn.Close()
+		return errors.New("site: the table no longer names this gateway")
+	}
 	n.Counters.LinkStreams.Add(1)
 	pr, pw := io.Pipe()
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
+		defer n.guard()
 		for _, f := range held {
 			if n.pass(f[0][0], f[1]) {
 				if err := link.WriteFrame(pw, f[0][0], f[1]); err != nil {
@@ -822,6 +1487,9 @@ func (n *Network) serve(ctx context.Context, p *peer, conn net.Conn, held [][2][
 	<-done
 	if errors.Is(err, link.ErrStamps) {
 		n.fail(err)
+	}
+	if errors.Is(err, link.ErrDead) {
+		n.Counters.LinksDead.Add(1)
 	}
 	return err
 }
@@ -879,7 +1547,7 @@ func (n *Network) opening(ctx context.Context, held [][2][]byte, car []byte) (*p
 		return nil, nil
 	}
 	// Nothing is checked for a stream that names no gateway this one answers.
-	p := n.peers[pub]
+	p := n.view.Load().peers[pub]
 	if p == nil || !p.answer {
 		return nil, nil
 	}
@@ -954,8 +1622,75 @@ func retryWait(retry time.Duration, unanswered int) time.Duration {
 	return min(w, max(unansweredWait, retry))
 }
 
-// dial keeps p's link open: it tries the peer's locators in turn and waits
-// between tries, and up to a quarter more, at random.
+// tries is what the end that opens a link remembers of its tries.
+type tries struct {
+	retry time.Duration
+	// failed counts the streams in a row that ended unanswered or dead: it
+	// sets the wait before the next try, whatever the locator.
+	failed int
+	at     map[netip.AddrPort]*tried
+}
+
+// tried is one locator's part: its own failed streams in a row, and until
+// when it is passed over for a locator that is not waiting.
+type tried struct {
+	fails int
+	until time.Time
+}
+
+// usable reports whether loc is not in its wait.
+func (t *tries) usable(loc netip.AddrPort, now time.Time) bool {
+	st := t.at[loc]
+	return st == nil || !now.Before(st.until)
+}
+
+// ended takes in how a stream at loc ended: whether an offer of the peer's
+// was taken on it, whether it ended dead (link.ErrDead), and how long it
+// lived. A stream that was answered, did not end dead and lived sound (two
+// probe intervals), or one that lived unansweredWait, sets the counts back.
+// One that was not answered, ended dead, or ended sooner than sound puts
+// its locator in a wait that doubles each time, from twice the retry up to
+// unansweredWait: longer than the wait before the next try, so that the
+// next try goes to another locator. A stream that is answered and then
+// closed costs two stamps, so a peer, or whoever can reset the connection,
+// must not be able to have one every retry for ever.
+func (t *tries) ended(loc netip.AddrPort, now time.Time, answered, dead bool, lived, sound time.Duration) {
+	st := t.at[loc]
+	if st == nil {
+		st = &tried{}
+		t.at[loc] = st
+	}
+	failed := !answered || dead || lived < sound
+	if answered && (!failed || lived >= unansweredWait) {
+		t.failed, st.fails = 0, 0
+	}
+	if failed {
+		t.failed++
+		st.fails++
+		st.until = now.Add(retryWait(t.retry, flatTries+st.fails))
+	}
+}
+
+// soonest is the locator whose wait ends first, of those not in skip.
+func (t *tries) soonest(ls []fwd.Locator, skip map[netip.AddrPort]bool) (int, bool) {
+	best, found := 0, false
+	for i, l := range ls {
+		if skip[l.Addr] {
+			continue
+		}
+		if !found || t.at[l.Addr].until.Before(t.at[ls[best].Addr].until) {
+			best, found = i, true
+		}
+	}
+	return best, found
+}
+
+// dial keeps p's link open. Each try goes to one locator: of those not in
+// a wait, the lowest priority, and within it one drawn by weight
+// (fwd.Choose); when every locator is in its wait, the one whose wait ends
+// first. A locator that does not connect is passed over and the next one
+// tried in the same turn. Between tries it waits, and up to a quarter
+// more, at random.
 //
 // A stream costs this gateway a stamp for the offer it opens with: the end
 // that answers spends nothing until that offer has verified, so the one
@@ -966,13 +1701,20 @@ func retryWait(retry time.Duration, unanswered int) time.Duration {
 // connect none is made ahead, so a peer that is away costs one stamp, not
 // one a try, and is tried every Retry. A stream that opened and brought no
 // offer of the peer's back, closed or silent for firstAnswer alike, has
-// cost its stamp: see retryWait. The next try then starts at the next
-// locator.
+// cost its stamp: see retryWait, and tries.ended for its locator.
+//
+// A stream that ended dead is opened again at once at another locator
+// that is not waiting: the first such stream since the link was last
+// sound, and never sooner than Retry after the dead stream opened. So a
+// link that loses its path moves without a wait, and a peer that goes
+// silent over and over costs this gateway no more stamps than streams it
+// leaves unanswered do. Nothing here is a link that a table ended (retire):
+// the wait after that is swap's, and is not touched.
 func (n *Network) dial(ctx context.Context, p *peer) {
 	var op *link.Opening
 	defer func() { p.g.Discard(op) }()
-	reached := true
-	unanswered, at := 0, 0
+	reached, fast := true, false
+	t := &tries{retry: n.cfg.Retry, at: map[netip.AddrPort]*tried{}}
 	for ctx.Err() == nil {
 		if op != nil && n.cfg.Now().Sub(op.Made()) > openingLife {
 			p.g.Discard(op)
@@ -989,16 +1731,35 @@ func (n *Network) dial(ctx context.Context, p *peer) {
 			}
 		}
 		reached = false
-		for i := range p.locators {
-			loc := p.locators[(at+i)%len(p.locators)]
+		locators := *p.locs.Load()
+		for a := range t.at {
+			if !slices.ContainsFunc(locators, func(l fwd.Locator) bool { return l.Addr == a }) {
+				delete(t.at, a) // the table no longer names it
+			}
+		}
+		skip := map[netip.AddrPort]bool{}
+		usable := func(a netip.AddrPort) bool { return !skip[a] && t.usable(a, n.cfg.Now()) }
+		again := false
+		for range locators {
+			i, ok := fwd.Choose(locators, usable, n.cfg.Draw)
+			if !ok && !fast {
+				i, ok = t.soonest(locators, skip)
+			}
+			if !ok {
+				break
+			}
+			loc := locators[i].Addr
 			conn, err := (&net.Dialer{Timeout: 10 * time.Second}).DialContext(ctx, "tcp", loc.String())
 			if err != nil {
+				skip[loc] = true
 				continue // the next locator
 			}
 			reached = true
-			stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+			began := n.cfg.Now()
+			stop := context.AfterFunc(ctx, func() { defer n.guard(); _ = conn.Close() })
 			taken := p.g.Counters.Offers.Load()
 			late := time.AfterFunc(firstAnswer, func() {
+				defer n.guard()
 				if p.g.Counters.Offers.Load() == taken {
 					_ = conn.Close() // the peer did not answer
 				}
@@ -1011,20 +1772,32 @@ func (n *Network) dial(ctx context.Context, p *peer) {
 			if ctx.Err() == nil {
 				n.cfg.Logf("link to %x at %v ended: %v", p.key[:8], loc, err)
 			}
-			if p.g.Counters.Offers.Load() != taken {
-				unanswered = 0
-			} else {
-				unanswered++
-				at = (at + i + 1) % len(p.locators)
+			now, dead := n.cfg.Now(), errors.Is(err, link.ErrDead)
+			t.ended(loc, now, p.g.Counters.Offers.Load() != taken, dead, now.Sub(began),
+				soundIntervals*max(p.g.Interval(), n.cfg.Probe))
+			if dead && t.failed == 1 {
+				// The move to another locator, if one is not waiting.
+				if _, other := fwd.Choose(locators, usable, func(uint64) uint64 { return 0 }); other {
+					again = true
+					n.Counters.Failovers.Add(1)
+					select {
+					case <-ctx.Done():
+					case <-time.After(n.cfg.Retry - now.Sub(began)):
+					}
+				}
 			}
 			break // one stream a turn: each costs a stamp
 		}
 		if n.fatal.Load() != nil {
 			return
 		}
+		if fast = again; fast {
+			reached = true
+			continue
+		}
 		wait := n.cfg.Retry
 		if reached {
-			wait = retryWait(n.cfg.Retry, unanswered)
+			wait = retryWait(n.cfg.Retry, t.failed)
 		}
 		wait += time.Duration(rand.Int64N(int64(wait)/4 + 1)) //nolint:gosec // jitter
 		select {
@@ -1061,9 +1834,48 @@ func (n *Network) batches(ctx context.Context, in <-chan []byte, send func([][]b
 	}
 }
 
+// routed keeps the packets of a batch that the table still routes to p:
+// those whose destination has a live route of p's, with no longer prefix
+// routed to other gateways only. The rest are counted and dropped.
+func (n *Network) routed(t *fwd.Table, p *peer, batch [][]byte) [][]byte {
+	now := n.cfg.Now()
+	only := func(k [33]byte) bool { return k == p.key }
+	kept := batch[:0]
+	for _, pkt := range batch {
+		in, err := packet.Parse(pkt)
+		if err == nil {
+			if gw, verdict := t.Next(in.Dst, t.FlowHash(in), now, only); verdict == fwd.Unicast && gw == p.key {
+				kept = append(kept, pkt)
+				continue
+			}
+		}
+		n.Counters.OutRouteEnded.Add(1)
+	}
+	return kept
+}
+
 func (n *Network) sendLoop(ctx context.Context, p *peer) {
+	// The packets in p's queue were routed by the table in force when they
+	// were queued. When the table changes under a link that stays, as many
+	// packets as were queued then are judged again by the new one: a
+	// gateway whose routes shrank is not sent what it no longer routes.
+	seen, doubt := n.view.Load(), 0
 	n.batches(ctx, p.q, func(batch [][]byte) {
-		err := p.g.Send(ctx, batch, 0)
+		if v := n.view.Load(); v != seen {
+			seen, doubt = v, len(p.q)+len(batch)
+		}
+		if doubt > 0 {
+			doubt -= len(batch)
+			if batch = n.routed(seen.table, p, batch); len(batch) == 0 {
+				return
+			}
+		}
+		sctx, pd, ok := n.stampTurn(ctx)
+		if !ok {
+			return
+		}
+		err := p.g.Send(sctx, batch, 0)
+		n.stampBack(pd)
 		switch {
 		case err == nil:
 			n.Counters.OutUnicast.Add(uint64(len(batch)))
@@ -1088,7 +1900,28 @@ func (n *Network) topicLoop(ctx context.Context) {
 		}
 	}()
 	n.batches(ctx, n.topicQ, func(batch [][]byte) {
-		s, err := n.pub.Build(ctx, &pubsink.Batch{Packets: batch})
+		if !n.Member(n.cfg.Identity, n.cfg.Now()) {
+			// No gateway takes a batch on the topic from a key that is not
+			// a member, so this one would be dropped everywhere: it is
+			// not sent and no stamp is spent on it.
+			n.Counters.OutNotMember.Add(uint64(len(batch)))
+			return
+		}
+		// Sealed unless owner and operator both allow clear traffic: the
+		// mode is read for each batch, so the owner's closing of the clear
+		// topic holds from the next one.
+		sctx, pd, ok := n.stampTurn(ctx)
+		if !ok {
+			return
+		}
+		var s *pubsink.Sent
+		var err error
+		if n.clearMode() {
+			s, err = n.pub.Build(sctx, &pubsink.Batch{Packets: batch})
+		} else {
+			s, err = n.pub.BuildSealed(sctx, &pubsink.Batch{Packets: batch}, n.sealBody)
+		}
+		n.stampBack(pd)
 		if err != nil {
 			n.Counters.OutSendErrors.Add(uint64(len(batch)))
 			if errors.Is(err, link.ErrStamps) {
@@ -1184,7 +2017,7 @@ func readRecords(ctx context.Context, conn net.Conn, last *feed, framing *atomic
 
 // Delivery takes one whole delivery record of the topic.
 func (n *Network) Delivery(ctx context.Context, rec []byte) {
-	if n.chk == nil {
+	if n.chk == nil && n.cfg.Control.Take == nil {
 		return
 	}
 	id, payload, k, err := objfmt.DecodeBEEFDelivery(rec)
@@ -1197,17 +2030,62 @@ func (n *Network) Delivery(ctx context.Context, rec []byte) {
 		n.Counters.TopicFraming.Add(1)
 		return
 	}
-	if id != n.carry {
+	if n.cfg.Control.Take != nil && id == n.control {
+		// A record of the control topic: its taker checks all of it.
+		if len(obj) > n.cfg.Control.MaxObject {
+			n.Counters.TopicFraming.Add(1)
+			return
+		}
+		n.Counters.ControlRecords.Add(1)
+		done := n.turn(ctx)
+		n.cfg.Control.Take(ctx, obj)
+		done()
+		return
+	}
+	if n.chk == nil || id != n.carry {
 		n.Counters.TopicWrongNet.Add(1)
 		return
 	}
 	// The plane's name only brings the object here: the checker holds the
 	// signed record to this network.
+	done := n.turn(ctx)
 	b, rf := n.chk.Check(ctx, obj, n.network)
+	done()
 	if rf != nil {
+		if rf.Reason == fabric.Closed {
+			// A batch in the clear while owner and operator do not both
+			// allow clear traffic.
+			n.Counters.TopicClosed.Add(1)
+		}
 		return // counted by the checker, by reason
 	}
+	now := n.cfg.Now()
+	if !n.Member(b.Publisher, now) {
+		n.Counters.TopicNotMember.Add(1)
+		return
+	}
 	n.deliver(b.Publisher, b.Packets, nil)
+}
+
+// saySite tells the operator what the table says of this gateway's site,
+// when it differs from what was last said.
+func (n *Network) saySite(t *fwd.Table) {
+	var b strings.Builder
+	if len(t.Site()) == 0 {
+		b.WriteString("this gateway's routes name no one site: it delivers all the topic brings")
+	} else {
+		fmt.Fprintf(&b, "site %q: every gateway of it delivers the site's topic traffic, and none takes a topic batch another of them signed", t.Site())
+	}
+	if t.TwoSites() > 0 {
+		fmt.Fprintf(&b, "; routes left out of %d gateways that name two sites", t.TwoSites())
+	}
+	for _, k := range t.Unbound() {
+		fmt.Fprintf(&b, "; %x names this site and holds no grant that overlaps this gateway's", k[:8])
+	}
+	if s := b.String(); s != n.saidSite {
+		n.saidSite = s
+		n.cfg.Logf("%s", s)
+	}
 }
 
 // size is the bytes of a batch's inner packets.
@@ -1235,10 +2113,26 @@ func carried(a netip.Addr) bool {
 // counts on it the packets that pass those checks, written or not: a peer
 // is never billed by this end for a packet this end refuses.
 func (n *Network) deliver(signer [33]byte, pkts [][]byte, from *flowtap.Link) {
+	n.deliverFrom(signer, pkts, from, false)
+}
+
+// deliverFrom is deliver, and for a batch that came on a link (onLink)
+// also the two things peering adds (border.go): a source inside a prefix
+// this network imports is taken from a border gateway of that peering, and
+// a packet for a prefix this network imports from a network this gateway
+// also runs crosses to it. A batch of the topic gets neither: topic
+// traffic does not cross a border.
+func (n *Network) deliverFrom(signer [33]byte, pkts [][]byte, from *flowtap.Link, onLink bool) {
 	now := n.cfg.Now()
+	tab := n.table()
 	c := &n.Counters
 	c.InPackets.Add(uint64(len(pkts)))
 	var took, sz uint64
+	// signs reports whether the signer may sign for a source: its own
+	// grant, or on a link what it carried in as a border.
+	signs := func(src netip.Addr) bool {
+		return tab.Granted(signer, src, now) || (onLink && tab.Carries(signer, src, now))
+	}
 	for _, p := range pkts {
 		in, err := packet.Parse(p)
 		switch {
@@ -1246,13 +2140,23 @@ func (n *Network) deliver(signer [33]byte, pkts [][]byte, from *flowtap.Link) {
 			c.InMalformed.Add(1)
 		case in.Version != 6:
 			c.InNotIPv6.Add(1)
-		case len(p) > n.cfg.MTU:
+		case len(p) > int(n.mtu.Load()):
 			c.InOversize.Add(1)
 		case in.SourceRouted:
 			c.InSourceRouted.Add(1)
-		case in.Src.IsMulticast() || !carried(in.Src) || !n.cfg.Table.Granted(signer, in.Src, now):
+		case in.Src.IsMulticast() || !carried(in.Src) || !signs(in.Src):
 			c.InSource.Add(1)
-		case !carried(in.Dst) || (!in.Dst.IsMulticast() && !n.cfg.Table.Granted(n.cfg.Identity, in.Dst, now)):
+		case !carried(in.Dst) || (!in.Dst.IsMulticast() && !tab.Granted(n.cfg.Identity, in.Dst, now)):
+			// Only an address the network carries, off a link, may cross.
+			if carried(in.Dst) && onLink {
+				if o := n.peerFor(in.Dst); o != nil {
+					if n.cross(o, signer, p, in, now, false) {
+						took++
+						sz += uint64(len(p))
+					}
+					break
+				}
+			}
 			c.InNotOurs.Add(1)
 		default:
 			took++
@@ -1271,7 +2175,7 @@ func (n *Network) deliver(signer [33]byte, pkts [][]byte, from *flowtap.Link) {
 func (n *Network) egress(ctx context.Context) {
 	if c, ok := n.cfg.Device.(io.Closer); ok {
 		// The routes point at the device: they go first, while it is there.
-		stop := context.AfterFunc(ctx, func() { n.unroute(); _ = c.Close() })
+		stop := context.AfterFunc(ctx, func() { defer n.guard(); n.unroute(); _ = c.Close() })
 		defer stop()
 	}
 	buf := make([]byte, 1<<16)
@@ -1302,6 +2206,8 @@ func (n *Network) tooBigAllowed(now time.Time) bool {
 // Out takes one packet from the site. pkt is kept.
 func (n *Network) Out(pkt []byte) {
 	now := n.cfg.Now()
+	// One view for the whole packet: the table and the links it names.
+	v := n.view.Load()
 	c := &n.Counters
 	c.OutPackets.Add(1)
 	in, err := packet.Parse(pkt)
@@ -1315,7 +2221,7 @@ func (n *Network) Out(pkt []byte) {
 	case in.Src.IsMulticast() || !carried(in.Src) || !carried(in.Dst):
 		c.OutScope.Add(1)
 		return
-	case !n.cfg.Table.Granted(n.cfg.Identity, in.Src, now):
+	case !v.table.Granted(n.cfg.Identity, in.Src, now):
 		// The loop rule's other half: the gateway signs only for sources
 		// inside its own grant, whatever the site routed to it.
 		c.OutSource.Add(1)
@@ -1323,8 +2229,8 @@ func (n *Network) Out(pkt []byte) {
 	case in.SourceRouted:
 		c.OutSourceRouted.Add(1)
 		return
-	case len(pkt) > n.cfg.MTU:
-		ans, ok := fwd.TooBig(pkt, in, n.cfg.MTU, n.cfg.Address)
+	case len(pkt) > int(n.mtu.Load()):
+		ans, ok := fwd.TooBig(pkt, in, int(n.mtu.Load()), n.cfg.Address)
 		if ok && n.tooBigAllowed(now) && n.cfg.Device.Emit(ans) == nil {
 			c.OutTooBig.Add(1)
 		} else {
@@ -1332,14 +2238,27 @@ func (n *Network) Out(pkt []byte) {
 		}
 		return
 	}
-	gw, verdict := n.cfg.Table.Next(in.Dst, n.cfg.Table.FlowHash(in), now, func(k [33]byte) bool {
-		p := n.peers[k]
+	if o := n.peerFor(in.Dst); o != nil {
+		// For a prefix this network imports from a network this gateway
+		// also runs: the site's own packet crosses here.
+		n.cross(o, n.cfg.Identity, pkt, in, now, true)
+		return
+	}
+	n.forward(v, pkt, in, now)
+}
+
+// forward queues a packet that may be sent for the gateway the table
+// names, or for the topic. pkt is kept.
+func (n *Network) forward(v *view, pkt []byte, in packet.Info, now time.Time) {
+	c := &n.Counters
+	gw, verdict := v.table.Next(in.Dst, v.table.FlowHash(in), now, func(k [33]byte) bool {
+		p := v.peers[k]
 		return p != nil && p.up()
 	})
 	var q chan []byte
 	switch verdict {
 	case fwd.Unicast:
-		q = n.peers[gw].q
+		q = v.peers[gw].q
 	case fwd.Topic:
 		if q = n.topicQ; q == nil {
 			c.OutNoRoute.Add(1)

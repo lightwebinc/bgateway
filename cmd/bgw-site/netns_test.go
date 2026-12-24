@@ -19,6 +19,10 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/lightwebinc/shard-common/objfmt"
+
+	"github.com/lightwebinc/bgateway/internal/records/rectest"
 )
 
 // The namespace test: real kernels' routing tables, TUN devices and 802.1Q
@@ -41,13 +45,34 @@ const (
 	envInner  = "BGW_NETNS_INNER"
 	envBin    = "BGW_SITE_BIN"
 	envHelper = "BGW_L97S3_HELPER"
+	// envSource chooses where the networks' grants and routes come from in
+	// the namespaces: "records" is overlay hosts, anything else the static
+	// file.
+	envSource = "BGW_NETNS_SOURCE"
 )
+
+// TestNetnsRecords is the namespace test with both networks built from
+// records: two overlay hosts a network, on the underlay, hold the owner's
+// grants and each gateway's route record, and every gateway reads them. It
+// then adds what only records can do: a third site joins with no gateway
+// restarted and is reached, and its route is withdrawn and stops carrying.
+func TestNetnsRecords(t *testing.T) {
+	if os.Getenv(envInner) == "1" {
+		netnsInner(t)
+		return
+	}
+	netnsOuter(t, "^TestNetnsRecords$", "records")
+}
 
 func TestNetns(t *testing.T) {
 	if os.Getenv(envInner) == "1" {
 		netnsInner(t)
 		return
 	}
+	netnsOuter(t, "^TestNetns$", "static")
+}
+
+func netnsOuter(t *testing.T, name, source string) {
 	if os.Getenv("BGW_NETNS") != "1" {
 		t.Skip("set BGW_NETNS=1 to run the network namespace test (Linux, unshare and ip; no root needed where user namespaces are allowed)")
 	}
@@ -59,8 +84,8 @@ func TestNetns(t *testing.T) {
 	if os.Geteuid() == 0 {
 		how = "-nm"
 	}
-	cmd := exec.Command("unshare", how, os.Args[0], "-test.run", "^TestNetns$", "-test.v", "-test.timeout", "8m")
-	cmd.Env = append(os.Environ(), envInner+"=1", envBin+"="+bin)
+	cmd := exec.Command("unshare", how, os.Args[0], "-test.run", name, "-test.v", "-test.timeout", "8m")
+	cmd.Env = append(os.Environ(), envInner+"=1", envBin+"="+bin, envSource+"="+source)
 	out, err := cmd.CombinedOutput()
 	t.Logf("%s", out)
 	if err != nil {
@@ -325,8 +350,9 @@ func netnsInner(t *testing.T) {
 	bin := os.Getenv(envBin)
 	l.sh("mount", "-t", "tmpfs", "tmpfs", "/run")
 	l.sh("ip", "link", "set", "lo", "up")
-	const ga, gb1, gb2, ha, hb = "l97s3ga", "l97s3gb1", "l97s3gb2", "l97s3ha", "l97s3hb"
-	all := []string{ga, gb1, gb2, ha, hb}
+	fromRecords := os.Getenv(envSource) == "records"
+	const ga, gb1, gb2, gc, ha, hb = "l97s3ga", "l97s3gb1", "l97s3gb2", "l97s3gc", "l97s3ha", "l97s3hb"
+	all := []string{ga, gb1, gb2, gc, ha, hb}
 	t.Cleanup(func() {
 		for _, p := range l.procs {
 			if p.cmd.ProcessState == nil {
@@ -355,12 +381,18 @@ func netnsInner(t *testing.T) {
 		l.sh("ip", "link", "set", port, "master", bridge, "up")
 		l.ns(ns, "ip", "link", "set", name, "up")
 	}
-	for i, g := range []string{ga, gb1, gb2} {
-		tag := []string{"a", "b1", "b2"}[i]
+	for i, g := range []string{ga, gb1, gb2, gc} {
+		tag := []string{"a", "b1", "b2", "c"}[i]
 		wire("l97s3u", "l97s3u"+tag, g, "up0")
 		l.ns(g, "ip", "-6", "addr", "add", "2001:db8:ffff::"+tag+"/64", "dev", "up0", "nodad")
-		wire(map[string]string{ga: "l97s3la", gb1: "l97s3lb", gb2: "l97s3lb"}[g], "l97s3t"+tag, g, "trk0")
+		if g != gc { // the third site's host is its gateway host: no trunk
+			wire(map[string]string{ga: "l97s3la", gb1: "l97s3lb", gb2: "l97s3lb"}[g], "l97s3t"+tag, g, "trk0")
+		}
 		l.ns(g, "sysctl", "-qw", "net.ipv6.conf.all.forwarding=1")
+	}
+	// The overlay hosts are on the underlay, at two addresses of its bridge.
+	for _, h := range []string{"f1", "f2"} {
+		l.sh("ip", "-6", "addr", "add", "2001:db8:ffff::"+h+"/64", "dev", "l97s3u", "nodad")
 	}
 	host := func(ns, bridge, port, addr, via string) {
 		wire(bridge, port, ns, "eth0")
@@ -379,39 +411,127 @@ func netnsInner(t *testing.T) {
 	b2Blue, idB2Blue := x.home("b2-blue", 1000, 2)
 	aRed, idARed := x.home("a-red", 200, 1)
 	b1Red, idB1Red := x.home("b1-red", 200, 1)
+	b2Red, idB2Red := x.home("b2-red", 200, 1)
 	blue, blueProof := x.topic(aBlue, 0)
 	red, redProof := x.topic(aRed, 0)
-	headers := x.headersFile()
 	const pa, pb = "2001:db8:a::/64", "2001:db8:b::/64"
-	blueFile := x.sign(aBlue, blue, "blue.grants", table(1,
-		member{idABlue, "a", "2001:db8:a::/48", pa, "[2001:db8:ffff::a]:8750"},
-		member{idB1Blue, "b", "2001:db8:b::/48", pb, "[2001:db8:ffff::b1]:8750"},
-		member{idB2Blue, "b", "2001:db8:b::/48", pb, "[2001:db8:ffff::b2]:8750"}))
-	redFile := x.sign(aRed, red, "red.grants", table(1,
-		member{idARed, "a", "2001:db8:a::/48", pa, "[2001:db8:ffff::a]:8751"},
-		member{idB1Red, "b", "2001:db8:b::/48", pb, "[2001:db8:ffff::b1]:8751"}))
+	// On red, site b's second gateway routes a prefix of its own inside the
+	// site's grant: the two gateways are of one site, and red's unicast
+	// tests keep to the first.
+	const pb2 = "2001:db8:b:1::/64"
+	// Where a network's grants and routes come from: the key and value a
+	// network's configuration names its source by.
+	blueKey, redKey := "grants", "grants"
+	var blueSource, redSource any
+	var blueHosts []*rectest.Host
+	var blueID [32]byte
+	var grantC, routeC, withdrawC []byte
+	var cBlue string
+	var headers string
+	if fromRecords {
+		cBlue, _ = x.home("c-blue", 1000, 2)
+		// Every carrier is made before the gateways start: a home is used
+		// by one program at a time. The owner of each network is site a's
+		// gateway there.
+		later := time.Now().Add(time.Hour)
+		type signed struct {
+			home, site, locator string
+			route               string // the prefix it routes; empty is the site's /64
+			p                   *rectest.Party
+			done                func()
+		}
+		var opened []*signed
+		carriers := func(network [32]byte, port string, clearTopic bool, gws ...*signed) [][]byte {
+			var out [][]byte
+			for _, g := range gws {
+				g.p, g.done = x.signer(g.home)
+				opened = append(opened, g)
+			}
+			owner := gws[0].p
+			// The network record: red's owner allows packets on the topic,
+			// blue's does not.
+			out = append(out, owner.Carry(t, rectest.Network(network, 1280, 3600, clearTopic, 1, later)))
+			for _, g := range gws {
+				route := g.route
+				if route == "" {
+					route = "2001:db8:" + g.site + "::/64"
+				}
+				out = append(out, owner.Carry(t, rectest.Grant(network, g.p.ID, g.site, "2001:db8:"+g.site+"::/48", 64, 1, later)),
+					g.p.Carry(t, rectest.Route(network, g.p.ID, g.site, route, "[2001:db8:ffff::"+g.locator+"]:"+port, 1, later)))
+			}
+			return out
+		}
+		blueID = objfmt.TopicID(blue)
+		c := &signed{home: cBlue, site: "c", locator: "c"}
+		blueRecs := carriers(blueID, "8750", false, &signed{home: aBlue, site: "a", locator: "a"}, &signed{home: b1Blue, site: "b", locator: "b1"},
+			&signed{home: b2Blue, site: "b", locator: "b2"}, c)
+		// The third site's records are published later, and its route then
+		// withdrawn: a higher sequence that has already expired.
+		grantC, routeC = blueRecs[7], blueRecs[8]
+		blueRecs = blueRecs[:7]
+		withdrawC = c.p.Carry(t, rectest.Route(blueID, c.p.ID, "c", "2001:db8:c::/64", "[2001:db8:ffff::c]:8750", 2, time.Now().Add(-time.Minute)))
+		redRecs := carriers(objfmt.TopicID(red), "8751", true, &signed{home: aRed, site: "a", locator: "a"}, &signed{home: b1Red, site: "b", locator: "b1"},
+			&signed{home: b2Red, site: "b", locator: "b2", route: pb2})
+		for _, g := range opened {
+			g.done()
+		}
+		headers = x.headersFile()
+		listen := func(addr string) net.Listener {
+			ln, err := net.Listen("tcp", addr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return ln
+		}
+		blueHosts = x.hosts(2, blue, blueProof, headers, listen("[2001:db8:ffff::f1]:8801"), listen("[2001:db8:ffff::f2]:8801"))
+		redHosts := x.hosts(2, red, redProof, headers, listen("[2001:db8:ffff::f1]:8802"), listen("[2001:db8:ffff::f2]:8802"))
+		for i := range 2 {
+			blueHosts[i].Must(blueRecs...)
+			redHosts[i].Must(redRecs...)
+		}
+		blueKey, blueSource = "records", m{"hosts": []string{blueHosts[0].URL, blueHosts[1].URL}, "every": "1s"}
+		redKey, redSource = "records", m{"hosts": []string{redHosts[0].URL, redHosts[1].URL}, "every": "1s"}
+	} else {
+		headers = x.headersFile()
+		blueSource = x.sign(aBlue, blue, "blue.grants", table(1,
+			member{idABlue, "a", "2001:db8:a::/48", pa, "[2001:db8:ffff::a]:8750"},
+			member{idB1Blue, "b", "2001:db8:b::/48", pb, "[2001:db8:ffff::b1]:8750"},
+			member{idB2Blue, "b", "2001:db8:b::/48", pb, "[2001:db8:ffff::b2]:8750"}))
+		redSource = x.sign(aRed, red, "red.grants", table(1,
+			member{idARed, "a", "2001:db8:a::/48", pa, "[2001:db8:ffff::a]:8751"},
+			member{idB1Red, "b", "2001:db8:b::/48", pb, "[2001:db8:ffff::b1]:8751"},
+			member{idB2Red, "b", "2001:db8:b::/48", pb2, "[2001:db8:ffff::b2]:8751"}))
+	}
 	blueNet := func(tag, home, addr, lan string, deviceMTU int) m {
-		return m{"name": "blue", "topic": blue, "topic_proof": blueProof, "grants": blueFile, "home": home, "state": filepath.Join(x.dir, tag+"-blue-state"),
+		n := m{"name": "blue", "topic": blue, "topic_proof": blueProof, blueKey: blueSource, "home": home, "state": filepath.Join(x.dir, tag+"-blue-state"),
 			"vrf": "l97s3vb", "table": 1101, "device": "l97s3tb", "address": addr, "device_mtu": deviceMTU,
 			"attachments": []m{{"kind": "vlan", "parent": "trk0", "vlan": 100, "addresses": []string{lan}}},
 			"link":        m{"listen": "[2001:db8:ffff::" + tag + "]:8750", "retry": "1s"}}
+		if fromRecords {
+			// The control topic's records are brought here.
+			n["plane"] = m{"deliver": "[2001:db8:ffff::" + tag + "]:8760"}
+		}
+		return n
 	}
-	redNet := func(tag, other, home, addr, hostAddr string) m {
-		return m{"name": "red", "topic": red, "topic_proof": redProof, "grants": redFile, "home": home, "state": filepath.Join(x.dir, tag+"-red-state"),
+	redNet := func(tag string, others []string, home, addr, hostAddr string) m {
+		copies := make([]string, len(others))
+		for i, o := range others {
+			copies[i] = "[2001:db8:ffff::" + o + "]:8761"
+		}
+		return m{"name": "red", "topic": red, "topic_proof": redProof, redKey: redSource, "home": home, "state": filepath.Join(x.dir, tag+"-red-state"),
 			"vrf": "l97s3vr", "table": 1102, "device": "l97s3tr", "address": addr,
-			"attachments":       []m{{"kind": "tun", "addresses": []string{hostAddr}}},
-			"link":              m{"listen": "[2001:db8:ffff::" + tag + "]:8751", "retry": "1s"},
-			"allow_clear_topic": true,
-			"plane":             m{"topic": "tm_l97s3_red", "deliver": "[2001:db8:ffff::" + tag + "]:8761", "copies": []string{"[2001:db8:ffff::" + other + "]:8761"}}}
+			"attachments": []m{{"kind": "tun", "addresses": []string{hostAddr}}},
+			"link":        m{"listen": "[2001:db8:ffff::" + tag + "]:8751", "retry": "1s"},
+			"plane":       m{"topic": "tm_l97s3_red", "deliver": "[2001:db8:ffff::" + tag + "]:8761", "copies": copies}}
 	}
 	conf := func(name string, nets ...m) string {
 		return x.write(name+".json", m{"headers": headers, "max_age": 0, "networks": nets, "meter": m{"listen": "127.0.0.1:9751", "period": "1s"}})
 	}
 	// At ga the blue device is larger than the network's limit, so an
 	// oversize packet reaches the gateway and the gateway answers it.
-	cfgA := conf("ga", blueNet("a", aBlue, "2001:db8:a::2", "2001:db8:a::1/64", 9000), redNet("a", "b1", aRed, "2001:db8:a::2", "2001:db8:a::10/128"))
-	cfgB1 := conf("gb1", blueNet("b1", b1Blue, "2001:db8:b::2", "2001:db8:b::1/64", 1280), redNet("b1", "a", b1Red, "2001:db8:b::2", "2001:db8:b::10/128"))
-	cfgB2 := conf("gb2", blueNet("b2", b2Blue, "2001:db8:b::4", "2001:db8:b::3/64", 1280))
+	cfgA := conf("ga", blueNet("a", aBlue, "2001:db8:a::2", "2001:db8:a::1/64", 9000), redNet("a", []string{"b1", "b2"}, aRed, "2001:db8:a::2", "2001:db8:a::10/128"))
+	cfgB1 := conf("gb1", blueNet("b1", b1Blue, "2001:db8:b::2", "2001:db8:b::1/64", 1280), redNet("b1", []string{"a"}, b1Red, "2001:db8:b::2", "2001:db8:b::10/128"))
+	cfgB2 := conf("gb2", blueNet("b2", b2Blue, "2001:db8:b::4", "2001:db8:b::3/64", 1280), redNet("b2", []string{"a"}, b2Red, "2001:db8:b:1::2", "2001:db8:b:1::10/128"))
 	gate := func(ns, cfg string) *proc { return l.spawn(ns, nil, bin, "-config", cfg, "-stats", "300ms") }
 	pA, pB1, pB2 := gate(ga, cfgA), gate(gb1, cfgB1), gate(gb2, cfgB2)
 
@@ -457,13 +577,45 @@ func netnsInner(t *testing.T) {
 	}
 	l.ns(ga, "ping", "-6", "-c", "2", "-i", "0.2", "-W", "2", "-I", "l97s3vr", "2001:db8:b::10")
 
-	// A UDP group on red, across the topic.
+	// A UDP group on red, across the topic, sealed to the members. Site b
+	// has two gateways on red: both deliver the group to the site.
+	redOf := func(p *proc) map[string]float64 { return last(p.err.String(), "red") }
 	rx := l.help(gb1, "mrecv", "ff15::97", "7001", "l97s3tr")
 	l.until("the group's receiver", 10*time.Second, func() bool { return strings.Contains(rx.out.String(), "ready") })
 	l.until("a datagram for the group", 20*time.Second, func() bool {
 		_ = l.help(ga, "msend", "2001:db8:a::10", "ff15::97", "7001", "l97s3tr", "hello-group").wait(5 * time.Second)
 		return strings.Contains(rx.out.String(), "got hello-group from 2001:db8:a::10")
 	})
+	// Forty datagrams more: each is checked and delivered at both
+	// gateways, so the site sees each twice and misses none.
+	settled := func() (float64, float64) {
+		var was [2]float64
+		for {
+			time.Sleep(700 * time.Millisecond)
+			now := [2]float64{redOf(pB1)["in_delivered"], redOf(pB2)["in_delivered"]}
+			if now == was {
+				return now[0], now[1]
+			}
+			was = now
+		}
+	}
+	d1, d2 := settled()
+	for i := range 40 {
+		if err := l.help(ga, "msend", "2001:db8:a::10", "ff15::97", "7001", "l97s3tr", "group-"+strconv.Itoa(i)).wait(5 * time.Second); err != nil {
+			t.Fatal(err)
+		}
+	}
+	l.until("forty datagrams at both gateways of site b", 20*time.Second, func() bool {
+		return redOf(pB1)["in_delivered"]-d1 == 40 && redOf(pB2)["in_delivered"]-d2 == 40
+	})
+	if e1, e2 := settled(); e1-d1 != 40 || e2-d2 != 40 {
+		t.Fatalf("40 datagrams for a group at a site with two gateways: one delivered %v, the other %v", e1-d1, e2-d2)
+	}
+	// Neither took a batch the other signed, and they hold no link with
+	// each other: one link each, with site a's gateway.
+	if s1, s2 := redOf(pB1), redOf(pB2); s1["topic_own_site"] != 0 || s2["topic_own_site"] != 0 || s1["links"] != 1 || s2["links"] != 1 {
+		t.Fatalf("site b on red: %v\n%v", s1, s2)
+	}
 
 	// A tenant does not reach the gateway host outside its network: an
 	// address of the host's own routing domain (where the gateway's link
@@ -497,6 +649,55 @@ func netnsInner(t *testing.T) {
 	l.until("the answer to be counted", 5*time.Second, func() bool { return last(pA.err.String(), "blue")["out_too_big"] >= 1 })
 	l.ns(ha, "ping", "-6", "-c", "2", "-i", "0.2", "-W", "2", "-s", "1400", "2001:db8:b::10")
 
+	if fromRecords {
+		// A third site joins, with no gateway restarted. Nothing reaches it
+		// before its records are published.
+		target := "2001:db8:c::10"
+		ping := func() bool {
+			// From host a's address inside its site's grant: it holds
+			// another since the refused-source check above.
+			_, err := l.try("ip", "netns", "exec", ha, "ping", "-6", "-c", "1", "-W", "1", "-I", "2001:db8:a::10", target)
+			return err == nil
+		}
+		if ping() {
+			t.Fatal("the third site was reached before it joined")
+		}
+		blueHosts[0].Must(grantC, routeC)
+		blueHosts[1].Must(grantC, routeC)
+		joined := time.Now()
+		cNet := blueNet("c", cBlue, "2001:db8:c::2", "", 1280)
+		cNet["attachments"] = []m{{"kind": "tun", "addresses": []string{target + "/128"}}}
+		pC := gate(gc, conf("gc", cNet))
+		// ga hears of it on the control topic; the others ask their hosts.
+		deliver(t, "[2001:db8:ffff::a]:8760", rectest.Delivery(t, blueID, grantC), rectest.Delivery(t, blueID, routeC))
+		l.until("a ping from host a to the third site", 40*time.Second, ping)
+		t.Logf("host a reached the third site %s after its records were published", time.Since(joined).Round(10*time.Millisecond))
+		l.until("a ping from host b to the third site", 40*time.Second, func() bool {
+			_, err := l.try("ip", "netns", "exec", hb, "ping", "-6", "-c", "1", "-W", "1", target)
+			return err == nil
+		})
+		// The same gateways, never started again: each made one link more.
+		l.until("ga to count the new link", 10*time.Second, func() bool { return last(pA.err.String(), "blue")["links_up"] == 3 })
+		if ab := last(pA.err.String(), "blue"); ab["links_added"] != 1 || ab["links_removed"] != 0 || ab["records_taken_topic"] != 2 || ab["records_generation"] < 2 {
+			t.Fatalf("ga after the third site joined: %v", ab)
+		}
+		// Its route is withdrawn at the hosts and stops carrying.
+		blueHosts[0].Must(withdrawC)
+		blueHosts[1].Must(withdrawC)
+		withdrawn := time.Now()
+		l.until("the withdrawn route to stop carrying", 30*time.Second, func() bool { return !ping() })
+		t.Logf("the withdrawn route stopped carrying %s after it was withdrawn at the hosts (asked every 1s; a ping waits 1s)", time.Since(withdrawn).Round(10*time.Millisecond))
+		l.until("ga to end the link", 10*time.Second, func() bool { return last(pA.err.String(), "blue")["links_removed"] == 1 })
+		if routes := l.ns(ga, "ip", "-6", "route", "show", "vrf", "l97s3vb"); strings.Contains(routes, "2001:db8:c::/64") || !strings.Contains(routes, "2001:db8:b::/64 dev l97s3tb") {
+			t.Fatalf("ga's table after the withdrawal:\n%s", routes)
+		}
+		l.ns(ha, "ping", "-6", "-c", "2", "-i", "0.2", "-W", "2", "2001:db8:b::10")
+		_ = pC.cmd.Process.Signal(syscall.SIGTERM)
+		if err := pC.wait(20 * time.Second); err != nil {
+			t.Fatalf("%v: %v\n%s", pC.cmd.Args, err, pC.err.String())
+		}
+	}
+
 	// Two gateways, one site. Ten flows from host a: both gateways of site
 	// b carry some. Then one is killed, the site sends its traffic by the
 	// other (as its routing would), and every flow goes on.
@@ -520,6 +721,14 @@ func netnsInner(t *testing.T) {
 		}
 	}
 	t.Logf("before one gateway of site b was killed it had delivered %v packets and the other %v", b1Before, b2Before)
+	// On red the gateway left delivers on, as it did before.
+	l.until("gb2 to deliver red's group after gb1 was killed", 30*time.Second, func() bool {
+		before := redOf(pB2)["in_delivered"]
+		_ = l.help(ga, "msend", "2001:db8:a::10", "ff15::97", "7001", "l97s3tr", "after-the-kill").wait(5 * time.Second)
+		time.Sleep(700 * time.Millisecond)
+		s := redOf(pB2)
+		return s["in_delivered"] > before
+	})
 
 	// The killed gateway starts again over what it left: its marked VLAN
 	// sub-interface is taken over, its VRFs are used as found.
@@ -553,6 +762,8 @@ func netnsInner(t *testing.T) {
 		t.Fatalf("ga blue: %v", ab)
 	case ab["out_topic"] != 0 || ab["in_source"] != 0 || ab["link_double_use"] != 0:
 		t.Fatalf("ga blue: %v", ab)
+	case ar["handovers_sent"] == 0 || ar["link_handovers"] == 0 || ar["topic_closed"] != 0 || ar["topic_refused_unopened"] != 0:
+		t.Fatalf("red's topic was not sealed: %v", ar)
 	case ar["out_topic"] == 0 || ar["out_unicast"] == 0 || ar["in_delivered"] == 0 || ar["in_source"] != 0:
 		t.Fatalf("ga red: %v", ar)
 	case b2["in_delivered"] <= b2Before:
@@ -574,6 +785,9 @@ func netnsInner(t *testing.T) {
 	ma, mb2 := meters(pA.out.String()), meters(pB2.out.String())
 	shared := 0
 	for id, at := range mb2 {
+		if _, both := ma[id]; !both && fromRecords {
+			continue // gb2's link with the third site, which came and went
+		}
 		if ma[id] != at || at[1] == 0 {
 			t.Errorf("link %s: ga metered %v, gb2 %v", id, ma[id], at)
 		}

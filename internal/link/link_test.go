@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1299,5 +1300,152 @@ func TestOpening(t *testing.T) {
 	a.g.mu.Unlock()
 	if !kept {
 		t.Fatal("a discard took the key of an offer a stream runs on")
+	}
+}
+
+// TestHandover: a handover crosses the link sealed, once a stream; the
+// receiver's verdict is counted under its own cause; one that is not under
+// suite 1, or that nobody takes, is skipped; one that does not parse is bad.
+func TestHandover(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	c := newChain()
+	a, b := newEnd(t, c, 0x61, 24), newEnd(t, c, 0x62, 24)
+	network := sha256.Sum256([]byte("tm_lab_net"))
+	ck := &clock{t: time.Unix(1_800_000_000, 0)}
+	var mu sync.Mutex
+	var got []record.Handover
+	verdict := HandoverTaken
+	used := func(e *end) uint32 { e.st.mu.Lock(); defer e.st.mu.Unlock(); return e.st.next }
+	b.tune = func(cfg *Config) {
+		cfg.Answer = true
+		cfg.Handover = func(h *record.Handover) Verdict {
+			mu.Lock()
+			defer mu.Unlock()
+			got = append(got, *h)
+			return verdict
+		}
+	}
+	a.tune = func(cfg *Config) { cfg.Confirm = true }
+	a.start(t, b.id, network, ck, false)
+	b.start(t, a.id, network, ck, false)
+	h := &record.Handover{Period: 1, NotAfter: 1_800_003_600}
+	h.Hand[0], h.Run[0] = 7, 9
+	// No stream: nothing is sent and no stamp spent.
+	if sent, err := a.g.Hand(ctx, h); sent || err != nil || used(a) != 0 {
+		t.Fatalf("a handover with no stream: %v %v", sent, err)
+	}
+	connect(t, ctx, a.g, b.g)
+	wait(t, "the link proven", func() bool { return a.g.Proven() && b.g.Proven() })
+	spent := used(a)
+	rec := &tap{}
+	a.g.wmu.Lock()
+	rec.w = a.g.w
+	a.g.w = rec
+	a.g.wmu.Unlock()
+	if sent, err := a.g.Hand(ctx, h); !sent || err != nil {
+		t.Fatalf("hand: %v %v", sent, err)
+	}
+	wait(t, "the handover", func() bool { return b.g.Counters.Handovers.Load() == 1 })
+	// The handover's carrier shown again is a duplicate: the taker is not
+	// asked twice.
+	a.g.wmu.Lock()
+	_, err := rec.w.Write(rec.last)
+	a.g.w = rec.w
+	a.g.wmu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	wait(t, "the replayed handover", func() bool { return b.g.Counters.Duplicates.Load() == 1 })
+	mu.Lock()
+	if len(got) != 1 || got[0] != *h || b.g.Counters.Handovers.Load() != 1 {
+		t.Fatalf("what arrived is not what was handed, once: %+v", got)
+	}
+	mu.Unlock()
+	// The same period again on this stream: not sent, no stamp.
+	if sent, err := a.g.Hand(ctx, h); sent || err != nil || used(a) != spent+1 {
+		t.Fatalf("the same period handed twice on a stream: %v %v", sent, err)
+	}
+	// A stream that is not proven is handed nothing: the proof is read
+	// under the lock that seals for the stream, and no stamp is spent.
+	late := *h
+	late.Period = 50
+	a.g.mu.Lock()
+	a.g.proven = false
+	a.g.mu.Unlock()
+	if sent, err := a.g.Hand(ctx, &late); sent || err != nil || used(a) != spent+1 {
+		t.Fatalf("a handover on a stream that is not proven: %v %v", sent, err)
+	}
+	a.g.mu.Lock()
+	a.g.proven = true
+	a.g.mu.Unlock()
+	// A handover that could not be written, its stamp spent, is not tried
+	// again at once: an interval later it is.
+	a.g.wmu.Lock()
+	good := a.g.w
+	a.g.w = failing{}
+	a.g.wmu.Unlock()
+	if sent, err := a.g.Hand(ctx, &late); sent || err == nil || used(a) != spent+2 {
+		t.Fatalf("a handover that cannot be written: %v %v", sent, err)
+	}
+	a.g.wmu.Lock()
+	a.g.w = good
+	a.g.wmu.Unlock()
+	if sent, err := a.g.Hand(ctx, &late); sent || err != nil || used(a) != spent+2 {
+		t.Fatalf("a failed handover tried again at once: %v %v", sent, err)
+	}
+	ck.Add(DefaultProbe - time.Second)
+	if sent, _ := a.g.Hand(ctx, &late); sent {
+		t.Fatal("a failed handover tried again inside the interval")
+	}
+	ck.Add(time.Second)
+	if sent, err := a.g.Hand(ctx, &late); !sent || err != nil {
+		t.Fatalf("a failed handover an interval later: %v %v", sent, err)
+	}
+	wait(t, "the late handover", func() bool { return b.g.Counters.Handovers.Load() == 2 })
+	// Each verdict has its counter.
+	cn := &b.g.Counters
+	for i, v := range []Verdict{HandoverKept, HandoverLate, HandoverConflict, HandoverBad} {
+		mu.Lock()
+		verdict = v
+		mu.Unlock()
+		n := *h
+		n.Period = uint32(i + 2) //nolint:gosec // a test count
+		if sent, err := a.g.Hand(ctx, &n); !sent || err != nil {
+			t.Fatalf("hand %d: %v %v", i, sent, err)
+		}
+		wait(t, "the verdict's counter", func() bool {
+			return []*atomic.Uint64{&cn.HandoverKept, &cn.HandoverLate, &cn.HandoverConflict, &cn.BadHandover}[i].Load() == 1
+		})
+	}
+	// A body that is no handover, sealed like one.
+	r, gen, err := a.g.seal(record.TypeHandover, make([]byte, 56))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.g.mint(ctx, r, gen); err != nil {
+		t.Fatal(err)
+	}
+	wait(t, "a bad handover", func() bool { return cn.BadHandover.Load() == 2 })
+	// A handover under a suite the link does not know is skipped.
+	skipped := cn.Skipped.Load()
+	a.g.mu.Lock()
+	seq, gen := a.g.next(), a.g.gen
+	a.g.mu.Unlock()
+	ref := make([]byte, record.KeyRefSuite2)
+	ref[19] = 1
+	if err := a.g.mint(ctx, &record.Batch{Seq: seq, Type: record.TypeHandover, Suite: record.SuiteTopic, KeyRef: ref, Body: make([]byte, 73)}, gen); err != nil {
+		t.Fatal(err)
+	}
+	wait(t, "a skipped handover", func() bool { return cn.Skipped.Load() == skipped+1 })
+	// An end that takes no handover skips them: a hands, b hands back.
+	if sent, err := b.g.Hand(ctx, h); !sent || err != nil {
+		t.Fatalf("hand back: %v %v", sent, err)
+	}
+	wait(t, "a handover nobody takes", func() bool { return a.g.Counters.Skipped.Load() == 1 })
+	mu.Lock()
+	defer mu.Unlock()
+	if len(got) != 6 {
+		t.Fatalf("%d handovers reached the taker, want 6", len(got))
 	}
 }

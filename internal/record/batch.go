@@ -56,7 +56,12 @@ const (
 	// KeyRefSuite1 is suite 1's key reference: the sender's one-time key,
 	// then 16 bytes naming the receiver's offer.
 	KeyRefSuite1 = 33 + 16
-	// SealOverhead is what suite 1 adds to a body: the cipher's tag.
+	// KeyRefSuite2 is suite 2's key reference: the sender's run id, then
+	// the period number, which is never zero.
+	KeyRefSuite2 = RunIDSize + 4
+	// RunIDSize is the length of a run id.
+	RunIDSize = 16
+	// SealOverhead is what suites 1 and 2 add to a body: the cipher's tag.
 	SealOverhead = 16
 )
 
@@ -65,12 +70,20 @@ const (
 	TypeReserved  uint8 = 0
 	TypeIPPackets uint8 = 1
 	TypeOffer     uint8 = 2
+	// TypeHandover hands a member the secret of one period of the sender's
+	// topic traffic (docs/topic-sealing.md). It is never suite 0.
+	TypeHandover uint8 = 3
+	// TypeProbe is a probe of a quiet link or its answer: always sealed.
+	TypeProbe uint8 = 4
+	// Payload type 5 is unassigned: a record that bears it is skipped.
 )
 
 // Sealing suites.
 const (
 	SuiteNone    uint8 = 0
 	SuiteOneTime uint8 = 1
+	// SuiteTopic seals a batch on the topic under a sender's period key.
+	SuiteTopic uint8 = 2
 )
 
 // ErrCritical is a record with a key of 64 or above this reader does not
@@ -132,9 +145,25 @@ func (r *Batch) validateRest() error {
 		if len(r.Body) <= SealOverhead {
 			return fmt.Errorf("%w: suite 1 body of %d bytes cannot hold a sealed byte", ErrField, len(r.Body))
 		}
+	case SuiteTopic:
+		if len(r.KeyRef) != KeyRefSuite2 {
+			return fmt.Errorf("%w: suite 2 key reference is %d bytes, want %d", ErrField, len(r.KeyRef), KeyRefSuite2)
+		}
+		if [4]byte(r.KeyRef[RunIDSize:]) == ([4]byte{}) {
+			return fmt.Errorf("%w: suite 2 period is zero", ErrField)
+		}
+		if len(r.Body) <= SealOverhead {
+			return fmt.Errorf("%w: suite 2 body of %d bytes cannot hold a sealed byte", ErrField, len(r.Body))
+		}
+	}
+	if r.Type == TypeHandover && r.Suite == SuiteNone {
+		return fmt.Errorf("%w: a handover is always sealed", ErrField)
 	}
 	if r.Type == TypeOffer && r.Suite != SuiteNone {
 		return fmt.Errorf("%w: an offer is never sealed", ErrField)
+	}
+	if r.Type == TypeProbe && r.Suite == SuiteNone {
+		return fmt.Errorf("%w: a probe is always sealed", ErrField)
 	}
 	if r.Suite == SuiteNone {
 		switch r.Type {

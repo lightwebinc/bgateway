@@ -31,6 +31,7 @@ import (
 
 	"github.com/lightwebinc/bgateway/internal/carrier"
 	"github.com/lightwebinc/bgateway/internal/record"
+	"github.com/lightwebinc/bgateway/internal/seal"
 	"github.com/lightwebinc/bgateway/internal/stamp"
 )
 
@@ -56,6 +57,9 @@ const (
 	Sealed             // a sealed batch: nothing on the fabric is
 	BadBody            // not packets
 	Unavailable        // no verdict: the header source or the record of stamps used did not answer
+	NoKey              // sealed under a period key that is not held: the stamp was not looked at
+	Unopened           // sealed, stamped, and the key held does not open it
+	Closed             // in the clear, where clear traffic is not allowed
 	nReasons
 )
 
@@ -64,7 +68,8 @@ const (
 const NReasons = int(nReasons)
 
 var reasonNames = [nReasons]string{"ok", "oversize", "malformed", "shape", "sheet_miss", "bad_sheet", "not_allowed",
-	"duplicate", "double_use", "stale", "refused", "wrong_network", "type", "sealed", "bad_body", "unavailable"}
+	"duplicate", "double_use", "stale", "refused", "wrong_network", "type", "sealed", "bad_body", "unavailable",
+	"no_key", "unopened", "closed"}
 
 func (r Reason) String() string {
 	if r < nReasons {
@@ -109,6 +114,8 @@ type Batch struct {
 	// Carrier is the carrier's txid.
 	Carrier chainhash.Hash
 	Packets [][]byte
+	// Sealed says the batch came sealed under a period key.
+	Sealed bool
 }
 
 // DefaultMaxSheets bounds the sheets a Checker holds.
@@ -127,6 +134,14 @@ type Config struct {
 	// can name an admitted publisher, and is found out only at the
 	// signature.
 	Admit func(publisher [33]byte, network [32]byte) bool
+	// Clear, when set, says whether a batch in the clear is taken now. Nil
+	// takes it.
+	Clear func() bool
+	// Key, when set, finds the period key a batch sealed under suite 2
+	// names: the publisher the record claims, and its key reference. Nil
+	// refuses every sealed batch. A key it returns is used once, after the
+	// stamp, whatever becomes of it meanwhile.
+	Key func(publisher [33]byte, ref [record.KeyRefSuite2]byte) Opener
 	// MaxObject bounds an object; zero is stamp.MaxProof.
 	MaxObject int
 	// MaxSheets bounds the sheets held; zero is DefaultMaxSheets. The
@@ -135,6 +150,11 @@ type Config struct {
 	MaxSheets int
 	// Now is the clock; nil is time.Now.
 	Now func() time.Time
+}
+
+// Opener opens a sealed body: a period key as a member holds it.
+type Opener interface {
+	Open(seq uint64, aad, sealed []byte) ([]byte, error)
 }
 
 // The record of stamps used (Verifier.Policy.Seen) is wrapped by New in a
@@ -260,6 +280,15 @@ func (c *Checker) AddSheet(ctx context.Context, proof []byte) (chainhash.Hash, *
 }
 
 func (c *Checker) add(ctx context.Context, proof []byte) (*postage.Sheet, *Refusal) {
+	s, r, why := c.prove(ctx, proof)
+	if s == nil {
+		return nil, c.refuse(r, "%s", why)
+	}
+	return s, nil
+}
+
+// prove checks a sheet and holds it, or says why not. It counts nothing.
+func (c *Checker) prove(ctx context.Context, proof []byte) (*postage.Sheet, Reason, string) {
 	s, code, why := c.cfg.Verifier.AddSheet(ctx, proof, c.p)
 	if code != verify.Verified {
 		r := BadSheet
@@ -269,10 +298,10 @@ func (c *Checker) add(ctx context.Context, proof []byte) (*postage.Sheet, *Refus
 		case verify.Error:
 			r = Unavailable
 		}
-		return nil, c.refuse(r, "%s: %s", code, why)
+		return nil, r, fmt.Sprintf("%s: %s", code, why)
 	}
 	c.hold(s)
-	return s, nil
+	return s, 0, ""
 }
 
 func (c *Checker) hold(s *postage.Sheet) {
@@ -351,46 +380,86 @@ func (c *Checker) Check(ctx context.Context, obj []byte, network [32]byte) (*Bat
 		return nil, c.refuse(WrongNet, "the record is for network %x", rec.Network[:8])
 	case rec.Type != record.TypeIPPackets:
 		return nil, c.refuse(Type, "payload type %d", rec.Type)
-	case rec.Suite != record.SuiteNone:
-		return nil, c.refuse(Sealed, "suite %d", rec.Suite)
 	}
-	pkts, err := record.DecodePackets(rec.Body)
-	if err != nil {
-		return nil, c.refuse(BadBody, "%v", err)
+	// What the record's clear fields and this gateway's own state decide is
+	// decided here, before the stamp: a clear batch where none is allowed,
+	// a suite the topic does not carry, a period key that is not held.
+	var pkts [][]byte
+	var key Opener
+	noKey := false
+	switch rec.Suite {
+	case record.SuiteNone:
+		if c.cfg.Clear != nil && !c.cfg.Clear() {
+			return nil, c.refuse(Closed, "a batch in the clear")
+		}
+		if pkts, err = record.DecodePackets(rec.Body); err != nil {
+			return nil, c.refuse(BadBody, "%v", err)
+		}
+	case record.SuiteTopic:
+		if c.cfg.Key == nil {
+			return nil, c.refuse(Sealed, "suite %d", rec.Suite)
+		}
+		key = c.cfg.Key(pub, [record.KeyRefSuite2]byte(rec.KeyRef))
+		noKey = key == nil
+	default:
+		return nil, c.refuse(Sealed, "suite %d", rec.Suite)
 	}
 	claim := func(r *Refusal) *Refusal {
 		r.Sheet, r.Publisher, r.Claimed = pk.Sheet, pub, true
 		return r
 	}
-	c.mu.RLock()
-	s := c.held[pk.Sheet]
-	until, bad := c.bad[pk.Sheet]
-	c.mu.RUnlock()
-	if s == nil {
-		src := tx.Inputs[0].SourceTransaction
-		switch {
-		case src == nil:
-			return nil, claim(c.refuse(Miss, "sheet %s is not held", pk.Sheet))
-		case src.MerklePath == nil:
-			return nil, claim(c.refuse(BadSheet, "the sheet came with no Merkle path"))
-		case bad && c.cfg.Now().Before(until):
-			return nil, claim(c.refuse(BadSheet, "sheet %s was refused a moment ago", pk.Sheet))
-		}
-		// The sheet came with the object: check it, once, and hold it.
-		proof, err := src.AtomicBEEF(false)
-		if err != nil {
-			return nil, claim(c.refuse(BadSheet, "%v", err))
-		}
-		var r *Refusal
-		if s, r = c.add(ctx, proof); r != nil {
-			if r.Reason != Unavailable {
-				c.remember(pk.Sheet, r.Reason == BadSheet)
+	// The sheet: held, or come with the object and then checked on its own
+	// Merkle proof, once, and held.
+	var s *postage.Sheet
+	sheet := func(refuse func(Reason, string, ...any) *Refusal) *Refusal {
+		c.mu.RLock()
+		s = c.held[pk.Sheet]
+		until, bad := c.bad[pk.Sheet]
+		c.mu.RUnlock()
+		if s == nil {
+			src := tx.Inputs[0].SourceTransaction
+			switch {
+			case src == nil:
+				return claim(refuse(Miss, "sheet %s is not held", pk.Sheet))
+			case src.MerklePath == nil:
+				return claim(refuse(BadSheet, "the sheet came with no Merkle path"))
+			case bad && c.cfg.Now().Before(until):
+				return claim(refuse(BadSheet, "sheet %s was refused a moment ago", pk.Sheet))
 			}
-			return nil, claim(r)
+			// The sheet came with the object: check it, once, and hold it.
+			proof, err := src.AtomicBEEF(false)
+			if err != nil {
+				return claim(refuse(BadSheet, "%v", err))
+			}
+			var r Reason
+			var why string
+			if s, r, why = c.prove(ctx, proof); s == nil {
+				if r != Unavailable {
+					c.remember(pk.Sheet, r == BadSheet)
+				}
+				return claim(refuse(r, "%s", why))
+			}
+			if s.ID() != pk.Sheet {
+				return claim(refuse(BadSheet, "the sheet that came is not the one the carrier spends"))
+			}
 		}
-		if s.ID() != pk.Sheet {
-			return nil, claim(c.refuse(BadSheet, "the sheet that came is not the one the carrier spends"))
-		}
+		return nil
+	}
+	if noKey {
+		// The stamp is not looked at and stays unused. A sheet that rides
+		// the batch is taken all the same: it is proven by its own Merkle
+		// path, whoever holds a key, and it costs this check once a sheet,
+		// as it does for a batch that opens. Without it the batches that
+		// follow the handover would wait for the next one that carries it.
+		// What is wrong with the sheet is not this batch's refusal, and is
+		// not counted as one.
+		_ = sheet(func(r Reason, _ string, _ ...any) *Refusal { return &Refusal{Reason: r} })
+		r := c.refuse(NoKey, "no key for %x", rec.KeyRef)
+		r.Publisher, r.Claimed = pub, true
+		return nil, r
+	}
+	if r := sheet(c.refuse); r != nil {
+		return nil, r
 	}
 	st, code, why := c.cfg.Verifier.CheckOn(ctx, s, raw, c.p)
 	if code != verify.Verified {
@@ -414,10 +483,25 @@ func (c *Checker) Check(ctx context.Context, obj []byte, network [32]byte) (*Bat
 	// The stamp is recorded, and reaches the disk at the caller's next
 	// Sync: after a crash a batch from the last interval may be delivered
 	// once more, which IP allows.
+	if key != nil {
+		// A sealed body is opened only now, as on a link: its sender has
+		// signed and paid for it.
+		plain, err := key.Open(rec.Seq, seal.AAD(record.Magic2, rec.Publisher, rec.Network, rec.Type, rec.Suite, rec.KeyRef), rec.Body)
+		if err != nil {
+			rf := c.refuse(Unopened, "the key held does not open it")
+			rf.Sheet = pk.Sheet
+			return nil, rf
+		}
+		if pkts, err = record.DecodePackets(plain); err != nil {
+			rf := c.refuse(BadBody, "%v", err)
+			rf.Sheet = pk.Sheet
+			return nil, rf
+		}
+	}
 	c.Counters.Accepted.Add(1)
 	c.Counters.Packets.Add(uint64(len(pkts)))
 	return &Batch{Publisher: rec.Publisher, Network: rec.Network, Seq: rec.Seq, Created: rec.Created,
-		Sheet: pk.Sheet, Vout: pk.Vout, Carrier: st.Carrier, Packets: pkts}, nil
+		Sheet: pk.Sheet, Vout: pk.Vout, Carrier: st.Carrier, Packets: pkts, Sealed: key != nil}, nil
 }
 
 // ErrSize is an object Mint built that is larger than a router takes.
@@ -443,8 +527,16 @@ func Mint(ctx context.Context, w wallet.Interface, originator string, identity [
 	if err != nil {
 		return nil, none, err
 	}
-	rec := &record.Batch{Publisher: identity, Network: network, Seq: seq, SheetKey: st.Key,
-		Type: record.TypeIPPackets, Suite: record.SuiteNone, Body: body, Created: created}
+	return MintRecord(ctx, w, originator, st, &record.Batch{Publisher: identity, Network: network, Seq: seq,
+		Type: record.TypeIPPackets, Suite: record.SuiteNone, Body: body, Created: created}, withSheet)
+}
+
+// MintRecord makes one object from a batch record on the stamp, whose sheet
+// key it writes into the record: Mint, for a record built elsewhere (a
+// sealed one).
+func MintRecord(ctx context.Context, w wallet.Interface, originator string, st Stamp, rec *record.Batch, withSheet bool) ([]byte, chainhash.Hash, error) {
+	var none chainhash.Hash
+	rec.SheetKey = st.Key
 	payload, err := rec.Encode()
 	if err != nil {
 		return nil, none, err

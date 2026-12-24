@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/lightwebinc/bcommon/cbor"
 )
@@ -89,6 +90,7 @@ func TestBatchRefusals(t *testing.T) {
 		"sealed offer":         {func(r *Batch) { r.Type = TypeOffer; r.Suite = 9 }, ErrField},
 		"clear body not array": {func(r *Batch) { r.Body = []byte{0x01} }, ErrShape},
 		"bad padding":          {func(r *Batch) { r.Body = append(r.Body, 1) }, ErrMalformed},
+		"clear probe":          {func(r *Batch) { r.Type = TypeProbe; r.Body = Probe(ProbeAsk) }, ErrField},
 		"bad offer":            {func(r *Batch) { r.Type = TypeOffer; r.Body = make([]byte, OfferLen) }, ErrField},
 		"publisher not a key":  {func(r *Batch) { r.Publisher[0] = 4 }, ErrField},
 		"unknown key 64":       {func(r *Batch) { r.Unknown = map[uint64]RawMessage{64: {0x01}} }, ErrField},
@@ -109,6 +111,70 @@ func TestBatchRefusals(t *testing.T) {
 
 // TestBatchCritical: a key of 64 or above refuses the record on decode, and a
 // version 1 record is not a version 2 one.
+// TestProbeBody: a probe's body is 1 to MaxProbe bytes and its first byte
+// says which it is; a sealed probe is a record like any other.
+func TestProbeBody(t *testing.T) {
+	for _, k := range []byte{ProbeAsk, ProbeAnswer} {
+		if got, err := ParseProbe(Probe(k)); err != nil || got != k {
+			t.Fatalf("probe %d: %d, %v", k, got, err)
+		}
+	}
+	if got, err := ParseProbe(append(Probe(ProbeAsk), make([]byte, MaxProbe-1)...)); err != nil || got != ProbeAsk {
+		t.Fatalf("a probe with bytes after the first: %d, %v", got, err)
+	}
+	for _, b := range [][]byte{nil, make([]byte, MaxProbe+1)} {
+		if _, err := ParseProbe(b); !errors.Is(err, ErrBounds) {
+			t.Fatalf("a probe of %d bytes: %v", len(b), err)
+		}
+	}
+	r := sampleBatch(t)
+	r.Type, r.Suite, r.KeyRef, r.Body = TypeProbe, SuiteOneTime, append(r.Publisher[:], make([]byte, 16)...), make([]byte, SealOverhead+1)
+	b, err := r.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if back, err := DecodeBatch(b); err != nil || back.Type != 4 {
+		t.Fatalf("a sealed probe: %v", err)
+	}
+}
+
+// TestOfferProbe: an offer's record states a probe interval under a key a
+// reader may ignore, and one that states none, or something else there,
+// states none.
+func TestOfferProbe(t *testing.T) {
+	r := sampleBatch(t)
+	if _, ok := OfferedProbe(r); ok {
+		t.Fatal("a record with no key 10 states an interval")
+	}
+	r.Unknown = OfferProbe(1500 * time.Millisecond)
+	b, err := r.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	back, err := DecodeBatch(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d, ok := OfferedProbe(back); !ok || d != 1500*time.Millisecond || KOfferProbe != 10 {
+		t.Fatalf("the interval read back: %s, %v", d, ok)
+	}
+	// A count of milliseconds too large for a duration states nothing: as
+	// nanoseconds this one would wrap to a little over ten seconds.
+	big := OfferProbe(0)
+	big[KOfferProbe], err = cbor.Encode(uint64(18446744073710 + 10000))
+	if err != nil {
+		t.Fatal(err)
+	}
+	back.Unknown = big
+	if d, ok := OfferedProbe(back); ok {
+		t.Fatalf("a count that wraps read as %s", d)
+	}
+	back.Unknown[KOfferProbe] = RawMessage{0x41, 0x01} // a byte string
+	if _, ok := OfferedProbe(back); ok {
+		t.Fatal("a byte string read as an interval")
+	}
+}
+
 func TestBatchCritical(t *testing.T) {
 	r := sampleBatch(t)
 	b, _ := r.Encode()
@@ -184,6 +250,92 @@ func TestPacketsBody(t *testing.T) {
 	if _, err := ParseOffer(enc[:38]); !errors.Is(err, ErrField) {
 		t.Fatalf("a version 1 length: %v", err)
 	}
+}
+
+// TestSuite2AndHandover: the record's rules for suite 2 and payload type 3,
+// and the handover body, each bound from both sides.
+func TestSuite2AndHandover(t *testing.T) {
+	ref := func(n int, period byte) []byte {
+		b := make([]byte, n)
+		b[n-1] = period
+		return b
+	}
+	for name, c := range map[string]struct {
+		typ, suite uint8
+		ref        []byte
+		body       int
+		ok         bool
+	}{
+		"suite 2":                       {TypeIPPackets, SuiteTopic, ref(20, 1), 17, true},
+		"suite 2, 19 byte reference":    {TypeIPPackets, SuiteTopic, ref(19, 1), 17, false},
+		"suite 2, 21 byte reference":    {TypeIPPackets, SuiteTopic, ref(21, 1), 17, false},
+		"suite 2, period 0":             {TypeIPPackets, SuiteTopic, ref(20, 0), 17, false},
+		"suite 2, a body of the tag":    {TypeIPPackets, SuiteTopic, ref(20, 1), 16, false},
+		"suite 2, another payload type": {200, SuiteTopic, ref(20, 1), 17, true},
+		"a handover in the clear":       {TypeHandover, SuiteNone, nil, 57, false},
+		"a handover, suite 2":           {TypeHandover, SuiteTopic, ref(20, 1), 73, true},
+		"a handover, an unknown suite":  {TypeHandover, 9, []byte{1}, 73, true},
+	} {
+		r := sampleBatch(t)
+		r.Type, r.Suite, r.KeyRef, r.Body = c.typ, c.suite, c.ref, make([]byte, c.body)
+		b, err := r.Encode()
+		if (err == nil) != c.ok {
+			t.Errorf("%s: %v", name, err)
+		}
+		if err == nil {
+			if _, err := DecodeBatch(b); err != nil {
+				t.Errorf("%s: decode: %v", name, err)
+			}
+		}
+	}
+	h := Handover{Period: 7, NotAfter: 1_900_000_000}
+	for i := range h.Run {
+		h.Run[i] = byte(0xc0 + i)
+	}
+	for i := range h.Hand {
+		h.Hand[i] = byte(i + 1)
+	}
+	enc := h.Bytes()
+	if back, err := ParseHandover(enc); err != nil || back != h || len(enc) != 57 || enc[0] != 1 {
+		t.Fatalf("handover: %v", err)
+	}
+	if !bytes.Equal(enc[1:17], h.Run[:]) || binary.BigEndian.Uint32(enc[17:]) != 7 || !bytes.Equal(enc[21:53], h.Hand[:]) ||
+		binary.BigEndian.Uint32(enc[53:]) != h.NotAfter {
+		t.Fatalf("handover layout: %x", enc)
+	}
+	if k := h.KeyRef(); !bytes.Equal(k[:16], h.Run[:]) || binary.BigEndian.Uint32(k[16:]) != 7 {
+		t.Fatalf("key reference %x", k)
+	}
+	for name, bad := range map[string][]byte{
+		"56 bytes":  enc[:56],
+		"58 bytes":  append(bytes.Clone(enc), 0),
+		"version 0": append([]byte{0}, enc[1:]...),
+		"version 2": append([]byte{2}, enc[1:]...),
+		"period 0":  append(append(bytes.Clone(enc[:17]), 0, 0, 0, 0), enc[21:]...),
+		"empty":     nil,
+	} {
+		if got, err := ParseHandover(bad); !errors.Is(err, ErrField) || got != (Handover{}) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+func FuzzParseHandover(f *testing.F) {
+	h := Handover{Period: 1, NotAfter: 1}
+	f.Add(h.Bytes())
+	f.Add([]byte{1})
+	f.Fuzz(func(t *testing.T, in []byte) {
+		got, err := ParseHandover(in)
+		if err != nil {
+			if got != (Handover{}) {
+				t.Fatal("a refused handover left fields behind")
+			}
+			return
+		}
+		if len(in) != HandoverLen || got.Period == 0 || !bytes.Equal(got.Bytes(), in) {
+			t.Fatalf("an accepted handover does not encode back: %x", in)
+		}
+	})
 }
 
 func FuzzDecodeBatch(f *testing.F) {

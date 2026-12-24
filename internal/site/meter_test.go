@@ -117,9 +117,17 @@ func TestMetersAgree(t *testing.T) {
 			}
 		}
 		// b's own two links, and nothing between b1 and b2: gateways of
-		// one site do not link.
+		// one site hold no link with each other.
 		if len(got[b]) != 2 {
 			t.Fatalf("gateway of site b meters %d links", len(got[b]))
+		}
+		for _, other := range []*gw{b1, b2} {
+			if other == b {
+				continue
+			}
+			if b.n.view.Load().peers[other.id] != nil {
+				t.Fatal("two gateways of one site hold a link")
+			}
 		}
 	}
 	if aSent != a.n.Counters.OutUnicast.Load() || aRecv != a.n.Counters.InPackets.Load() || len(got[a]) != 4 {
@@ -150,13 +158,13 @@ func TestMeterCountsOnlyWhatCrossed(t *testing.T) {
 		g.tap = tap
 		w.start(g, tab, false)
 	}
-	wait(t, "the link", func() bool { return a.n.peers[b1.id].up() && b1.n.peers[a.id].up() })
+	wait(t, "the link", func() bool { return a.n.view.Load().peers[b1.id].up() && b1.n.view.Load().peers[a.id].up() })
 	for i := range 10 {
 		a.n.Out(udp("2001:db8:a::10", "2001:db8:b::10", uint16(i), 200))
 	}
 	wait(t, "delivery", func() bool { return b1.n.Counters.InDelivered.Load() == 10 })
 	b1.stop()
-	wait(t, "the sender to see the link down", func() bool { return !a.n.peers[b1.id].up() })
+	wait(t, "the sender to see the link down", func() bool { return !a.n.view.Load().peers[b1.id].up() })
 	for i := range 10 {
 		a.n.Out(udp("2001:db8:a::10", "2001:db8:b::10", uint16(i), 200))
 	}
@@ -205,14 +213,14 @@ func TestMeterReceiverRefused(t *testing.T) {
 		g.tap = tap
 		w.start(g, tab, false)
 	}
-	wait(t, "the link", func() bool { return a.n.peers[b1.id].up() && b1.n.peers[a.id].up() })
+	wait(t, "the link", func() bool { return a.n.view.Load().peers[b1.id].up() && b1.n.view.Load().peers[a.id].up() })
 	// Straight onto the link, past a's own checks at its device.
 	junk := [][]byte{
 		udp("2001:db8:c::10", "2001:db8:b::10", 1, 500), // a source a holds no grant for
 		udp("2001:db8:a::10", "2001:db8:a::20", 2, 700), // to an address b1 holds no grant for
 	}
 	for _, p := range junk {
-		a.n.peers[b1.id].q <- p
+		a.n.view.Load().peers[b1.id].q <- p
 	}
 	c := &b1.n.Counters
 	wait(t, "the refusals", func() bool { return c.InSource.Load() == 1 && c.InNotOurs.Load() == 1 })
@@ -254,7 +262,7 @@ func TestMeterSendFailed(t *testing.T) {
 	a.tap = tap
 	n := w.network(a, tab, false)
 	t.Cleanup(n.Close)
-	p := n.peers[b1.id]
+	p := n.view.Load().peers[b1.id]
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { n.sendLoop(ctx, p); close(done) }()

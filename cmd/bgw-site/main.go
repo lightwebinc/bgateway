@@ -9,14 +9,19 @@
 //	bgw-site grants show   -in FILE
 //	bgw-site grants verify -in FILE -topic NAME -topic-proof FILE -headers FILE
 //
-// A network is a provable topic. Its owner signs a static file of member
-// grants and route records (grants sign); every gateway of the network
-// reads it at start. Packets for a destination a route names go straight
-// to that route's gateway on a sealed link; with "allow_clear_topic", every
-// other packet goes to the network's topic. The plane names a topic in at
-// most 64 bytes and a provable name is longer, so a network on the topic
-// is carried under a short carry name of its own ("plane.topic"); the
-// network a batch belongs to is the one its signed record names.
+// A network is a provable topic. Its member grants and route records come
+// from one of two sources. The owner signs a static file of them (grants
+// sign) that every gateway of the network reads at start; or they are
+// single signed records that overlay hosts hold, which a gateway reads at
+// start and follows while it runs, from those hosts and from the network's
+// control topic ("records" in the configuration). Packets for a destination a route names go straight
+// to that route's gateway on a sealed link; every other packet goes to the
+// network's topic, sealed under a key only the members hold, or in the
+// clear where the owner and "allow_clear_topic" both say so
+// (docs/topic-sealing.md). The plane names a topic in at most 64 bytes and
+// a provable name is longer, so a network on the topic is carried under a
+// short carry name of its own ("plane.topic"); the network a batch belongs
+// to is the one its signed record names.
 // docs/site.md describes the configuration, the static file and every
 // counter.
 //
@@ -38,6 +43,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -47,20 +53,30 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/bsv-blockchain/go-sdk/transaction/chaintracker"
 	"github.com/lightwebinc/bcommon/bca"
+	"github.com/lightwebinc/bcommon/nodeapi"
 	"github.com/lightwebinc/bcommon/postage"
 	"github.com/lightwebinc/bcommon/verify"
+	"github.com/lightwebinc/borg/hostclient"
+	"github.com/lightwebinc/borg/nodespend"
+	"github.com/lightwebinc/borg/reader"
+	"github.com/lightwebinc/bvpc/vrec"
 	"github.com/lightwebinc/shard-common/objfmt"
 
+	"github.com/lightwebinc/bgateway/internal/announce"
 	"github.com/lightwebinc/bgateway/internal/attach"
+	"github.com/lightwebinc/bgateway/internal/chain"
 	"github.com/lightwebinc/bgateway/internal/emit"
 	"github.com/lightwebinc/bgateway/internal/flowtap"
 	"github.com/lightwebinc/bgateway/internal/fwd"
 	"github.com/lightwebinc/bgateway/internal/grants"
 	"github.com/lightwebinc/bgateway/internal/lab"
 	"github.com/lightwebinc/bgateway/internal/link"
+	"github.com/lightwebinc/bgateway/internal/members"
 	"github.com/lightwebinc/bgateway/internal/realtree"
 	"github.com/lightwebinc/bgateway/internal/record"
+	"github.com/lightwebinc/bgateway/internal/records"
 	"github.com/lightwebinc/bgateway/internal/site"
 	"github.com/lightwebinc/bgateway/internal/stamp"
 )
@@ -109,10 +125,44 @@ type attachment struct {
 }
 
 type network struct {
-	Name          string       `json:"name"`
-	Topic         string       `json:"topic"`
-	TopicProof    string       `json:"topic_proof"`
-	Grants        string       `json:"grants"`
+	Name       string `json:"name"`
+	Topic      string `json:"topic"`
+	TopicProof string `json:"topic_proof"`
+	Grants     string `json:"grants"`
+	// Records names the overlay hosts the network's grants and routes are
+	// read from, as signed records, while the gateway runs: the other
+	// source, in place of "grants".
+	Records struct {
+		Hosts        []string `json:"hosts"`
+		AllowOneHost bool     `json:"allow_one_host"`
+		Every        dur      `json:"every"`
+		// ResetFloors lets the network start once with the floors it kept
+		// gone: the operator's word, to be taken out again.
+		ResetFloors bool `json:"reset_floors"`
+		// Peers are the networks this one peers with that are not networks
+		// of this gateway: for each, the gateway reads that owner's
+		// peering record about this network from the same hosts, and
+		// checks it under that network's own ownership proof.
+		Peers []peerNetwork `json:"peers"`
+	} `json:"records"`
+	// Members says how the network's group (the borg group its network
+	// record names) is read. Without it the group is not read, and every
+	// key with a live grant is a member.
+	Members struct {
+		// Hosts are the borg hosts asked for the group's records.
+		Hosts        []string `json:"hosts"`
+		AllowOneHost bool     `json:"allow_one_host"`
+		// Chain are the chain views asked which transaction spent an
+		// output: each one node's asset API ("asset:http://node:8090").
+		// An "unspent" is taken when two of them answer, or one with
+		// AllowOneChain.
+		Chain         []string `json:"chain"`
+		AllowOneChain bool     `json:"allow_one_chain"`
+		Every         dur      `json:"every"`
+		// ResetFloor lets the network start once with what it had seen
+		// of the group gone: the operator's word, to be taken out again.
+		ResetFloor bool `json:"reset_floor"`
+	} `json:"members"`
 	Home          string       `json:"home"`
 	State         string       `json:"state"`
 	VRF           string       `json:"vrf"`
@@ -123,10 +173,15 @@ type network struct {
 	Address       netip.Addr   `json:"address"`
 	RouteProtocol int          `json:"route_protocol"`
 	Attachments   []attachment `json:"attachments"`
-	Link          struct {
+	// mtuSet and deviceSet say the configuration gave "mtu" and
+	// "device_mtu": a network on records reads its size limit from its
+	// network record, and sizes its device by it when not told.
+	mtuSet, deviceSet bool
+	Link              struct {
 		Listen string `json:"listen"`
 		Period dur    `json:"period"`
 		Retry  dur    `json:"retry"`
+		Probe  dur    `json:"probe"`
 	} `json:"link"`
 	Plane struct {
 		Submit         string   `json:"submit"`
@@ -139,19 +194,154 @@ type network struct {
 	BatchPackets    int  `json:"batch_packets"`
 	BatchWait       dur  `json:"batch_wait"`
 	SheetEvery      int  `json:"sheet_every"`
+	// Bounds are what this network may use of a gateway it shares with
+	// others (site.Bounds). A zero, or nothing, is the default.
+	Bounds struct {
+		Queue           int     `json:"queue"`
+		Checks          int     `json:"checks"`
+		DeliverQueue    int     `json:"deliver_queue"`
+		StampsPerSecond float64 `json:"stamps_per_second"`
+	} `json:"bounds"`
 }
 
+// peerNetwork is a network that one of this gateway's networks peers with,
+// and that the gateway is no member of.
+type peerNetwork struct {
+	Topic      string `json:"topic"`
+	TopicProof string `json:"topic_proof"`
+	// Hosts are the overlay hosts asked for the peer's record; none is
+	// the network's own "records.hosts", which then carry both networks.
+	Hosts []string `json:"hosts"`
+	// ResetFloors lets the network start once with the floor it kept for
+	// this peer's record gone.
+	ResetFloors bool `json:"reset_floors"`
+}
+
+// maxPeers bounds "records.peers".
+const maxPeers = 16
+
+// peerBook is where the networks of one gateway find each other's peering
+// records: a network that peers with another network of the same gateway
+// reads that owner's record from the records the other network holds. It
+// never holds its lock while it waits for a network's records.
+type peerBook struct {
+	mu   sync.RWMutex
+	srcs map[[32]byte]*records.Source
+}
+
+// add enters a network's records, and has every other network told when
+// its peering records change.
+func (b *peerBook) add(id [32]byte, s *records.Source) {
+	b.mu.Lock()
+	if b.srcs == nil {
+		b.srcs = map[[32]byte]*records.Source{}
+	}
+	b.srcs[id] = s
+	b.mu.Unlock()
+	s.OnPeerings(func() { b.kick(id) })
+	// The networks entered before it may now find a record they waited for.
+	b.kick(id)
+}
+
+// remove takes out a network that has stopped: its records answer for no
+// peering any longer.
+func (b *peerBook) remove(id [32]byte) {
+	b.mu.Lock()
+	delete(b.srcs, id)
+	b.mu.Unlock()
+	b.kick(id)
+}
+
+// kick tells every network but one to work out again what is in force.
+func (b *peerBook) kick(but [32]byte) {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	for id, s := range b.srcs {
+		if id != but {
+			s.Kick()
+		}
+	}
+}
+
+// theirs is the peering record the network peer holds about another, or nil.
+func (b *peerBook) theirs(peer, about [32]byte) *vrec.Peering {
+	b.mu.RLock()
+	s := b.srcs[peer]
+	b.mu.RUnlock()
+	if s == nil {
+		return nil
+	}
+	return s.Peering(about)
+}
+
+// bounds is the network's bounds as the site package takes them.
+func (n *network) bounds() site.Bounds {
+	return site.Bounds{Queue: n.Bounds.Queue, Checks: n.Bounds.Checks, Inbox: n.Bounds.DeliverQueue, StampsPerSecond: n.Bounds.StampsPerSecond}
+}
+
+// provable reports whether the network's topic is a provable name, whole:
+// the prefix alone says nothing.
+func (n *network) provable() bool {
+	_, _, err := postage.ParseTopicName(n.Topic)
+	return err == nil
+}
+
+// carry is the name the plane carries the network's data topic under, or
+// "" when it has none: the network does not use its topic then. A provable
+// name is longer than the plane carries, so the carry name is always
+// "plane.topic"; a network whose topic is not a provable name has none,
+// whatever is set, since nothing would say whose batches its checker took.
+func (n *network) carry() string {
+	if !n.provable() {
+		return ""
+	}
+	return n.Plane.Topic
+}
+
+// topicWarnings says, for each network whose topic is not a provable name,
+// that its topic is not used.
+func topicWarnings(c *config) (out []string) {
+	for i := range c.Networks {
+		if n := &c.Networks[i]; !n.provable() {
+			out = append(out, fmt.Sprintf("%s: %q is not a provable topic name (%s<sheet txid>_<n>): the network's topic is not used", n.Name, n.Topic, postage.TopicPrefix))
+		}
+	}
+	return out
+}
+
+// fromRecords reports whether the network reads records, not a static file.
+func (n *network) fromRecords() bool { return len(n.Records.Hosts) > 0 }
+
+// readsGroup says whether the network's group is read.
+func (n *network) readsGroup() bool { return len(n.Members.Hosts) > 0 }
+
 type config struct {
-	Headers  string    `json:"headers"`
-	MinValue *uint64   `json:"min_value"`
-	MaxAge   *uint32   `json:"max_age"`
-	Networks []network `json:"networks"`
+	Headers string `json:"headers"`
+	// HeaderSource is the header daemon on this host, which follows the
+	// chain, in place of the headers file; HeaderNetwork is the network
+	// whose work floor its headers are held to ("main", "test" or
+	// "regtest"; empty is main).
+	HeaderSource  string    `json:"header_source"`
+	HeaderNetwork string    `json:"header_network"`
+	MinValue      *uint64   `json:"min_value"`
+	MaxAge        *uint32   `json:"max_age"`
+	Networks      []network `json:"networks"`
 	// Plane is what the gateway's networks share: one delivery listener
 	// for every network that takes batches from its topic.
 	Plane struct {
 		Deliver        string `json:"deliver"`
 		MaxConnections int    `json:"max_connections"`
 	} `json:"plane"`
+	// Interest is the gateway's own topic interest (BRC-223, signed
+	// mode): with Upstreams set it tells the hop above which topics its
+	// networks want. Without it nothing is announced.
+	Interest struct {
+		Upstreams []string `json:"upstreams"`
+		Bind      string   `json:"bind"`
+		KeyFile   string   `json:"key_file"`
+		DeliverTo string   `json:"deliver_to"`
+		Lifetime  dur      `json:"lifetime"`
+	} `json:"interest"`
 	// Meter is the link meter: what each link carried, both ways, as
 	// bflow flow5-v1 leaves on a loopback listener (docs/bflow-seam.md).
 	Meter struct {
@@ -159,6 +349,9 @@ type config struct {
 		Period dur    `json:"period"`
 		Ring   int    `json:"ring"`
 	} `json:"meter"`
+	// book is where the gateway's networks find each other's peering
+	// records.
+	book peerBook
 }
 
 func readBounded(path string, limit int64) ([]byte, error) {
@@ -199,10 +392,30 @@ func loadConfig(path string) (*config, error) {
 			*p = filepath.Join(dir, *p)
 		}
 	}
-	abs(&c.Headers)
+	if c.Headers != "" {
+		abs(&c.Headers)
+	}
+	if len(c.Interest.Upstreams) > 0 {
+		if c.Interest.KeyFile == "" {
+			return nil, errors.New(`"interest.key_file" is required with "interest.upstreams": the interest is signed`)
+		}
+		abs(&c.Interest.KeyFile)
+		if _, err := interestConfig(&c, nil); err != nil {
+			return nil, err
+		}
+	} else if c.Interest.Bind != "" || c.Interest.KeyFile != "" || c.Interest.DeliverTo != "" || c.Interest.Lifetime != 0 {
+		return nil, errors.New(`"interest" is set without "interest.upstreams"`)
+	}
+	if c.HeaderSource != "" {
+		if _, err := chain.Open(c.HeaderSource, c.HeaderNetwork); err != nil {
+			return nil, fmt.Errorf(`"header_source": %w`, err)
+		}
+	}
 	switch {
-	case c.Headers == "":
-		return nil, errors.New(`"headers" is required`)
+	case (c.Headers == "") == (c.HeaderSource == ""):
+		return nil, errors.New(`one of "headers" (a headers file, read once) and "header_source" (the header daemon on this host, which follows the chain) is required, and not both`)
+	case c.HeaderSource == "" && c.HeaderNetwork != "":
+		return nil, errors.New(`"header_network" is set without "header_source"`)
 	case len(c.Networks) == 0 || len(c.Networks) > maxNetworks:
 		return nil, fmt.Errorf("%d networks: 1 to %d", len(c.Networks), maxNetworks)
 	case c.MaxAge != nil && *c.MaxAge > 1<<31:
@@ -231,6 +444,7 @@ func loadConfig(path string) (*config, error) {
 			abs(p)
 		}
 		who := fmt.Sprintf("network %q", n.Name)
+		n.mtuSet, n.deviceSet = n.MTU != 0, n.DeviceMTU != 0
 		if n.MTU == 0 {
 			n.MTU = fwd.MinMTU
 		}
@@ -238,8 +452,30 @@ func loadConfig(path string) (*config, error) {
 			n.DeviceMTU = n.MTU
 		}
 		switch {
-		case n.Name == "" || n.Topic == "" || n.TopicProof == "" || n.Grants == "" || n.Home == "" || n.State == "":
-			return nil, fmt.Errorf(`%s: "name", "topic", "topic_proof", "grants", "home" and "state" are required`, who)
+		case n.Name == "" || n.Topic == "" || n.TopicProof == "" || n.Home == "" || n.State == "":
+			return nil, fmt.Errorf(`%s: "name", "topic", "topic_proof", "home" and "state" are required`, who)
+		case (n.Grants == "") == !n.fromRecords():
+			return nil, fmt.Errorf(`%s: one of "grants" (a static file) and "records.hosts" (overlay hosts) is required, and not both: one network uses one source`, who)
+		case !n.fromRecords() && (n.Records.AllowOneHost || n.Records.Every != 0 || n.Records.ResetFloors || len(n.Records.Peers) > 0):
+			return nil, fmt.Errorf(`%s: "records" is set without "records.hosts"`, who)
+		case len(n.Records.Hosts) > records.MaxHosts:
+			return nil, fmt.Errorf(`%s: at most %d "records.hosts"`, who, records.MaxHosts)
+		case len(n.Records.Hosts) == 1 && !n.Records.AllowOneHost:
+			return nil, fmt.Errorf(`%s: "records.hosts" names one host: name at least %d, from operators that are independent where there are any, or set "records.allow_one_host"`, who, records.MinHosts)
+		case time.Duration(n.Records.Every) != 0 && time.Duration(n.Records.Every) < records.MinEvery:
+			return nil, fmt.Errorf(`%s: "records.every" must be at least %s`, who, records.MinEvery)
+		case !n.readsGroup() && (n.Members.AllowOneHost || n.Members.AllowOneChain || len(n.Members.Chain) > 0 || n.Members.Every != 0 || n.Members.ResetFloor):
+			return nil, fmt.Errorf(`%s: "members" is set without "members.hosts"`, who)
+		case n.readsGroup() && !n.fromRecords():
+			return nil, fmt.Errorf(`%s: "members" is set on a network with a static file: the group is named by the network record, which only a network on records has`, who)
+		case n.readsGroup() && len(n.Members.Chain) == 0:
+			return nil, fmt.Errorf(`%s: "members.chain" is required: the group is read by following spends, which a node answers`, who)
+		case n.readsGroup() && len(n.Members.Chain) < members.MinChain && !n.Members.AllowOneChain:
+			return nil, fmt.Errorf(`%s: "members.chain" names one node: name at least %d, from operators that are independent where there are any, or set "members.allow_one_chain"`, who, members.MinChain)
+		case len(n.Members.Hosts) > members.MaxHosts || len(n.Members.Chain) > members.MaxHosts:
+			return nil, fmt.Errorf(`%s: at most %d "members.hosts" and "members.chain"`, who, members.MaxHosts)
+		case time.Duration(n.Members.Every) != 0 && time.Duration(n.Members.Every) < members.MinEvery:
+			return nil, fmt.Errorf(`%s: "members.every" must be at least %s`, who, members.MinEvery)
 		case !strings.HasPrefix(n.Topic, postage.TopicPrefix):
 			return nil, fmt.Errorf("%s: %q is not a provable topic (%s...): nothing would say whose network it is", who, n.Topic, postage.TopicPrefix)
 		case n.MTU < fwd.MinMTU || n.MTU > record.MaxPacketSize:
@@ -248,30 +484,85 @@ func loadConfig(path string) (*config, error) {
 			return nil, fmt.Errorf(`%s: "device_mtu" %d is below "mtu" %d`, who, n.DeviceMTU, n.MTU)
 		case time.Duration(n.Link.Period) != 0 && time.Duration(n.Link.Period) < 2*link.Skew:
 			return nil, fmt.Errorf(`%s: "link.period" must be at least %s`, who, 2*link.Skew)
+		case time.Duration(n.Link.Period) > site.MaxPeriod:
+			return nil, fmt.Errorf(`%s: "link.period" is at most %s: a topic key would live too long`, who, site.MaxPeriod)
 		case time.Duration(n.Link.Retry) != 0 && time.Duration(n.Link.Retry) < time.Second:
 			return nil, fmt.Errorf(`%s: "link.retry" must be at least 1s: every stream costs a stamp`, who)
+		case time.Duration(n.Link.Probe) != 0 && (time.Duration(n.Link.Probe) < link.MinProbe || time.Duration(n.Link.Probe) > link.MaxProbe):
+			return nil, fmt.Errorf(`%s: "link.probe" must be %s to %s: a quiet link costs a stamp each interval`, who, link.MinProbe, link.MaxProbe)
 		case n.BatchPackets < 0 || n.BatchPackets > site.MaxBatch || n.SheetEvery < 0 || n.BatchWait < 0:
 			return nil, fmt.Errorf(`%s: "batch_packets" is 1 to %d; "sheet_every" and "batch_wait" are not negative`, who, site.MaxBatch)
+		case n.bounds().Check() != nil:
+			return nil, fmt.Errorf(`%s: "bounds": "queue" is 1 to %d, "checks" 1 to %d, "deliver_queue" 1 to %d, and "stamps_per_second" is not negative (0, or nothing, is the default)`,
+				who, site.MaxQueue, site.MaxBatchChecks, site.MaxInbox)
 		case len(n.Plane.Copies) > 64:
 			return nil, fmt.Errorf(`%s: at most 64 "plane.copies"`, who)
 		case n.Plane.MaxConnections < 0 || n.Plane.MaxConnections > maxDeliverConns:
 			return nil, fmt.Errorf(`%s: "plane.max_connections" is 1 to %d (0 is %d)`, who, maxDeliverConns, site.DefaultDeliverConns)
 		case len(n.Plane.Topic) > 64:
 			return nil, fmt.Errorf(`%s: "plane.topic" is longer than 64 bytes`, who)
-		case len(n.Plane.Topic) == 0 && len(n.Topic) > 64 && n.AllowClearTopic:
-			return nil, fmt.Errorf(`%s: "plane.topic" is required: the plane names a topic in at most 64 bytes, and the network's provable name is longer`, who)
-		case !n.AllowClearTopic && (n.Plane.Topic != "" || n.Plane.Submit != "" || n.Plane.Deliver != "" || len(n.Plane.Copies) > 0):
-			return nil, fmt.Errorf(`%s: "plane" is set without "allow_clear_topic": nothing on the topic is sealed, so it is used only when asked for`, who)
+		case !n.provable() && (n.AllowClearTopic || n.Plane.Topic != "" || n.Plane.Submit != "" || len(n.Plane.Copies) > 0):
+			return nil, fmt.Errorf(`%s: %q is not a provable topic name, so the network's topic is not used, and "plane" or "allow_clear_topic" ask for it`, who, n.Topic)
+		case n.carry() == "" && (n.AllowClearTopic || n.Plane.Submit != "" || len(n.Plane.Copies) > 0 || (n.Plane.Deliver != "" && !n.fromRecords())):
+			return nil, fmt.Errorf(`%s: "plane.topic" is required: the plane names a topic in at most 64 bytes, and the network's provable name is longer (a network on records may set "plane.deliver" alone, for its control topic)`, who)
+		}
+		if len(n.Records.Peers) > maxPeers {
+			return nil, fmt.Errorf(`%s: at most %d "records.peers"`, who, maxPeers)
+		}
+		for j := range n.Records.Peers {
+			pn := &n.Records.Peers[j]
+			abs(&pn.TopicProof)
+			if _, _, err := postage.ParseTopicName(pn.Topic); err != nil || pn.TopicProof == "" || pn.Topic == n.Topic {
+				return nil, fmt.Errorf(`%s: "records.peers": each names another network by its provable "topic" and its "topic_proof"`, who)
+			}
+			for k := range j {
+				if n.Records.Peers[k].Topic == pn.Topic {
+					return nil, fmt.Errorf(`%s: "records.peers" names %q twice`, who, pn.Topic)
+				}
+			}
+			if len(pn.Hosts) > records.MaxHosts || (len(pn.Hosts) == 1 && !n.Records.AllowOneHost) {
+				return nil, fmt.Errorf(`%s: "records.peers": %q names one host, or more than %d: the rule of "records.hosts" holds`, who, pn.Topic, records.MaxHosts)
+			}
+			peerOnce := map[string]bool{}
+			for _, h := range pn.Hosts {
+				u, err := url.Parse(h)
+				if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || peerOnce[h] {
+					return nil, fmt.Errorf(`%s: "records.peers": %q is not an http or https base URL, or is named twice`, who, h)
+				}
+				peerOnce[h] = true
+			}
+		}
+		hostOnce := map[string]bool{}
+		for _, h := range n.Records.Hosts {
+			u, err := url.Parse(h)
+			if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || hostOnce[h] {
+				return nil, fmt.Errorf(`%s: "records.hosts": %q is not an http or https base URL, or is named twice`, who, h)
+			}
+			hostOnce[h] = true
+		}
+		if n.readsGroup() {
+			if _, err := borgHosts(n); err != nil {
+				return nil, fmt.Errorf(`%s: "members.hosts": %w`, who, err)
+			}
+			// Two nodes must agree that a state is unspent: one node named
+			// twice would be believed alone.
+			nodeOnce := map[string]bool{}
+			for _, spec := range n.Members.Chain {
+				node := strings.ToLower(strings.TrimRight(spec, "/"))
+				if !strings.HasPrefix(spec, "asset:") || strings.Contains(spec, ",") || nodeOnce[node] {
+					return nil, fmt.Errorf(`%s: "members.chain": %q is not one node's asset API ("asset:http://node:8090"), or is named twice`, who, spec)
+				}
+				nodeOnce[node] = true
+			}
 		}
 		keys := []string{"name " + n.Name, "topic " + n.Topic, "home " + n.Home, "state " + n.State}
-		if n.AllowClearTopic {
+		if carry := n.carry(); carry != "" {
 			// The plane tells networks apart by the name it carries each
 			// under: two under one name would each be shown the other's.
-			carry := n.Plane.Topic
-			if carry == "" {
-				carry = n.Topic
-			}
 			keys = append(keys, `the plane's name `+carry)
+		}
+		if n.fromRecords() {
+			keys = append(keys, `the plane's name `+vrec.CarryName(objfmt.TopicID(n.Topic)))
 		}
 		for _, k := range keys {
 			if was, ok := once[k]; ok {
@@ -279,13 +570,20 @@ func loadConfig(path string) (*config, error) {
 			}
 			once[k] = who
 		}
-		if n.AllowClearTopic {
+		if n.carry() != "" || n.fromRecords() {
 			shared++
 		}
 		kernel = append(kernel, kernelOf(n))
 	}
+	for i := range c.Networks {
+		for _, pn := range c.Networks[i].Records.Peers {
+			if was, ok := once["topic "+pn.Topic]; ok {
+				return nil, fmt.Errorf(`network %q: "records.peers" names %q, which is %s of this gateway: its peering records are read from that network's own records`, c.Networks[i].Name, pn.Topic, was)
+			}
+		}
+	}
 	if c.Plane.Deliver != "" && shared == 0 {
-		return nil, errors.New(`"plane.deliver" is set and no network has "allow_clear_topic": nothing would take what it brings`)
+		return nil, errors.New(`"plane.deliver" is set and no network has a carry name ("plane.topic") or "records": nothing would take what it brings`)
 	}
 	if err := attach.Validate(kernel); err != nil {
 		return nil, err
@@ -399,19 +697,220 @@ const maxDeliverConns = 4096
 
 // ready is a network whose files all checked.
 type ready struct {
-	cfg     *network
-	topic   *postage.Topic
-	table   *grants.Table
+	cfg   *network
+	topic *postage.Topic
+	table *grants.Table   // the static file's; nil on records
+	src   *records.Source // the records; nil on a static file
+	// watch are the records of the networks this one peers with and the
+	// gateway is no member of: one peering record each.
+	watch   []*records.Source
+	grp     *members.Group // the network's group; nil when it is not read
 	fwd     *fwd.Table
 	home    *realtree.Home
 	stamps  *realtree.Stamps
 	id      [33]byte
 	network [32]byte
 	sum     []byte // the hash of the table taken
+	// settings is what the network record in force at start says; on
+	// records only.
+	settings site.Settings
+	netSeq   uint64 // that record's sequence
+}
+
+// settingsOf is what a network record says every gateway agrees on.
+func settingsOf(n *vrec.Network) site.Settings {
+	return site.Settings{SizeLimit: int(n.SizeLimit), Period: time.Duration(n.Period) * time.Second, ClearTopic: n.ClearTopic}
+}
+
+// groupOf is the group a network record names.
+func groupOf(n *vrec.Network) members.Name {
+	return members.Name{Hall: n.Group.Hall, Origin: n.Group.Origin, ID: n.Group.ID}
+}
+
+// borgHosts are the borg hosts a network names, one client each.
+func borgHosts(n *network) ([]*hostclient.Client, error) {
+	least := members.MinHosts
+	if n.Members.AllowOneHost {
+		least = 1
+	}
+	return hostclient.Clients(n.Members.Hosts, hostclient.Options{Min: least})
+}
+
+// openGroup makes the reader of a network's group: borg's reader over the
+// borg hosts and the chain views the network names, and this gateway's
+// own headers. It asks nothing.
+func openGroup(n *network, tracker chain.Headers, check bool, logf func(string, ...any)) (*members.Group, error) {
+	return openGroupWith(n, tracker, check, logf, spendLimit)
+}
+
+// openGroupWith is openGroup with the time one node has for one question.
+func openGroupWith(n *network, tracker chain.Headers, check bool, logf func(string, ...any), limit time.Duration) (*members.Group, error) {
+	if h, ok := tracker.(*chain.Source); ok && !h.Hashes() {
+		return nil, errors.New(`"members" is set and "header_source" serves no header fields: a group is read against block hashes, which a header daemon's bare routes do not give (name its chaintracks: routes)`)
+	}
+	clients, err := borgHosts(n)
+	if err != nil {
+		return nil, err
+	}
+	var spends []reader.Spends
+	for _, spec := range n.Members.Chain {
+		view, err := nodeapi.ParseChain(spec, nodeapi.ChainOptions{Headers: tracker})
+		if err != nil {
+			return nil, err
+		}
+		node, ok := view.Spends.(*nodeapi.Asset)
+		if !ok {
+			return nil, fmt.Errorf(`"members.chain": %q is not a node's asset API`, spec)
+		}
+		// "Unspent" is as of the tip the same node names.
+		// The node's transaction and proof go with a "spent", so that it
+		// can be checked here and outweighs another node's "unspent".
+		src := &nodespend.Source{Spends: view, Tip: nodespend.AssetTip(node), Tx: view, Proofs: view}
+		spends = append(spends, members.Bounded(src, limit, members.DefaultEvery))
+	}
+	// An "unspent" is one node's word, so two must answer for it to be
+	// taken, unless the operator says one node is all there is.
+	need := members.MinChain
+	if n.Members.AllowOneChain {
+		need = 1
+	}
+	return members.New(members.Config{
+		Hosts: func(hall string) []reader.Host {
+			out := make([]reader.Host, len(clients))
+			for i, c := range clients {
+				out[i] = c.ForHall(hall)
+			}
+			return out
+		},
+		Spends: members.Agreed(need, spends...), Headers: tracker, File: filepath.Join(n.State, membersFile), ReadOnly: check,
+		Marker: filepath.Join(n.State, membersMarker), Reset: n.Members.ResetFloor,
+		Every: time.Duration(n.Members.Every), Logf: logf})
+}
+
+// spendLimit bounds one node's answer to one question of a group read: a
+// third of the read's own time, so one node that stalls leaves the others
+// time to answer.
+const spendLimit = members.DefaultTimeout / 3
+
+// membersFile is where a network that reads its group keeps, under its
+// "state", what it has seen of the group: the floor an older state of the
+// group is refused by.
+const membersFile = "members.seen"
+
+// checkInterest is what -check says of the interest key file: it is read
+// as the start would read it, and not made.
+func checkInterest(c *config, stderr io.Writer) error {
+	if len(c.Interest.Upstreams) == 0 {
+		return nil
+	}
+	found, err := announce.CheckKey(c.Interest.KeyFile)
+	switch {
+	case err != nil:
+		return fmt.Errorf("interest.key_file: %w", err)
+	case !found:
+		_, _ = fmt.Fprintf(stderr, "bgw-site: interest: there is no key file at %s yet: the first start makes it, and the hops must then list its public key\n", c.Interest.KeyFile)
+	}
+	return nil
+}
+
+// deliverWarning says, when "interest.deliver_to" is set, whether it names
+// a place this gateway listens for delivery records ("plane.deliver", the
+// shared one or a network's): the same port, and the same address unless
+// the listener takes every address. It is a warning and not a refusal,
+// since an address may be mapped on the way here.
+func deliverWarning(c *config) string {
+	if c.Interest.DeliverTo == "" {
+		return ""
+	}
+	to, err := netip.ParseAddrPort(c.Interest.DeliverTo)
+	if err != nil {
+		return ""
+	}
+	listens := []string{c.Plane.Deliver}
+	for i := range c.Networks {
+		listens = append(listens, c.Networks[i].Plane.Deliver)
+	}
+	var named []string
+	for _, l := range listens {
+		if l == "" {
+			continue
+		}
+		named = append(named, l)
+		host, port, err := net.SplitHostPort(l)
+		if err != nil || port != strconv.Itoa(int(to.Port())) {
+			continue
+		}
+		if a, err := netip.ParseAddr(host); host == "" || (err == nil && (a.IsUnspecified() || a == to.Addr())) {
+			return ""
+		}
+	}
+	if len(named) == 0 {
+		return fmt.Sprintf(`"interest.deliver_to" is %s and no "plane.deliver" is set: the hop would deliver to a place where this gateway does not listen`, to)
+	}
+	return fmt.Sprintf(`"interest.deliver_to" is %s, which is not where this gateway listens for delivery records ("plane.deliver": %s): unless the address is mapped on the way, what the hop delivers arrives nowhere`, to, strings.Join(named, ", "))
+}
+
+// interestConfig reads the "interest" block.
+func interestConfig(c *config, logf func(string, ...any)) (announce.Config, error) {
+	out := announce.Config{KeyFile: c.Interest.KeyFile, Lifetime: time.Duration(c.Interest.Lifetime), Label: c.Interest.Bind, Logf: logf}
+	for _, u := range c.Interest.Upstreams {
+		ap, err := netip.ParseAddrPort(u)
+		if err != nil {
+			return out, fmt.Errorf(`"interest.upstreams": %q is not an IP address and a port`, u)
+		}
+		out.Upstreams = append(out.Upstreams, ap)
+	}
+	if len(out.Upstreams) > announce.MaxUpstreams {
+		return out, fmt.Errorf(`at most %d "interest.upstreams"`, announce.MaxUpstreams)
+	}
+	for _, f := range []struct {
+		name string
+		s    string
+		dst  *netip.AddrPort
+	}{{"bind", c.Interest.Bind, &out.Bind}, {"deliver_to", c.Interest.DeliverTo, &out.DeliverTo}} {
+		if f.s == "" {
+			continue
+		}
+		ap, err := netip.ParseAddrPort(f.s)
+		if err != nil {
+			return out, fmt.Errorf(`"interest.%s": %q is not an IP address and a port`, f.name, f.s)
+		}
+		*f.dst = ap
+	}
+	if out.Lifetime < 0 || out.Lifetime > 24*time.Hour {
+		return out, errors.New(`"interest.lifetime" is 0 to 24h`)
+	}
+	return out, nil
+}
+
+// wanted are the topics a network wants from the multicast network, by the
+// names the plane carries them under: its data topic when it takes packets
+// from the topic, and its control topic when it is on records.
+func wanted(r *ready) []string {
+	var out []string
+	if carry := r.cfg.carry(); carry != "" {
+		out = append(out, carry)
+	}
+	if r.src != nil {
+		out = append(out, vrec.CarryName(r.network))
+	}
+	return out
+}
+
+// membersMarker is the file, beside membersFile, that says it was kept: a
+// start that finds the marker and no file does not go on.
+const membersMarker = "members.kept"
+
+// yesNo is how a permission reads in a log line.
+func yesNo(b bool) string {
+	if b {
+		return "allowed"
+	}
+	return "not allowed"
 }
 
 // proveTopic checks a topic's ownership proof against the headers.
-func proveTopic(ctx context.Context, tracker *lab.HeaderStore, name, proofPath string) (*postage.Topic, error) {
+func proveTopic(ctx context.Context, tracker chaintracker.ChainTracker, name, proofPath string) (*postage.Topic, error) {
 	proof, err := readBounded(proofPath, stamp.MaxProof)
 	if err != nil {
 		return nil, err
@@ -424,53 +923,161 @@ func proveTopic(ctx context.Context, tracker *lab.HeaderStore, name, proofPath s
 	return topic, nil
 }
 
-// prepare checks everything a network names: the topic's proof, the static
-// file under the owner the proof names, and the home. The caller closes
-// the home.
-func prepare(ctx context.Context, c *config, n *network, tracker *lab.HeaderStore, now time.Time, stderr io.Writer) (*ready, error) {
+// prepare checks everything a network names: the topic's proof, the home,
+// and the network's grants and routes, from the static file under the
+// owner the proof names or from the records its overlay hosts hold. With
+// check set nothing is written. The caller closes the home.
+func prepare(ctx context.Context, c *config, n *network, tracker chain.Headers, now time.Time, check bool, stderr io.Writer) (r *ready, err error) {
 	topic, err := proveTopic(ctx, tracker, n.Topic, n.TopicProof)
 	if err != nil {
 		return nil, err
-	}
-	file, err := readBounded(n.Grants, grants.MaxFile)
-	if err != nil {
-		return nil, err
-	}
-	last, lastSum, err := lastSequence(n.State)
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", filepath.Join(n.State, seqFile), err)
-	}
-	table, err := grants.Verify(file, topic.Owner, topic.ID, now, last)
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", n.Grants, err)
-	}
-	sum, err := tableHash(table)
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", n.Grants, err)
-	}
-	// One sequence is one table: a second table under the sequence already
-	// taken is the owner's mistake or someone's old key at work.
-	if table.Sequence == last && lastSum != nil && !bytes.Equal(sum, lastSum) {
-		return nil, fmt.Errorf("%s: %w: sequence %d was taken before with another table", n.Grants, grants.ErrSequence, last)
 	}
 	h, err := realtree.Open(n.Home)
 	if err != nil {
 		return nil, err
 	}
-	r := &ready{cfg: n, topic: topic, table: table, home: h, network: topic.ID, sum: sum}
+	defer func() {
+		if err != nil {
+			h.Close()
+			c.book.remove(topic.ID)
+		}
+	}()
+	r = &ready{cfg: n, topic: topic, home: h, network: topic.ID}
 	copy(r.id[:], h.Signer().Identity.Compressed())
 	var seed [8]byte
 	if _, err := rand.Read(seed[:]); err != nil {
-		h.Close()
 		return nil, err
 	}
-	if r.fwd, err = fwd.New(table, r.id, binary.BigEndian.Uint64(seed[:]), now); err != nil {
-		h.Close()
-		return nil, fmt.Errorf("%s: gateway %x: %w", n.Grants, r.id, err)
+	source := n.Grants
+	if n.fromRecords() {
+		source = "the records"
+		proof, err := readBounded(n.TopicProof, stamp.MaxProof)
+		if err != nil {
+			return nil, err
+		}
+		name := n.Name
+		logf := func(format string, args ...any) {
+			_, _ = fmt.Fprintf(stderr, "bgw-site: "+name+": "+format+"\n", args...)
+		}
+		// The other owner's record of a peering: from the records kept for
+		// a peer this gateway is no member of, or from the records of
+		// another network of this gateway.
+		watched := map[[32]byte]*records.Source{}
+		self := topic.ID
+		r.src, err = records.New(records.Config{Network: topic.ID, OwnerProof: proof, Hosts: n.Records.Hosts, AllowOneHost: n.Records.AllowOneHost,
+			Headers: tracker, MinValue: minValue(c), Dir: filepath.Join(n.State, recordsDir), ReadOnly: check, Self: r.id,
+			Marker: filepath.Join(n.State, recordsMarker), ResetFloors: n.Records.ResetFloors,
+			Seed: binary.BigEndian.Uint64(seed[:]), Every: time.Duration(n.Records.Every),
+			Theirs: func(peer [32]byte) *vrec.Peering {
+				if w := watched[peer]; w != nil {
+					return w.Peering(self)
+				}
+				return c.book.theirs(peer, self)
+			},
+			Logf: func(format string, args ...any) {
+				_, _ = fmt.Fprintf(stderr, "bgw-site: "+name+": "+format+"\n", args...)
+			}})
+		if err != nil {
+			return nil, err
+		}
+		for _, pn := range n.Records.Peers {
+			pt, err := proveTopic(ctx, tracker, pn.Topic, pn.TopicProof)
+			if err != nil {
+				return nil, fmt.Errorf(`"records.peers": %s: %w`, pn.Topic, err)
+			}
+			pproof, err := readBounded(pn.TopicProof, stamp.MaxProof)
+			if err != nil {
+				return nil, err
+			}
+			dir := filepath.Join(n.State, peersDir, hex.EncodeToString(pt.ID[:]))
+			short := hex.EncodeToString(pt.ID[:8])
+			hosts := pn.Hosts
+			if len(hosts) == 0 {
+				hosts = n.Records.Hosts
+			}
+			w, err := records.New(records.Config{Network: pt.ID, OwnerProof: pproof, PeerOf: &self, Hosts: hosts, AllowOneHost: n.Records.AllowOneHost,
+				Headers: tracker, MinValue: minValue(c), Dir: filepath.Join(dir, recordsDir), ReadOnly: check, Self: r.id,
+				Marker: filepath.Join(dir, recordsMarker), ResetFloors: pn.ResetFloors, Every: time.Duration(n.Records.Every),
+				Logf: func(format string, args ...any) {
+					_, _ = fmt.Fprintf(stderr, "bgw-site: "+name+": peer "+short+": "+format+"\n", args...)
+				}})
+			if err != nil {
+				return nil, err
+			}
+			w.OnPeerings(r.src.Kick)
+			if err := w.Start(ctx); err != nil {
+				return nil, fmt.Errorf(`"records.peers": %s: %w`, pn.Topic, err)
+			}
+			watched[pt.ID] = w
+			r.watch = append(r.watch, w)
+		}
+		if err := r.src.Start(ctx); err != nil {
+			return nil, err
+		}
+		c.book.add(topic.ID, r.src)
+		if r.src.Owner() != topic.Owner {
+			return nil, errors.New("the records' owner is not the owner the topic's proof names")
+		}
+		r.fwd = r.src.Table()
+		// What every gateway agrees on comes from the network record, and
+		// replaces what this gateway's configuration says of it.
+		nr := r.src.Network()
+		r.settings, r.netSeq = settingsOf(nr), nr.Sequence
+		if !n.deviceSet {
+			n.DeviceMTU = r.settings.SizeLimit
+		}
+		if err := r.settings.Check(n.DeviceMTU); err != nil {
+			return nil, fmt.Errorf(`the network record (sequence %d) cannot be run by here (the device's MTU is "device_mtu"): %w`, nr.Sequence, err)
+		}
+		if n.mtuSet && n.MTU != r.settings.SizeLimit {
+			_, _ = fmt.Fprintf(stderr, "bgw-site: %s: \"mtu\" %d is not the network record's size limit %d: the record's is used\n", n.Name, n.MTU, r.settings.SizeLimit)
+		}
+		if p := time.Duration(n.Link.Period); p != 0 && p != r.settings.Period {
+			_, _ = fmt.Fprintf(stderr, "bgw-site: %s: \"link.period\" %s is not the network record's period %s: the record's is used\n", n.Name, p, r.settings.Period)
+		}
+		n.MTU, n.Link.Period = r.settings.SizeLimit, dur(r.settings.Period)
+		if n.readsGroup() {
+			if r.grp, err = openGroup(n, tracker, check, logf); err != nil {
+				return nil, err
+			}
+			// A state of the group is used for one period at most: the
+			// time within which a key that was removed must be cut off.
+			if err := members.Fits(time.Duration(n.Members.Every), 0, r.settings.Period); err != nil {
+				return nil, fmt.Errorf(`"members.every": %w`, err)
+			}
+			r.grp.Set(groupOf(nr), r.settings.Period)
+			// A first read that fails stops nothing but the topic: no key
+			// is a member until the group is proven.
+			_ = r.grp.Poll(ctx)
+		} else {
+			logf("the network record names a group and \"members\" is not set: the group is not read, and every key with a live grant is a member")
+		}
+	} else {
+		file, err := readBounded(n.Grants, grants.MaxFile)
+		if err != nil {
+			return nil, err
+		}
+		last, lastSum, err := lastSequence(n.State)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", filepath.Join(n.State, seqFile), err)
+		}
+		if r.table, err = grants.Verify(file, topic.Owner, topic.ID, now, last); err != nil {
+			return nil, fmt.Errorf("%s: %w", n.Grants, err)
+		}
+		if r.sum, err = tableHash(r.table); err != nil {
+			return nil, fmt.Errorf("%s: %w", n.Grants, err)
+		}
+		// One sequence is one table: a second table under the sequence already
+		// taken is the owner's mistake or someone's old key at work.
+		if r.table.Sequence == last && lastSum != nil && !bytes.Equal(r.sum, lastSum) {
+			return nil, fmt.Errorf("%s: %w: sequence %d was taken before with another table", n.Grants, grants.ErrSequence, last)
+		}
+		if r.fwd, err = fwd.New(r.table, r.id, binary.BigEndian.Uint64(seed[:]), now); err != nil {
+			return nil, fmt.Errorf("%s: gateway %x: %w", n.Grants, r.id, err)
+		}
 	}
 	if !r.fwd.Granted(r.id, n.Address, now) {
-		h.Close()
-		return nil, fmt.Errorf(`"address" %v is outside every prefix %s gives this gateway`, n.Address, n.Grants)
+		return nil, fmt.Errorf(`"address" %v is outside every prefix %s gives this gateway`, n.Address, source)
 	}
 	r.stamps = h.Stamps()
 	if age := maxAge(c); age > 0 {
@@ -483,17 +1090,66 @@ func prepare(ctx context.Context, c *config, n *network, tracker *lab.HeaderStor
 		}
 	}
 	if r.stamps.Left() == 0 {
-		h.Close()
 		return nil, fmt.Errorf("%w in %s: no sheet with stamps left that is young enough", realtree.ErrNoTree, n.Home)
 	}
 	return r, nil
 }
 
+// recordsDir is where a network on records keeps, under its "state", the
+// floor of every record name and the records in force.
+const recordsDir = "records"
+
+// peersDir is where a network keeps, under its "state", what it holds of
+// each network it peers with: a directory for each, named by its TopicID.
+const peersDir = "peers"
+
+// recordsMarker is the file, beside that directory, that says floors were
+// kept in it: a start that finds the file and no floor does not go on.
+const recordsMarker = "records.kept"
+
+// sourceLine says where a network's grants and routes come from.
+func sourceLine(r *ready) string {
+	if r.src != nil {
+		s := r.src.Snapshot()
+		return fmt.Sprintf("records from %d hosts, %d grants and %d routes in force; network record %d: period %s, packets in the clear on the topic %s by the owner and %s here",
+			len(r.cfg.Records.Hosts), s["records_grants"], s["records_routes"], r.netSeq, r.settings.Period, yesNo(r.settings.ClearTopic), yesNo(r.cfg.AllowClearTopic))
+	}
+	return fmt.Sprintf("static file sequence %d", r.table.Sequence)
+}
+
+// openHeaders is the gateway's own headers: the file, or the header daemon
+// on this host, with what follows it while the gateway runs. The daemon
+// must answer now: one that is down or misnamed fails the start, not the
+// first proof.
+func openHeaders(ctx context.Context, c *config) (chain.Headers, func(context.Context), error) {
+	if c.HeaderSource == "" {
+		store, err := lab.LoadHeaders(c.Headers)
+		if err != nil {
+			return nil, nil, err
+		}
+		return chain.File(store), nil, nil
+	}
+	s, err := chain.Open(c.HeaderSource, c.HeaderNetwork)
+	if err != nil {
+		return nil, nil, err
+	}
+	actx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	tip, err := s.CurrentHeight(actx)
+	switch {
+	case err != nil:
+		return nil, nil, fmt.Errorf("the header source does not answer: %w", err)
+	case tip == 0:
+		return nil, nil, errors.New("the header source reports height 0: it has not started")
+	}
+	return s, s.Run, nil
+}
+
 // forget drops from the record of stamps used every stamp on a sheet older
 // than age blocks below the tip: such a stamp is refused for its age, so
 // its record is no longer needed, and the record's floor refuses it should
-// a later tip be lower. Age 0 (any age) keeps every record. The headers are
-// read once at start, so this is done once, at start.
+// a later tip be lower. Age 0 (any age) keeps every record. It is done once,
+// at start.
 func forget(ctx context.Context, l *postage.Log, headers interface {
 	CurrentHeight(context.Context) (uint32, error)
 }, age uint32) (int, error) {
@@ -527,8 +1183,14 @@ func describe(w io.Writer, r *ready, now time.Time, meter bool) {
 	derived, _ := bca.PrefixV1.Network(r.network)
 	fmt.Fprintf(w, "network %s: topic %s, owner %x (sheet %s at height %d), derived prefix %s\n",
 		r.cfg.Name, r.cfg.Topic, r.topic.Owner, r.topic.Sheet, r.topic.Height, derived)
-	fmt.Fprintf(w, "  gateway %x, %d stamps; static file sequence %d, good until %s\n",
-		r.id, r.stamps.Left(), r.table.Sequence, r.fwd.Expiry().UTC().Format(time.RFC3339))
+	// A static file ends as a whole; on records what ends is this
+	// gateway's own grant, unless a newer one comes first.
+	until := r.fwd.Expiry()
+	if r.src != nil {
+		until = r.fwd.End()
+	}
+	_, _ = fmt.Fprintf(w, "  gateway %x, %d stamps; %s, good until %s\n",
+		r.id, r.stamps.Left(), sourceLine(r), until.UTC().Format(time.RFC3339))
 	fmt.Fprintf(w, "  table %d (vrf %s), device %s, inner size limit %d, address %s\n", r.cfg.Table, r.cfg.VRF, r.cfg.Device, r.cfg.MTU, r.cfg.Address)
 	for _, a := range r.cfg.Attachments {
 		switch a.Kind {
@@ -544,12 +1206,19 @@ func describe(w io.Writer, r *ready, now time.Time, meter bool) {
 	for _, p := range r.fwd.Peers() {
 		at := make([]string, len(p.Locators))
 		for i, l := range p.Locators {
-			at[i] = l.String()
+			at[i] = l.Addr.String()
 		}
 		fmt.Fprintf(w, "  link with %x at %s\n", p.Key, strings.Join(at, ", "))
 		if meter {
 			fmt.Fprintf(w, "    meter: out %s, in %s\n", flowtap.LinkID(r.network, r.id, p.Key), flowtap.LinkID(r.network, p.Key, r.id))
 		}
+	}
+	// The site: every gateway of it delivers the site's topic traffic.
+	if site := r.fwd.Site(); len(site) > 0 {
+		_, _ = fmt.Fprintf(w, "  site %q\n", site)
+	}
+	for _, k := range r.fwd.Unbound() {
+		_, _ = fmt.Fprintf(w, "  %x names this site and holds no grant that overlaps this gateway's\n", k)
 	}
 }
 
@@ -644,15 +1313,27 @@ type running struct {
 
 // line is the network's counters. The caller holds mu.
 func (r *running) line() map[string]any {
-	if r.closed || r.net == nil {
+	if r.closed || r.net == nil || r.net.Dead() {
 		if r.last != nil {
 			return r.last
 		}
+		// A network that a fault stopped may hold a lock for ever: none
+		// of its counters is read.
 		return map[string]any{"network": r.cfg.Name, "gateway": hex.EncodeToString(r.id[:]), "up": false}
 	}
 	line := map[string]any{"network": r.cfg.Name, "gateway": hex.EncodeToString(r.id[:]), "stamps_left": r.stamps.Left(), "up": true}
 	for k, v := range r.net.Snapshot() {
 		line[k] = v
+	}
+	if r.src != nil {
+		for k, v := range r.src.Snapshot() {
+			line[k] = v
+		}
+	}
+	if r.grp != nil {
+		for k, v := range r.grp.Snapshot() {
+			line[k] = v
+		}
 	}
 	return line
 }
@@ -700,7 +1381,10 @@ func serve(ctx context.Context, path string, check bool, stats time.Duration, me
 	if err != nil {
 		return err
 	}
-	tracker, err := lab.LoadHeaders(c.Headers)
+	for _, w := range topicWarnings(c) {
+		_, _ = fmt.Fprintln(stderr, "bgw-site:", w)
+	}
+	tracker, follow, err := openHeaders(ctx, c)
 	if err != nil {
 		return fmt.Errorf("headers: %w", err)
 	}
@@ -719,7 +1403,7 @@ func serve(ctx context.Context, path string, check bool, stats time.Duration, me
 	// does not start, and does not keep the others from starting.
 	for i := range c.Networks {
 		n := &c.Networks[i]
-		r, err := prepare(ctx, c, n, tracker, now, stderr)
+		r, err := prepare(ctx, c, n, tracker, now, check, stderr)
 		if err != nil {
 			fmt.Fprintf(stderr, "bgw-site: NETWORK %s IS SKIPPED AND DOES NOT START: %v\n", n.Name, err)
 			skipped = append(skipped, n.Name)
@@ -741,7 +1425,13 @@ func serve(ctx context.Context, path string, check bool, stats time.Duration, me
 			return fmt.Errorf("meter: the networks have %d directed links and the meter holds at most %d", links, flowtap.MaxLinks)
 		}
 	}
+	if w := deliverWarning(c); w != "" {
+		_, _ = fmt.Fprintf(stderr, "bgw-site: interest: %s\n", w)
+	}
 	if check {
+		if err := checkInterest(c, stderr); err != nil {
+			return err
+		}
 		if len(skipped) > 0 {
 			return fmt.Errorf("%d of %d networks do not check: %s", len(skipped), len(c.Networks), strings.Join(skipped, ", "))
 		}
@@ -753,65 +1443,161 @@ func serve(ctx context.Context, path string, check bool, stats time.Duration, me
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var wg sync.WaitGroup
+	if follow != nil {
+		wg.Add(1)
+		go func() { defer wg.Done(); follow(ctx) }()
+	}
 	var tap *flowtap.Tap
 	if c.Meter.Listen != "" {
 		if tap, err = flowtap.New(flowtap.Config{Period: time.Duration(c.Meter.Period), Ring: c.Meter.Ring}); err != nil {
 			return fmt.Errorf("meter: %w", err)
 		}
 	}
+	// A network that cannot be opened (its state directory, its record of
+	// stamps used, its device, its attachments) does not start, and does
+	// not keep the others from starting: what it had opened is closed.
+	started := make([]*running, 0, len(up))
 	for _, r := range up {
-		n := r.cfg
-		for _, a := range n.Attachments {
-			if a.Kind == attach.KindVLAN && !forwarding() {
-				fmt.Fprintf(stderr, "bgw-site: network %s has a VLAN attachment and this host does not forward IPv6 (net.ipv6.conf.all.forwarding): nothing will cross between the VLAN and the network\n", n.Name)
-				break
+		if err := func() error {
+			var err error
+			n := r.cfg
+			for _, a := range n.Attachments {
+				if a.Kind == attach.KindVLAN && !forwarding() {
+					_, _ = fmt.Fprintf(stderr, "bgw-site: network %s has a VLAN attachment and this host does not forward IPv6 (net.ipv6.conf.all.forwarding): nothing will cross between the VLAN and the network\n", n.Name)
+					break
+				}
 			}
-		}
-		if err := os.MkdirAll(n.State, 0o700); err != nil {
-			return err
-		}
-		if err := keepSequence(n.State, r.table.Sequence, r.sum); err != nil {
-			return fmt.Errorf("network %s: %w", n.Name, err)
-		}
-		if r.seen, err = postage.OpenLog(filepath.Join(n.State, "stamps-used.log")); err != nil {
-			return fmt.Errorf("network %s: %w", n.Name, err)
-		}
-		if k, err := forget(ctx, r.seen, tracker, maxAge(c)); err != nil {
-			return fmt.Errorf("network %s: the record of stamps used: %w", n.Name, err)
-		} else if k > 0 {
-			fmt.Fprintf(stderr, "bgw-site: network %s: forgot %d stamps used on sheets older than max_age; %d kept\n", n.Name, k, r.seen.Len())
-		}
-		if r.dev, err = e.device(n.Device); err != nil {
-			return fmt.Errorf("network %s: %w", n.Name, err)
-		}
-		if r.binding, err = attach.Bind(ctx, e.kernel, kernelOf(n)); err != nil {
-			return fmt.Errorf("network %s: %w", n.Name, err)
-		}
-		binding, name := r.binding, n.Name
-		r.net, err = site.New(site.Config{
-			Topic: n.Topic, Wallet: r.home.Wallet(), Originator: realtree.Originator, Identity: r.id, Table: r.fwd,
-			Verifier: &postage.Verifier{Headers: tracker, MaxBytes: stamp.MaxProof,
-				Policy: postage.Policy{MinValue: minValue(c), MaxAge: maxAge(c), MinConf: 1, Seen: r.seen}},
-			Stamps: r.stamps, Device: r.dev, MTU: n.MTU, Address: n.Address, Listen: n.Link.Listen,
-			Plane: site.Plane{Topic: n.Plane.Topic, Submit: n.Plane.Submit, Deliver: n.Plane.Deliver, Copies: n.Plane.Copies,
-				MaxConnections: n.Plane.MaxConnections, Shared: c.Plane.Deliver != "" && n.AllowClearTopic},
-			ClearTopic: n.AllowClearTopic, Period: time.Duration(n.Link.Period), Retry: time.Duration(n.Link.Retry),
-			Batch: n.BatchPackets, BatchWait: time.Duration(n.BatchWait), SheetEvery: n.SheetEvery,
-			Routes: binding.Sync, Meter: tap,
-			Logf: func(format string, args ...any) { fmt.Fprintf(stderr, "bgw-site: "+name+": "+format+"\n", args...) },
-		})
-		if err != nil {
-			return fmt.Errorf("network %s: %w", n.Name, err)
-		}
-		fmt.Fprintf(stderr, "bgw-site: network %s: gateway %x, %d stamps, %d links, static file sequence %d\n",
-			n.Name, r.id, r.stamps.Left(), len(r.fwd.Peers()), r.table.Sequence)
-		if tap != nil {
-			for _, p := range r.fwd.Peers() {
-				fmt.Fprintf(stderr, "bgw-site: network %s: meter: link with %x: out %s, in %s\n",
-					n.Name, p.Key, flowtap.LinkID(r.network, r.id, p.Key), flowtap.LinkID(r.network, p.Key, r.id))
+			if err := os.MkdirAll(n.State, 0o700); err != nil {
+				return err
 			}
+			if r.table != nil {
+				if err := keepSequence(n.State, r.table.Sequence, r.sum); err != nil {
+					return fmt.Errorf("network %s: %w", n.Name, err)
+				}
+			}
+			if r.seen, err = postage.OpenLog(filepath.Join(n.State, "stamps-used.log")); err != nil {
+				return fmt.Errorf("network %s: %w", n.Name, err)
+			}
+			if k, err := forget(ctx, r.seen, tracker, maxAge(c)); err != nil {
+				return fmt.Errorf("network %s: the record of stamps used: %w", n.Name, err)
+			} else if k > 0 {
+				_, _ = fmt.Fprintf(stderr, "bgw-site: network %s: forgot %d stamps used on sheets older than max_age; %d kept\n", n.Name, k, r.seen.Len())
+			}
+			if r.dev, err = e.device(n.Device); err != nil {
+				return fmt.Errorf("network %s: %w", n.Name, err)
+			}
+			if r.binding, err = attach.Bind(ctx, e.kernel, kernelOf(n)); err != nil {
+				return fmt.Errorf("network %s: %w", n.Name, err)
+			}
+			binding, name := r.binding, n.Name
+			var control site.Control
+			if r.src != nil {
+				// The control topic is carried under a name both a gateway and
+				// a host compute from the network alone.
+				control = site.Control{Carry: vrec.CarryName(r.network), Take: r.src.Take, MaxObject: vrec.MaxProof}
+			}
+			maxMTU := 0
+			if r.src != nil {
+				maxMTU = n.DeviceMTU
+			}
+			var group site.Group
+			if r.grp != nil {
+				group = r.grp
+			}
+			var agreement func([32]byte) *fwd.Peering
+			if r.src != nil {
+				agreement = r.src.Agreement
+			}
+			r.net, err = site.New(site.Config{
+				Group: group, Agreement: agreement,
+				Live: r.src != nil, Control: control, OwnerBarsClearTopic: r.src != nil && !r.settings.ClearTopic, MaxMTU: maxMTU,
+				Topic: n.Topic, Wallet: r.home.Wallet(), Originator: realtree.Originator, Identity: r.id, Table: r.fwd,
+				Verifier: &postage.Verifier{Headers: tracker, MaxBytes: stamp.MaxProof,
+					Policy: postage.Policy{MinValue: minValue(c), MaxAge: maxAge(c), MinConf: 1, Seen: r.seen}},
+				Stamps: r.stamps, Device: r.dev, MTU: n.MTU, Address: n.Address, Listen: n.Link.Listen,
+				Plane: site.Plane{Topic: n.Plane.Topic, Submit: n.Plane.Submit, Deliver: n.Plane.Deliver, Copies: n.Plane.Copies,
+					MaxConnections: n.Plane.MaxConnections, Shared: c.Plane.Deliver != "" && (n.carry() != "" || n.fromRecords())},
+				ClearTopic: n.AllowClearTopic, Period: time.Duration(n.Link.Period), Retry: time.Duration(n.Link.Retry), Probe: time.Duration(n.Link.Probe),
+				Batch: n.BatchPackets, BatchWait: time.Duration(n.BatchWait), SheetEvery: n.SheetEvery,
+				Routes: binding.Sync, Meter: tap, Bounds: n.bounds(),
+				Logf: func(format string, args ...any) {
+					_, _ = fmt.Fprintf(stderr, "bgw-site: "+name+": "+format+"\n", args...)
+				},
+			})
+			if err != nil {
+				return fmt.Errorf("network %s: %w", n.Name, err)
+			}
+			if r.src != nil {
+				// From here on every change of the records swaps the table in,
+				// after what a newer network record says is put in force. With
+				// no network record in force the table names no one.
+				src, nw, seq, grp, period, logf := r.src, r.net, r.netSeq, r.grp, r.settings.Period, func(format string, args ...any) {
+					_, _ = fmt.Fprintf(stderr, "bgw-site: "+name+": "+format+"\n", args...)
+				}
+				have := true
+				src.OnTable(func(t *fwd.Table) {
+					nr := src.Network()
+					if nr == nil && have {
+						// No network record is in force: the table names no
+						// one, so every packet would go to the topic. Nothing
+						// says the owner still allows that.
+						have = false
+						nw.BarTopic()
+						logf("NO NETWORK RECORD IS IN FORCE: packets in the clear on the topic stop until one is")
+					}
+					if nr != nil && (!have || nr.Sequence != seq) {
+						have = true
+						seq = nr.Sequence
+						st := settingsOf(nr)
+						if err := nw.Apply(st); err != nil {
+							// What cannot be run by is refused whole, but for
+							// the owner's bar on the topic, which Apply takes.
+							topic := "the topic stays as it was"
+							if !st.ClearTopic {
+								topic = "packets in the clear on the topic are not allowed by the owner from now on"
+							}
+							logf("THE NETWORK RECORD OF SEQUENCE %d CANNOT BE RUN BY HERE, AND THE EARLIER ONE'S SIZE LIMIT AND PERIOD STAY; %s: %v", nr.Sequence, topic, err)
+						} else {
+							period = st.Period
+							logf("network record %d: size limit %d, period %s, packets in the clear on the topic %s by the owner", nr.Sequence, st.SizeLimit, st.Period, yesNo(st.ClearTopic))
+						}
+						if grp != nil {
+							// The group the record names now, under the period
+							// in force. Another group is read at the next read.
+							grp.Set(groupOf(nr), period)
+						}
+					}
+					nw.Swap(t)
+				})
+			}
+			_, _ = fmt.Fprintf(stderr, "bgw-site: network %s: gateway %x, %d stamps, %d links, %s\n",
+				n.Name, r.id, r.stamps.Left(), len(r.fwd.Peers()), sourceLine(r.ready))
+			if tap != nil {
+				for _, p := range r.fwd.Peers() {
+					_, _ = fmt.Fprintf(stderr, "bgw-site: network %s: meter: link with %x: out %s, in %s\n",
+						n.Name, p.Key, flowtap.LinkID(r.network, r.id, p.Key), flowtap.LinkID(r.network, p.Key, r.id))
+				}
+			}
+			return nil
+		}(); err != nil {
+			_, _ = fmt.Fprintf(stderr, "bgw-site: NETWORK %s IS SKIPPED AND DOES NOT START: %v\n", r.cfg.Name, err)
+			skipped = append(skipped, r.cfg.Name)
+			r.close(stderr, false)
+			c.book.remove(r.network)
+			continue
 		}
+		started = append(started, r)
 	}
+	if up = started; len(up) == 0 {
+		return fmt.Errorf("no network can start: %s", strings.Join(skipped, ", "))
+	}
+	// A gateway that runs two networks whose owners peer carries between
+	// them: each network on records is told of the others.
+	joined := make([]*site.Network, 0, len(up))
+	for _, r := range up {
+		joined = append(joined, r.net)
+	}
+	site.Join(joined...)
 	if tap != nil {
 		ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", c.Meter.Listen)
 		if err != nil {
@@ -844,7 +1630,7 @@ func serve(ctx context.Context, path string, check bool, stats time.Duration, me
 	if c.Plane.Deliver != "" {
 		var nets []*site.Network
 		for _, r := range up {
-			if r.cfg.AllowClearTopic {
+			if r.cfg.carry() != "" || r.src != nil {
 				nets = append(nets, r.net)
 			}
 		}
@@ -880,13 +1666,86 @@ func serve(ctx context.Context, path string, check bool, stats time.Duration, me
 	// on, and the gateway ends when none is left.
 	left := int64(len(up))
 	var leftMu sync.Mutex
+	var ann *announce.Announcer
+	if len(c.Interest.Upstreams) > 0 {
+		ic, err := interestConfig(c, func(format string, args ...any) { _, _ = fmt.Fprintf(stderr, "bgw-site: "+format+"\n", args...) })
+		if err != nil {
+			return err
+		}
+		if ann, err = announce.New(ic); err != nil {
+			return err
+		}
+		for _, r := range up {
+			ann.Add(wanted(r.ready)...)
+		}
+		// The public half is what the hop's operator lists for this gateway.
+		_, _ = fmt.Fprintf(stderr, "bgw-site: interest: %d topics announced to %d hops, signed by the interest key %s\n", ann.Wanted(), len(ic.Upstreams), ann.Key())
+		wg.Add(1)
+		// It ends with the gateway, and then withdraws everything.
+		go func() { defer wg.Done(); ann.Run(ctx) }()
+	}
 	for _, r := range up {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			unfollow := func() {}
+			if r.src != nil {
+				// The records are followed for as long as the network runs,
+				// and no longer: nothing is swapped into a network that
+				// has ended.
+				sctx, stop := context.WithCancel(ctx)
+				followed := make(chan struct{})
+				// A fault while the network's records, a peer's records or its
+				// group are read stops the network, not the gateway.
+				go func() {
+					defer close(followed)
+					defer r.net.Guard()
+					var peers sync.WaitGroup
+					for _, w := range r.watch {
+						peers.Add(1)
+						go func() { defer peers.Done(); defer r.net.Guard(); w.Run(sctx) }()
+					}
+					r.src.Run(sctx)
+					peers.Wait()
+				}()
+				read := make(chan struct{})
+				go func() {
+					defer close(read)
+					defer r.net.Guard()
+					if r.grp != nil {
+						r.grp.Run(sctx)
+					}
+				}()
+				unfollow = func() {
+					stop()
+					if !r.net.Dead() {
+						<-followed
+						<-read
+						return
+					}
+					// A fault may have left a lock held that they wait
+					// for: they get a moment, and are then left.
+					late := time.After(5 * time.Second)
+					for _, c := range []chan struct{}{followed, read} {
+						select {
+						case <-c:
+						case <-late:
+						}
+					}
+				}
+			}
 			r.err = r.net.Run(ctx)
+			unfollow()
 			if r.err == nil {
 				return // the gateway is stopping
+			}
+			if ann != nil {
+				// A network that stopped wants nothing more.
+				ann.Remove(wanted(r.ready)...)
+			}
+			if r.src != nil {
+				// And answers for no peering: nothing crosses to it.
+				c.book.remove(r.network)
 			}
 			r.close(stderr, errors.Is(r.err, site.ErrExpired))
 			leftMu.Lock()

@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/lightwebinc/bgateway/internal/flowtap"
+	"github.com/lightwebinc/bgateway/internal/members"
+	"github.com/lightwebinc/bgateway/internal/records"
 	"github.com/lightwebinc/bgateway/internal/site"
 )
 
@@ -18,7 +20,21 @@ import (
 // maxNetworks; nothing a peer sends names a series.
 
 // gauges are the snapshot's values that go up and down.
-var gauges = map[string]bool{"links": true, "links_up": true}
+var gauges = func() map[string]bool {
+	out := map[string]bool{"links": true, "links_up": true,
+		// What a network's bounds hold now (site.Bounds).
+		"out_queued": true, "out_queued_max": true, "in_queued": true, "checks_busy": true, "openings_busy": true,
+		"topic_conns": true, "deliver_conns": true,
+		// The peerings in force that the table acts on.
+		"peerings": true}
+	for _, g := range records.Gauges {
+		out[g] = true
+	}
+	for _, g := range members.Gauges {
+		out[g] = true
+	}
+	return out
+}()
 
 // metricsAddr is where -metrics listens: a bare port, or ":port", is that
 // port on the loopback address; anything else is taken as written.
@@ -56,29 +72,57 @@ func writeMetrics(w io.Writer, up []*running, skipped []string, lane *site.Lane,
 	for _, r := range up {
 		name := r.cfg.Name
 		r.mu.Lock()
-		if r.closed || r.net == nil {
+		if r.closed || r.net == nil || r.net.Dead() {
 			r.mu.Unlock()
 			add("bgw_site_network_up", "gauge", name, 0)
 			continue
 		}
 		add("bgw_site_network_up", "gauge", name, 1)
-		for k, v := range r.net.Snapshot() {
+		snap := r.net.Snapshot()
+		if r.src != nil {
+			// A network on records: what was taken and refused, by where it
+			// came from and why, the table's generation, when a host last
+			// answered, and the records in force by kind.
+			for k, v := range r.src.Snapshot() {
+				snap[k] = v
+			}
+		}
+		if r.grp != nil {
+			for k, v := range r.grp.Snapshot() {
+				snap[k] = v
+			}
+		}
+		for k, v := range snap {
 			if gauges[k] {
 				add("bgw_site_"+k, "gauge", name, float64(v))
 			} else {
 				add("bgw_site_"+k+"_total", "counter", name, float64(v))
 			}
 		}
+		// The bounds the network runs by, so that what is used can be
+		// read against them. 0 stamps a second is no bound.
+		b := r.net.Bounds()
+		add("bgw_site_bound_queue", "gauge", name, float64(b.Queue))
+		add("bgw_site_bound_checks", "gauge", name, float64(b.Checks))
+		add("bgw_site_bound_openings", "gauge", name, site.MaxChecks)
+		add("bgw_site_bound_deliver_queue", "gauge", name, float64(b.Inbox))
+		add("bgw_site_bound_stamps_per_second", "gauge", name, b.StampsPerSecond)
 		add("bgw_site_stamps_left", "gauge", name, float64(r.stamps.Left()))
 		add("bgw_site_table_expiry_seconds", "gauge", name, r.net.Expires().Sub(now).Seconds())
-		add("bgw_site_table_sequence", "gauge", name, float64(r.table.Sequence))
+		if r.table != nil {
+			add("bgw_site_table_sequence", "gauge", name, float64(r.table.Sequence))
+		}
 		r.mu.Unlock()
 	}
 	// The shared delivery listener belongs to no network: its counters
 	// carry no label.
 	if lane != nil {
 		for k, v := range lane.Snapshot() {
-			add("bgw_site_"+k+"_total", "counter", "", float64(v))
+			if gauges[k] {
+				add("bgw_site_"+k, "gauge", "", float64(v))
+			} else {
+				add("bgw_site_"+k+"_total", "counter", "", float64(v))
+			}
 		}
 	}
 	// So do the link meter's.

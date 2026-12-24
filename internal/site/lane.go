@@ -89,6 +89,7 @@ type LaneCounters struct {
 	Stopped      atomic.Uint64 // records for a network that has stopped
 	Framing      atomic.Uint64 // connections ended on a record that did not parse
 	Evicted      atomic.Uint64 // connections closed to make room: the one silent longest
+	Panics       atomic.Uint64 // faults while a connection was closed: recovered, and the listener reads on
 }
 
 // Lane is one delivery listener for several networks: a plane that brings
@@ -96,6 +97,11 @@ type LaneCounters struct {
 // network the plane carries under the name the record bears, and is then
 // that network's alone: the network's own checker holds the signed record
 // to the network, so the name only chooses who looks.
+//
+// The lane checks nothing itself and waits for no network: a record is put
+// in its network's inbox (Bounds.Inbox) and the next one is read. A network
+// that checks more slowly than its records come loses records of its own
+// (in_queue_full), and holds up no other network's on the same connection.
 type Lane struct {
 	Counters LaneCounters
 	feeds    feeds
@@ -112,13 +118,24 @@ func NewLane(maxConns int, nets ...*Network) (*Lane, error) {
 	l := &Lane{nets: map[[32]byte]*Network{}}
 	l.feeds = feeds{m: map[net.Conn]*feed{}, max: maxConns, evicted: &l.Counters.Evicted}
 	for _, n := range nets {
-		if n.chk == nil {
+		if n.chk == nil && n.cfg.Control.Take == nil {
 			return nil, errors.New("site: a network on a shared delivery listener takes nothing from its topic")
 		}
-		if _, ok := l.nets[n.carry]; ok {
-			return nil, fmt.Errorf("site: two networks on a shared delivery listener are carried under one name (%x)", n.carry[:8])
+		// A network is brought its topic's batches, its control topic's
+		// records, or both, each under a name of its own.
+		var names [][32]byte
+		if n.chk != nil {
+			names = append(names, n.carry)
 		}
-		l.nets[n.carry] = n
+		if n.cfg.Control.Take != nil {
+			names = append(names, n.control)
+		}
+		for _, name := range names {
+			if _, ok := l.nets[name]; ok {
+				return nil, fmt.Errorf("site: two networks on a shared delivery listener are carried under one name (%x)", name[:8])
+			}
+			l.nets[name] = n
+		}
 	}
 	if len(l.nets) == 0 {
 		return nil, errors.New("site: a shared delivery listener with no network")
@@ -126,17 +143,26 @@ func NewLane(maxConns int, nets ...*Network) (*Lane, error) {
 	return l, nil
 }
 
+// guard, deferred where the lane closes a connection, keeps a
+// panic there from ending the process. The lane works for no one network,
+// so none is stopped: the fault is counted.
+func (l *Lane) guard() {
+	if r := recover(); r != nil {
+		l.Counters.Panics.Add(1)
+	}
+}
+
 // Serve takes delivery records from ln until ctx ends, and closes ln.
 func (l *Lane) Serve(ctx context.Context, ln net.Listener) {
 	stop := context.AfterFunc(ctx, func() { _ = ln.Close() })
 	defer stop()
-	accept(ctx, ln, l.feeds.admit, func(c net.Conn, _ func()) {
+	accept(ctx, ln, l.guard, l.feeds.admit, func(c net.Conn, _ func()) {
 		readRecords(ctx, c, l.feeds.of(c), &l.Counters.Framing, func(rec []byte) { l.take(ctx, rec) })
 	})
 }
 
 // take hands one whole record to its network.
-func (l *Lane) take(ctx context.Context, rec []byte) {
+func (l *Lane) take(_ context.Context, rec []byte) {
 	l.Counters.Records.Add(1)
 	var id [32]byte
 	copy(id[:], rec) // a record read whole begins with the name
@@ -145,6 +171,13 @@ func (l *Lane) take(ctx context.Context, rec []byte) {
 		l.Counters.UnknownTopic.Add(1)
 		return
 	}
+	// A fault while a record is handed to one network stops that network
+	// and not the listener: the others' records are read on.
+	if n.dead.Load() {
+		l.Counters.Stopped.Add(1)
+		return
+	}
+	defer n.guard()
 	n.life.RLock()
 	defer n.life.RUnlock()
 	if n.ended {
@@ -152,12 +185,24 @@ func (l *Lane) take(ctx context.Context, rec []byte) {
 		return
 	}
 	n.Counters.TopicRecords.Add(1)
-	n.Delivery(ctx, rec)
+	// A record of the control topic waits in a line of its own, so that
+	// the network's batches cannot crowd its records out.
+	q := n.inbox
+	if n.inboxCtl != nil && id == n.control {
+		q = n.inboxCtl
+	}
+	select {
+	case q <- rec:
+	default:
+		n.Counters.InQueueFull.Add(1)
+	}
 }
 
-// Snapshot is the lane's counters by name.
+// Snapshot is the lane's counters by name, and the connections it holds
+// now (deliver_conns).
 func (l *Lane) Snapshot() map[string]uint64 {
 	out := map[string]uint64{}
 	add(out, "deliver_", &l.Counters)
+	out["deliver_conns"] = uint64(l.feeds.len()) //nolint:gosec // a count
 	return out
 }

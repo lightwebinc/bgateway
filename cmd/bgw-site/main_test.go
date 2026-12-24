@@ -37,6 +37,9 @@ type fixture struct {
 	dir     string
 	headers []string
 	key     byte
+	// recHeight is the height of the last block made for a sheet of record
+	// stamps: blocks of the test's own, below the lab chain's.
+	recHeight uint32
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -148,7 +151,7 @@ func table(seq uint64, members ...member) m {
 	exp := time.Now().Add(24 * time.Hour).UTC().Format(time.RFC3339)
 	var gs, rs []m
 	for _, mb := range members {
-		gs = append(gs, m{"member": mb.id, "prefixes": []m{{"prefix": mb.grant, "max_length": 64}}, "role": 1, "evidence": 1, "expiry": exp, "sequence": 1})
+		gs = append(gs, m{"member": mb.id, "site": mb.site, "prefixes": []m{{"prefix": mb.grant, "max_length": 64}}, "role": 1, "evidence": 1, "expiry": exp, "sequence": 1})
 		rs = append(rs, m{"gateway": mb.id, "site": mb.site, "prefixes": []string{mb.route}, "expiry": exp, "sequence": 1,
 			"locators": []m{{"address": mb.locator, "priority": 1, "weight": 1, "transport": 1}}})
 	}
@@ -454,7 +457,10 @@ func TestConfigRefused(t *testing.T) {
 	}
 	with := func(n m, k string, v any) m { n[k] = v; return n }
 	for name, nets := range map[string][]m{
-		"a name that proves nothing": {with(base(), "topic", "tm_bgw_link")},
+		"a name that proves nothing":                {with(base(), "topic", "tm_bgw_link")},
+		"a name that is not provable, with a plane": {with(with(base(), "topic", "tm_pt_short"), "plane", m{"topic": "lane"})},
+		"a name that is not provable, in the clear": {with(with(base(), "topic", "tm_pt_short"), "allow_clear_topic", true)},
+		"a period over a day":                       {with(base(), "link", m{"period": "24h0m1s"})},
 		"two networks under one plane name": {with(with(base(), "allow_clear_topic", true), "plane", m{"topic": "lane"}),
 			with(with(second(), "allow_clear_topic", true), "plane", m{"topic": "lane"})},
 		"a carry name over 64 bytes":       {with(with(base(), "allow_clear_topic", true), "plane", m{"topic": strings.Repeat("c", 65)})},
@@ -463,7 +469,7 @@ func TestConfigRefused(t *testing.T) {
 		"an attachment kind not built":     {with(base(), "attachments", []m{{"kind": "vxlan"}})},
 		"a limit under IPv6's":             {with(base(), "mtu", 1000)},
 		"a device smaller than the limit":  {with(with(base(), "mtu", 1500), "device_mtu", 1400)},
-		"the topic without leave":          {with(base(), "plane", m{"deliver": "127.0.0.1:1"})},
+		"the plane with no carry name":     {with(base(), "plane", m{"deliver": "127.0.0.1:1"})},
 		"an unknown field":                 {with(base(), "tunnel", true)},
 		"two networks, one table":          {base(), with(second(), "table", 1001)},
 		"two networks, one device":         {base(), with(second(), "device", "bgwblue")},
@@ -472,6 +478,8 @@ func TestConfigRefused(t *testing.T) {
 		"two networks, one topic":          {base(), with(second(), "topic", base()["topic"])},
 		"two networks, one tag of a trunk": {with(base(), "attachments", []m{{"kind": "vlan", "parent": "eth1", "vlan": 7}}), with(second(), "attachments", []m{{"kind": "vlan", "parent": "eth1", "vlan": 7, "interface": "x"}})},
 		"a retry that spends stamps":       {with(base(), "link", m{"retry": "10ms"})},
+		"a probe that spends stamps":       {with(base(), "link", m{"probe": "1s"})},
+		"a probe too seldom to tell":       {with(base(), "link", m{"probe": "2h"})},
 		"no networks":                      {},
 	} {
 		if err := load(nets...); err == nil {
