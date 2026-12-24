@@ -285,6 +285,13 @@ func three(t *testing.T, topic string, clearTopic bool, seed byte) (w *world, a,
 	return
 }
 
+// took is how many packets of topic batches g checked and either delivered
+// or left to its site's forwarder: what a test that is not about the
+// forwarder counts, at a site with two gateways.
+func took(g *gw) uint64 {
+	return g.n.Counters.InDelivered.Load() + g.n.Counters.TopicNotForwarder.Load()
+}
+
 func linked(t *testing.T, gs ...*gw) {
 	t.Helper()
 	wait(t, "the links", func() bool {
@@ -494,16 +501,22 @@ func TestTopic(t *testing.T) {
 	w.start(b2, tab, true)
 	linked(t, a, b1, b2)
 	a.n.Out(udp("2001:db8:a::10", "ff15::97", 1, 10))
-	wait(t, "the group", func() bool { return b1.n.Counters.InDelivered.Load() == 1 && b2.n.Counters.InDelivered.Load() == 1 })
+	// One gateway of site b delivers the group to the site, and one only.
+	wait(t, "the group", func() bool { return took(b1) == 1 && took(b2) == 1 })
+	if got := b1.n.Counters.InDelivered.Load() + b2.n.Counters.InDelivered.Load(); got != 1 {
+		t.Fatalf("site b was delivered the group %d times", got)
+	}
 	a.n.Out(udp("2001:db8:a::10", "2001:db8:d::1", 1, 10)) // no route: every member sees it, none delivers it
-	wait(t, "the unknown destination", func() bool { return b1.n.Counters.InNotOurs.Load() == 1 && b2.n.Counters.InNotOurs.Load() == 1 })
+	wait(t, "the unknown destination", func() bool {
+		return b1.n.Counters.InNotOurs.Load()+b2.n.Counters.InNotOurs.Load() == 1 && took(b1)+took(b2) == 3
+	})
 	if a.n.Counters.OutTopic.Load() != 2 || a.n.Counters.OutUnicast.Load() != 0 {
 		t.Fatal("not on the topic")
 	}
 	// Known destinations still go direct while the topic is in use.
 	a.n.Out(udp("2001:db8:a::10", "2001:db8:b::10", 1, 10))
 	wait(t, "the known destination", func() bool { return a.n.Counters.OutUnicast.Load() == 1 })
-	wait(t, "its delivery", func() bool { return b1.n.Counters.InDelivered.Load()+b2.n.Counters.InDelivered.Load() == 3 })
+	wait(t, "its delivery", func() bool { return b1.n.Counters.InDelivered.Load()+b2.n.Counters.InDelivered.Load() == 2 })
 	delivered := b1.n.Counters.InDelivered.Load()
 
 	// The same record again: a duplicate, dropped quietly.
@@ -674,7 +687,7 @@ func TestTwoNetworksApart(t *testing.T) {
 		ab.n.Out(udp("2001:db8:a::10", "2001:db8:b::10", uint16(i), 10))
 	}
 	ab.n.Out(udp("2001:db8:a::10", "ff15::97", 1, 10))
-	wait(t, "blue", func() bool { return bb1.n.Counters.InDelivered.Load()+bb2.n.Counters.InDelivered.Load() == 21 })
+	wait(t, "blue", func() bool { return took(bb1)+bb2.n.Counters.InDelivered.Load() == 21 })
 	wait(t, "blue's batch at red's door", func() bool { return br1.n.Counters.TopicWrongNet.Load() == 1 })
 	for _, g := range []*gw{ar, br1, br2} {
 		if g.n.Counters.InPackets.Load() != 0 || len(drain(g.dev)) != 0 {
@@ -1529,9 +1542,9 @@ func TestClearBatchAsOpening(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	before := ans.n.Counters.InDelivered.Load()
+	before := took(ans)
 	ans.n.Delivery(context.Background(), objfmt.EncodeBEEFDelivery(id, sub))
-	if ans.n.Counters.InDelivered.Load() != before+1 {
+	if took(ans) != before+1 {
 		t.Fatalf("the batch was not delivered by the topic after it was shown as an opening: %d replays",
 			ans.n.chk.Counters.Refused[fabric.Duplicate].Load())
 	}

@@ -123,8 +123,8 @@ func TestSealedTopicCrosses(t *testing.T) {
 	wait(t, "the handover to b2", func() bool { return holds(b2.n, a.id, 1) != nil })
 	b2.n.Delivery(context.Background(), rec)
 	b2.n.Delivery(context.Background(), rec)
-	if b2.n.Counters.InDelivered.Load() != 1 || b2.n.chk.Counters.Refused[fabric.Duplicate].Load() != 1 {
-		t.Fatalf("after the handover: %d delivered", b2.n.Counters.InDelivered.Load())
+	if took(b2) != 1 || b2.n.chk.Counters.Refused[fabric.Duplicate].Load() != 1 {
+		t.Fatalf("after the handover: %d taken", took(b2))
 	}
 	if s := a.n.Snapshot(); s["handovers_sent"] != 2 || s["runs_started"] != 1 {
 		t.Fatalf("a's counters: %d handed, %d runs", s["handovers_sent"], s["runs_started"])
@@ -187,7 +187,7 @@ func TestSealedNotMember(t *testing.T) {
 		t.Fatalf("a handed %d secrets and b2 holds %d keys: a gateway outside the group was handed one", a.n.Counters.HandoversSent.Load(), b2.n.keys.len())
 	}
 	a.n.Out(udp("2001:db8:a::10", "ff15::97", 1, 10))
-	wait(t, "the group", func() bool { return b1.n.Counters.InDelivered.Load() == 1 && noKey(b2) == 1 })
+	wait(t, "the group", func() bool { return took(b1) == 1 && noKey(b2) == 1 })
 	if b2.n.Counters.InDelivered.Load() != 0 || len(drain(b2.dev)) != 0 {
 		t.Fatal("a gateway that is no member opened a batch")
 	}
@@ -239,7 +239,7 @@ func TestSealedMemberRemoved(t *testing.T) {
 		wait(t, "a's batch", func() bool { return len(cap.records(t)) == sent })
 		return cap.records(t)[sent-1]
 	}
-	in := func(g *gw) uint64 { return g.n.Counters.InDelivered.Load() }
+	in := took
 
 	wait(t, "period 1 handed", func() bool { return holds(b1.n, a.id, 1) != nil && holds(b2.n, a.id, 1) != nil })
 	rec1 := send()
@@ -367,7 +367,7 @@ func TestSealedNothingOnDisk(t *testing.T) {
 	a.n.Out(udp("2001:db8:a::10", "ff15::97", 1, 10))
 	b1.n.Out(udp("2001:db8:b::10", "ff15::97", 1, 10))
 	wait(t, "the groups", func() bool {
-		return b1.n.Counters.InDelivered.Load() == 1 && b2.n.Counters.InDelivered.Load() == 1 && a.n.Counters.InDelivered.Load() == 1
+		return took(b1) == 1 && took(b2) == 1 && a.n.Counters.InDelivered.Load() == 1
 	})
 	wait(t, "the capture", func() bool { return len(cap.records(t)) == 1 })
 	rec := cap.records(t)[0]

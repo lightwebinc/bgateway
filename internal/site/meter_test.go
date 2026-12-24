@@ -116,10 +116,18 @@ func TestMetersAgree(t *testing.T) {
 				aRecv += recv.PacketsABCumulative
 			}
 		}
-		// b's own two links, and nothing between b1 and b2: gateways of
-		// one site do not link.
+		// b's own two links, and nothing between b1 and b2: the link
+		// between gateways of one site carries nothing and is not metered.
 		if len(got[b]) != 2 {
 			t.Fatalf("gateway of site b meters %d links", len(got[b]))
+		}
+		for _, other := range []*gw{b1, b2} {
+			if other == b {
+				continue
+			}
+			if p := b.mate(t, other); p.out != nil || p.in != nil {
+				t.Fatal("the link between two gateways of one site is at the meter")
+			}
 		}
 	}
 	if aSent != a.n.Counters.OutUnicast.Load() || aRecv != a.n.Counters.InPackets.Load() || len(got[a]) != 4 {

@@ -111,7 +111,7 @@ func TestClearTopicBoth(t *testing.T) {
 	for _, c := range cs {
 		who := fmt.Sprintf("operator %v, owner %v", c.operator, c.owner)
 		c.g.n.Delivery(context.Background(), rec)
-		in, closed := c.g.n.Counters.InDelivered.Load(), c.g.n.Counters.TopicClosed.Load()
+		in, closed := took(c.g), c.g.n.Counters.TopicClosed.Load()
 		switch {
 		case c.operator && c.owner && (in != 1 || closed != 0):
 			t.Fatalf("%s: delivered %d, closed %d: both allow it", who, in, closed)
@@ -139,12 +139,12 @@ func TestClearTopicBoth(t *testing.T) {
 	// word it was never checked, so it is new there.
 	for _, c := range cs {
 		who := fmt.Sprintf("operator %v, owner %v turned", c.operator, c.owner)
-		in := c.g.n.Counters.InDelivered.Load()
+		in := took(c.g)
 		if err := c.g.n.Apply(Settings{SizeLimit: 1280, Period: time.Hour, ClearTopic: !c.owner}); err != nil {
 			t.Fatal(err)
 		}
 		c.g.n.Delivery(context.Background(), rec)
-		if got, want := c.g.n.Counters.InDelivered.Load()-in, c.operator && !c.owner; (got == 1) != want {
+		if got, want := took(c.g)-in, c.operator && !c.owner; (got == 1) != want {
 			t.Fatalf("%s: delivered %d more", who, got)
 		}
 	}

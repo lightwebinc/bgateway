@@ -48,6 +48,9 @@ type Peer struct {
 	// Locators are where it is reached, each address once: lowest priority
 	// first, then highest weight. Choose picks the one a new stream goes to.
 	Locators []Locator
+	// Control says the gateway is of this gateway's own site: the link with
+	// it carries no packets and no topic keys, and only says it is there.
+	Control bool
 }
 
 // Locator is one place a gateway is reached, as its route record gives it.
@@ -133,6 +136,15 @@ type Table struct {
 	hbits []int
 	peers []Peer
 	seed  uint64
+	// The site: its name, the other gateways of it that count when its
+	// forwarder is chosen (mates), until when each gateway that names it
+	// has a route (siteEnd), those that name it and do not count (unbound),
+	// and how many gateways had their routes left out for naming two sites.
+	site     []byte
+	mates    []Peer
+	siteEnd  map[[33]byte]uint64
+	unbound  [][33]byte
+	twoSites int
 }
 
 // New builds the table of a verified static file for the gateway self.
@@ -207,17 +219,37 @@ func build(t *grants.Table, self [33]byte, seed uint64) *Table {
 		}
 	}
 	sort.Ints(tab.hbits)
-	var site []byte
+	// A gateway is at one site: the one name its routes give. A route that
+	// names none is at the site its gateway's other routes name. A gateway
+	// whose routes name two sites is at neither: all its routes are left
+	// out, at every gateway alike, and it is counted.
+	sites := map[[33]byte][]byte{}
+	clash := map[[33]byte]bool{}
 	for i := range t.Routes {
-		if r := &t.Routes[i]; r.Gateway == self && len(r.Site) > 0 {
-			site = r.Site
+		r := &t.Routes[i]
+		if len(r.Site) == 0 {
+			continue
 		}
+		if s, named := sites[r.Gateway]; named && !bytes.Equal(s, r.Site) {
+			clash[r.Gateway] = true
+		}
+		sites[r.Gateway] = r.Site
 	}
+	tab.twoSites = len(clash)
+	if !clash[self] {
+		tab.site = sites[self]
+	}
+	tab.siteEnd = map[[33]byte]uint64{}
+	unbound := map[[33]byte]bool{}
 	seenLen := map[int]bool{}
 	peers := map[[33]byte]*Peer{}
 	for i := range t.Routes {
 		r := &t.Routes[i]
-		local := r.Gateway == self || (len(site) > 0 && string(r.Site) == string(site))
+		if clash[r.Gateway] {
+			continue
+		}
+		mate := r.Gateway != self && len(tab.site) > 0 && bytes.Equal(sites[r.Gateway], tab.site)
+		local := r.Gateway == self || mate
 		h := sha256.Sum256(r.Gateway[:])
 		for _, p := range r.Prefixes {
 			// A route lives no longer than the grant under it.
@@ -228,8 +260,19 @@ func build(t *grants.Table, self [33]byte, seed uint64) *Table {
 				seenLen[p.Bits()] = true
 				tab.bits = append(tab.bits, p.Bits())
 			}
+			if mate {
+				tab.siteEnd[r.Gateway] = max(tab.siteEnd[r.Gateway], exp)
+			}
 		}
-		if local {
+		if r.Gateway == self {
+			continue
+		}
+		// A site's name is the word of the gateway that signs the route.
+		// What the owner signed is the grant: a gateway that names this
+		// site counts for its forwarder, and gets a link, only when the
+		// owner granted it a prefix that overlaps one of this gateway's.
+		if mate && !tab.overlaps(r.Gateway, 0) {
+			unbound[r.Gateway] = true
 			continue
 		}
 		ls := make([]grants.Locator, 0, len(r.Locators))
@@ -243,7 +286,7 @@ func build(t *grants.Table, self [33]byte, seed uint64) *Table {
 		}
 		p := peers[r.Gateway]
 		if p == nil {
-			p = &Peer{Key: r.Gateway}
+			p = &Peer{Key: r.Gateway, Control: mate}
 			peers[r.Gateway] = p
 		}
 		for _, l := range ls {
@@ -270,15 +313,97 @@ func build(t *grants.Table, self [33]byte, seed uint64) *Table {
 			seen[l.Addr] = true
 			return dup
 		})
-		tab.peers = append(tab.peers, *p)
+		if p.Control {
+			tab.mates = append(tab.mates, *p)
+		} else {
+			tab.peers = append(tab.peers, *p)
+		}
 	}
 	sort.Slice(tab.peers, func(i, j int) bool { return string(tab.peers[i].Key[:]) < string(tab.peers[j].Key[:]) })
+	sort.Slice(tab.mates, func(i, j int) bool { return string(tab.mates[i].Key[:]) < string(tab.mates[j].Key[:]) })
+	for k := range unbound {
+		tab.unbound = append(tab.unbound, k)
+	}
+	slices.SortFunc(tab.unbound, func(a, b [33]byte) int { return bytes.Compare(a[:], b[:]) })
 	if len(tab.grants[self]) == 0 {
 		// A gateway with no grant carries nothing, so it opens no link: a
 		// link costs stamps.
-		tab.peers = nil
+		tab.peers, tab.mates = nil, nil
 	}
 	return tab
+}
+
+// overlaps reports whether a grant of key's and a grant of this gateway's,
+// both live at the unix time at, hold a common address: one prefix is inside
+// the other.
+func (t *Table) overlaps(key [33]byte, at uint64) bool {
+	for _, a := range t.grants[t.self] {
+		if at >= a.expiry {
+			continue
+		}
+		for _, b := range t.grants[key] {
+			if at < b.expiry && a.prefix.Overlaps(b.prefix) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// Site is the name of this gateway's site: the one name its own routes
+// give. It is empty when they name none, or name two.
+func (t *Table) Site() []byte { return t.site }
+
+// Mates lists the other gateways of this gateway's site that count when the
+// site's forwarder is chosen and have a locator this gateway can use, in key
+// order: each names the site in its routes and holds a grant for a prefix
+// that overlaps one of this gateway's. The link with each is a control link.
+func (t *Table) Mates() []Peer { return t.mates }
+
+// Unbound lists the gateways that name this gateway's site and hold no
+// grant that overlaps one of its own, in key order: they get no link and do
+// not count for the forwarder.
+func (t *Table) Unbound() [][33]byte { return t.unbound }
+
+// TwoSites is how many gateways had every route left out of the table
+// because their routes name two different sites.
+func (t *Table) TwoSites() int { return t.twoSites }
+
+// SameSite reports whether key is another gateway that names this gateway's
+// site in a live route. The name is the word of key's own route: it is
+// enough to refuse key's topic batches, and never enough to count key for
+// the forwarder (Mate).
+func (t *Table) SameSite(key [33]byte, now time.Time) bool {
+	return unix(now) < t.siteEnd[key]
+}
+
+// Mate reports whether key counts for the forwarder of this gateway's site
+// now: it names the site in a live route, and a live grant of its own
+// overlaps a live grant of this gateway's.
+func (t *Table) Mate(key [33]byte, now time.Time) bool {
+	return t.SameSite(key, now) && t.overlaps(key, unix(now))
+}
+
+// ForwarderLabel opens what Rank hashes.
+const ForwarderLabel = "bgateway site forwarder v1"
+
+// Rank is a gateway's rank for one network and period: the SHA-256 of
+// ForwarderLabel, the network's 32 bytes, the gateway's 33-byte key and the
+// period number as 8 bytes, big-endian. Of a site's live gateways the one
+// with the lowest rank, compared byte by byte, is the forwarder.
+func Rank(network [32]byte, key [33]byte, period uint64) [32]byte {
+	b := make([]byte, 0, len(ForwarderLabel)+32+33+8)
+	b = append(b, ForwarderLabel...)
+	b = append(b, network[:]...)
+	b = append(b, key[:]...)
+	b = binary.BigEndian.AppendUint64(b, period)
+	return sha256.Sum256(b)
+}
+
+// PeriodNumber is the period a moment falls in: its unix time in seconds
+// divided by the network's period in whole seconds, rounded down.
+func PeriodNumber(unixSeconds uint64, period time.Duration) uint64 {
+	return unixSeconds / uint64(max(period/time.Second, 1)) //nolint:gosec // at least 1
 }
 
 // cover is the latest expiry of a grant of key's that holds all of p, or 0.
@@ -344,7 +469,8 @@ func (t *Table) Granted(key [33]byte, src netip.Addr, now time.Time) bool {
 }
 
 // Peers lists the gateways of other sites that have a route and a locator
-// this gateway can use, in key order.
+// this gateway can use, in key order. No gateway of this gateway's own site
+// is among them, whether it counts for the forwarder or not.
 func (t *Table) Peers() []Peer { return t.peers }
 
 // Prefixes lists the prefixes other sites' gateways hold a live route for:

@@ -323,8 +323,9 @@ func (n *Network) sealTurn(ctx context.Context) {
 	}
 	for _, p := range n.view.Load().peers {
 		// A link is made on the grant and the route alone: the group is
-		// asked here.
-		if !p.up() || !n.Member(p.key, now) {
+		// asked here. A gateway of this gateway's own site is handed
+		// nothing: it takes none of this gateway's topic batches.
+		if p.control || !p.up() || !n.Member(p.key, now) {
 			continue
 		}
 		for i := range hs {

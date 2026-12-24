@@ -494,7 +494,7 @@ routes with `ip`, so it needs the rights for that (Linux).
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `-config` | required | the JSON configuration: every field is in [site.md](site.md#the-configuration-file). `link.probe` (default `30s`, 5 s to 1 h) is this gateway's probe interval; each end states its own in its offers and a link runs on the longer of the two. It sets what a quiet link costs and how soon a dead path is left: one stamp an interval at each end (17,280 a day at 5 s, 2,880 at 30 s, 24 at 1 h), and a link is moved to another locator after two intervals with nothing from the peer. A peer that states no interval is not probed and not judged |
+| `-config` | required | the JSON configuration: every field is in [site.md](site.md#the-configuration-file). `link.probe` (default `30s`, 5 s to 1 h) is this gateway's probe interval; each end states its own in its offers and a link runs on the longer of the two. It sets what a quiet link costs and how soon a dead path is left: one stamp an interval at each end (17,280 a day at 5 s, 2,880 at 30 s, 24 at 1 h), and a link is moved to another locator after two intervals with nothing from the peer. A peer that states no interval is not probed and not judged. The link between two gateways of one site carries nothing, so it always costs this: `link.probe` also sets how soon a site's forwarder on a silent path is replaced ([site.md](site.md#one-forwarder-for-topic-traffic)) |
 | `-check` | off | check the configuration and every file it names, print what the gateway would do, and open nothing |
 | `-stats` | `0` | write each network's counters to stderr this often; 0 is only at the end |
 | `-metrics` | none | serve the counters as Prometheus text at `/metrics` on this address; a bare port is that port on 127.0.0.1 ([site.md](site.md#the-configuration-file)) |
@@ -519,6 +519,13 @@ daemon on this host, at a loopback address (`header_source`,
 `header_network`), one of the two. The daemon is what is trusted for the
 chain, so a source on another host is refused:
 [site.md](site.md#the-gateways-headers).
+
+A site is named by the `site` of each gateway's own routes, in the static
+file or in its route records: no field of the configuration names it.
+Gateways of one site whose grants overlap hold a link that carries no
+packets and choose one forwarder for the site's topic traffic between
+them; `-check` prints the site and those links:
+[site.md](site.md#one-forwarder-for-topic-traffic).
 
 The gateway announces its own topic interest when `interest.upstreams` is
 set (`interest.upstreams`, `interest.key_file`, `interest.bind`,

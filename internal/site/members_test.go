@@ -77,16 +77,16 @@ func TestTopicMembers(t *testing.T) {
 		sent++
 		a.n.Out(udp("2001:db8:a::10", "ff15::97", uint16(sent), 10))
 		wait(t, "a's batch", func() bool { return len(acap.records(t)) == sent })
-		in, no := b.n.Counters.InDelivered.Load(), b.n.Counters.TopicNotMember.Load()
+		in, no := took(b), b.n.Counters.TopicNotMember.Load()
 		b.n.Delivery(context.Background(), acap.records(t)[sent-1])
-		return b.n.Counters.InDelivered.Load() - in, b.n.Counters.TopicNotMember.Load() - no
+		return took(b) - in, b.n.Counters.TopicNotMember.Load() - no
 	}
 	if in, no := show(); in != 0 || no != 1 {
 		t.Fatalf("a grant and outside the group: delivered %d, refused %d", in, no)
 	}
 	// The gateway that reads no group takes the same batch.
 	c.n.Delivery(context.Background(), acap.records(t)[0])
-	if c.n.Counters.InDelivered.Load() != 1 || c.n.Counters.TopicNotMember.Load() != 0 {
+	if took(c) != 1 || c.n.Counters.TopicNotMember.Load() != 0 {
 		t.Fatal("with no group read, a key with a live grant was refused")
 	}
 	grp.set(a.id, true)

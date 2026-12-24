@@ -1035,6 +1035,21 @@ func describe(w io.Writer, r *ready, now time.Time, meter bool) {
 			fmt.Fprintf(w, "    meter: out %s, in %s\n", flowtap.LinkID(r.network, r.id, p.Key), flowtap.LinkID(r.network, p.Key, r.id))
 		}
 	}
+	// The gateways of this gateway's own site: a link that carries nothing,
+	// and is not metered.
+	if site := r.fwd.Site(); len(site) > 0 {
+		_, _ = fmt.Fprintf(w, "  site %q\n", site)
+	}
+	for _, p := range r.fwd.Mates() {
+		at := make([]string, len(p.Locators))
+		for i, l := range p.Locators {
+			at[i] = l.Addr.String()
+		}
+		_, _ = fmt.Fprintf(w, "  site link with %x at %s\n", p.Key, strings.Join(at, ", "))
+	}
+	for _, k := range r.fwd.Unbound() {
+		_, _ = fmt.Fprintf(w, "  %x names this site and holds no grant that overlaps this gateway's: no link, not counted for the forwarder\n", k)
+	}
 }
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer, e env) int {
@@ -1371,8 +1386,8 @@ func serve(ctx context.Context, path string, check bool, stats time.Duration, me
 				nw.Swap(t)
 			})
 		}
-		_, _ = fmt.Fprintf(stderr, "bgw-site: network %s: gateway %x, %d stamps, %d links, %s\n",
-			n.Name, r.id, r.stamps.Left(), len(r.fwd.Peers()), sourceLine(r.ready))
+		_, _ = fmt.Fprintf(stderr, "bgw-site: network %s: gateway %x, %d stamps, %d links, %d site links, %s\n",
+			n.Name, r.id, r.stamps.Left(), len(r.fwd.Peers()), len(r.fwd.Mates()), sourceLine(r.ready))
 		if tap != nil {
 			for _, p := range r.fwd.Peers() {
 				fmt.Fprintf(stderr, "bgw-site: network %s: meter: link with %x: out %s, in %s\n",

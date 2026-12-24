@@ -24,6 +24,7 @@ import (
 	"net"
 	"net/netip"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -307,7 +308,11 @@ type Counters struct {
 	TopicWrongNet  atomic.Uint64 // delivery records under another topic
 	TopicClosed    atomic.Uint64 // batches on the topic while the network's owner does not allow it
 	TopicNotMember atomic.Uint64 // checked batches on the topic signed by a key that is not a member
-	RouteErrors    atomic.Uint64 // the routing table could not be set
+	// One forwarder per site.
+	TopicOwnSite      atomic.Uint64 // batches on the topic that name a gateway of this gateway's own site as their signer: dropped unchecked, and also counted in topic_refused_not_allowed
+	TopicNotForwarder atomic.Uint64 // packets of checked topic batches not delivered: another gateway of the site is the forwarder
+	SiteLinkPackets   atomic.Uint64 // packets that came on a link with a gateway of this gateway's own site: dropped
+	RouteErrors       atomic.Uint64 // the routing table could not be set
 
 	// The table, when it comes from records.
 	ControlRecords atomic.Uint64 // delivery records of the control topic handed on
@@ -336,6 +341,10 @@ type peer struct {
 	g       *link.Gateway
 	out, in *flowtap.Link // the link's two directions at the meter; nil without one
 	answer  bool          // this gateway waits for the peer to open the link
+	// control says the peer is a gateway of this gateway's own site: the
+	// link only shows that it is there. Nothing is queued for it, it is
+	// handed no key, and what it sends is not delivered.
+	control bool
 	q       chan []byte
 	take    sync.Mutex              // held while a stream takes the link from another
 	cur     atomic.Pointer[session] // the stream the link runs on
@@ -354,6 +363,21 @@ type peer struct {
 type view struct {
 	table *fwd.Table
 	peers map[[33]byte]*peer
+	mates []*peer // those of peers that are gateways of this gateway's own site
+}
+
+// linksOf lists every gateway a table gives a link: those of other sites,
+// then those of this gateway's own.
+func linksOf(t *fwd.Table) []fwd.Peer {
+	return append(slices.Clone(t.Peers()), t.Mates()...)
+}
+
+// add puts a peer in the view.
+func (v *view) add(p *peer) {
+	v.peers[p.key] = p
+	if p.control {
+		v.mates = append(v.mates, p)
+	}
 }
 
 // session is one stream a link runs on.
@@ -440,6 +464,9 @@ type Network struct {
 	// sooner. again makes the links that waited. Both under runMu.
 	endedAt map[[33]byte]time.Time
 	again   *time.Timer
+	// saidSite is what the operator was last told of the site. Under runMu
+	// once the network is made.
+	saidSite string
 
 	// The counters of links that have ended, so that a sum over links
 	// never falls; leaving are the peers whose links are ending.
@@ -545,14 +572,15 @@ func New(cfg Config) (*Network, error) {
 	n.period.Store(int64(cfg.Period))
 	n.clear.Store(!cfg.OwnerBarsClearTopic)
 	v := &view{table: cfg.Table, peers: map[[33]byte]*peer{}}
-	for _, tp := range cfg.Table.Peers() {
+	for _, tp := range linksOf(cfg.Table) {
 		p, err := n.newPeer(tp)
 		if err != nil {
 			return nil, err
 		}
-		v.peers[tp.Key] = p
+		v.add(p)
 	}
 	n.view.Store(v)
+	n.saySite(cfg.Table)
 	// A link made later, for a gateway a new table names, must not write
 	// to the verifier while the network runs: its record is guarded here,
 	// after everything that wraps it.
@@ -574,7 +602,18 @@ func New(cfg Config) (*Network, error) {
 		chk, err := fabric.New(fabric.Config{Verifier: cfg.Verifier, Now: cfg.Now,
 			// A batch on the topic is taken from a member only, and never
 			// from this gateway: its own batches come back from the fabric.
-			Admit: func(pub [33]byte, _ [32]byte) bool { return pub != cfg.Identity && n.table().Member(pub, cfg.Now()) },
+			// Nor from a gateway of this gateway's own site: a site carries
+			// its own traffic. That is decided here, on the signer the
+			// batch names, before its signature and its stamp are looked
+			// at: it costs one lookup, and the stamp is not recorded.
+			Admit: func(pub [33]byte, _ [32]byte) bool {
+				now, t := cfg.Now(), n.table()
+				if pub != cfg.Identity && t.SameSite(pub, now) {
+					n.Counters.TopicOwnSite.Add(1)
+					return false
+				}
+				return pub != cfg.Identity && t.Member(pub, now)
+			},
 			// The topic is sealed unless owner and operator both allow
 			// clear traffic; a sealed batch opens under the period key its
 			// sender handed this gateway.
@@ -608,13 +647,13 @@ func New(cfg Config) (*Network, error) {
 // newPeer makes the link to a gateway a table names. It opens nothing.
 func (n *Network) newPeer(tp fwd.Peer) (*peer, error) {
 	cfg := &n.cfg
-	p := &peer{key: tp.Key, q: make(chan []byte, queue),
+	p := &peer{key: tp.Key, q: make(chan []byte, queue), control: tp.Control,
 		// One end opens the link and the other answers: the lower key
 		// opens. Both ends compute it alone.
 		answer: bytes.Compare(cfg.Identity[:], tp.Key[:]) > 0}
 	locs := tp.Locators
 	p.locs.Store(&locs)
-	if cfg.Meter != nil {
+	if cfg.Meter != nil && !p.control { // a control link carries nothing to count
 		var err error
 		if p.out, err = cfg.Meter.Link(n.network, cfg.Identity, tp.Key); err != nil {
 			return nil, err
@@ -629,10 +668,16 @@ func (n *Network) newPeer(tp fwd.Peer) (*peer, error) {
 	// and nothing that destroys keys on schedule: it takes no handover,
 	// and the link skips and counts one that comes (link_skipped).
 	take := func(h *record.Handover) link.Verdict {
-		if n.chk == nil {
+		// A gateway of this gateway's own site sends it no topic traffic
+		// that it takes: a key of its is not held.
+		if n.chk == nil || p.control {
 			return link.HandoverSkipped
 		}
 		return n.keys.take(tp.Key, n.network, h, cfg.Now())
+	}
+	deliver := func(pkts [][]byte) { n.deliver(tp.Key, pkts, p.in) }
+	if p.control {
+		deliver = func(pkts [][]byte) { n.Counters.SiteLinkPackets.Add(uint64(len(pkts))) }
 	}
 	g, err := link.New(link.Config{
 		Wallet: cfg.Wallet, Originator: cfg.Originator, Identity: cfg.Identity, Peer: tp.Key, Network: n.network,
@@ -644,7 +689,7 @@ func (n *Network) newPeer(tp fwd.Peer) (*peer, error) {
 		Logf: func(format string, args ...any) {
 			cfg.Logf("the link with %x: "+format, append([]any{tp.Key[:8]}, args...)...)
 		},
-		Deliver:  func(pkts [][]byte) { n.deliver(tp.Key, pkts, p.in) },
+		Deliver:  deliver,
 		Handover: take,
 	})
 	if err != nil {
@@ -745,7 +790,12 @@ func (n *Network) launch(p *peer) {
 	p.stop, p.done = stop, make(chan struct{})
 	var wg sync.WaitGroup
 	wg.Add(1)
-	n.spawn(func() { defer wg.Done(); n.sendLoop(ctx, p) })
+	// Nothing is ever queued for a gateway of this gateway's own site.
+	if p.control {
+		n.spawn(func() { defer wg.Done(); <-ctx.Done() })
+	} else {
+		n.spawn(func() { defer wg.Done(); n.sendLoop(ctx, p) })
+	}
 	if !p.answer {
 		wg.Add(1)
 		n.spawn(func() { defer wg.Done(); n.dial(ctx, p) })
@@ -821,13 +871,23 @@ func (n *Network) swap(t *fwd.Table, first bool) {
 	var wait time.Duration
 	nv := &view{table: t, peers: make(map[[33]byte]*peer, len(old.peers))}
 	var added []*peer
-	for _, tp := range t.Peers() {
-		if p := old.peers[tp.Key]; p != nil {
+	for _, tp := range linksOf(t) {
+		p := old.peers[tp.Key]
+		if p != nil && p.control == tp.Control {
 			if !slices.Equal(*p.locs.Load(), tp.Locators) {
 				locs := tp.Locators
 				p.locs.Store(&locs)
 			}
-			nv.peers[tp.Key] = p
+			nv.add(p)
+			continue
+		}
+		if p != nil {
+			// The gateway moved to this gateway's site, or away from it: a
+			// link of one kind is never used as the other. The old link
+			// ends below, and the new one waits Retry as any other does.
+			if wait == 0 {
+				wait = n.cfg.Retry
+			}
 			continue
 		}
 		if at, held := n.endedAt[tp.Key]; held {
@@ -846,10 +906,13 @@ func (n *Network) swap(t *fwd.Table, first bool) {
 			n.cfg.Logf("no link with %x: %v", tp.Key[:8], err)
 			continue
 		}
-		nv.peers[tp.Key] = p
+		nv.add(p)
 		added = append(added, p)
 	}
 	n.view.Store(nv)
+	if first {
+		n.saySite(t)
+	}
 	for k, p := range old.peers {
 		if nv.peers[k] == nil {
 			n.Counters.LinksRemoved.Add(1)
@@ -1827,11 +1890,66 @@ func (n *Network) Delivery(ctx context.Context, rec []byte) {
 		}
 		return // counted by the checker, by reason
 	}
-	if !n.Member(b.Publisher, n.cfg.Now()) {
+	now := n.cfg.Now()
+	if !n.Member(b.Publisher, now) {
 		n.Counters.TopicNotMember.Add(1)
 		return
 	}
+	// The batch is checked and its stamp recorded whoever forwards: only
+	// the site's forwarder for it delivers its packets.
+	if !n.forwards(b.Created/1e6, now) {
+		n.Counters.TopicNotForwarder.Add(uint64(len(b.Packets)))
+		return
+	}
 	n.deliver(b.Publisher, b.Packets, nil)
+}
+
+// forwards reports whether this gateway is its site's forwarder for a topic
+// batch made at the unix time made, in seconds: of the site's live gateways
+// it has the lowest rank (fwd.Rank) for the period that time falls in. The
+// batch's own time picks the period, not the clock here and not the moment
+// the batch came, so every gateway of the site gives one batch the same
+// period, at a period's turn too. A gateway of the site is live for this one
+// while the table counts it for the site (fwd.Table.Mate), the link with it
+// is proven up, and it is a member. This gateway always counts itself, so
+// one that sees no other forwards everything.
+func (n *Network) forwards(made uint64, now time.Time) bool {
+	v := n.view.Load()
+	if len(v.mates) == 0 {
+		return true
+	}
+	period := fwd.PeriodNumber(made, time.Duration(n.period.Load()))
+	mine := fwd.Rank(n.network, n.cfg.Identity, period)
+	for _, p := range v.mates {
+		if !p.up() || !v.table.Mate(p.key, now) || !n.Member(p.key, now) {
+			continue
+		}
+		if r := fwd.Rank(n.network, p.key, period); bytes.Compare(r[:], mine[:]) < 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// saySite tells the operator what the table says of this gateway's site,
+// when it differs from what was last said.
+func (n *Network) saySite(t *fwd.Table) {
+	var b strings.Builder
+	if len(t.Site()) == 0 {
+		b.WriteString("this gateway's routes name no one site: it delivers all the topic brings, and has no link with a gateway of its site")
+	} else {
+		fmt.Fprintf(&b, "site %q: %d other gateways count for the forwarder", t.Site(), len(t.Mates()))
+	}
+	if t.TwoSites() > 0 {
+		fmt.Fprintf(&b, "; routes left out of %d gateways that name two sites", t.TwoSites())
+	}
+	for _, k := range t.Unbound() {
+		fmt.Fprintf(&b, "; %x names this site and holds no grant that overlaps this gateway's: no link, not counted", k[:8])
+	}
+	if s := b.String(); s != n.saidSite {
+		n.saidSite = s
+		n.cfg.Logf("%s", s)
+	}
 }
 
 // size is the bytes of a batch's inner packets.

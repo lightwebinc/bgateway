@@ -411,9 +411,14 @@ func netnsInner(t *testing.T) {
 	b2Blue, idB2Blue := x.home("b2-blue", 1000, 2)
 	aRed, idARed := x.home("a-red", 200, 1)
 	b1Red, idB1Red := x.home("b1-red", 200, 1)
+	b2Red, idB2Red := x.home("b2-red", 200, 1)
 	blue, blueProof := x.topic(aBlue, 0)
 	red, redProof := x.topic(aRed, 0)
 	const pa, pb = "2001:db8:a::/64", "2001:db8:b::/64"
+	// On red, site b's second gateway routes a prefix of its own inside the
+	// site's grant: the two gateways are of one site, and red's unicast
+	// tests keep to the first.
+	const pb2 = "2001:db8:b:1::/64"
 	// Where a network's grants and routes come from: the key and value a
 	// network's configuration names its source by.
 	blueKey, redKey := "grants", "grants"
@@ -431,6 +436,7 @@ func netnsInner(t *testing.T) {
 		later := time.Now().Add(time.Hour)
 		type signed struct {
 			home, site, locator string
+			route               string // the prefix it routes; empty is the site's /64
 			p                   *rectest.Party
 			done                func()
 		}
@@ -446,8 +452,12 @@ func netnsInner(t *testing.T) {
 			// blue's does not.
 			out = append(out, owner.Carry(t, rectest.Network(network, 1280, 3600, clearTopic, 1, later)))
 			for _, g := range gws {
+				route := g.route
+				if route == "" {
+					route = "2001:db8:" + g.site + "::/64"
+				}
 				out = append(out, owner.Carry(t, rectest.Grant(network, g.p.ID, "2001:db8:"+g.site+"::/48", 64, 1, later)),
-					g.p.Carry(t, rectest.Route(network, g.p.ID, g.site, "2001:db8:"+g.site+"::/64", "[2001:db8:ffff::"+g.locator+"]:"+port, 1, later)))
+					g.p.Carry(t, rectest.Route(network, g.p.ID, g.site, route, "[2001:db8:ffff::"+g.locator+"]:"+port, 1, later)))
 			}
 			return out
 		}
@@ -460,7 +470,8 @@ func netnsInner(t *testing.T) {
 		grantC, routeC = blueRecs[7], blueRecs[8]
 		blueRecs = blueRecs[:7]
 		withdrawC = c.p.Carry(t, rectest.Route(blueID, c.p.ID, "c", "2001:db8:c::/64", "[2001:db8:ffff::c]:8750", 2, time.Now().Add(-time.Minute)))
-		redRecs := carriers(objfmt.TopicID(red), "8751", true, &signed{home: aRed, site: "a", locator: "a"}, &signed{home: b1Red, site: "b", locator: "b1"})
+		redRecs := carriers(objfmt.TopicID(red), "8751", true, &signed{home: aRed, site: "a", locator: "a"}, &signed{home: b1Red, site: "b", locator: "b1"},
+			&signed{home: b2Red, site: "b", locator: "b2", route: pb2})
 		for _, g := range opened {
 			g.done()
 		}
@@ -488,7 +499,8 @@ func netnsInner(t *testing.T) {
 			member{idB2Blue, "b", "2001:db8:b::/48", pb, "[2001:db8:ffff::b2]:8750"}))
 		redSource = x.sign(aRed, red, "red.grants", table(1,
 			member{idARed, "a", "2001:db8:a::/48", pa, "[2001:db8:ffff::a]:8751"},
-			member{idB1Red, "b", "2001:db8:b::/48", pb, "[2001:db8:ffff::b1]:8751"}))
+			member{idB1Red, "b", "2001:db8:b::/48", pb, "[2001:db8:ffff::b1]:8751"},
+			member{idB2Red, "b", "2001:db8:b::/48", pb2, "[2001:db8:ffff::b2]:8751"}))
 	}
 	blueNet := func(tag, home, addr, lan string, deviceMTU int) m {
 		n := m{"name": "blue", "topic": blue, "topic_proof": blueProof, blueKey: blueSource, "home": home, "state": filepath.Join(x.dir, tag+"-blue-state"),
@@ -501,21 +513,25 @@ func netnsInner(t *testing.T) {
 		}
 		return n
 	}
-	redNet := func(tag, other, home, addr, hostAddr string) m {
+	redNet := func(tag string, others []string, home, addr, hostAddr string) m {
+		copies := make([]string, len(others))
+		for i, o := range others {
+			copies[i] = "[2001:db8:ffff::" + o + "]:8761"
+		}
 		return m{"name": "red", "topic": red, "topic_proof": redProof, redKey: redSource, "home": home, "state": filepath.Join(x.dir, tag+"-red-state"),
 			"vrf": "l97s3vr", "table": 1102, "device": "l97s3tr", "address": addr,
 			"attachments": []m{{"kind": "tun", "addresses": []string{hostAddr}}},
 			"link":        m{"listen": "[2001:db8:ffff::" + tag + "]:8751", "retry": "1s"},
-			"plane":       m{"topic": "tm_l97s3_red", "deliver": "[2001:db8:ffff::" + tag + "]:8761", "copies": []string{"[2001:db8:ffff::" + other + "]:8761"}}}
+			"plane":       m{"topic": "tm_l97s3_red", "deliver": "[2001:db8:ffff::" + tag + "]:8761", "copies": copies}}
 	}
 	conf := func(name string, nets ...m) string {
 		return x.write(name+".json", m{"headers": headers, "max_age": 0, "networks": nets, "meter": m{"listen": "127.0.0.1:9751", "period": "1s"}})
 	}
 	// At ga the blue device is larger than the network's limit, so an
 	// oversize packet reaches the gateway and the gateway answers it.
-	cfgA := conf("ga", blueNet("a", aBlue, "2001:db8:a::2", "2001:db8:a::1/64", 9000), redNet("a", "b1", aRed, "2001:db8:a::2", "2001:db8:a::10/128"))
-	cfgB1 := conf("gb1", blueNet("b1", b1Blue, "2001:db8:b::2", "2001:db8:b::1/64", 1280), redNet("b1", "a", b1Red, "2001:db8:b::2", "2001:db8:b::10/128"))
-	cfgB2 := conf("gb2", blueNet("b2", b2Blue, "2001:db8:b::4", "2001:db8:b::3/64", 1280))
+	cfgA := conf("ga", blueNet("a", aBlue, "2001:db8:a::2", "2001:db8:a::1/64", 9000), redNet("a", []string{"b1", "b2"}, aRed, "2001:db8:a::2", "2001:db8:a::10/128"))
+	cfgB1 := conf("gb1", blueNet("b1", b1Blue, "2001:db8:b::2", "2001:db8:b::1/64", 1280), redNet("b1", []string{"a"}, b1Red, "2001:db8:b::2", "2001:db8:b::10/128"))
+	cfgB2 := conf("gb2", blueNet("b2", b2Blue, "2001:db8:b::4", "2001:db8:b::3/64", 1280), redNet("b2", []string{"a"}, b2Red, "2001:db8:b:1::2", "2001:db8:b:1::10/128"))
 	gate := func(ns, cfg string) *proc { return l.spawn(ns, nil, bin, "-config", cfg, "-stats", "300ms") }
 	pA, pB1, pB2 := gate(ga, cfgA), gate(gb1, cfgB1), gate(gb2, cfgB2)
 
@@ -561,13 +577,58 @@ func netnsInner(t *testing.T) {
 	}
 	l.ns(ga, "ping", "-6", "-c", "2", "-i", "0.2", "-W", "2", "-I", "l97s3vr", "2001:db8:b::10")
 
-	// A UDP group on red, across the topic, sealed to the members.
-	rx := l.help(gb1, "mrecv", "ff15::97", "7001", "l97s3tr")
+	// A UDP group on red, across the topic, sealed to the members. Site b
+	// has two gateways on red, which hold a link that carries nothing: one
+	// of them, and one only, delivers the group to the site.
+	redOf := func(p *proc) map[string]float64 { return last(p.err.String(), "red") }
+	l.until("the link between site b's two gateways on red", 30*time.Second, func() bool {
+		return redOf(pB1)["site_links_up"] == 1 && redOf(pB2)["site_links_up"] == 1
+	})
+	if f1, f2 := redOf(pB1)["forwarder"], redOf(pB2)["forwarder"]; f1+f2 != 1 || redOf(pA)["site_links"] != 0 || redOf(pA)["forwarder"] != 1 {
+		t.Fatalf("red's forwarder at site b: gb1 %v, gb2 %v; ga: %v", f1, f2, redOf(pA))
+	}
+	fwdP, idleP, fwdNS := pB1, pB2, gb1
+	if redOf(pB2)["forwarder"] == 1 {
+		fwdP, idleP, fwdNS = pB2, pB1, gb2
+	}
+	rx := l.help(fwdNS, "mrecv", "ff15::97", "7001", "l97s3tr")
 	l.until("the group's receiver", 10*time.Second, func() bool { return strings.Contains(rx.out.String(), "ready") })
 	l.until("a datagram for the group", 20*time.Second, func() bool {
 		_ = l.help(ga, "msend", "2001:db8:a::10", "ff15::97", "7001", "l97s3tr", "hello-group").wait(5 * time.Second)
 		return strings.Contains(rx.out.String(), "got hello-group from 2001:db8:a::10")
 	})
+	// Forty datagrams more: each is checked at both gateways, delivered by
+	// the forwarder and left to it by the other.
+	settled := func() (float64, float64, float64, float64) {
+		var was [4]float64
+		for {
+			time.Sleep(700 * time.Millisecond)
+			f, i := redOf(fwdP), redOf(idleP)
+			now := [4]float64{f["in_delivered"], f["topic_not_forwarder"], i["in_delivered"], i["topic_not_forwarder"]}
+			if now == was {
+				return now[0], now[1], now[2], now[3]
+			}
+			was = now
+		}
+	}
+	fd0, fn0, id0, in0 := settled()
+	for i := range 40 {
+		if err := l.help(ga, "msend", "2001:db8:a::10", "ff15::97", "7001", "l97s3tr", "group-"+strconv.Itoa(i)).wait(5 * time.Second); err != nil {
+			t.Fatal(err)
+		}
+	}
+	l.until("forty datagrams at both gateways of site b", 20*time.Second, func() bool {
+		f, i := redOf(fwdP), redOf(idleP)
+		return f["in_delivered"]+f["topic_not_forwarder"]-fd0-fn0 == 40 && i["in_delivered"]+i["topic_not_forwarder"]-id0-in0 == 40
+	})
+	fd1, fn1, id1, in1 := settled()
+	if fd1-fd0 != 40 || fn1 != fn0 || id1 != id0 || in1-in0 != 40 {
+		t.Fatalf("40 datagrams for a group at a site with two gateways: the forwarder delivered %v and left %v, the other delivered %v and left %v",
+			fd1-fd0, fn1-fn0, id1-id0, in1-in0)
+	}
+	if f, i := redOf(fwdP), redOf(idleP); f["topic_own_site"] != 0 || i["topic_own_site"] != 0 || f["site_link_packets"] != 0 || i["site_link_packets"] != 0 {
+		t.Fatalf("site b on red: %v\n%v", f, i)
+	}
 
 	// A tenant does not reach the gateway host outside its network: an
 	// address of the host's own routing domain (where the gateway's link
@@ -673,6 +734,15 @@ func netnsInner(t *testing.T) {
 		}
 	}
 	t.Logf("before one gateway of site b was killed it had delivered %v packets and the other %v", b1Before, b2Before)
+	// On red the gateway left is the site's forwarder at once, whichever
+	// of the two it was before: the link with the killed one is down.
+	l.until("gb2 to deliver red's group after gb1 was killed", 30*time.Second, func() bool {
+		before := redOf(pB2)["in_delivered"]
+		_ = l.help(ga, "msend", "2001:db8:a::10", "ff15::97", "7001", "l97s3tr", "after-the-kill").wait(5 * time.Second)
+		time.Sleep(700 * time.Millisecond)
+		s := redOf(pB2)
+		return s["forwarder"] == 1 && s["site_links_up"] == 0 && s["in_delivered"] > before
+	})
 
 	// The killed gateway starts again over what it left: its marked VLAN
 	// sub-interface is taken over, its VRFs are used as found.

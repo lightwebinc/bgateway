@@ -39,7 +39,7 @@ func add(out map[string]uint64, prefix string, v any) {
 func (n *Network) Snapshot() map[string]uint64 {
 	out := map[string]uint64{}
 	add(out, "", &n.Counters)
-	up := uint64(0)
+	var up, mates, matesUp uint64
 	// The view is read under statMu, as retire's bookkeeping is done: a
 	// link that is ending is counted once, here or among the retired.
 	n.statMu.Lock()
@@ -53,11 +53,28 @@ func (n *Network) Snapshot() map[string]uint64 {
 	n.statMu.Unlock()
 	for _, p := range peers {
 		add(out, "link_", &p.g.Counters)
-		if p.up() {
+		switch {
+		case p.control:
+			mates++
+			if p.up() {
+				matesUp++
+			}
+		case p.up():
 			up++
 		}
 	}
-	out["links"], out["links_up"] = uint64(len(peers)), up
+	// A link with a gateway of this gateway's own site is counted apart: it
+	// carries nothing.
+	out["links"], out["links_up"] = uint64(len(peers))-mates, up
+	out["site_links"], out["site_links_up"] = mates, matesUp
+	now := n.cfg.Now()
+	if n.forwards(uint64(max(now.Unix(), 0)), now) { //nolint:gosec // not negative
+		out["forwarder"] = 1
+	} else {
+		out["forwarder"] = 0
+	}
+	t := n.table()
+	out["site_unbound"], out["routes_two_sites"] = uint64(len(t.Unbound())), uint64(t.TwoSites()) //nolint:gosec // counts
 	if n.chk != nil {
 		out["topic_accepted"] = n.chk.Counters.Accepted.Load()
 		out["topic_sheets"] = n.chk.Counters.Sheets.Load()
