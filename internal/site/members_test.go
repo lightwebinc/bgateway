@@ -47,7 +47,8 @@ func TestTopicMembers(t *testing.T) {
 	w.start(a, tab, true, acap.ln.Addr().String())
 	grp := &group{in: map[[33]byte]bool{b.id: true}}
 	w.group = grp
-	w.start(b, tab, true)
+	bcap := newCapture(t)
+	w.start(b, tab, true, bcap.ln.Addr().String())
 	w.group = nil
 	w.start(c, tab, true)
 	linked(t, a, b, c)
@@ -96,6 +97,20 @@ func TestTopicMembers(t *testing.T) {
 	if in, no := show(); in != 0 || no != 1 {
 		t.Fatalf("removed from the group: delivered %d, refused %d", in, no)
 	}
+	// A gateway that is not a member itself sends nothing on the topic:
+	// every other gateway would refuse it, and the stamp would be spent.
+	b.n.Out(udp("2001:db8:b::10", "ff15::97", 1, 10))
+	wait(t, "b's batch as a member", func() bool { return len(bcap.records(t)) == 1 })
+	left := b.st.used()
+	grp.set(b.id, false)
+	b.n.Out(udp("2001:db8:b::10", "ff15::97", 2, 10))
+	wait(t, "b's packet as no member", func() bool { return b.n.Snapshot()["out_not_member"] == 1 })
+	if len(bcap.records(t)) != 1 || b.n.Counters.OutTopic.Load() != 1 || b.st.used() != left {
+		t.Fatalf("a gateway outside the group sent on the topic: %d records, %d stamps used, was %d", len(bcap.records(t)), b.st.used(), left)
+	}
+	grp.set(b.id, true)
+	b.n.Out(udp("2001:db8:b::10", "ff15::97", 3, 10))
+	wait(t, "b's batch as a member again", func() bool { return len(bcap.records(t)) == 2 })
 	if b.n.Snapshot()["topic_not_member"] != 2 {
 		t.Fatalf("snapshot: %v", b.n.Snapshot()["topic_not_member"])
 	}

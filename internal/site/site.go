@@ -253,6 +253,7 @@ type Counters struct {
 	OutTooBigQuiet  atomic.Uint64 // larger, and no answer was due or allowed
 	OutLocal        atomic.Uint64 // destination inside this site's own routes
 	OutNoRoute      atomic.Uint64 // no route, and the topic is not allowed
+	OutNotMember    atomic.Uint64 // for the topic while this gateway is not a member: not sent
 	OutNoPath       atomic.Uint64 // routes, and no gateway of theirs is up
 	OutQueueFull    atomic.Uint64 // the path is slower than the traffic
 	OutRouteEnded   atomic.Uint64 // queued for a gateway that a new table no longer routes them to
@@ -1486,6 +1487,13 @@ func (n *Network) topicLoop(ctx context.Context) {
 		if !n.clear.Load() {
 			// Queued before the owner closed the topic: not sent.
 			n.Counters.OutNoRoute.Add(uint64(len(batch)))
+			return
+		}
+		if !n.Member(n.cfg.Identity, n.cfg.Now()) {
+			// No gateway takes a batch on the topic from a key that is not
+			// a member, so this one would be dropped everywhere: it is
+			// not sent and no stamp is spent on it.
+			n.Counters.OutNotMember.Add(uint64(len(batch)))
 			return
 		}
 		s, err := n.pub.Build(ctx, &pubsink.Batch{Packets: batch})

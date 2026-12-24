@@ -267,8 +267,9 @@ Each network:
 | `home` | required | this gateway's identity and sheets for the network. One network holds a home |
 | `members.hosts` | none | the base URLs of the borg hosts that hold the records of the network's group: 2 to 16, from operators that are independent where there are any. With it the gateway reads the group; without it the group is not read and every key with a live grant is a member ([Members](#members)). Only on a network on records |
 | `members.allow_one_host` | `false` | let `members.hosts` name one host. That host can then keep the gateway from reading the group at all |
-| `members.chain` | required with `members.hosts` | the nodes asked which transaction spent an output, each one node's asset API, for example `["asset:http://node-a.example:8090", "asset:http://node-b.example:8090"]`: 1 to 16. Name more than one where there is more than one |
-| `members.every` | `30s` | how often the group is read again, at least `1s` |
+| `members.chain` | required with `members.hosts` | the nodes asked which transaction spent an output, each one node's asset API, for example `["asset:http://node-a.example:8090", "asset:http://node-b.example:8090"]`: 2 to 16, from operators that are independent where there are any. An "unspent" is taken only when two of them answer |
+| `members.allow_one_chain` | `false` | let one node of `members.chain` be enough: `members.chain` may then name one node, and an "unspent" is taken on one node's word. That node can then show an older state of the group as the current one ([Members](#members)) |
+| `members.every` | `30s` | how often the group is read again, at least `1s`. With a read's own time (up to 60 s) it must be shorter than the network record's period, or the network does not start ([Members](#members)) |
 | `members.reset_floor` | `false` | start once with no floor after `state/members.seen` was lost: set it for one start, then remove it ([Members](#members)) |
 | `state` | required | a directory this gateway alone holds: the highest static file sequence seen, or under `records/` the floor of every record name and the records in force (with `records.kept` beside it, which says floors were kept), `members.seen` (what the gateway has seen of the network's group, with `members.kept` beside it, which says it was kept), and the record of stamps used. Keep it across runs |
 | `vrf`, `table` | required | the VRF's name and table number (not 0 or 253 to 255) |
@@ -556,10 +557,23 @@ prefixes the key may use; the group says which keys are members. A key
 needs both. One function answers who is a member (`Member` and `Members`
 of `internal/site`), and everything that needs to know asks it.
 
-What membership decides today: a batch on the topic that checks and is
-signed by a key that is not a member is refused whole and counted
-(`topic_not_member`). Batches on a link are not judged by it: a link is
-made only with a gateway that holds a grant and a route.
+What membership decides today:
+
+| Direction | Rule |
+|---|---|
+| A batch that arrives on the topic | refused whole and counted (`topic_not_member`) when it checks and its signer holds a live grant but is not a member |
+| A packet this gateway would send on the topic | not sent, and counted (`out_not_member`), while this gateway is not a member itself: every other gateway would refuse the batch, and its stamp would be spent for nothing |
+| A batch on a link | not judged by the group: a link is made only with a gateway that holds a grant and a route |
+
+A batch on the topic is judged in this order. First the grant, on the key
+the batch names, before anything is verified: a key with no live grant is
+refused there, under the checker's own count (`topic_refused_*`). Then the
+signature and the stamp. Then the group. The stamp is checked before the
+group on purpose: `topic_not_member` then counts only batches a granted key
+really signed, so nobody can raise it by naming someone else's key, and the
+stamp is recorded as used, so the same batch cannot be shown again once the
+key has joined the group. The cost is one stamp check for each such batch,
+and only a key the owner granted can cause it.
 
 The group is a borg group, named in the network record by its hall, its
 organization's origin and its group id. With `members.hosts` set the
@@ -571,10 +585,37 @@ gateway reads it with borg's own `reader`:
 | The records | the group's records are asked of the borg hosts and checked from their bytes against what the organization's newest state commits. Every record of the group is needed: with one missing, the group does not read |
 | What a host can do | withhold. A host cannot make an older state of the group read as the current one, because the newest state comes from the walk and not from the host |
 | The hosts | every host is asked at the same time for the organization's chain, each with 30 s of its own, so a host that never answers costs its own answer and no other host's. A host that did not answer is asked nothing more in that read. The rest of the read has 30 s |
-| The nodes | each node of `members.chain` is asked in turn which transaction spent an output. A "spent" counts only with the spending transaction and its Merkle proof, which the gateway checks against its headers, and the first such answer wins. So when one node says "unspent" and another proves the spend, the spend is believed, in whichever order they are named. With no proven spend, the "unspent" as of the highest block is taken. A node has 10 s for a question; one that does not answer in time is passed over for 30 s, and the next is asked |
-| One node that lies | a single node, or every node named, that hides a spend shows an older state. A gateway that already saw the newer state refuses it (below). A gateway that never did cannot tell: name nodes of operators that are independent |
+| The nodes | each node of `members.chain` is asked in turn which transaction spent an output. A "spent" counts only with the spending transaction and its Merkle proof, which the gateway checks against its headers, and the first such answer wins. So when one node says "unspent" and another proves the spend, the spend is believed, in whichever order they are named. With no proven spend, the "unspent" as of the highest block is taken, and only when at least two nodes answered the question (one, with `members.allow_one_chain`). A node has 10 s for a question; one that does not answer in time is passed over for 30 s, and the next is asked |
 | How often | at start, and every `members.every` after |
 | A change of the network record | when a newer network record names another group, the state held of the first is dropped at once and the new group is read at the next read |
+
+**What one node that lies can do.** A "spent" comes with its proof, so no
+node can make up a change of the group. An "unspent" has no proof: it is
+the node's word that nothing newer exists. A node that hides a spend
+therefore shows an older state of the group as the current one, in which a
+key that was removed is still a member.
+
+| Nodes | What a lying node can and cannot do |
+|---|---|
+| Two or more, one lies, another answers honestly | nothing: the honest node proves the spend and the spend wins, in whichever order they are named |
+| Two or more, one lies, no other answers | nothing for long: one node's "unspent" is not taken, so the read fails, the state in use is not renewed, and after one period no key is a member |
+| Every node that answers lies | the older state is shown. A gateway that already saw the newer state refuses it (below); a gateway that never did cannot tell. Name nodes of operators that are independent |
+| One node, with `members.allow_one_chain` | the same as every node lying: that node alone decides how new the group is, down to the floor the gateway keeps |
+
+**How often against the period.** A proven state is used for one period
+from the start of the read that proved it. The next read starts
+`members.every` later and may take 60 s (30 s for the hosts' first
+answers, 30 s for the rest). So `members.every` plus 60 s must be less
+than the network record's period, or the state in use would run out
+between two good reads and nobody would be a member for a moment. A
+network whose configuration does not fit does not start, and `-check`
+says so. With the default `30s` the period must be above 90 s. When a
+newer network record shortens the period below what fits while the gateway
+runs, the gateway does not stop: it logs `THE NETWORK'S PERIOD ... IS TOO
+SHORT FOR READING THE GROUP EVERY ...` and reads at half of what the
+period leaves after a read's own time, and no more often than every 1 s.
+A period of 60 s or less cannot be kept by any interval: set a longer
+period in the network record.
 
 **A network whose group is not read.** Without `members.hosts`, and on a
 static file (which has no network record and so names no group), every key
@@ -785,7 +826,8 @@ One JSON line per network. Each counter is one cause.
 | `link_*`, `topic_refused_*` | the link's and the topic checker's own refusals, summed over the network's links |
 | `topic_wrong_net`, `topic_framing` | a delivery record under another name, or one that did not parse |
 | `topic_closed` | a batch on the topic while the network's owner does not allow packets there |
-| `topic_not_member` | a checked batch on the topic signed by a key that is not a [member](#members): it holds no live grant, it is outside the group, or the group is not proven |
+| `topic_not_member` | a batch on the topic that checked (signature and stamp) and whose signer holds a live grant but is not a [member](#members): the key is outside the group, or no state of the group is proven. A key with no live grant never gets this far: it is refused before the signature is checked, under `topic_refused_*` |
+| `out_not_member` | packets for the topic that were not sent because this gateway is not a [member](#members) now |
 | `route_errors` | the table could not be set |
 | `records_refused_host_<reason>`, `records_refused_topic_<reason>`, `records_refused_disk_<reason>` | a record refused, by where it came from and why. The reasons are the check's own: `lower_sequence`, `different_record`, `bad_signature`, `wrong_signer`, `not_owner`, `no_authority`, `no_peering`, `other_network`, `signer_mismatch`, `unknown_kind`, `form`, `invalid_field`, `unavailable`, and `stamp_<reason>` for a stamp the verifier refuses. A host that is behind another shows as `records_refused_host_lower_sequence` |
 | `records_conflicts` | two different records under one name and one sequence |
