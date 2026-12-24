@@ -1,11 +1,15 @@
 package transit
 
 import (
+	"bytes"
+	"context"
 	"errors"
 	"path/filepath"
 	"testing"
 
 	"github.com/bsv-blockchain/go-sdk/chainhash"
+	ec "github.com/bsv-blockchain/go-sdk/primitives/ec"
+	"github.com/bsv-blockchain/go-sdk/wallet"
 	"github.com/lightwebinc/bcommon/goldentest"
 	"github.com/lightwebinc/bcommon/postage"
 
@@ -22,12 +26,25 @@ func verifier(t *testing.T, name string) *postage.Verifier {
 	return &postage.Verifier{Headers: &goldentest.Tracker{Roots: map[uint32]string{}}, Policy: postage.Policy{Seen: l}}
 }
 
+type noStamps struct{}
+
+func (noStamps) Next(context.Context) (link.Stamp, error) { return link.Stamp{}, errors.New("none") }
+
 // The origin's verifier must be its own: one record of stamps used for the
 // hop links and the origins would refuse a hop carrier's stamp as an
 // origin's, or the reverse.
 func TestNewStationVerifiers(t *testing.T) {
-	v := verifier(t, "one.log")
-	if _, err := NewStation(StationConfig{Links: Config{Verifier: v}, Origin: v}); !errors.Is(err, link.ErrConfig) {
+	v, o := verifier(t, "one.log"), verifier(t, "two.log")
+	k, _ := ec.PrivateKeyFromBytes(bytes.Repeat([]byte{7}, 32))
+	pw, err := wallet.NewCompletedProtoWallet(k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	links := Config{Wallet: pw, Verifier: v, Stamps: noStamps{}}
+	if _, err := NewStation(StationConfig{Links: links, Origin: o}); err != nil {
+		t.Fatalf("two verifiers: %v", err)
+	}
+	if _, err := NewStation(StationConfig{Links: links, Origin: v}); !errors.Is(err, link.ErrConfig) {
 		t.Fatalf("one verifier for both: %v", err)
 	}
 	if _, err := NewStation(StationConfig{Links: Config{Verifier: v}}); !errors.Is(err, link.ErrConfig) {
