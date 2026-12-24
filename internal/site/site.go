@@ -278,14 +278,14 @@ type peer struct {
 	key [33]byte
 	// locs are where the peer is reached. A new table may change them
 	// under a link that runs: they are read at the next try to open it.
-	locs atomic.Pointer[[]netip.AddrPort]
-	g    *link.Gateway
-	out, in  *flowtap.Link // the link's two directions at the meter; nil without one
-	answer   bool          // this gateway waits for the peer to open the link
-	q        chan []byte
-	take     sync.Mutex              // held while a stream takes the link from another
-	cur      atomic.Pointer[session] // the stream the link runs on
-	taken    time.Time               // when a running stream last lost the link to another; under take
+	locs    atomic.Pointer[[]netip.AddrPort]
+	g       *link.Gateway
+	out, in *flowtap.Link // the link's two directions at the meter; nil without one
+	answer  bool          // this gateway waits for the peer to open the link
+	q       chan []byte
+	take    sync.Mutex              // held while a stream takes the link from another
+	cur     atomic.Pointer[session] // the stream the link runs on
+	taken   time.Time               // when a running stream last lost the link to another; under take
 
 	// A table that no longer names the peer ends its link: gone is set,
 	// stop ends its loops, and done is closed when they have ended.
