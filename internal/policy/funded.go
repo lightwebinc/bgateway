@@ -154,6 +154,9 @@ type Feed struct {
 	// or, for a feed whose channels could not be read, the last feed's
 	// that could (zero: none).
 	channelsAt time.Time
+	// channelsWindow is the credit window of the feed the channels held
+	// came from, so that kept channels age under their own feed's window.
+	channelsWindow time.Duration
 }
 
 // FeedChannel is one channel's entry in the feed.
@@ -161,7 +164,16 @@ type FeedChannel struct {
 	Payer  [33]byte
 	Schema string
 	State  FeedState
+	// StaleWindows is how many credit windows the channel's last known
+	// state holds once the feed is stale (the contract's term): 1 to
+	// MaxStaleWindows. An entry that names none, or a number outside the
+	// range, holds one window.
+	StaleWindows uint64
 }
+
+// MaxStaleWindows bounds a channel entry's stale_windows (bflow
+// contract.MaxStaleWindows).
+const MaxStaleWindows = 4
 
 // ChannelSchema is the leaf schema of a channel that pays a router.
 const ChannelSchema = "bgw-v1"
@@ -186,6 +198,8 @@ type channelDoc struct {
 	Payer  string `json:"payer"`
 	Schema string `json:"schema"`
 	State  string `json:"state"`
+	// StaleWindows is absent from a feed that predates it.
+	StaleWindows uint64 `json:"stale_windows"`
 }
 
 // ParseFeed decodes a funded-state feed document. The byte bound comes
@@ -236,7 +250,7 @@ func ParseFeed(data []byte) (*Feed, error) {
 		}
 		f.Publishers[pub] = st
 	}
-	f.channelsAt = gen
+	f.channelsAt, f.channelsWindow = gen, f.CreditWindow
 	if len(d.Channels) > MaxFeedChannels {
 		f.ChannelsOver = true
 	} else {
@@ -271,7 +285,11 @@ func parseFeedChannels(m map[string]json.RawMessage) map[[32]byte]FeedChannel {
 		if err != nil {
 			continue
 		}
-		out[id] = FeedChannel{Payer: pk, Schema: e.Schema, State: st}
+		sw := e.StaleWindows
+		if sw < 1 || sw > MaxStaleWindows {
+			sw = 1
+		}
+		out[id] = FeedChannel{Payer: pk, Schema: e.Schema, State: st, StaleWindows: sw}
 	}
 	return out
 }
@@ -483,9 +501,9 @@ func (f *Funded) Apply(feed *Feed, now time.Time) error {
 		// Keep the channels of the last feed that could vouch for them,
 		// aging from when it was generated.
 		cp := *feed
-		cp.Channels, cp.channelsAt = nil, time.Time{}
+		cp.Channels, cp.channelsAt, cp.channelsWindow = nil, time.Time{}, 0
 		if f.feed != nil {
-			cp.Channels, cp.channelsAt = f.feed.Channels, f.feed.channelsAt
+			cp.Channels, cp.channelsAt, cp.channelsWindow = f.feed.Channels, f.feed.channelsAt, f.feed.channelsWindow
 		}
 		feed = &cp
 	}
@@ -600,8 +618,9 @@ func (f *Funded) Channels() int {
 // PayerAnswer is the feed's word on one payer's channel.
 type PayerAnswer struct {
 	// Have: a feed is held. GeneratedAt and Window are its generated_at
-	// and the credit window in force (plus generated_at's whole-second
-	// rounding): how long the answer stands. A held feed is always the
+	// and how long the answer stands: the credit window in force, times
+	// the channel's stale_windows when the channel is listed (plus
+	// generated_at's whole-second rounding). A held feed is always the
 	// last one that was fresh when applied.
 	Have        bool
 	GeneratedAt time.Time
@@ -623,9 +642,17 @@ func (f *Funded) Payer(payer [33]byte, channel [32]byte) PayerAnswer {
 	if f.feed == nil || f.feed.channelsAt.IsZero() {
 		return PayerAnswer{}
 	}
-	a := PayerAnswer{Have: true, GeneratedAt: f.feed.channelsAt, Window: f.windowLocked(f.feed) + feedRounding}
+	w := f.window
+	if w <= 0 {
+		w = f.feed.channelsWindow
+	}
+	if w <= 0 {
+		w = DefaultCreditWindow
+	}
+	a := PayerAnswer{Have: true, GeneratedAt: f.feed.channelsAt, Window: w + feedRounding}
 	if e, ok := f.feed.Channels[channel]; ok && e.Payer == payer && e.Schema == ChannelSchema {
 		a.Listed, a.State = true, e.State
+		a.Window = time.Duration(e.StaleWindows)*w + feedRounding
 	}
 	return a
 }

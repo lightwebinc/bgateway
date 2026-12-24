@@ -72,11 +72,12 @@ type channelDoor struct {
 }
 
 // newChannelDoor installs a door of channels alone as the funded rule's
-// judge. The rule's credit window bounds each answer (the door's own bound
-// is set above any window the rule takes). now is the door's clock (nil
+// judge. Each answer stands for the rule's credit window times the
+// channel's stale_windows (the door's own bound is set above any such
+// hold). now is the door's clock (nil
 // is time.Now).
 func newChannelDoor(f *policy.Funded, now func() time.Time) (*channelDoor, error) {
-	bound := policy.MaxCreditWindow + time.Second
+	bound := policy.MaxStaleWindows*policy.MaxCreditWindow + time.Second
 	d, err := door.New(door.Config{Channels: feedChannels{f}, ChannelMaxAge: bound, Period: bound, Now: now})
 	if err != nil {
 		return nil, err

@@ -354,6 +354,48 @@ func TestChannelJudgeLongWindow(t *testing.T) {
 	}
 }
 
+// TestChannelJudgeStaleWindows: a channel entry's stale_windows multiplies
+// how long its last known state holds once the feed is stale. Absent, zero
+// or out of range holds one window.
+func TestChannelJudgeStaleWindows(t *testing.T) {
+	entry := func(j *judgeRig, sw string) string {
+		return fmt.Sprintf(`%q:{"gate":"x","payer":%q,"schema":"bgw-v1","since":"x",%s"state":"funded","subjects":[]}`, j.ch, j.pubHex, sw)
+	}
+	for _, c := range []struct {
+		name    string
+		sw      string
+		windows int
+	}{
+		{"absent", ``, 1},
+		{"zero", `"stale_windows":0,`, 1},
+		{"one", `"stale_windows":1,`, 1},
+		{"three", `"stale_windows":3,`, 3},
+		{"four", `"stale_windows":4,`, 4},
+		{"five", `"stale_windows":5,`, 1},
+	} {
+		j := newJudgeRig(t, 10_000)
+		gen := j.now
+		j.apply(gen, entry(j, c.sw))
+		hold := time.Duration(c.windows) * 10 * time.Second
+		j.now = gen.Add(hold + time.Second - time.Millisecond)
+		if st := j.state(); st != policy.FeedFunded {
+			t.Errorf("%s: at the end of %d windows: %v", c.name, c.windows, st)
+		}
+		j.now = gen.Add(hold + time.Second)
+		if st := j.state(); st != policy.FeedThrottled {
+			t.Errorf("%s: past %d windows: %v", c.name, c.windows, st)
+		}
+	}
+	// A stop is not lifted by the longer hold, and a channel the feed does
+	// not list holds one window.
+	j := newJudgeRig(t, 10_000)
+	j.apply(j.now, fmt.Sprintf(`%q:{"payer":%q,"schema":"bgw-v1","stale_windows":4,"state":"dropped"}`, j.ch, j.pubHex))
+	j.now = j.now.Add(time.Minute)
+	if st := j.state(); st != policy.FeedDropped {
+		t.Errorf("stopped, stale: %v", st)
+	}
+}
+
 // A registered channel id that does not parse refuses the policy.
 func TestChannelRuleRefused(t *testing.T) {
 	p := newPubOutputs(t, 1)
