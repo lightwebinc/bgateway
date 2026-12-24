@@ -162,6 +162,13 @@ func (l *Lane) take(_ context.Context, rec []byte) {
 		l.Counters.UnknownTopic.Add(1)
 		return
 	}
+	// A fault while a record is handed to one network stops that network
+	// and not the listener: the others' records are read on.
+	if n.dead.Load() {
+		l.Counters.Stopped.Add(1)
+		return
+	}
+	defer n.guard()
 	n.life.RLock()
 	defer n.life.RUnlock()
 	if n.ended {

@@ -196,28 +196,17 @@ type network struct {
 		Checks          int     `json:"checks"`
 		DeliverQueue    int     `json:"deliver_queue"`
 		StampsPerSecond float64 `json:"stamps_per_second"`
-		// StandbyBytes bounds the packets kept of batches left to the
-		// site's forwarder (site.Config.Standby). Nothing is the default;
-		// 0 keeps none, and the network then leaves no batch to another
-		// gateway of its site.
-		StandbyBytes *int `json:"standby_bytes"`
+		// StandbyBytes turns standing back on, and bounds the packets
+		// kept of batches left to the site's forwarder
+		// (site.Config.Standby). Nothing, or 0, is off: every gateway of
+		// a site then delivers every topic batch.
+		StandbyBytes int `json:"standby_bytes"`
 	} `json:"bounds"`
 }
 
 // bounds is the network's bounds as the site package takes them.
 func (n *network) bounds() site.Bounds {
 	return site.Bounds{Queue: n.Bounds.Queue, Checks: n.Bounds.Checks, Inbox: n.Bounds.DeliverQueue, StampsPerSecond: n.Bounds.StampsPerSecond}
-}
-
-// standby is the network's standby bound as the site package takes it.
-func (n *network) standby() int {
-	switch {
-	case n.Bounds.StandbyBytes == nil:
-		return 0 // the default
-	case *n.Bounds.StandbyBytes == 0:
-		return -1 // none
-	}
-	return *n.Bounds.StandbyBytes
 }
 
 // provable reports whether the network's topic is a provable name, whole:
@@ -430,8 +419,8 @@ func loadConfig(path string) (*config, error) {
 			return nil, fmt.Errorf(`%s: "link.probe" must be %s to %s: a quiet link costs a stamp each interval`, who, link.MinProbe, link.MaxProbe)
 		case n.BatchPackets < 0 || n.BatchPackets > site.MaxBatch || n.SheetEvery < 0 || n.BatchWait < 0:
 			return nil, fmt.Errorf(`%s: "batch_packets" is 1 to %d; "sheet_every" and "batch_wait" are not negative`, who, site.MaxBatch)
-		case n.bounds().Check() != nil || (n.Bounds.StandbyBytes != nil && (*n.Bounds.StandbyBytes < 0 || *n.Bounds.StandbyBytes > site.MaxStandby)):
-			return nil, fmt.Errorf(`%s: "bounds": "queue" is 1 to %d, "checks" 1 to %d, "deliver_queue" 1 to %d, and "stamps_per_second" is not negative (0, or nothing, is the default); "standby_bytes" is 0 to %d (nothing is the default, 0 keeps none)`,
+		case n.bounds().Check() != nil || n.Bounds.StandbyBytes < 0 || n.Bounds.StandbyBytes > site.MaxStandby:
+			return nil, fmt.Errorf(`%s: "bounds": "queue" is 1 to %d, "checks" 1 to %d, "deliver_queue" 1 to %d, and "stamps_per_second" is not negative (0, or nothing, is the default); "standby_bytes" is 0 to %d (0, or nothing, is off: no gateway of a site stands back for another)`,
 				who, site.MaxQueue, site.MaxBatchChecks, site.MaxInbox, site.MaxStandby)
 		case len(n.Plane.Copies) > 64:
 			return nil, fmt.Errorf(`%s: at most 64 "plane.copies"`, who)
@@ -1077,7 +1066,11 @@ func describe(w io.Writer, r *ready, now time.Time, meter bool) {
 		for i, l := range p.Locators {
 			at[i] = l.Addr.String()
 		}
-		_, _ = fmt.Fprintf(w, "  site link with %x at %s\n", p.Key, strings.Join(at, ", "))
+		if r.cfg.Bounds.StandbyBytes > 0 {
+			_, _ = fmt.Fprintf(w, "  site link with %x at %s\n", p.Key, strings.Join(at, ", "))
+		} else {
+			_, _ = fmt.Fprintf(w, "  %x at %s is of this site: no link with it, both deliver the site's topic traffic (\"bounds.standby_bytes\" is not set)\n", p.Key, strings.Join(at, ", "))
+		}
 	}
 	for _, k := range r.fwd.Unbound() {
 		_, _ = fmt.Fprintf(w, "  %x names this site and holds no grant that overlaps this gateway's: no link, not counted for the forwarder\n", k)
@@ -1175,10 +1168,12 @@ type running struct {
 
 // line is the network's counters. The caller holds mu.
 func (r *running) line() map[string]any {
-	if r.closed || r.net == nil {
+	if r.closed || r.net == nil || r.net.Dead() {
 		if r.last != nil {
 			return r.last
 		}
+		// A network that a fault stopped may hold a lock for ever: none
+		// of its counters is read.
 		return map[string]any{"network": r.cfg.Name, "gateway": hex.EncodeToString(r.id[:]), "up": false}
 	}
 	line := map[string]any{"network": r.cfg.Name, "gateway": hex.EncodeToString(r.id[:]), "stamps_left": r.stamps.Left(), "up": true}
@@ -1375,7 +1370,7 @@ func serve(ctx context.Context, path string, check bool, stats time.Duration, me
 					MaxConnections: n.Plane.MaxConnections, Shared: c.Plane.Deliver != "" && (n.carry() != "" || n.fromRecords())},
 				ClearTopic: n.AllowClearTopic, Period: time.Duration(n.Link.Period), Retry: time.Duration(n.Link.Retry), Probe: time.Duration(n.Link.Probe),
 				Batch: n.BatchPackets, BatchWait: time.Duration(n.BatchWait), SheetEvery: n.SheetEvery,
-				Routes: binding.Sync, Meter: tap, Bounds: n.bounds(), Standby: n.standby(),
+				Routes: binding.Sync, Meter: tap, Bounds: n.bounds(), Standby: n.Bounds.StandbyBytes,
 				Logf: func(format string, args ...any) {
 					_, _ = fmt.Fprintf(stderr, "bgw-site: "+name+": "+format+"\n", args...)
 				},
@@ -1426,8 +1421,12 @@ func serve(ctx context.Context, path string, check bool, stats time.Duration, me
 					nw.Swap(t)
 				})
 			}
+			siteLinks := 0
+			if n.Bounds.StandbyBytes > 0 {
+				siteLinks = len(r.fwd.Mates())
+			}
 			_, _ = fmt.Fprintf(stderr, "bgw-site: network %s: gateway %x, %d stamps, %d links, %d site links, %s\n",
-				n.Name, r.id, r.stamps.Left(), len(r.fwd.Peers()), len(r.fwd.Mates()), sourceLine(r.ready))
+				n.Name, r.id, r.stamps.Left(), len(r.fwd.Peers()), siteLinks, sourceLine(r.ready))
 			if tap != nil {
 				for _, p := range r.fwd.Peers() {
 					_, _ = fmt.Fprintf(stderr, "bgw-site: network %s: meter: link with %x: out %s, in %s\n",
@@ -1543,15 +1542,34 @@ func serve(ctx context.Context, path string, check bool, stats time.Duration, me
 				// has ended.
 				sctx, stop := context.WithCancel(ctx)
 				followed := make(chan struct{})
-				go func() { defer close(followed); r.src.Run(sctx) }()
+				// A fault while the network's records or its group are read
+				// stops the network, not the gateway.
+				go func() { defer close(followed); defer r.net.Guard(); r.src.Run(sctx) }()
 				read := make(chan struct{})
 				go func() {
 					defer close(read)
+					defer r.net.Guard()
 					if r.grp != nil {
 						r.grp.Run(sctx)
 					}
 				}()
-				unfollow = func() { stop(); <-followed; <-read }
+				unfollow = func() {
+					stop()
+					if !r.net.Dead() {
+						<-followed
+						<-read
+						return
+					}
+					// A fault may have left a lock held that they wait
+					// for: they get a moment, and are then left.
+					late := time.After(5 * time.Second)
+					for _, c := range []chan struct{}{followed, read} {
+						select {
+						case <-c:
+						case <-late:
+						}
+					}
+				}
 			}
 			r.err = r.net.Run(ctx)
 			unfollow()

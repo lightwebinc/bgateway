@@ -73,7 +73,7 @@ What each network has for itself:
 | Connections at the network's own `plane.deliver` | `plane.max_connections` (256), a quarter from one source | `internal/site/lane.go:48` |
 | Delivery records handed over by the shared listener | `bounds.deliver_queue` (64) topic batches and as many control records wait to be checked; one more is dropped | `internal/site/lane.go:180`, `internal/site/bounds.go:225` |
 | Sheets held | 4,096 for the topic, the oldest out first, and 4,096 refused ones remembered; on each link 64 of the peer's, 64 of its own and 64 carriers parked for a sheet | `internal/fabric/fabric.go:124`, `:317`, `internal/link/link.go:50` |
-| Packets kept for the site's forwarder | `bounds.standby_bytes` (3,932,160 bytes), the newest kept; held only by a gateway that stands back for another of its site | `internal/site/standby.go:28`, `:352` |
+| Packets kept for the site's forwarder | `bounds.standby_bytes` (none unless set), the newest kept; held only by a gateway that stands back for another of its site | `internal/site/standby.go:28`, `:356` |
 | Topic keys of other senders | 8 a sender | `internal/site/sealed.go:30` |
 | Records, their hosts, the group | 8,192 record names, 16 hosts; each has its own files under `state` | `internal/records/records.go:65` |
 | Links | one for each gateway the table names. No bound of its own: the table is as large as the tenant's records make it. A link is one connection, a queue, a send loop and a read loop | `internal/site/site.go:743` |
@@ -102,7 +102,7 @@ What a network can take of the shared host at its bounds:
 | CPU to send | one send loop a link; a stamp costs about 1.1 ms of one core to mint (0.87 to 0.99 of a core at 800 to 880 batches a second, [measurements.md](measurements.md) section 20.5) | `bounds.stamps_per_second`: 1,000 stamps a second is about one core |
 | CPU to check | `bounds.checks` cores, and 4 more for openings; a check costs about 0.7 ms (0.57 to 0.61 of a core at the same rate, section 20.5) | `bounds.checks` |
 | Memory, queued packets | `bounds.queue` times the size limit for each link and the topic: 1.25 MiB each at 1,280 bytes, 8.8 MiB at 9,000 | `bounds.queue`, and the number of links |
-| Memory, kept for a forwarder | `bounds.standby_bytes`: 3.75 MiB | `bounds.standby_bytes` |
+| Memory, kept for a forwarder | `bounds.standby_bytes`: none unless it is set | `bounds.standby_bytes` |
 | Memory, delivery records waiting | twice `bounds.deliver_queue` records; a record of 8 packets of 1,280 bytes is a little over 10 KiB, and the largest a plane may bring is about 1.1 MiB | `bounds.deliver_queue` |
 | Memory, sheets | a parsed sheet of 1,023 stamps is about 80 KB (section 22.1): 4,096 of them are about 330 MB for a topic that shows that many | the 4,096 |
 | Memory, stamps used | about 150 bytes a stamp taken, for `max_age` blocks | `max_age`, and the peers' own stamps |
@@ -120,7 +120,7 @@ in that network's own counters, so a USE table can be made for each tenant.
 | `bounds.checks`: batches and records checked at once | 4 | one more waits its turn; the link or the delivery connection it came on is not read meanwhile | `check_waits`, `check_wait_millis`; now: `checks_busy` |
 | openings checked at once (not set here) | 4, and 64 waiting | one more is ended unchecked | `link_check_busy`; now: `openings_busy` |
 | `bounds.deliver_queue`: records from the shared `plane.deliver` waiting to be checked | 64 batches and 64 control records | one more is dropped | `in_queue_full`; now: `in_queued` |
-| `bounds.standby_bytes`: packets kept of batches left to the site's forwarder | 3,932,160 | the oldest is delivered early | `standby_forced`; now: `standby_bytes` |
+| `bounds.standby_bytes`: packets kept of batches left to the site's forwarder | 0: standing back is off | the oldest is delivered early | `standby_forced`; now: `standby_bytes` |
 | `bounds.stamps_per_second`: stamps spent, on anything | none | a batch waits for its stamp, the packets behind it wait in the queue, and what does not fit is dropped there. An offer, a probe, a handover or a site statement (what a gateway tells the others of its site it can open) does not wait: it may spend up to a second's worth ahead, and past that it is not sent and is tried again an interval later | `stamp_waits`, `stamp_wait_millis`, `out_queue_full`, `stamp_refused`; spent: `stamps_spent` |
 
 The stamp bound is a bucket that fills at the rate set and holds a
@@ -138,7 +138,7 @@ Where each default comes from:
 | `bounds.queue` 1,024 | the queue length of each link and of the topic in every measured run. The steady runs of [measurements.md](measurements.md) section 20 are with it: a full queue is about 130 ms of packets at 8,000 a second |
 | `bounds.checks` 4 | the number openings are held to (`MaxChecks`). No measured run comes near it: a link has one check in flight (0.75 to 0.79 of a core for the whole read loop at 62 to 69 Mbit/s, section 20.5), the lab's networks have two links, and the shared listener has one connection (section 20.6) |
 | `bounds.deliver_queue` 64 | the number of openings that may wait for a check (`MaxChecksWaiting`). At 0.7 ms a check a full line is checked in about 45 ms; section 20.6 brought 200 records a second for each network |
-| `bounds.standby_bytes` 3,932,160 | three times what one queue holds at the least size limit: 3 x 1,024 packets x 1,280 bytes (`DefaultStandby`) |
+| `bounds.standby_bytes` 0 | standing back is off until an operator turns it on ([Known limits of standing back](#known-limits-of-standing-back)). A first figure to set is 3,932,160: three times what one queue holds at the least size limit, 3 x 1,024 packets x 1,280 bytes (`DefaultStandby`) |
 | `bounds.stamps_per_second` none | no figure is known. A steady stream on one link spends 799 to 881 stamps a second (section 20.3), so any figure under that lowers a measured rate, and no run says what a tenant should be held to. The operator sets it from what the tenant pays for |
 
 None of these figures was tuned. The run that sets them, with one tenant
@@ -305,7 +305,24 @@ in the site (`out_local`).
 
 ### One forwarder for topic traffic
 
-Every gateway of a site hears the network's topic. One of them, the
+Standing back is off by default. With no `bounds.standby_bytes` every
+gateway of a site delivers every topic batch: a group's receiver behind two
+gateways sees each datagram twice and misses none, the gateways of a site
+hold no link with each other, and no stamp is spent on one. What follows in
+this section, from the forwarder to what is kept for it, runs only at a
+gateway whose `bounds.standby_bytes` is above 0. Two things hold either
+way: a batch signed by a gateway of this gateway's own site is dropped
+(`topic_own_site`), and the rank and its test vector are as given.
+
+#### Known limits of standing back
+
+| Limit | What it means |
+|---|---|
+| It can lose a batch | a gateway destroys the copy it kept when the forwarder's next statement still names the sender. That statement is about the sender, its sheet and its key, not about the batch: a forwarder that delivered one batch of a sender and missed the next still confirms both |
+| It duplicates busy traffic | what is kept between two statements is bounded by `bounds.standby_bytes`, and what does not fit is delivered early. A site whose topic traffic is above about `bounds.standby_bytes` per probe interval (about 1 Mbit/s at 3,932,160 bytes and 30 s) sees the excess twice |
+| Not for production use | until a statement confirms batches one by one. Leave `bounds.standby_bytes` out, and let receivers drop duplicates |
+
+With standing back on, every gateway of a site hears the network's topic. One of them, the
 forwarder, delivers a topic batch's packets to the site; the others check
 the batch and keep its packets for a while in place of delivering them, so
 a group's receiver behind two gateways sees each datagram once. A gateway
@@ -354,7 +371,7 @@ one that has said it can open that batch.
 | The statement | a batch record of payload type 5, always sealed (suite 1), sent only on the link between two gateways of one site and heard only there. On any other link it is skipped (`link_skipped`), and on the topic it is refused like every type the topic does not take |
 | Its body | version `01`; the period length the gateway runs the network under, in seconds, 4 bytes, big-endian, not 0; then tags of 16 bytes each, in strictly rising order, at most 2,048. There is no count: the tags run to the end of the body. A body of another version, with a period of 0, with part of a tag, with too many tags, or with tags out of order is refused (`link_bad_site_state`) |
 | A tag | the first 16 bytes of SHA-256 over 139 bytes: the 22 ASCII bytes `bgateway site state v1`, the network's 32-byte id, the sender's 33-byte key, the 32-byte id of the sender's stamp sheet as the batch record carries it, and the batch's 20-byte key reference (20 zero bytes for a batch in the clear). It names one sender, one sheet and one key, and no period |
-| When a gateway says a tag | when all of these hold: a topic batch of that sender on that sheet arrived here, checked (signature and stamp) and was delivered to the site here within the last three agreed probe intervals. A batch it only kept for another gateway does not count: with three gateways, the third must not destroy its copy on the word of a second that is itself only waiting on the first; the sender is a [member](#members); it holds the sheet; and it holds the sender's period key under that reference and the key has not ended (or the network runs in the clear, for the zero reference). A tag so says "I am receiving this sender's batches and can open them", not only "I could". Nothing is said of a sender on the word of a batch that did not check, and a batch refused for want of a key (`topic_refused_no_key`) teaches nothing. Eight sheets are remembered for each sender, so a sender that goes round a few sheets changes nothing |
+| When a gateway says a tag | when all of these hold: a topic batch of that sender on that sheet arrived here, checked (signature and stamp) and was delivered to the site here within the last three agreed probe intervals: every packet of it that was due was taken by the device. A batch it only kept for another gateway does not count: with three gateways, the third must not destroy its copy on the word of a second that is itself only waiting on the first; the sender is a [member](#members); it holds the sheet; and it holds the sender's period key under that reference and the key has not ended (or the network runs in the clear, for the zero reference). A tag so says "I am receiving this sender's batches and can open them", not only "I could". Nothing is said of a sender on the word of a batch that did not check, and a batch refused for want of a key (`topic_refused_no_key`) teaches nothing. Eight sheets are remembered for each sender, so a sender that goes round a few sheets changes nothing |
 | A gateway that is not hearing its topic | names nothing. That is a turn (a second) in which a delivery record was dropped for want of room (`in_queue_full` moved), a delivery connection was closed to make room (`topic_evicted` or `deliver_evicted` moved), or the gateway listens for delivery records and no connection is there (`site_state_deaf` counts those turns). The others of its site then deliver, and deliver what they had kept for it. Once it hears again it names its tags again |
 | A sender that goes quiet | drops out of the statement three probe intervals after its last batch. Its next batch is delivered by every gateway of the site until the statements are in again: duplicates, never a gap |
 | A period turns | the gateway that now ranks lowest has delivered nothing lately and names nothing, so it and the one before both deliver until its statement is in, a second or so: duplicates at each turn, never a gap |
@@ -402,10 +419,10 @@ strength of the statement it was left under.
 | Destroyed | only when a gateway that delivers says so: a statement that names the batch's tag, from the forwarder it was left to or from any other gateway of the site that ranks below this one for the batch, whose record that gateway made (its `created` time) after the batch arrived here, and that itself arrived after. A statement names only what its gateway delivered. The bytes are overwritten with zeros. With statements a probe interval apart, a batch is kept for about that long |
 | Delivered, at once | when the forwarder's stream ends, however it ends; when its last statement is two probe intervals old; when a newer statement of its no longer names the tag, or gives another period length; when it is no longer of the site |
 | Delivered, at the end | when three agreed probe intervals and 2 s have passed and nothing above happened |
-| How much | 3,932,160 bytes for each network (`bounds.standby_bytes`): three times what a link's queue holds (1,024 packets of 1,280 bytes). When more arrives the oldest is delivered at once to make room, since nothing said the forwarder delivered it, and the newest stays (`standby_forced`, in packets): duplicates, never a gap. A batch larger than the whole bound is not left to the forwarder at all: this gateway delivers it |
+| How much | `bounds.standby_bytes` for each network; 3,932,160 is three times what a link's queue holds (1,024 packets of 1,280 bytes). When more arrives the oldest is delivered at once to make room, since nothing said the forwarder delivered it, and the newest stays (`standby_forced`, in packets): duplicates, never a gap. A batch larger than the whole bound is not left to the forwarder at all: this gateway delivers it |
 | Counted | `standby_delivered`, and in `in_delivered` with everything else delivered; `standby_bytes` shows what is held now |
 | Duplicates | whatever the forwarder did deliver of what is delivered here is seen twice by the site, late and after newer traffic: up to a probe interval of the site's topic traffic when the forwarder stops or its stream ends, up to two when it goes silent. A receiver that cannot take duplicates must drop them itself |
-| Also destroyed | when the network's keys are destroyed (this gateway is no longer a member) |
+| At a stop | when the gateway stops, cannot go on, or a fault stops the network, everything kept is delivered before the device is closed, and nothing more is kept |
 
 What can still be lost, and no more:
 
@@ -663,7 +680,7 @@ Each network:
 | `bounds.queue` | `1024` | packets that wait for one destination (each gateway the network has a link with, and the topic), 1 to 65,536; one more is dropped (`out_queue_full`) ([A shared gateway](#the-bounds)) |
 | `bounds.checks` | `4` | batches and records of this network checked at once, 1 to 1,024; one more waits (`check_waits`) |
 | `bounds.deliver_queue` | `64` | delivery records the gateway's shared `plane.deliver` has read for this network and that wait to be checked, 1 to 4,096, counted apart for topic batches and control records; one more is dropped (`in_queue_full`) |
-| `bounds.standby_bytes` | `3932160` | bytes of packets kept of batches left to the site's forwarder, 0 to 1,073,741,824; when more arrives the oldest is delivered early (`standby_forced`). `0` keeps none: the network then leaves no batch to another gateway of its site and delivers every topic batch itself, so a site with two such gateways sees every datagram twice. Leave it out for the default |
+| `bounds.standby_bytes` | `0` | `0`, or nothing, is off: the network makes no link with the other gateways of its site, spends no stamp on one, and delivers every topic batch itself, so a site with two gateways sees every datagram of a group twice and misses none. Above 0 (to 1,073,741,824) turns standing back on and is the bytes of packets kept of batches left to the site's forwarder; when more arrives the oldest is delivered early (`standby_forced`). Read [Known limits of standing back](#known-limits-of-standing-back) first. Every gateway of a site must set it for any to stand back |
 | `bounds.stamps_per_second` | none | stamps this network spends a second, on batches, offers, probes, handovers and site statements together; a fraction is taken (`0.5` is one every 2 s). Batches wait for a stamp (`stamp_waits`) and packets are dropped at `bounds.queue`; an offer, a probe or a handover is sent ahead of the batches, up to a second's worth, and then not at all (`stamp_refused`). 0, or nothing, is no bound |
 
 `-check` reads and checks everything and opens nothing. For a network on
@@ -772,7 +789,7 @@ Each network of a gateway stands alone:
 | At start, a network's files do not check (the file has ended, a proof or signature does not verify, the home has no stamps) | that network is skipped (`NETWORK <name> IS SKIPPED AND DOES NOT START` on stderr) and the others start. `-check` exits with status 1 |
 | At start, a network cannot be opened (its state directory, its record of stamps used, its device, its attachments, its bounds) | that network is skipped the same way (`NETWORK <name> IS SKIPPED AND DOES NOT START`, `bgw_site_network_up` 0), what it had opened is closed, and the others start. When no network at all can be opened the gateway exits with status 1 |
 | A network ends, or cannot go on (stamps spent, device failed) | that network stops (`NETWORK <name> HAS STOPPED`): links and listeners closed, attachments and routes removed, and at an end unused stamps given back. The others run on |
-| A fault in the gateway's own code while it works for one network (a panic) | that network stops like one that cannot go on, with the fault and where it happened in the log (`PANIC`) and counted (`panics`). The others run on. This covers what a network does on its own: its links, its listeners, its device, its checks and its schedule. A lock the fault left held can keep that network from closing cleanly; the process still runs |
+| A fault in the gateway's own code while it works for one network (a panic) | that network stops like one that cannot go on, with the fault and where it happened in the log (`PANIC`) and counted (`panics`). The others run on. This covers what a network does on its own: its links and what they run for a stream, its listeners, its device, its checks, its schedule, its timers, the reading of its records and its group, and a record the shared listener hands it. A lock the fault left held is never given back: the network is marked dead, its counters are no longer read (`bgw_site_network_up` 0), its close waits for nothing, and its run is given 5 s to end and is then left. One closing of a connection the shared accept loop does is not covered |
 | No network is left | the gateway exits with status 1, so that a supervisor starts it again |
 
 A new file is read at start only: there is no reload. A network that was
@@ -1327,6 +1344,7 @@ whose last write to disk failed; anything but 0 needs an operator).
 | A sender's first batch is delivered by every gateway of the site | and so are the batches after its new key or sheet, or after three probe intervals of quiet, until the statements are in. A site's receivers must take duplicates there |
 | A forwarder that stops receiving and cannot tell loses up to three probe intervals | its delivery connection is up and brings nothing. It names a sender for three probe intervals after the last batch it got, and the others destroy what they kept on that word ([What is kept for the forwarder](#what-is-kept-for-the-forwarder)). A forwarder that can tell (no connection, a record dropped, a connection closed for room) names nothing, and nothing is lost |
 | A gateway with no delivery connection names nothing | the gateway closes a delivery connection that has been silent, so after a quiet time the first batches are delivered by every gateway of the site |
+| Standing back can lose a batch and duplicates busy traffic | it is off by default, and not for production use: [Known limits of standing back](#known-limits-of-standing-back) |
 | What is kept for a forwarder has one bound for the network | `bounds.standby_bytes`, for every publisher and every forwarder together |
 | A site's gateways that read the group differently may both forward | each counts another only while it holds it a member, and always counts itself: while they differ, a receiver behind both can see duplicates, and misses nothing for that reason |
 | The link between a site's gateways costs a stamp a probe interval at each end, and one for each change | it carries only statements. `link.probe` sets it for every link of the network at once; a longer interval costs less, replaces a silent forwarder later and keeps more for it |

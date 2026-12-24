@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"github.com/bsv-blockchain/go-sdk/chainhash"
 	"net"
 	"net/netip"
 	"strings"
@@ -106,6 +107,31 @@ func warm(t *testing.T, a, x, y *gw) {
 				drain(g.dev)
 			}
 			return
+		}
+		// One of them may have held the other's statement before its
+		// first batch came: it left every batch, so it delivered none
+		// and names none. It is given what the other delivered, as
+		// though it had delivered one before.
+		if x.says(y) != y.says(x) {
+			from, to := x, y
+			if x.says(y) {
+				from, to = y, x
+			}
+			from.n.can.mu.Lock()
+			type one struct {
+				pub   [33]byte
+				sheet chainhash.Hash
+			}
+			var all []one
+			for pub, o := range from.n.can.m {
+				for _, s := range o {
+					all = append(all, one{pub, s.sheet})
+				}
+			}
+			from.n.can.mu.Unlock()
+			for _, o := range all {
+				to.n.can.note(o.pub, o.sheet, to.n.cfg.Now())
+			}
 		}
 		time.Sleep(sealEvery)
 	}

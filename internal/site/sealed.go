@@ -382,5 +382,7 @@ func (n *Network) forgetKeys() {
 	n.endRun()
 	n.send.mu.Unlock()
 	n.keys.clear()
-	n.standby.drop()
+	// What was kept for a forwarder is delivered, not destroyed: nothing
+	// says the forwarder delivered it.
+	n.standbyFlush()
 }

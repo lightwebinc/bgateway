@@ -230,7 +230,7 @@ func TestStandbyBounds(t *testing.T) {
 	w.start(a, tab, true, b1.dl.Addr().String(), b2.dl.Addr().String())
 	w.standby = 3000
 	w.start(b1, tab, true)
-	w.standby = -1
+	w.standby = 0
 	w.start(b2, tab, true)
 	linked(t, a, b1, b2)
 	warm(t, a, b1, b2)
@@ -263,13 +263,9 @@ func TestStandbyBounds(t *testing.T) {
 	if got := <-b1.dev.out; len(got) != 1000 || got[0] != 0x60 {
 		t.Fatalf("what was forced out was not delivered whole: %d bytes", len(got))
 	}
-	// A batch larger than the bound is not kept, and neither is anything
-	// by a network that keeps none: the caller delivers those.
+	// A batch larger than the bound is not kept: the caller delivers it.
 	if n.hold(b2.id, a.id, tag, made, [][]byte{pkt(5), pkt(6), pkt(7), pkt(8)}, now) || held() != 3000 || c.StandbyForced.Load() != 1 {
 		t.Fatalf("a batch over the bound: %d bytes, %d forced out", held(), c.StandbyForced.Load())
-	}
-	if b2.n.hold(b1.id, a.id, tag, made, [][]byte{pkt(9)}, now) || b2.n.Snapshot()["standby_bytes"] != 0 {
-		t.Fatal("a network that keeps nothing kept a batch")
 	}
 	// A statement that b2 made before the batches came, or that arrived
 	// before, proves nothing about them: they stay.
@@ -356,8 +352,11 @@ func TestForwarderStopsHearing(t *testing.T) {
 	if got := b2.n.Counters.SiteStateDeaf.Load() - deaf; got != 1 {
 		t.Fatalf("%d turns not hearing", got)
 	}
-	// The topic no longer reaches b2.
+	// The topic no longer reaches b2: it has no delivery connection, and
+	// for as long as that is so it names nothing.
 	unhear(b2)
+	deaf = b2.n.Counters.SiteStateDeaf.Load()
+	wait(t, "b2 to name nothing", func() bool { return !b1.says(b2) && b2.n.Counters.SiteStateDeaf.Load() >= deaf+5 })
 	sendGroup(a, "2001:db8:a::10", 5, 55, 0)
 	wait(t, "50 datagrams at b1", func() bool { return b1.n.Counters.InDelivered.Load() == 55 })
 	seen := map[uint16]int{}
@@ -391,16 +390,35 @@ func TestSiteStateChangesBounded(t *testing.T) {
 	warm(t, a, b1, b2)
 	c := &b2.n.Counters
 	deaf, first := c.SiteStateDeaf.Load(), c.SiteStatesSent.Load()
-	// b2 drops a record every few turns: each time it names nothing and
-	// then names its tags again, until the changes are spent.
-	bumps := uint64(0)
-	for c.SiteStatesHeld.Load() == 0 {
-		if bumps++; bumps > 8 {
-			t.Fatal("changes were never held back")
-		}
-		c.InQueueFull.Add(1)
-		time.Sleep(4 * sealEvery)
+	// tick moves the clock on a probe interval and waits for the
+	// statement each of the two then owes the other.
+	p12, p21 := b1.mate(t, b2), b2.mate(t, b1)
+	tick := func() {
+		t.Helper()
+		s12, s21 := p12.g.Counters.SiteStates.Load(), p21.g.Counters.SiteStates.Load()
+		clk.add(link.MinProbe)
+		wait(t, "the statements that are due", func() bool {
+			return p12.g.Counters.SiteStates.Load() > s12 && p21.g.Counters.SiteStates.Load() > s21
+		})
 	}
+	// spend makes b2 drop a record every few turns, until a change of its
+	// statement has to wait: each time it names nothing and then names its
+	// tags again, a change each.
+	spend := func() (bumps uint64) {
+		t.Helper()
+		held := c.SiteStatesHeld.Load()
+		for c.SiteStatesHeld.Load() == held {
+			if bumps++; bumps > 8 {
+				t.Fatal("changes were never held back")
+			}
+			c.InQueueFull.Add(1)
+			quiet := c.SiteStateDeaf.Load()
+			wait(t, "b2 to see the record dropped", func() bool { return c.SiteStateDeaf.Load() > quiet })
+			time.Sleep(4 * sealEvery)
+		}
+		return bumps
+	}
+	bumps := spend()
 	sent := c.SiteStatesSent.Load()
 	if c.SiteStateDeaf.Load() != deaf+bumps {
 		t.Fatalf("%d turns not hearing after %d records dropped", c.SiteStateDeaf.Load()-deaf, bumps)
@@ -412,17 +430,17 @@ func TestSiteStateChangesBounded(t *testing.T) {
 		t.Fatalf("%d statements sent, then %d", sent-first, got-first)
 	}
 	if !b1.says(b2) {
-		// The changes ran out on a statement that names nothing. The
-		// one that is due a probe interval on names the tags again, and
-		// leaves less than one change.
-		clk.add(link.MinProbe - 2*sealEvery)
-		wait(t, "b2's statement when it is due", func() bool { return b1.says(b2) })
-	}
-	// b2 drops one more record: the statement that names nothing waits.
-	c.InQueueFull.Add(1)
-	time.Sleep(4 * sealEvery)
-	if !b1.says(b2) || c.SiteStatesSent.Load() > sent+1 {
-		t.Fatal("a change was said that had to wait")
+		// The changes ran out on a statement that names nothing, and
+		// the one that names the tags again waits. Two probe intervals
+		// give two changes back: the next record dropped spends them,
+		// and the one after leaves the statement that names nothing
+		// waiting.
+		tick()
+		tick()
+		spend()
+		if !b1.says(b2) {
+			t.Fatal("the statement that waits is not the one that names nothing")
+		}
 	}
 	// b1 still holds b2's last full statement and leaves batches to it.
 	b1.n.Counters.TopicNotForwarder.Store(0)
@@ -430,14 +448,13 @@ func TestSiteStateChangesBounded(t *testing.T) {
 	wait(t, "five left to b2", func() bool { return b1.n.Counters.TopicNotForwarder.Load() == 5 })
 	// A probe interval on, b2's statement is due. It names nothing, for
 	// that is owed: b1 delivers what it kept.
-	clk.add(link.MinProbe - 2*sealEvery)
+	tick()
 	wait(t, "what b1 kept", func() bool { return b1.n.Counters.StandbyDelivered.Load() == 5 })
 
 	// A statement that cannot be sent: tried once, then again an interval
 	// later, not every turn.
 	for range 3 {
-		clk.add(link.MinProbe - 2*sealEvery)
-		time.Sleep(4 * sealEvery)
+		tick()
 	}
 	// a was quiet for three probe intervals, so b2 names it no longer:
 	// its next batch is delivered by both, and b2 names it again.
@@ -578,30 +595,111 @@ func TestSheetsRemembered(t *testing.T) {
 	}
 }
 
-// A network that keeps nothing for a forwarder leaves it nothing: it
-// delivers every batch itself, whoever else of its site does.
-func TestStandbyOff(t *testing.T) {
+// Standing back is off unless a network is given bytes to keep. A site with
+// two gateways then has no link between them, says nothing, spends no
+// stamp on it, and both deliver every batch.
+func TestStandingBackOffByDefault(t *testing.T) {
 	const topic = "tm_site_forwarder"
 	w, a, b1, b2, tab := three(t, topic, true, 0xc4)
+	clk := &fake{}
+	clk.ns.Store(time.Now().UnixNano())
+	w.now, w.probe, w.standby = clk.now, link.MaxProbe, -1
+	w.start(a, tab, true, b1.dl.Addr().String(), b2.dl.Addr().String())
+	w.start(b1, tab, true)
+	w.start(b2, tab, true)
+	linked(t, a, b1, b2)
+	if b1.n.cfg.Standby > 0 || b1.n.StandbyBound() > 0 {
+		t.Fatal("standing back is on")
+	}
+	time.Sleep(10 * sealEvery)
+	spent := func(g *gw) uint32 { g.st.mu.Lock(); defer g.st.mu.Unlock(); return g.st.next }
+	s1, s2 := spent(b1), spent(b2)
+	sendGroup(a, "2001:db8:a::10", 0, 20, 0)
+	wait(t, "20 datagrams at both gateways", func() bool {
+		return b1.n.Counters.InDelivered.Load() == 20 && b2.n.Counters.InDelivered.Load() == 20
+	})
+	time.Sleep(10 * sealEvery)
+	for _, g := range []*gw{b1, b2} {
+		v, sn := g.n.view.Load(), g.n.Snapshot()
+		if len(v.mates) != 0 || len(v.peers) != 1 || sn["site_links"] != 0 || sn["site_states_sent"] != 0 || sn["link_site_states"] != 0 ||
+			sn["topic_not_forwarder"] != 0 || sn["standby_bytes"] != 0 {
+			t.Fatalf("a gateway that does not stand back: %d site links, %d statements, %d left to another", sn["site_links"], sn["site_states_sent"], sn["topic_not_forwarder"])
+		}
+	}
+	// One link each, with a: its stamps are all they spent, and they
+	// spend none while the clock stands still.
+	if spent(b1) != s1 || spent(b2) != s2 || s1 > 2 || s2 > 2 {
+		t.Fatalf("stamps spent: %d then %d, and %d then %d", s1, spent(b1), s2, spent(b2))
+	}
+}
+
+// A gateway that stops delivers what it kept for the forwarder before its
+// device closes: when it is stopped, when it cannot go on, and after a
+// fault.
+func TestStandbyDeliveredAtStop(t *testing.T) {
+	const topic = "tm_site_forwarder"
+	for i, how := range []string{"stopped", "cannot go on", "a fault"} {
+		w, a, b1, b2, tab := three(t, topic, true, byte(0xe0+4*i))
+		network := objfmt.TopicID(topic)
+		clk := clockIn(time.Hour, 10*time.Minute, func(p uint64) bool { return lower(network, b2.id, b1.id, p) })
+		w.now, w.probe = clk.now, link.MaxProbe
+		w.start(a, tab, true, b1.dl.Addr().String(), b2.dl.Addr().String())
+		w.start(b1, tab, true)
+		w.start(b2, tab, true)
+		linked(t, a, b1, b2)
+		warm(t, a, b1, b2)
+		sendGroup(a, "2001:db8:a::10", 0, 7, 0)
+		wait(t, "seven left to b2", func() bool { return b1.n.Counters.TopicNotForwarder.Load() == 7 })
+		b1.dev.slow.Store(true) // the device must stay open for as long as it takes
+		switch how {
+		case "stopped":
+			b1.stop()
+		case "cannot go on":
+			b1.n.fail(errors.New("it cannot go on"))
+		default:
+			go func() { defer b1.n.Guard(); panic("a fault") }()
+		}
+		wait(t, how+": what b1 kept", func() bool {
+			return b1.n.Counters.StandbyDelivered.Load() == 7 && b1.n.Counters.InDelivered.Load()+b1.n.Counters.InEmitErrors.Load() == 7
+		})
+		got := 0
+		for len(b1.dev.out) > 0 {
+			<-b1.dev.out
+			got++
+		}
+		if got != 7 || b1.n.Counters.InDelivered.Load() != 7 || b1.n.Counters.InEmitErrors.Load() != 0 {
+			t.Fatalf("%s: %d of 7 kept packets written to the device, %d refused by it", how, got, b1.n.Counters.InEmitErrors.Load())
+		}
+		// And nothing more is kept from then on.
+		if b1.n.hold(b2.id, a.id, [record.SiteStateTag]byte{1}, 0, [][]byte{{1}}, clk.now()) {
+			t.Fatalf("%s: a batch was kept by a network that has stopped", how)
+		}
+	}
+}
+
+// A gateway names a sender only for a batch its device took. The gateway
+// that ranks lowest has a device that takes nothing: it names nothing, and
+// the other delivers every batch.
+func TestNamedOnlyWhenEmitted(t *testing.T) {
+	const topic = "tm_site_forwarder"
+	w, a, b1, b2, tab := three(t, topic, true, 0xf0)
 	network := objfmt.TopicID(topic)
 	clk := clockIn(time.Hour, 10*time.Minute, func(p uint64) bool { return lower(network, b2.id, b1.id, p) })
 	w.now, w.probe = clk.now, link.MaxProbe
+	b2.dev.refuse.Store(true)
 	w.start(a, tab, true, b1.dl.Addr().String(), b2.dl.Addr().String())
-	w.start(b2, tab, true)
-	w.standby = -1
 	w.start(b1, tab, true)
+	w.start(b2, tab, true)
 	linked(t, a, b1, b2)
-	sent := 0
-	wait(t, "b2 to say what it can open", func() bool {
-		sendGroup(a, "2001:db8:a::10", sent, sent+1, 0)
-		sent++
-		time.Sleep(sealEvery)
-		return b1.says(b2)
+	for i := range 10 {
+		sendGroup(a, "2001:db8:a::10", i, i+1, 0)
+		time.Sleep(3 * sealEvery)
+	}
+	wait(t, "ten datagrams", func() bool {
+		return b1.n.Counters.InDelivered.Load() == 10 && b2.n.Counters.InEmitErrors.Load() == 10
 	})
-	sendGroup(a, "2001:db8:a::10", 100, 110, 0)
-	wait(t, "every datagram at b1", func() bool { return b1.n.Counters.InDelivered.Load() == uint64(sent+10) }) //nolint:gosec // a small count
-	if b1.n.Counters.TopicNotForwarder.Load() != 0 || b1.n.Snapshot()["standby_bytes"] != 0 {
-		t.Fatal("a network that keeps nothing left a batch to another gateway")
+	if b1.says(b2) || b1.n.Counters.TopicNotForwarder.Load() != 0 || !b2.says(b1) {
+		t.Fatalf("b1 left %d packets to a gateway whose device takes nothing", b1.n.Counters.TopicNotForwarder.Load())
 	}
 }
 

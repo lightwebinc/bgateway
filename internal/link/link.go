@@ -205,6 +205,9 @@ type Config struct {
 	// runs several links bounds the checks in flight with it. It may wait;
 	// the stream is not read meanwhile.
 	Turn func(ctx context.Context) (done func())
+	// Guard, when set, is deferred in every goroutine the link starts for
+	// a stream: whoever runs the link recovers a panic there with it.
+	Guard func()
 	// Now is the clock; nil is time.Now.
 	Now func() time.Time
 }
@@ -491,6 +494,9 @@ func New(cfg Config) (*Gateway, error) {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
+	if cfg.Guard == nil {
+		cfg.Guard = func() {}
+	}
 	g := &Gateway{
 		cfg:     cfg,
 		peerKey: peerKey,
@@ -615,6 +621,7 @@ func (g *Gateway) run(ctx context.Context, rw io.ReadWriter, first []byte, openi
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			defer g.cfg.Guard()
 			<-ctx.Done()
 			_ = c.Close()
 		}()
@@ -624,6 +631,7 @@ func (g *Gateway) run(ctx context.Context, rw io.ReadWriter, first []byte, openi
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
+		defer g.cfg.Guard()
 		for {
 			select {
 			case <-ctx.Done():
@@ -638,6 +646,7 @@ func (g *Gateway) run(ctx context.Context, rw io.ReadWriter, first []byte, openi
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
+		defer g.cfg.Guard()
 		every := housekeeping
 		if g.cfg.Probe > 0 {
 			// Silence is measured in quarters of an interval at the least.

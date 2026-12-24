@@ -70,11 +70,15 @@ type stamps struct {
 	next  uint32
 	n     uint32
 	fail  error // what Next answers, when set: no stamp is taken
+	fault bool  // Next panics
 }
 
 func (s *stamps) Next(context.Context) (link.Stamp, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.fault {
+		panic("a fault while a stamp is taken")
+	}
 	if s.fail != nil {
 		return link.Stamp{}, s.fail
 	}
@@ -91,6 +95,9 @@ type device struct {
 	out    chan []byte // what the gateway writes to the kernel
 	closed chan struct{}
 	once   sync.Once
+	// refuse makes Emit fail, faulty makes Close panic, and slow makes
+	// Emit take a while.
+	refuse, faulty, slow atomic.Bool
 }
 
 func newDevice() *device {
@@ -104,8 +111,28 @@ func (d *device) Read(b []byte) (int, error) {
 		return 0, io.EOF
 	}
 }
-func (d *device) Emit(p []byte) error { d.out <- bytes.Clone(p); return nil }
-func (d *device) Close() error        { d.once.Do(func() { close(d.closed) }); return nil }
+func (d *device) Emit(p []byte) error {
+	if d.refuse.Load() {
+		return errors.New("the device takes nothing")
+	}
+	if d.slow.Load() {
+		time.Sleep(5 * time.Millisecond)
+	}
+	select {
+	case <-d.closed:
+		return errors.New("the device is closed")
+	default:
+	}
+	d.out <- bytes.Clone(p)
+	return nil
+}
+func (d *device) Close() error {
+	d.once.Do(func() { close(d.closed) })
+	if d.faulty.Load() {
+		panic("a fault while the device is closed")
+	}
+	return nil
+}
 
 type world struct {
 	t       *testing.T
@@ -122,7 +149,7 @@ type world struct {
 	period  time.Duration    // the period; zero is the default
 	logf    func(format string, args ...any)
 	carry   string                                // the carry name of the next gateway made; empty is none
-	standby int                                   // the bytes kept for a forwarder; zero is the default
+	standby int                                   // the bytes kept for a forwarder; zero is DefaultStandby, below zero is off (the default of a network)
 	bounds  Bounds                                // the bounds of the next gateway made; zero is the defaults
 	take    func(ctx context.Context, obj []byte) // takes the next gateway's control records, when set
 }
@@ -234,10 +261,16 @@ func (w *world) network(g *gw, t *grants.Table, clearTopic bool, copies ...strin
 	if w.take != nil {
 		control = Control{Carry: "ctl_" + g.network, Take: w.take, MaxObject: 1 << 16}
 	}
+	// The tests of a site with two gateways are about standing back: it
+	// is on unless a test turns it off.
+	standby := w.standby
+	if standby == 0 {
+		standby = DefaultStandby
+	}
 	n, err := New(Config{Bounds: w.bounds, Control: control, Topic: g.network, Wallet: g.w, Originator: orig, Identity: g.id, Table: tab, Now: w.now, Period: w.period, Logf: w.logf,
 		Verifier: &postage.Verifier{Headers: w.tr, MaxBytes: stamp.MaxProof, Policy: postage.Policy{MinValue: 1, MaxAge: 144, MinConf: 1, Seen: used}},
 		Stamps:   g.st, Device: g.dev, MTU: 1280, Address: addr, ClearTopic: clearTopic, OwnerBarsClearTopic: w.bars, Plane: Plane{Topic: w.carry, Copies: copies, MaxConnections: w.conns, Shared: w.shared},
-		Retry: retry, BatchWait: time.Millisecond, LinkListener: g.ll, DeliverListener: g.dl, Meter: g.tap, Group: w.group, Probe: w.probe, Draw: w.draw, Standby: w.standby})
+		Retry: retry, BatchWait: time.Millisecond, LinkListener: g.ll, DeliverListener: g.dl, Meter: g.tap, Group: w.group, Probe: w.probe, Draw: w.draw, Standby: standby})
 	if err != nil {
 		w.t.Fatal(err)
 	}

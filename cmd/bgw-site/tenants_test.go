@@ -176,7 +176,7 @@ func TestTenantsFailAlone(t *testing.T) {
 		t.Fatalf("gray, whose state directory cannot be made:\n%s", g.errs.String())
 	}
 	// Each network's bounds are its own.
-	if of("bound_standby_bytes", "blue") != 65536 || of("bound_standby_bytes", "red") != site.DefaultStandby || of("bound_standby_bytes", "green") != 0 || of("bound_queue", "blue") != 64 || of("bound_stamps_per_second", "blue") != 500 || of("bound_queue", "red") != site.DefaultQueue ||
+	if of("bound_standby_bytes", "blue") != 65536 || of("bound_standby_bytes", "red") != 0 || of("bound_standby_bytes", "green") != 0 || of("bound_queue", "blue") != 64 || of("bound_stamps_per_second", "blue") != 500 || of("bound_queue", "red") != site.DefaultQueue ||
 		of("bound_stamps_per_second", "red") != 0 || of("bound_checks", "red") != site.MaxChecks || of("bound_deliver_queue", "green") != site.MaxChecksWaiting {
 		t.Fatalf("the bounds in the metrics:\n%s", g.errs.String())
 	}

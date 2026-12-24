@@ -70,7 +70,7 @@ func writeMetrics(w io.Writer, up []*running, skipped []string, lane *site.Lane,
 	for _, r := range up {
 		name := r.cfg.Name
 		r.mu.Lock()
-		if r.closed || r.net == nil {
+		if r.closed || r.net == nil || r.net.Dead() {
 			r.mu.Unlock()
 			add("bgw_site_network_up", "gauge", name, 0)
 			continue

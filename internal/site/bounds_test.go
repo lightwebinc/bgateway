@@ -210,3 +210,142 @@ func TestPanicStopsTheNetwork(t *testing.T) {
 		t.Fatalf("panics %d; said: %v", a.n.Counters.Panics.Load(), said)
 	}
 }
+
+// ran waits for g's run to end and gives how it ended.
+func ran(t *testing.T, g *gw) error {
+	t.Helper()
+	select {
+	case err := <-g.done:
+		g.done <- err
+		return err
+	case <-time.After(10 * time.Second):
+		t.Fatal("the network ran on after a fault")
+		return nil
+	}
+}
+
+// A fault in a goroutine a link runs for its stream stops the network, not
+// the process: here the home panics when the link's housekeeping takes the
+// stamp of a probe.
+func TestFaultInLinkGoroutine(t *testing.T) {
+	w, a, b1, _, tab := three(t, "tm_site_forwarder", true, 0xd8)
+	tab.Grants, tab.Routes = tab.Grants[:2], tab.Routes[:2]
+	clk := &fake{}
+	clk.ns.Store(time.Now().UnixNano())
+	w.now, w.probe, w.standby = clk.now, link.MinProbe, -1
+	w.start(a, tab, true)
+	w.start(b1, tab, true)
+	linked(t, a, b1)
+	b1.st.mu.Lock()
+	b1.st.fault = true
+	b1.st.mu.Unlock()
+	clk.add(link.MinProbe + time.Second)
+	if err := ran(t, b1); !errors.Is(err, ErrPanic) || !b1.n.Dead() || b1.n.Counters.Panics.Load() == 0 {
+		t.Fatalf("run: %v", err)
+	}
+	if a.n.Dead() {
+		t.Fatal("the fault stopped another network")
+	}
+}
+
+// A fault while the device is closed at a stop is recovered too.
+func TestFaultAtDeviceClose(t *testing.T) {
+	w, a, _, _, tab := three(t, "tm_site_forwarder", true, 0xdc)
+	a.dev.faulty.Store(true)
+	w.start(a, tab, true)
+	time.Sleep(5 * sealEvery)
+	a.cancel()
+	wait(t, "the fault to be taken in", func() bool { return a.n.Dead() && a.n.Counters.Panics.Load() == 1 })
+	_ = ran(t, a)
+}
+
+// A fault can leave a lock held for ever. The network's run still ends,
+// and reading its counters and closing it wait for nothing.
+func TestFaultLeavesLockHeld(t *testing.T) {
+	was := deadWait
+	deadWait = 200 * time.Millisecond
+	t.Cleanup(func() { deadWait = was })
+	w, a, _, _, tab := three(t, "tm_site_forwarder", true, 0xe4)
+	var n *Network
+	w.take = func(context.Context, []byte) {
+		n.statMu.Lock()
+		n.runMu.Lock()
+		n.life.Lock()
+		n.send.mu.Lock()
+		panic("a fault with locks held")
+	}
+	n = w.network(a, tab, true)
+	a.n = n
+	l, err := NewLane(0, n)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Run here, with nothing that waits for it when the test ends: a
+	// lock is held for good.
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	a.done = make(chan error, 1)
+	go func() { a.done <- n.Run(ctx) }()
+	carry := "ctl_" + a.network
+	sub, err := objfmt.EncodeBEEFRecord([]string{carry}, []byte("a record"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := objfmt.EncodeBEEFDelivery(objfmt.TopicID(carry), sub)
+	c := from(t, a.dl, "127.0.0.1")
+	if _, err := c.Write(rec); err != nil {
+		t.Fatal(err)
+	}
+	if err := ran(t, a); !errors.Is(err, ErrPanic) {
+		t.Fatalf("run: %v", err)
+	}
+	free := make(chan uint64, 1)
+	go func() {
+		sn := n.Snapshot()
+		n.Close()
+		l.take(context.Background(), rec) // a shared listener is not held up either
+		free <- sn["panics"]
+	}()
+	select {
+	case k := <-free:
+		if k != 1 || !n.Dead() || l.Counters.Stopped.Load() != 1 {
+			t.Fatalf("panics %d", k)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the counters or the close of a network that a fault stopped waited for a lock")
+	}
+}
+
+// A fault while the shared listener hands one network a record stops that
+// network. The listener reads on, and the other networks get theirs.
+func TestFaultAtSharedListener(t *testing.T) {
+	capR, capB := newCapture(t), newCapture(t)
+	h := shared(t, true, false, map[string]*capture{"red": capR, "blue": capB}, nil)
+	blue, red := h.ts["blue"], h.ts["red"]
+	for _, x := range []struct {
+		t *tenant
+		c *capture
+		k int
+	}{{red, capR, 2}, {blue, capB, 3}} {
+		for i := range x.k {
+			x.t.far.n.Out(udp(atB, "ff15::97", uint16(i), 100)) //nolint:gosec // a small count
+			wait(t, "a record", func() bool { return len(x.c.records(t)) == i+1 })
+		}
+	}
+	// Handing red a record now panics: its line is closed.
+	close(red.g.n.inbox)
+	c := from(t, h.ln, "127.0.0.1")
+	rr, br := capR.records(t), capB.records(t)
+	for _, r := range [][]byte{rr[0], br[0], rr[1], br[1], br[2]} {
+		if _, err := c.Write(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wait(t, "blue's records, behind red's on the connection", func() bool { return blue.g.n.Counters.InDelivered.Load() == 3 })
+	if err := ran(t, red.g); !errors.Is(err, ErrPanic) || !red.g.n.Dead() || blue.g.n.Dead() {
+		t.Fatalf("red's run: %v", err)
+	}
+	if h.lane.Counters.Records.Load() != 5 || h.lane.Counters.Stopped.Load() != 1 {
+		t.Fatalf("the listener read %d records, %d for a network that had stopped", h.lane.Counters.Records.Load(), h.lane.Counters.Stopped.Load())
+	}
+}

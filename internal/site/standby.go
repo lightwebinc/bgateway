@@ -338,10 +338,14 @@ func (k *kept) zero() {
 // standby holds, in memory only, the packets of the batches this gateway
 // left to its site's forwarder: the newest, up to max bytes.
 type standby struct {
-	mu    sync.Mutex
-	q     []kept
-	bytes int
-	max   int
+	mu     sync.Mutex
+	q      []kept
+	bytes  int
+	max    int
+	closed bool // the network is stopping: nothing more is kept
+	// flushing is held while everything kept is delivered at a stop, so
+	// that the device is not closed under it.
+	flushing sync.Mutex
 }
 
 // hold takes the packets of a batch made at made and left to winner, which
@@ -360,6 +364,10 @@ func (n *Network) hold(winner, signer [33]byte, tag [record.SiteStateTag]byte, m
 	}
 	var out []kept
 	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return false
+	}
 	for s.bytes+k.size > s.max {
 		out = append(out, s.q[0])
 		s.bytes -= s.q[0].size
@@ -381,12 +389,12 @@ func (n *Network) hold(winner, signer [33]byte, tag [record.SiteStateTag]byte, m
 // one for the batch has said, since the batch was taken here, that it
 // delivered batches under its tag: a statement that names the tag, that it
 // made after, and that arrived after.
-func (n *Network) confirmed(v *view, k *kept, now time.Time) bool {
+func (n *Network) confirmed(v *view, k *kept) bool {
 	period := fwd.PeriodNumber(k.made, time.Duration(n.period.Load()))
 	own := fwd.Rank(n.network, n.cfg.Identity, period)
 	for _, p := range v.mates {
 		st := p.state.Load()
-		if st == nil || now.Sub(st.at) >= 2*n.probeOf(p) || !st.made.After(k.at) || !st.at.After(k.at) || !n.names(st, &k.tag) {
+		if st == nil || !st.made.After(k.at) || !st.at.After(k.at) || !n.names(st, &k.tag) {
 			continue
 		}
 		if r := fwd.Rank(n.network, p.key, period); bytes.Compare(r[:], own[:]) < 0 {
@@ -413,11 +421,11 @@ func (n *Network) standbyTurn(v *view, now time.Time) {
 	for _, k := range s.q {
 		p := v.peers[k.winner]
 		var st *told
-		if p != nil && p.control {
-			st = p.state.Load()
+		if p != nil {
+			st = p.state.Load() // only a gateway of the site ever has one
 		}
 		switch {
-		case n.confirmed(v, &k, now):
+		case n.confirmed(v, &k):
 			k.zero()
 		case st == nil || now.Sub(st.at) >= 2*n.probeOf(p) || !n.names(st, &k.tag) || now.Sub(k.at) > stateWindow*n.probeOf(p)+standbySlack:
 			due = append(due, k)
@@ -429,6 +437,24 @@ func (n *Network) standbyTurn(v *view, now time.Time) {
 	}
 	clear(s.q[len(left):])
 	s.q = left
+	s.mu.Unlock()
+	for i := range due {
+		n.Counters.StandbyDelivered.Add(uint64(len(due[i].pkts)))
+		n.deliver(due[i].signer, due[i].pkts, nil)
+		due[i].zero()
+	}
+}
+
+// standbyFlush delivers everything kept, and keeps nothing from then on:
+// the network is stopping, or is no longer a member, and nothing says the
+// forwarder delivered what was left to it.
+func (n *Network) standbyFlush() {
+	s := &n.standby
+	s.flushing.Lock()
+	defer s.flushing.Unlock()
+	s.mu.Lock()
+	due := s.q
+	s.q, s.bytes, s.closed = nil, 0, true
 	s.mu.Unlock()
 	for i := range due {
 		n.Counters.StandbyDelivered.Add(uint64(len(due[i].pkts)))

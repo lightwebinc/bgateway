@@ -522,10 +522,20 @@ chain, so a source on another host is refused:
 
 A site is named by the `site` of each gateway's own routes, in the static
 file or in its route records: no field of the configuration names it.
-Gateways of one site whose grants overlap hold a link that carries no
-packets and choose one forwarder for the site's topic traffic between
-them; `-check` prints the site and those links:
+By default every gateway of a site delivers the site's topic traffic, so
+a group's receiver behind two gateways sees each datagram twice. With
+`bounds.standby_bytes` above 0, gateways of one site whose grants overlap
+hold a link that carries no packets and choose one forwarder between them;
+`-check` prints the site and its gateways:
 [site.md](site.md#one-forwarder-for-topic-traffic).
+
+Known limits of standing back (`bounds.standby_bytes` above 0):
+
+| Limit | What it means |
+|---|---|
+| It can lose a batch | the forwarder confirms a sender and its key, not each batch: a batch it missed while it delivered another of the same sender is destroyed at the gateway that kept it |
+| It duplicates busy traffic | topic traffic above about `bounds.standby_bytes` per probe interval is delivered by both gateways |
+| Not for production use | until confirmation is batch by batch. Leave it off |
 
 The gateway announces its own topic interest when `interest.upstreams` is
 set (`interest.upstreams`, `interest.key_file`, `interest.bind`,
@@ -548,7 +558,7 @@ under that network's name:
 | `bounds.queue` | `1024` | packets waiting for one destination, 1 to 65,536 | dropped (`out_queue_full`) |
 | `bounds.checks` | `4` | batches and records checked at once, 1 to 1,024 | waits (`check_waits`) |
 | `bounds.deliver_queue` | `64` | records from the shared `plane.deliver` waiting to be checked, 1 to 4,096 | dropped (`in_queue_full`) |
-| `bounds.standby_bytes` | `3932160` | bytes of packets kept of batches left to the site's forwarder, 0 to 1,073,741,824. `0` keeps none, and the network then delivers every topic batch itself | the oldest is delivered early (`standby_forced`) |
+| `bounds.standby_bytes` | `0` | `0`, or nothing: standing back is off, and every gateway of a site delivers every topic batch. Above 0, to 1,073,741,824: standing back is on, and this is the bytes of packets kept of batches left to the site's forwarder | the oldest is delivered early (`standby_forced`) |
 | `bounds.stamps_per_second` | none | stamps spent a second, on anything | a batch waits (`stamp_waits`); an offer, a probe or a handover past a second's worth ahead is not sent (`stamp_refused`) |
 
 A value outside its range is refused, at `-check` too. Where each default

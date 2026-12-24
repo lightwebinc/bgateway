@@ -93,6 +93,10 @@ const (
 // opens a new connection before it writes. A variable for the tests.
 var deliverIdle = 10 * time.Minute
 
+// deadWait is how long Run waits for the goroutines of a network that a
+// fault stopped.
+var deadWait = 5 * time.Second
+
 // displaceEvery is the least time between two streams taking a link from a
 // stream that runs, and checkWait how long a verified-to-be opening waits
 // for its turn to be checked. Variables for the tests.
@@ -266,9 +270,10 @@ type Config struct {
 	Routes      func(ctx context.Context, want []netip.Prefix) error
 	RoutesEvery time.Duration
 	// Standby bounds, in bytes, the packets kept of batches left to the
-	// site's forwarder. Zero is DefaultStandby. Below zero keeps none, and
-	// the gateway then leaves no batch to another: every gateway of the
-	// site that does so delivers.
+	// site's forwarder. Zero, or less, is none: the gateway then makes no
+	// link with the gateways of its own site, says nothing to them and
+	// leaves no batch to another, so every gateway of the site delivers
+	// every topic batch. Standing back runs only when it is above zero.
 	Standby int
 	// Meter, when set, counts what each link carries, both ways
 	// (package flowtap): the inner packets of every batch a link took to
@@ -449,7 +454,10 @@ type view struct {
 
 // linksOf lists every gateway a table gives a link: those of other sites,
 // then those of this gateway's own.
-func linksOf(t *fwd.Table) []fwd.Peer {
+func linksOf(t *fwd.Table, mates bool) []fwd.Peer {
+	if !mates {
+		return t.Peers()
+	}
 	return append(slices.Clone(t.Peers()), t.Mates()...)
 }
 
@@ -524,6 +532,11 @@ type Network struct {
 	// its loops found out.
 	fatal atomic.Pointer[error]
 	halt  atomic.Pointer[context.CancelFunc]
+	// dead says a fault (a panic) stopped the network, and deadCh is
+	// closed when it does.
+	dead     atomic.Bool
+	deadCh   chan struct{}
+	deadOnce sync.Once
 
 	// The streams at the link listener whose opening frames are still
 	// awaited. The delivery listener's connections are counted apart, so
@@ -663,13 +676,11 @@ func New(cfg Config) (*Network, error) {
 	}
 	n := &Network{cfg: cfg, network: objfmt.TopicID(cfg.Topic), profile: stamp.Profile(),
 		icmpTokens: tooBigPerSecond, icmpAt: now, checks: make(chan struct{}, MaxChecks),
-		retired: map[string]uint64{}, leaving: map[*peer]struct{}{}, endedAt: map[[33]byte]time.Time{},
+		retired: map[string]uint64{}, leaving: map[*peer]struct{}{}, endedAt: map[[33]byte]time.Time{}, deadCh: make(chan struct{}),
 		bounds: b, budget: newBudget(b.StampsPerSecond), slots: make(chan struct{}, b.Checks)}
 	n.stamps = spender{n: n, from: cfg.Stamps}
 	n.keys = keyStore{m: map[keyID]*heldKey{}, dropped: &n.Counters.TopicKeysDropped}
-	if n.standby.max = cfg.Standby; cfg.Standby == 0 {
-		n.standby.max = DefaultStandby
-	}
+	n.standby.max = cfg.Standby
 	if cfg.Control.Take != nil {
 		if len(cfg.Control.Carry) < 1 || len(cfg.Control.Carry) > objfmt.BEEFMaxTopicLen || cfg.Control.MaxObject <= 0 {
 			return nil, fmt.Errorf("%w: the control topic needs a name of 1 to %d bytes and a bound", ErrConfig, objfmt.BEEFMaxTopicLen)
@@ -685,7 +696,7 @@ func New(cfg Config) (*Network, error) {
 	n.period.Store(int64(cfg.Period))
 	n.clear.Store(!cfg.OwnerBarsClearTopic)
 	v := &view{table: cfg.Table, peers: map[[33]byte]*peer{}}
-	for _, tp := range linksOf(cfg.Table) {
+	for _, tp := range linksOf(cfg.Table, cfg.Standby > 0) {
 		p, err := n.newPeer(tp)
 		if err != nil {
 			return nil, err
@@ -801,7 +812,7 @@ func (n *Network) newPeer(tp fwd.Peer) (*peer, error) {
 	}
 	g, err := link.New(link.Config{
 		Wallet: cfg.Wallet, Originator: cfg.Originator, Identity: cfg.Identity, Peer: tp.Key, Network: n.network,
-		Verifier: cfg.Verifier, Stamps: n.stamps, Turn: n.turn, Answer: p.answer, Period: time.Duration(n.period.Load()), Seq: &n.seq, Now: cfg.Now,
+		Verifier: cfg.Verifier, Stamps: n.stamps, Turn: n.turn, Guard: n.guard, Answer: p.answer, Period: time.Duration(n.period.Load()), Seq: &n.seq, Now: cfg.Now,
 		// The end that opens offers once more when the peer's offer is
 		// taken, so both ends hold proof; a write the peer does not
 		// take in time ends the stream, and the link is then down.
@@ -998,7 +1009,7 @@ func (n *Network) swap(t *fwd.Table, first bool) {
 	var wait time.Duration
 	nv := &view{table: t, peers: make(map[[33]byte]*peer, len(old.peers))}
 	var added []*peer
-	for _, tp := range linksOf(t) {
+	for _, tp := range linksOf(t, n.cfg.Standby > 0) {
 		p := old.peers[tp.Key]
 		if p != nil && p.control == tp.Control {
 			if !slices.Equal(*p.locs.Load(), tp.Locators) {
@@ -1074,6 +1085,15 @@ func (n *Network) swap(t *fwd.Table, first bool) {
 
 // Close destroys every key the network holds for its links.
 func (n *Network) Close() {
+	if n.dead.Load() {
+		// A fault may have left a lock held: nothing here waits for it.
+		go n.closeNow()
+		return
+	}
+	n.closeNow()
+}
+
+func (n *Network) closeNow() {
 	for _, p := range n.view.Load().peers {
 		p.g.Close()
 	}
@@ -1085,10 +1105,30 @@ func (n *Network) Close() {
 // where the fault was. A lock the fault left held stays held.
 func (n *Network) guard() {
 	if r := recover(); r != nil {
-		n.Counters.Panics.Add(1)
-		n.cfg.Logf("PANIC, THE NETWORK STOPS: %v\n%s", r, debug.Stack())
-		n.fail(fmt.Errorf("%w: %v", ErrPanic, r))
+		n.panicked(r)
 	}
+}
+
+// Guard is guard, for whoever runs code for this network in a goroutine
+// of its own: deferred there, it keeps a panic from ending the process.
+func (n *Network) Guard() {
+	if r := recover(); r != nil {
+		n.panicked(r)
+	}
+}
+
+// Dead reports whether a fault stopped the network. A lock the fault left
+// held may never be given back: Snapshot and Close then touch none, and
+// whoever reads several networks leaves this one out.
+func (n *Network) Dead() bool { return n.dead.Load() }
+
+// panicked takes in a panic recovered in the network's code.
+func (n *Network) panicked(r any) {
+	n.dead.Store(true)
+	n.deadOnce.Do(func() { close(n.deadCh) })
+	n.Counters.Panics.Add(1)
+	n.cfg.Logf("PANIC, THE NETWORK STOPS: %v\n%s", r, debug.Stack())
+	n.fail(fmt.Errorf("%w: %v", ErrPanic, r))
 }
 
 func (n *Network) fail(err error) {
@@ -1149,6 +1189,7 @@ func (n *Network) Run(ctx context.Context) error {
 		}
 	}
 	context.AfterFunc(ctx, func() {
+		defer n.guard()
 		for _, l := range lns {
 			_ = l.Close()
 		}
@@ -1182,24 +1223,39 @@ func (n *Network) Run(ctx context.Context) error {
 	}
 	start(func() { n.egress(ctx) })
 	<-ctx.Done()
-	// A shared listener hands this network nothing more from here on; a
-	// record it is handing over now is waited for.
-	n.life.Lock()
-	n.ended = true
-	n.life.Unlock()
-	// No link is made from here on: a table swapped in now changes the
-	// view and starts nothing.
-	n.runMu.Lock()
-	n.spawn = nil
-	if n.again != nil {
-		n.again.Stop()
-		n.again = nil
-	}
-	n.runMu.Unlock()
-	wg.Wait()
-	n.unroute()
-	if n.chk != nil {
-		_ = n.chk.Sync()
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		// A shared listener hands this network nothing more from here on; a
+		// record it is handing over now is waited for.
+		n.life.Lock()
+		n.ended = true
+		n.life.Unlock()
+		// No link is made from here on: a table swapped in now changes the
+		// view and starts nothing.
+		n.runMu.Lock()
+		n.spawn = nil
+		if n.again != nil {
+			n.again.Stop()
+			n.again = nil
+		}
+		n.runMu.Unlock()
+		wg.Wait()
+		n.unroute()
+		if n.chk != nil {
+			_ = n.chk.Sync()
+		}
+	}()
+	select {
+	case <-ended:
+	case <-n.deadCh:
+		// A fault may have left a lock held that the end of the run, or
+		// one of the network's goroutines, now waits for, for ever: they
+		// get a moment, and then the network is left as it is.
+		select {
+		case <-ended:
+		case <-time.After(deadWait):
+		}
 	}
 	if e := n.fatal.Load(); e != nil {
 		return *e
@@ -1761,9 +1817,10 @@ func (n *Network) dial(ctx context.Context, p *peer) {
 			}
 			reached = true
 			began := n.cfg.Now()
-			stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+			stop := context.AfterFunc(ctx, func() { defer n.guard(); _ = conn.Close() })
 			taken := p.g.Counters.Offers.Load()
 			late := time.AfterFunc(firstAnswer, func() {
+				defer n.guard()
 				if p.g.Counters.Offers.Load() == taken {
 					_ = conn.Close() // the peer did not answer
 				}
@@ -2081,9 +2138,11 @@ func (n *Network) Delivery(ctx context.Context, rec []byte) {
 		return
 	}
 	// Only what it delivers does it say it can open: a batch it only
-	// keeps for another gateway is nothing a third may rely on.
-	n.can.note(b.Publisher, b.Sheet, now)
-	n.deliver(b.Publisher, b.Packets, nil)
+	// keeps for another gateway, or that the device did not take whole,
+	// is nothing another gateway may rely on.
+	if n.deliver(b.Publisher, b.Packets, nil) {
+		n.can.note(b.Publisher, b.Sheet, now)
+	}
 }
 
 // forwards reports whether no live gateway of this gateway's site ranks
@@ -2142,7 +2201,8 @@ func carried(a netip.Addr) bool {
 // inside a prefix this gateway holds a grant for. When from is set, the meter
 // counts on it the packets that pass those checks, written or not: a peer
 // is never billed by this end for a packet this end refuses.
-func (n *Network) deliver(signer [33]byte, pkts [][]byte, from *flowtap.Link) {
+func (n *Network) deliver(signer [33]byte, pkts [][]byte, from *flowtap.Link) (whole bool) {
+	failed := false
 	now := n.cfg.Now()
 	tab := n.table()
 	c := &n.Counters
@@ -2168,19 +2228,23 @@ func (n *Network) deliver(signer [33]byte, pkts [][]byte, from *flowtap.Link) {
 			sz += uint64(len(p))
 			if err := n.cfg.Device.Emit(p); err != nil {
 				c.InEmitErrors.Add(1)
+				failed = true
 			} else {
 				c.InDelivered.Add(1)
 			}
 		}
 	}
 	n.cfg.Meter.Add(from, sz, took)
+	// Whole: something was due, and the device took all of it.
+	return took > 0 && !failed
 }
 
 // egress reads the device until it closes or ctx ends.
 func (n *Network) egress(ctx context.Context) {
 	if c, ok := n.cfg.Device.(io.Closer); ok {
 		// The routes point at the device: they go first, while it is there.
-		stop := context.AfterFunc(ctx, func() { n.unroute(); _ = c.Close() })
+		// What is kept for a forwarder is delivered before that.
+		stop := context.AfterFunc(ctx, func() { defer n.guard(); n.standbyFlush(); n.unroute(); _ = c.Close() })
 		defer stop()
 	}
 	buf := make([]byte, 1<<16)

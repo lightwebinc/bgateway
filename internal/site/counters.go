@@ -37,6 +37,11 @@ func add(out map[string]uint64, prefix string, v any) {
 // summed over the gateways it has a link with ("link_..."), and the
 // topic's ("topic_...", refusals by reason).
 func (n *Network) Snapshot() map[string]uint64 {
+	if n.dead.Load() {
+		// A fault stopped the network and may have left a lock held:
+		// nothing is read that needs one.
+		return map[string]uint64{"panics": n.Counters.Panics.Load()}
+	}
 	out := map[string]uint64{}
 	add(out, "", &n.Counters)
 	var up, mates, matesUp uint64
