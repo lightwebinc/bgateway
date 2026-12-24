@@ -75,7 +75,7 @@ const (
 	TypeHandover uint8 = 3
 	// TypeProbe is a probe of a quiet link or its answer: always sealed.
 	TypeProbe uint8 = 4
-	// Payload type 5 is unassigned: a record that bears it is skipped.
+	// Payload type 5, TypeHop, is the hop carrier (hop.go).
 )
 
 // Sealing suites.
@@ -164,6 +164,9 @@ func (r *Batch) validateRest() error {
 	}
 	if r.Type == TypeProbe && r.Suite == SuiteNone {
 		return fmt.Errorf("%w: a probe is always sealed", ErrField)
+	}
+	if r.Type == TypeHop && r.Suite == SuiteNone {
+		return fmt.Errorf("%w: a hop carrier is always sealed", ErrField)
 	}
 	if r.Suite == SuiteNone {
 		switch r.Type {
