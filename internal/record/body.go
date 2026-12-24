@@ -3,6 +3,8 @@ package record
 import (
 	"encoding/binary"
 	"fmt"
+	"math"
+	"time"
 
 	"github.com/lightwebinc/bcommon/cbor"
 	bguard "github.com/lightwebinc/bcommon/guard"
@@ -127,4 +129,113 @@ func ParseOffer(b []byte) (Offer, error) {
 	copy(o.Answers[:], b[67:67+OfferRefLen])
 	o.NotAfter = binary.BigEndian.Uint32(b[67+OfferRefLen:])
 	return o, nil
+}
+
+// A probe: the body of payload type 4 before sealing. Its first byte says
+// which it is; a reader ignores the bytes after it, and skips a first byte
+// it does not know.
+const (
+	// ProbeAsk asks the peer for a sign of life.
+	ProbeAsk byte = 1
+	// ProbeAnswer is that sign. It is never answered.
+	ProbeAnswer byte = 2
+	// MaxProbe bounds a probe's body.
+	MaxProbe = 64
+)
+
+// KOfferProbe is the key of the batch record under which the record of an
+// offer states its sender's probe interval, in milliseconds, as an unsigned
+// integer. It is one of the keys a reader may ignore: an offer without it
+// comes from a gateway that sends and answers no probe.
+const KOfferProbe = 10
+
+// OfferProbe is what an offer's record holds under KOfferProbe for the
+// interval d.
+func OfferProbe(d time.Duration) map[uint64]RawMessage {
+	raw, _ := cbor.Encode(uint64(d.Milliseconds())) //nolint:gosec // an interval is not negative
+	return map[uint64]RawMessage{KOfferProbe: raw}
+}
+
+// OfferedProbe is the probe interval the record of an offer states, and
+// whether it states one.
+func OfferedProbe(r *Batch) (time.Duration, bool) {
+	v, err := unknownValue(r.Unknown[KOfferProbe])
+	if err != nil {
+		return 0, false
+	}
+	ms, ok := v.(uint64)
+	// A larger count would wrap as a duration, and could land in bounds.
+	if !ok || ms > uint64(math.MaxInt64/int64(time.Millisecond)) {
+		return 0, false
+	}
+	return time.Duration(ms) * time.Millisecond, true //nolint:gosec // bounded above
+}
+
+// Probe is the body of a probe that asks, or of its answer.
+func Probe(kind byte) []byte { return []byte{kind} }
+
+// ParseProbe reads a probe's body: which it is.
+func ParseProbe(b []byte) (byte, error) {
+	if len(b) < 1 || len(b) > MaxProbe {
+		return 0, fmt.Errorf("%w: a probe of %d bytes, 1 to %d", ErrBounds, len(b), MaxProbe)
+	}
+	return b[0], nil
+}
+
+// A handover: the body of payload type 3 before sealing. A sender gives one
+// member, over the sealed link with it, the secret of one period of its
+// topic traffic (docs/topic-sealing.md, section 6.1).
+const (
+	// HandoverVersion is the handover's version byte.
+	HandoverVersion = 1
+	// HandSize is the length of a hand secret.
+	HandSize = 32
+	// HandoverLen is the exact length of a handover.
+	HandoverLen = 1 + RunIDSize + 4 + HandSize + 4
+)
+
+// Handover is one period's secret: the sender's run, the period (1 or
+// more), the hand secret the period's key is derived from, and when the
+// period ends (unix seconds).
+type Handover struct {
+	Run      [RunIDSize]byte
+	Period   uint32
+	Hand     [HandSize]byte
+	NotAfter uint32
+}
+
+// KeyRef is the suite 2 key reference of the period the handover is for.
+func (h *Handover) KeyRef() [KeyRefSuite2]byte {
+	var r [KeyRefSuite2]byte
+	copy(r[:], h.Run[:])
+	binary.BigEndian.PutUint32(r[RunIDSize:], h.Period)
+	return r
+}
+
+// Bytes is the handover's encoding: the version, the run id, the period,
+// the hand secret, NotAfter, the integers big-endian.
+func (h *Handover) Bytes() []byte {
+	b := make([]byte, 0, HandoverLen)
+	b = append(b, HandoverVersion)
+	b = append(b, h.Run[:]...)
+	b = binary.BigEndian.AppendUint32(b, h.Period)
+	b = append(b, h.Hand[:]...)
+	return binary.BigEndian.AppendUint32(b, h.NotAfter)
+}
+
+// ParseHandover reads a handover: exactly HandoverLen bytes, version 1, a
+// period that is not zero.
+func ParseHandover(b []byte) (Handover, error) {
+	var h Handover
+	if len(b) != HandoverLen || b[0] != HandoverVersion {
+		return h, fmt.Errorf("%w: not a version %d handover of %d bytes", ErrField, HandoverVersion, HandoverLen)
+	}
+	copy(h.Run[:], b[1:1+RunIDSize])
+	h.Period = binary.BigEndian.Uint32(b[1+RunIDSize:])
+	if h.Period == 0 {
+		return Handover{}, fmt.Errorf("%w: handover period is zero", ErrField)
+	}
+	copy(h.Hand[:], b[5+RunIDSize:])
+	h.NotAfter = binary.BigEndian.Uint32(b[5+RunIDSize+HandSize:])
+	return h, nil
 }

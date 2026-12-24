@@ -494,7 +494,7 @@ routes with `ip`, so it needs the rights for that (Linux).
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `-config` | required | the JSON configuration: every field is in [site.md](site.md#the-configuration-file) |
+| `-config` | required | the JSON configuration: every field is in [site.md](site.md#the-configuration-file). `link.probe` (default `30s`, 5 s to 1 h) is this gateway's probe interval; each end states its own in its offers and a link runs on the longer of the two. It sets what a quiet link costs and how soon a dead path is left: one stamp an interval at each end (17,280 a day at 5 s, 2,880 at 30 s, 24 at 1 h), and a link is moved to another locator after two intervals with nothing from the peer. A peer that states no interval is not probed and not judged. |
 | `-check` | off | check the configuration and every file it names, print what the gateway would do, and open nothing |
 | `-stats` | `0` | write each network's counters to stderr this often; 0 is only at the end |
 | `-metrics` | none | serve the counters as Prometheus text at `/metrics` on this address; a bare port is that port on 127.0.0.1 ([site.md](site.md#the-configuration-file)) |
@@ -507,6 +507,59 @@ routes with `ip`, so it needs the rights for that (Linux).
 
 The gateway exits with status 1 when a network's static file ends
 ([site.md](site.md#when-the-static-file-ends)).
+
+A network reads its grants and routes from a static file (`grants`) or from
+overlay hosts and the control topic while it runs (`records.hosts`,
+`records.allow_one_host`, `records.every`, `records.reset_floors`):
+[site.md](site.md#records).
+
+Two networks on records whose owners peer are joined by a border gateway:
+one `bgw-site` with a network block for each, and nothing else to set. A
+gateway that is a member of one of the two names the other under
+`records.peers` (its `topic` and `topic_proof`, and `hosts` when the
+network's own hosts do not carry it):
+[site.md](site.md#peering).
+There is no flag for either: both are fields of the configuration.
+
+The gateway's headers are the headers file (`headers`) or the header
+daemon on this host, at a loopback address (`header_source`,
+`header_network`), one of the two. The daemon is what is trusted for the
+chain, so a source on another host is refused:
+[site.md](site.md#the-gateways-headers).
+
+A site is named by the `site` of each gateway's own routes, in the static
+file or in its route records: no field of the configuration names it.
+Every gateway of a site delivers the site's topic traffic, so a group's
+receiver behind two gateways sees each datagram twice and never a gap;
+`-check` prints the site:
+[site.md](site.md#a-site-with-several-gateways).
+
+The gateway announces its own topic interest when `interest.upstreams` is
+set (`interest.upstreams`, `interest.key_file`, `interest.bind`,
+`interest.deliver_to`, `interest.lifetime`):
+[site.md](site.md#the-gateways-interest).
+
+A network on records reads the borg group its network record names when
+`members.hosts` is set (`members.hosts`, `members.allow_one_host`,
+`members.chain`, `members.allow_one_chain`, `members.every`, `members.reset_floor`): a key is then a member only with a live
+grant and a place in the group. Without it every key with a live grant is
+a member: [site.md](site.md#members).
+
+Each network of a gateway that several tenants share is held to bounds of
+its own (`bounds.queue`, `bounds.checks`, `bounds.deliver_queue`,
+`bounds.stamps_per_second`), and what a bound refuses or delays is counted
+under that network's name:
+
+| Field | Default | Bounds | At the bound |
+|---|---|---|---|
+| `bounds.queue` | `1024` | packets waiting for one destination, 1 to 65,536 | dropped (`out_queue_full`) |
+| `bounds.checks` | `4` | batches and records checked at once, 1 to 1,024 | waits (`check_waits`) |
+| `bounds.deliver_queue` | `64` | records from the shared `plane.deliver` waiting to be checked, 1 to 4,096 | dropped (`in_queue_full`) |
+| `bounds.stamps_per_second` | none | stamps spent a second, on anything | a batch waits (`stamp_waits`); an offer, a probe or a handover past a second's worth ahead is not sent (`stamp_refused`) |
+
+A value outside its range is refused, at `-check` too. Where each default
+comes from, what the networks share, and a USE table to fill for each
+tenant: [site.md](site.md#a-shared-gateway).
 
 ## Environment
 
@@ -569,7 +622,11 @@ writes the same text to stderr at the end. Every series is `bgw_router_*`:
 The refusal reasons before policy: `delivery`, `oversize`, `malformed`,
 `shape`, `sheet_miss`, `bad_sheet`, `not_allowed`, `duplicate`,
 `double_use`, `stale`, `refused`, `wrong_network`, `type`, `sealed`,
-`bad_body`, `unavailable`, `park_full`, `panic`. In the per-publisher
+`bad_body`, `unavailable`, `no_key`, `unopened`, `closed`, `park_full`,
+`panic`. The router holds no topic key and takes clear batches, so the
+last three before `park_full` stay at zero there and a batch sealed to a
+topic (suite 2) is refused as `sealed`; the site gateway counts them
+([site.md](site.md#the-topic-is-sealed)). In the per-publisher
 counters every refusal before policy is counted under the unknown
 publisher: a refused batch's publisher is not proven. The policy drop
 reasons: `publisher`, `topic`, `mode`, `late`, `batch_size`,

@@ -69,11 +69,19 @@ type stamps struct {
 	key   [16]byte
 	next  uint32
 	n     uint32
+	fail  error // what Next answers, when set: no stamp is taken
+	fault bool  // Next panics
 }
 
 func (s *stamps) Next(context.Context) (link.Stamp, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.fault {
+		panic("a fault while a stamp is taken")
+	}
+	if s.fail != nil {
+		return link.Stamp{}, s.fail
+	}
 	if s.next >= s.n {
 		return link.Stamp{}, fmt.Errorf("%w: out of stamps", link.ErrStamps)
 	}
@@ -87,6 +95,9 @@ type device struct {
 	out    chan []byte // what the gateway writes to the kernel
 	closed chan struct{}
 	once   sync.Once
+	// refuse makes Emit fail, faulty makes Close panic, and slow makes
+	// Emit take a while.
+	refuse, faulty, slow atomic.Bool
 }
 
 func newDevice() *device {
@@ -100,8 +111,28 @@ func (d *device) Read(b []byte) (int, error) {
 		return 0, io.EOF
 	}
 }
-func (d *device) Emit(p []byte) error { d.out <- bytes.Clone(p); return nil }
-func (d *device) Close() error        { d.once.Do(func() { close(d.closed) }); return nil }
+func (d *device) Emit(p []byte) error {
+	if d.refuse.Load() {
+		return errors.New("the device takes nothing")
+	}
+	if d.slow.Load() {
+		time.Sleep(5 * time.Millisecond)
+	}
+	select {
+	case <-d.closed:
+		return errors.New("the device is closed")
+	default:
+	}
+	d.out <- bytes.Clone(p)
+	return nil
+}
+func (d *device) Close() error {
+	d.once.Do(func() { close(d.closed) })
+	if d.faulty.Load() {
+		panic("a fault while the device is closed")
+	}
+	return nil
+}
 
 type world struct {
 	t      *testing.T
@@ -110,6 +141,16 @@ type world struct {
 	retry  time.Duration // between tries of a link; zero is a second
 	conns  int           // delivery connections; zero is the default
 	shared bool          // a shared listener brings the delivery records
+	bars   bool          // the network's owner does not allow packets on the topic
+	group  Group         // the network's group as the next gateway made reads it; nil reads none
+	probe  time.Duration // the probe interval; zero is the default
+	draw   func(n uint64) uint64
+	now    func() time.Time // the clock; nil is the wall clock
+	period time.Duration    // the period; zero is the default
+	logf   func(format string, args ...any)
+	carry  string                                // the carry name of the next gateway made; empty is none
+	bounds Bounds                                // the bounds of the next gateway made; zero is the defaults
+	take   func(ctx context.Context, obj []byte) // takes the next gateway's control records, when set
 }
 
 type gw struct {
@@ -124,6 +165,7 @@ type gw struct {
 	seen    *memSeen
 	network string
 	tap     *flowtap.Tap // the link meter, when the test sets one
+	disk    postage.Seen // the record of stamps used, when it is not seen
 }
 
 func (w *world) gateway(seed byte, topic string) *gw {
@@ -176,12 +218,24 @@ func routeOf(net [32]byte, g *gw, site, prefix string) grants.Route {
 // start runs g on the table t, with copies of topic batches to others.
 func (w *world) start(g *gw, t *grants.Table, clearTopic bool, copies ...string) {
 	w.t.Helper()
-	n := w.network(g, t, clearTopic, copies...)
+	g.n = w.network(g, t, clearTopic, copies...)
+	w.run(g)
+}
+
+// run runs g's network.
+func (w *world) run(g *gw) {
+	n := g.n
 	ctx, cancel := context.WithCancel(context.Background())
-	g.n, g.cancel, g.done = n, cancel, make(chan error, 1)
+	g.cancel, g.done = cancel, make(chan error, 1)
 	go func() { g.done <- n.Run(ctx) }()
 	w.t.Cleanup(func() { g.stop(); n.Close() })
 }
+
+func (w *world) verifier(g *gw) *postage.Verifier {
+	return &postage.Verifier{Headers: w.tr, MaxBytes: stamp.MaxProof, Policy: postage.Policy{MinValue: 1, MaxAge: 144, MinConf: 1, Seen: g.seen}}
+}
+
+func mustAddr(s string) netip.Addr { return netip.MustParseAddr(s) }
 
 // network makes g's network on the table t, not yet run.
 func (w *world) network(g *gw, t *grants.Table, clearTopic bool, copies ...string) *Network {
@@ -198,10 +252,18 @@ func (w *world) network(g *gw, t *grants.Table, clearTopic bool, copies ...strin
 	if retry == 0 {
 		retry = time.Second
 	}
-	n, err := New(Config{Topic: g.network, Wallet: g.w, Originator: orig, Identity: g.id, Table: tab,
-		Verifier: &postage.Verifier{Headers: w.tr, MaxBytes: stamp.MaxProof, Policy: postage.Policy{MinValue: 1, MaxAge: 144, MinConf: 1, Seen: g.seen}},
-		Stamps:   g.st, Device: g.dev, MTU: 1280, Address: addr, ClearTopic: clearTopic, Plane: Plane{Copies: copies, MaxConnections: w.conns, Shared: w.shared},
-		Retry: retry, BatchWait: time.Millisecond, LinkListener: g.ll, DeliverListener: g.dl, Meter: g.tap})
+	var used postage.Seen = g.seen
+	if g.disk != nil {
+		used = g.disk
+	}
+	var control Control
+	if w.take != nil {
+		control = Control{Carry: "ctl_" + g.network, Take: w.take, MaxObject: 1 << 16}
+	}
+	n, err := New(Config{Bounds: w.bounds, Control: control, Topic: g.network, Wallet: g.w, Originator: orig, Identity: g.id, Table: tab, Now: w.now, Period: w.period, Logf: w.logf,
+		Verifier: &postage.Verifier{Headers: w.tr, MaxBytes: stamp.MaxProof, Policy: postage.Policy{MinValue: 1, MaxAge: 144, MinConf: 1, Seen: used}},
+		Stamps:   g.st, Device: g.dev, MTU: 1280, Address: addr, ClearTopic: clearTopic, OwnerBarsClearTopic: w.bars, Plane: Plane{Topic: w.carry, Copies: copies, MaxConnections: w.conns, Shared: w.shared},
+		Retry: retry, BatchWait: time.Millisecond, LinkListener: g.ll, DeliverListener: g.dl, Meter: g.tap, Group: w.group, Probe: w.probe, Draw: w.draw})
 	if err != nil {
 		w.t.Fatal(err)
 	}
@@ -256,11 +318,16 @@ func three(t *testing.T, topic string, clearTopic bool, seed byte) (w *world, a,
 	return
 }
 
+// took is how many packets of topic batches g checked and delivered.
+func took(g *gw) uint64 {
+	return g.n.Counters.InDelivered.Load()
+}
+
 func linked(t *testing.T, gs ...*gw) {
 	t.Helper()
 	wait(t, "the links", func() bool {
 		for _, g := range gs {
-			for _, p := range g.n.peers {
+			for _, p := range g.n.view.Load().peers {
 				if !p.up() {
 					return false
 				}
@@ -312,14 +379,14 @@ func TestKnownUnicastAndTwoGateways(t *testing.T) {
 	}
 
 	b1.stop()
-	wait(t, "the sender to see one gateway gone", func() bool { return !a.n.peers[b1.id].up() })
+	wait(t, "the sender to see one gateway gone", func() bool { return !a.n.view.Load().peers[b1.id].up() })
 	before := b2.n.Counters.InDelivered.Load()
 	for i := range flows {
 		a.n.Out(udp("2001:db8:a::10", "2001:db8:b::10", uint16(1000+i), 100))
 	}
 	wait(t, "every flow through the gateway that is left", func() bool { return b2.n.Counters.InDelivered.Load() == before+flows })
 	b2.stop()
-	wait(t, "the sender to see both gone", func() bool { return !a.n.peers[b2.id].up() })
+	wait(t, "the sender to see both gone", func() bool { return !a.n.view.Load().peers[b2.id].up() })
 	a.n.Out(udp("2001:db8:a::10", "2001:db8:b::10", 1, 100))
 	if a.n.Counters.OutNoPath.Load() != 1 {
 		t.Fatal("no gateway up, and the packet was not counted as having no path")
@@ -465,16 +532,24 @@ func TestTopic(t *testing.T) {
 	w.start(b2, tab, true)
 	linked(t, a, b1, b2)
 	a.n.Out(udp("2001:db8:a::10", "ff15::97", 1, 10))
-	wait(t, "the group", func() bool { return b1.n.Counters.InDelivered.Load() == 1 && b2.n.Counters.InDelivered.Load() == 1 })
+	wait(t, "the group", func() bool { return took(b1) == 1 && took(b2) == 1 })
 	a.n.Out(udp("2001:db8:a::10", "2001:db8:d::1", 1, 10)) // no route: every member sees it, none delivers it
-	wait(t, "the unknown destination", func() bool { return b1.n.Counters.InNotOurs.Load() == 1 && b2.n.Counters.InNotOurs.Load() == 1 })
+	wait(t, "the unknown destination", func() bool {
+		for _, g := range []*gw{b1, b2} {
+			if g.n.Counters.InNotOurs.Load() != 1 {
+				return false
+			}
+		}
+		return true
+	})
+	groups := b1.n.Counters.InDelivered.Load() + b2.n.Counters.InDelivered.Load()
 	if a.n.Counters.OutTopic.Load() != 2 || a.n.Counters.OutUnicast.Load() != 0 {
 		t.Fatal("not on the topic")
 	}
 	// Known destinations still go direct while the topic is in use.
 	a.n.Out(udp("2001:db8:a::10", "2001:db8:b::10", 1, 10))
 	wait(t, "the known destination", func() bool { return a.n.Counters.OutUnicast.Load() == 1 })
-	wait(t, "its delivery", func() bool { return b1.n.Counters.InDelivered.Load()+b2.n.Counters.InDelivered.Load() == 3 })
+	wait(t, "its delivery", func() bool { return b1.n.Counters.InDelivered.Load()+b2.n.Counters.InDelivered.Load() == groups+1 })
 	delivered := b1.n.Counters.InDelivered.Load()
 
 	// The same record again: a duplicate, dropped quietly.
@@ -592,7 +667,7 @@ func TestScreen(t *testing.T) {
 	}
 	// No link of a site gateway delivers a batch that is not sealed.
 	for _, g := range []*gw{a, b1, b2} {
-		for _, p := range g.n.peers {
+		for _, p := range g.n.view.Load().peers {
 			if !p.g.Sealed() {
 				t.Fatal("a link that takes batches in the clear")
 			}
@@ -645,7 +720,7 @@ func TestTwoNetworksApart(t *testing.T) {
 		ab.n.Out(udp("2001:db8:a::10", "2001:db8:b::10", uint16(i), 10))
 	}
 	ab.n.Out(udp("2001:db8:a::10", "ff15::97", 1, 10))
-	wait(t, "blue", func() bool { return bb1.n.Counters.InDelivered.Load()+bb2.n.Counters.InDelivered.Load() == 21 })
+	wait(t, "blue", func() bool { return took(bb1)+bb2.n.Counters.InDelivered.Load() == 21 })
 	wait(t, "blue's batch at red's door", func() bool { return br1.n.Counters.TopicWrongNet.Load() == 1 })
 	for _, g := range []*gw{ar, br1, br2} {
 		if g.n.Counters.InPackets.Load() != 0 || len(drain(g.dev)) != 0 {
@@ -676,6 +751,8 @@ func TestConfig(t *testing.T) {
 		"an address outside the grant": func(c *Config) { c.Address = netip.MustParseAddr("2001:db8:b::2") },
 		"too many packets a batch":     func(c *Config) { c.Batch = MaxBatch + 1 },
 		"a retry that spends stamps":   func(c *Config) { c.Retry = time.Millisecond },
+		"a probe a second":             func(c *Config) { c.Probe = time.Second },
+		"a probe every two hours":      func(c *Config) { c.Probe = 2 * time.Hour },
 		"no record of stamps used":     func(c *Config) { c.Verifier = &postage.Verifier{Headers: w.tr} },
 	} {
 		c := good()
@@ -779,7 +856,7 @@ func TestOfferShownElsewhere(t *testing.T) {
 	}
 	linked(t, a, b1, b2)
 	dial, ans, third := ends(a, b1, b2)
-	p := ans.n.peers[dial.id]
+	p := ans.n.view.Load().peers[dial.id]
 	if !p.answer {
 		t.Fatal("the test chose the wrong end")
 	}
@@ -842,7 +919,7 @@ func TestStrangersCannotKeepALinkDown(t *testing.T) {
 	_, old := dial.frames(t, offer(dial, ans.id, time.Now().Add(-10*time.Minute)))
 	show(t, ans, sheet, old)
 	wait(t, "the old offer to be refused", func() bool { return ans.n.Counters.LinkStrangers.Load() >= 2 })
-	if ans.n.peers[dial.id].cur.Load() != nil {
+	if ans.n.view.Load().peers[dial.id].cur.Load() != nil {
 		t.Fatal("a stranger holds the link")
 	}
 
@@ -889,7 +966,7 @@ func TestStrangersCannotKeepALinkDown(t *testing.T) {
 	strangers := dial.n.Counters.LinkStrangers.Load()
 	show(t, dial, sheet, car)
 	wait(t, "the stream at the end that opens", func() bool { return dial.n.Counters.LinkStrangers.Load() == strangers+1 })
-	if dial.n.Counters.LinkDisplaced.Load() != 0 || !dial.n.peers[ans.id].up() {
+	if dial.n.Counters.LinkDisplaced.Load() != 0 || !dial.n.view.Load().peers[ans.id].up() {
 		t.Fatal("the end that opens a link let a stream take it")
 	}
 
@@ -906,7 +983,7 @@ func TestStrangersCannotKeepALinkDown(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.start(&dial2, tab, false)
-	wait(t, "the link again", func() bool { return dial2.n.peers[ans.id].up() && ans.n.peers[dial.id].up() })
+	wait(t, "the link again", func() bool { return dial2.n.view.Load().peers[ans.id].up() && ans.n.view.Load().peers[dial.id].up() })
 }
 
 // routed is a packet with a Routing header that has a segment left.
@@ -969,6 +1046,13 @@ func mustParse(t *testing.T, p []byte) packet.Info {
 // seqOf is the seq of the batch record in one delivery record.
 func seqOf(t *testing.T, rec []byte) uint64 {
 	t.Helper()
+	r, _ := batchOf(t, rec)
+	return r.Seq
+}
+
+// batchOf is the batch record a delivery record carries, and its carrier.
+func batchOf(t *testing.T, rec []byte) (*record.Batch, []byte) {
+	t.Helper()
 	_, payload, _, err := objfmt.DecodeBEEFDelivery(rec)
 	if err != nil {
 		t.Fatal(err)
@@ -989,7 +1073,7 @@ func seqOf(t *testing.T, rec []byte) uint64 {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return r.Seq
+	return r, tx.Bytes()
 }
 
 // A gateway's batches are numbered by one counter, whatever they travel on:
@@ -1250,7 +1334,7 @@ func TestFloods(t *testing.T) {
 	dial, ans, third := ends(a, b1, b2)
 	w.start(ans, tab, false)
 	w.start(third, tab, false)
-	p := ans.n.peers[dial.id]
+	p := ans.n.view.Load().peers[dial.id]
 	// slow connects, waits, and then opens a stream in the peer's name. It
 	// reports whether the gateway answered.
 	slow := func(delay time.Duration) bool {
@@ -1383,7 +1467,7 @@ func TestCheckBound(t *testing.T) {
 	for range MaxChecks {
 		ans.n.checks <- struct{}{}
 	}
-	p := ans.n.peers[dial.id]
+	p := ans.n.view.Load().peers[dial.id]
 	sheet, car := dial.frames(t, offer(dial, ans.id, time.Now()))
 	c := show(t, ans, sheet, car)
 	wait(t, "the opening to give up its place in line", func() bool { return ans.n.Counters.LinkCheckBusy.Load() == 1 })
@@ -1422,7 +1506,7 @@ func TestDisplacement(t *testing.T) {
 	}
 	linked(t, a, b1, b2)
 	dial, ans, _ := ends(a, b1, b2)
-	p := ans.n.peers[dial.id]
+	p := ans.n.view.Load().peers[dial.id]
 	s1, c1 := dial.frames(t, offer(dial, ans.id, time.Now()))
 	s2, c2 := dial.frames(t, offer(dial, ans.id, time.Now()))
 	old := p.cur.Load()
@@ -1484,16 +1568,16 @@ func TestClearBatchAsOpening(t *testing.T) {
 	c := show(t, ans, sheet, tx.Bytes())
 	wait(t, "the batch to be turned away", func() bool { return ans.n.Counters.LinkStrangers.Load() == strangers+1 })
 	_, _ = io.ReadAll(c)
-	if ans.n.Counters.LinkDisplaced.Load() != 0 || !ans.n.peers[dial.id].up() {
+	if ans.n.Counters.LinkDisplaced.Load() != 0 || !ans.n.view.Load().peers[dial.id].up() {
 		t.Fatal("a batch of the topic's took a link")
 	}
 	sub, err := carrier.Submission("tm_site_test", obj, 1<<20)
 	if err != nil {
 		t.Fatal(err)
 	}
-	before := ans.n.Counters.InDelivered.Load()
+	before := took(ans)
 	ans.n.Delivery(context.Background(), objfmt.EncodeBEEFDelivery(id, sub))
-	if ans.n.Counters.InDelivered.Load() != before+1 {
+	if took(ans) != before+1 {
 		t.Fatalf("the batch was not delivered by the topic after it was shown as an opening: %d replays",
 			ans.n.chk.Counters.Refused[fabric.Duplicate].Load())
 	}
@@ -1703,8 +1787,9 @@ func TestLane(t *testing.T) {
 	if _, err := NewLane(0, ab.n, bb.n); err == nil {
 		t.Fatal("two networks under one name share a listener")
 	}
-	_, sealed, _, _, tabs := three(t, "tm_site_sealed", false, 0xd8)
-	wb.shared = true // asked for, and still nothing is taken from a topic that is not allowed
+	// A name longer than the plane carries, and no carry name set.
+	_, sealed, _, _, tabs := three(t, "tm_site_"+strings.Repeat("x", 64), false, 0xd8)
+	wb.shared = true // asked for, and still nothing is taken from a topic the plane cannot name
 	wb.start(sealed, tabs, false)
 	wb.shared = false
 	if _, err := NewLane(0, ab.n, sealed.n); err == nil || sealed.n.chk != nil {

@@ -421,9 +421,9 @@ and `KEY_B` are the gateways' identity keys (`bgw-pub chain status`).
 ```json
 {"sequence": 1, "issued": "2030-01-01T00:00:00Z", "expiry": "2030-02-01T00:00:00Z",
  "grants": [
-  {"member": "KEY_A", "prefixes": [{"prefix": "2001:db8:a::/48", "max_length": 64}],
+  {"member": "KEY_A", "prefixes": [{"prefix": "2001:db8:a::/48", "max_length": 64}], "site": "61",
    "role": 1, "evidence": 1, "expiry": "2030-02-01T00:00:00Z", "sequence": 1},
-  {"member": "KEY_B", "prefixes": [{"prefix": "2001:db8:b::/48", "max_length": 64}],
+  {"member": "KEY_B", "prefixes": [{"prefix": "2001:db8:b::/48", "max_length": 64}], "site": "62",
    "role": 1, "evidence": 1, "expiry": "2030-02-01T00:00:00Z", "sequence": 1}],
  "routes": [
   {"gateway": "KEY_A", "prefixes": ["2001:db8:a::/64"], "site": "61",

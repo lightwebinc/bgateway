@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"math/rand/v2"
 	"net/netip"
 	"testing"
 	"time"
@@ -269,7 +270,7 @@ func TestPeersOrder(t *testing.T) {
 		if p.Key != gwC {
 			continue
 		}
-		if len(p.Locators) != 3 || p.Locators[0].Addr().String() != "2001:db8:ffff::c0" || p.Locators[2].Addr().String() != "2001:db8:ffff::c2" {
+		if len(p.Locators) != 3 || p.Locators[0].Addr.Addr().String() != "2001:db8:ffff::c0" || p.Locators[2].Addr.Addr().String() != "2001:db8:ffff::c2" {
 			t.Fatalf("locators: %v", p.Locators)
 		}
 		return
@@ -351,5 +352,116 @@ func TestTooBig(t *testing.T) {
 	}
 	if _, ok := TooBig(pkt, in, 1280, netip.MustParseAddr("192.0.2.1")); ok {
 		t.Fatal("an IPv4 source for an ICMPv6 message")
+	}
+}
+
+// TestChoose: the lowest priority with a usable locator is used; within it
+// the share of new streams follows the weights; weight 0 is a last resort.
+func TestChoose(t *testing.T) {
+	ap := func(s string) netip.AddrPort { return netip.MustParseAddrPort(s) }
+	ls := []Locator{
+		{Addr: ap("192.0.2.1:1"), Priority: 1, Weight: 3},
+		{Addr: ap("192.0.2.2:1"), Priority: 1, Weight: 1},
+		{Addr: ap("192.0.2.3:1"), Priority: 1, Weight: 0},
+		{Addr: ap("192.0.2.4:1"), Priority: 2, Weight: 200},
+	}
+	// A fixed seed: the run is the same every time. Over 200 starts the
+	// first of weights 3 and 1 is expected 150 times with a standard
+	// deviation of 6.1 (200 draws at 3 in 4), so 132 to 168 is three
+	// deviations either way and holds for 997 seeds in 1,000.
+	r := rand.New(rand.NewChaCha8([32]byte{1}))
+	draws := 0
+	draw := func(n uint64) uint64 { draws++; return r.Uint64N(n) }
+	all := func(netip.AddrPort) bool { return true }
+	var got [4]int
+	for range 200 {
+		i, ok := Choose(ls, all, draw)
+		if !ok {
+			t.Fatal("no locator")
+		}
+		got[i]++
+	}
+	if got[0] < 132 || got[0] > 168 || got[0]+got[1] != 200 || draws != 200 {
+		t.Fatalf("starts by locator %v in %d draws: want 132 to 168 on the first, none on weight 0 or priority 2", got, draws)
+	}
+	// Every number below the sum of the weights names its locator: 0, 1, 2
+	// the first and 3 the second.
+	for pick, want := range []int{0, 0, 0, 1} {
+		if i, _ := Choose(ls, all, func(n uint64) uint64 {
+			if n != 4 {
+				t.Fatalf("drawn below %d, want 4", n)
+			}
+			return uint64(pick) //nolint:gosec // a test index
+		}); i != want {
+			t.Fatalf("pick %d chose %d, want %d", pick, i, want)
+		}
+	}
+	// With the weighted ones out, weight 0 is used before a higher priority.
+	only := func(out ...int) func(netip.AddrPort) bool {
+		return func(a netip.AddrPort) bool {
+			for _, i := range out {
+				if ls[i].Addr == a {
+					return false
+				}
+			}
+			return true
+		}
+	}
+	if i, ok := Choose(ls, only(0, 1), draw); !ok || i != 2 {
+		t.Fatalf("weight 0 alone in its priority: chose %d", i)
+	}
+	if i, ok := Choose(ls, only(0, 1, 2), draw); !ok || i != 3 {
+		t.Fatalf("the next priority: chose %d", i)
+	}
+	if _, ok := Choose(ls, only(0, 1, 2, 3), draw); ok {
+		t.Fatal("chose a locator when none is usable")
+	}
+	// The order of the list decides nothing: with the locators in any
+	// order the lowest priority is used and its weights share as before.
+	mixed := []Locator{ls[3], ls[1], ls[2], ls[0]}
+	got = [4]int{}
+	for range 200 {
+		i, ok := Choose(mixed, all, draw)
+		if !ok {
+			t.Fatal("no locator")
+		}
+		got[i]++
+	}
+	if got[3] < 132 || got[3] > 168 || got[1]+got[3] != 200 {
+		t.Fatalf("starts by locator, out of order: %v, want 132 to 168 on the last and the rest on the second", got)
+	}
+	if i, ok := Choose(mixed, func(a netip.AddrPort) bool { return a != ls[0].Addr && a != ls[1].Addr }, draw); !ok || i != 2 {
+		t.Fatalf("weight 0 alone in the lowest priority, out of order: chose %d", i)
+	}
+	// Locators of weight 0 alone share alike.
+	zero := []Locator{{Addr: ap("192.0.2.1:1"), Priority: 1}, {Addr: ap("192.0.2.2:1"), Priority: 1}}
+	got = [4]int{}
+	for range 200 {
+		i, _ := Choose(zero, all, draw)
+		got[i]++
+	}
+	if got[0] < 79 || got[0] > 121 {
+		t.Fatalf("two locators of weight 0 took %v of 200, want 79 to 121 on the first (three deviations of 7.1)", got)
+	}
+}
+
+// TestPeerLocatorsOnce: an address two routes of a gateway name is one
+// locator, at its lowest priority.
+func TestPeerLocatorsOnce(t *testing.T) {
+	tb := table()
+	same := netip.MustParseAddrPort("[2001:db8:ffff::c5]:1")
+	tb.Routes[3].Locators = []grants.Locator{{Addr: same, Priority: 4, Weight: 1, Transport: grants.TransportLink}}
+	more := tb.Routes[3]
+	more.Prefixes = []grants.Prefix{{Prefix: netip.MustParsePrefix("2001:db8:c:9::/64")}}
+	more.Locators = []grants.Locator{{Addr: same, Priority: 2, Weight: 7, Transport: grants.TransportLink}}
+	tb.Routes = append(tb.Routes, more)
+	tab, err := New(tb, gwA, 1, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range tab.Peers() {
+		if p.Key == gwC && (len(p.Locators) != 1 || p.Locators[0] != Locator{Addr: same, Priority: 2, Weight: 7}) {
+			t.Fatalf("locators: %v", p.Locators)
+		}
 	}
 }
