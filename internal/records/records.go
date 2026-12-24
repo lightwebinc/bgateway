@@ -409,6 +409,9 @@ func (s *Source) write(n vrec.Name) {
 func (s *Source) flush() {
 	for n := range s.unwritten {
 		s.write(n)
+		if _, still := s.unwritten[n]; still {
+			return // the disk still fails: try again at the next tick
+		}
 	}
 }
 

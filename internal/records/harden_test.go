@@ -266,11 +266,11 @@ func TestFloorsGone(t *testing.T) {
 		t.Fatal("a start with no floors is not said")
 	}
 	// The floors are kept again: the next start needs no word, and one that
-	// still gives it is told to take it away.
+	// still gives it does not go on, or the next loss would pass unseen.
 	if err := source(false, false).Start(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := source(true, false).Start(ctx); err != nil || !r.logged("nothing is missing") {
+	if err := source(true, false).Start(ctx); !errors.Is(err, ErrResetLeftOn) {
 		t.Fatalf("the word left in the configuration: %v", err)
 	}
 }

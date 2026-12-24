@@ -357,6 +357,8 @@ func TestRecordsOwnerBarsTopic(t *testing.T) {
 	closed, opened, tooBigClosed, tooBigOpen := record(1280, false, 1), record(1280, true, 2), record(1400, false, 3), record(1400, true, 4)
 	base := [][]byte{closed, pa.Carry(t, rectest.Grant(id, pa.ID, "2001:db8:a::/48", 64, 1, later)),
 		pa.Carry(t, rectest.Route(id, pa.ID, "a", "2001:db8:a::/64", la, 1, later))}
+	// Signed now, while the home is free: it ends half a minute from here.
+	brief := pa.Carry(t, rectest.Network(id, 1280, 3600, true, 5, time.Now().Add(30*time.Second)))
 	doneA()
 	hs := x.hosts(2, topic, proof, headers)
 	hs[0].Must(base...)
@@ -415,6 +417,20 @@ func TestRecordsOwnerBarsTopic(t *testing.T) {
 	deliver(t, da, rectest.Delivery(t, id, tooBigOpen))
 	said("the record that cannot be run by and opens the topic", fmt.Sprintf(refused, 4, "the topic stays as it was"), 1)
 	group("a packet after a refused record that would open the topic", 3, 1)
+
+	// A record that opens the topic and soon ends, with none after it: the
+	// table names no one then, and nothing may go out on the topic.
+	deliver(t, da, rectest.Delivery(t, id, brief))
+	said("the brief record that opens the topic", "network record 5: size limit 1280, period 1h0m0s, packets on the topic allowed by the owner", 1)
+	group("a packet on the topic the brief record opened", 3, 2)
+	until(t, "the end of the network record", 45*time.Second, func() bool { return strings.Contains(a.errs.String(), "NO NETWORK RECORD IS IN FORCE") })
+	// The packet is refused before the topic is even asked: with no table
+	// the gateway holds no grant to sign under. The bar is the second lock.
+	before := metric(mport, "bgw_site_out_source_total")
+	a.dev.in <- udp("2001:db8:a::10", "ff15::97", 100)
+	until(t, "a packet with no network record in force", 20*time.Second, func() bool {
+		return metric(mport, "bgw_site_out_source_total") == before+1 && metric(mport, "bgw_site_out_topic_total") == 2
+	})
 	if code := a.stop(); code != 0 {
 		t.Fatalf("exit %d: %s", code, a.errs.String())
 	}

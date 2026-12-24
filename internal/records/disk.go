@@ -158,13 +158,18 @@ func durable(path string, b []byte) error {
 	return d.Sync()
 }
 
+// ErrResetLeftOn is a start with "records.reset_floors" set while floors
+// are on disk.
+var ErrResetLeftOn = errors.New("records: reset_floors left on")
+
 // gone judges a start that read no floor: with the marker on disk floors
 // were kept and are gone, and the start fails unless the operator has said
 // to begin without them. The caller holds mu.
 func (s *Source) gone() error {
 	if !s.marked || len(s.names) > 0 {
-		if s.cfg.ResetFloors {
-			s.cfg.Logf(`records: "records.reset_floors" is set and nothing is missing: nothing is reset. Remove it from the configuration`)
+		if s.cfg.ResetFloors && len(s.names) > 0 {
+			// Left on, it would wave through the next loss unseen.
+			return fmt.Errorf(`%w: "records.reset_floors" is set and %s holds floors: it is for one start after a loss. Remove it from the configuration`, ErrResetLeftOn, s.cfg.Dir)
 		}
 		return nil
 	}

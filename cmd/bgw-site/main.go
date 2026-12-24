@@ -960,8 +960,19 @@ func serve(ctx context.Context, path string, check bool, stats time.Duration, me
 			src, nw, seq, logf := r.src, r.net, r.netSeq, func(format string, args ...any) {
 				_, _ = fmt.Fprintf(stderr, "bgw-site: "+name+": "+format+"\n", args...)
 			}
+			have := true
 			src.OnTable(func(t *fwd.Table) {
-				if nr := src.Network(); nr != nil && nr.Sequence != seq {
+				nr := src.Network()
+				if nr == nil && have {
+					// No network record is in force: the table names no
+					// one, so every packet would go to the topic. Nothing
+					// says the owner still allows that.
+					have = false
+					nw.BarTopic()
+					logf("NO NETWORK RECORD IS IN FORCE: packets on the topic stop until one is")
+				}
+				if nr != nil && (!have || nr.Sequence != seq) {
+					have = true
 					seq = nr.Sequence
 					st := settingsOf(nr)
 					if err := nw.Apply(st); err != nil {

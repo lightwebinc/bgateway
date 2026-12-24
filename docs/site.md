@@ -407,7 +407,8 @@ A start that finds that file and no floor in `state/records/` does not go
 on: the directory was lost, and without the floors a record that was
 withdrawn or replaced could be taken again. Put the directory back from a
 copy. If there is none, set `"records.reset_floors": true` for that
-network for one start, which begins with no floor, and then remove it. The
+network for one start, which begins with no floor, and then remove it: a
+later start that finds it set while floors are on disk does not go on. The
 file tells of a directory that is gone or empty, not of single files
 deleted from it.
 

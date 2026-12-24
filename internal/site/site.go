@@ -617,6 +617,10 @@ func (n *Network) Apply(s Settings) error {
 	return nil
 }
 
+// BarTopic stops packets on the topic until Apply allows them again. It is
+// for the time no network record is in force.
+func (n *Network) BarTopic() { n.clear.Store(false) }
+
 // table is the table the network forwards by now.
 func (n *Network) table() *fwd.Table { return n.view.Load().table }
 
