@@ -40,13 +40,24 @@ func (n *Network) Snapshot() map[string]uint64 {
 	out := map[string]uint64{}
 	add(out, "", &n.Counters)
 	up := uint64(0)
-	for _, p := range n.peers {
+	// The view is read under statMu, as retire's bookkeeping is done: a
+	// link that is ending is counted once, here or among the retired.
+	n.statMu.Lock()
+	peers := n.view.Load().peers
+	for k, v := range n.retired {
+		out[k] += v
+	}
+	for p := range n.leaving {
+		add(out, "link_", &p.g.Counters)
+	}
+	n.statMu.Unlock()
+	for _, p := range peers {
 		add(out, "link_", &p.g.Counters)
 		if p.up() {
 			up++
 		}
 	}
-	out["links"], out["links_up"] = uint64(len(n.peers)), up
+	out["links"], out["links_up"] = uint64(len(peers)), up
 	if n.chk != nil {
 		out["topic_accepted"] = n.chk.Counters.Accepted.Load()
 		out["topic_sheets"] = n.chk.Counters.Sheets.Load()

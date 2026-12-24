@@ -22,6 +22,7 @@ import (
 	"math/rand/v2"
 	"net"
 	"net/netip"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -141,8 +142,18 @@ type Config struct {
 	Wallet     wallet.Interface
 	Originator string
 	Identity   [33]byte
-	// Table is the network's forwarding table.
+	// Table is the network's forwarding table at the start. Swap replaces
+	// it while the network runs.
 	Table *fwd.Table
+	// Live says the table comes from records and is replaced while the
+	// network runs (Swap): the end of this gateway's own grant then stops
+	// nothing, for a newer grant may come. Without it the table is a static
+	// file's, and its end stops the network.
+	Live bool
+	// Control, when its Take is set, is the network's control topic: each
+	// delivery record under the name Carry is handed to Take, whole and
+	// unchecked, as the object the plane carried. MaxObject bounds one.
+	Control Control
 	// Verifier checks everything that arrives for the network, on every
 	// path: one verifier, so one record of stamps used and one lock around
 	// it. Its Policy.To is nil and its MaxBytes stamp.MaxProof.
@@ -199,6 +210,16 @@ type Config struct {
 	LinkListener, DeliverListener net.Listener
 }
 
+// Control is where the records of a network's control topic go.
+type Control struct {
+	// Carry is the name the plane carries the control topic under.
+	Carry string
+	// Take is handed each object. It checks everything itself.
+	Take func(ctx context.Context, obj []byte)
+	// MaxObject bounds one object, in bytes.
+	MaxObject int
+}
+
 // Counters count what a network did. Each is one cause.
 type Counters struct {
 	// From the site, toward the network.
@@ -244,18 +265,41 @@ type Counters struct {
 	TopicFraming  atomic.Uint64 // delivery records that did not parse
 	TopicWrongNet atomic.Uint64 // delivery records under another topic
 	RouteErrors   atomic.Uint64 // the routing table could not be set
+
+	// The table, when it comes from records.
+	ControlRecords atomic.Uint64 // delivery records of the control topic handed on
+	TableSwaps     atomic.Uint64 // tables swapped in while running
+	LinksAdded     atomic.Uint64 // links made for a gateway a new table named
+	LinksRemoved   atomic.Uint64 // links ended for a gateway a new table no longer named
+	LinkErrors     atomic.Uint64 // links a new table named that could not be made
 }
 
 type peer struct {
-	key      [33]byte
-	locators []netip.AddrPort
-	g        *link.Gateway
+	key [33]byte
+	// locs are where the peer is reached. A new table may change them
+	// under a link that runs: they are read at the next try to open it.
+	locs atomic.Pointer[[]netip.AddrPort]
+	g    *link.Gateway
 	out, in  *flowtap.Link // the link's two directions at the meter; nil without one
 	answer   bool          // this gateway waits for the peer to open the link
 	q        chan []byte
 	take     sync.Mutex              // held while a stream takes the link from another
 	cur      atomic.Pointer[session] // the stream the link runs on
 	taken    time.Time               // when a running stream last lost the link to another; under take
+
+	// A table that no longer names the peer ends its link: gone is set,
+	// stop ends its loops, and done is closed when they have ended.
+	gone atomic.Bool
+	stop context.CancelFunc
+	done chan struct{}
+}
+
+// view is what a network forwards by at one moment: a table and the links
+// to the gateways it names. It does not change once made: a new table makes
+// a new view, and a peer both name is the same peer in both.
+type view struct {
+	table *fwd.Table
+	peers map[[33]byte]*peer
 }
 
 // session is one stream a link runs on.
@@ -286,8 +330,9 @@ type Network struct {
 	cfg     Config
 	network [32]byte
 	carry   [32]byte // the TopicID the plane carries the network under
+	control [32]byte // the TopicID the plane carries its control topic under
 	profile postage.Profile
-	peers   map[[33]byte]*peer
+	view    atomic.Pointer[view]
 	chk     *fabric.Checker
 	pub     *pubsink.Publisher
 	topicQ  chan []byte
@@ -319,6 +364,18 @@ type Network struct {
 
 	checks chan struct{} // one token for each opening being verified
 	queued atomic.Int64  // openings waiting for a token
+
+	// runMu orders Swap against Run's start and end. While Run runs, spawn
+	// starts a goroutine Run waits for and runCtx is Run's context.
+	runMu  sync.Mutex
+	spawn  func(func())
+	runCtx context.Context //nolint:containedctx // Run's, for links made while it runs
+
+	// The counters of links that have ended, so that a sum over links
+	// never falls; leaving are the peers whose links are ending.
+	statMu  sync.Mutex
+	retired map[string]uint64
+	leaving map[*peer]struct{}
 }
 
 // waiter is one stream still awaited, and where it came from.
@@ -382,41 +439,28 @@ func New(cfg Config) (*Network, error) {
 	if !cfg.Table.Granted(cfg.Identity, cfg.Address, now) {
 		return nil, fmt.Errorf("%w: the gateway's address %v is outside every prefix it holds a grant for", ErrConfig, cfg.Address)
 	}
-	n := &Network{cfg: cfg, network: objfmt.TopicID(cfg.Topic), profile: stamp.Profile(), peers: map[[33]byte]*peer{},
-		icmpTokens: tooBigPerSecond, icmpAt: now, checks: make(chan struct{}, MaxChecks)}
+	n := &Network{cfg: cfg, network: objfmt.TopicID(cfg.Topic), profile: stamp.Profile(),
+		icmpTokens: tooBigPerSecond, icmpAt: now, checks: make(chan struct{}, MaxChecks),
+		retired: map[string]uint64{}, leaving: map[*peer]struct{}{}}
+	if cfg.Control.Take != nil {
+		if len(cfg.Control.Carry) < 1 || len(cfg.Control.Carry) > objfmt.BEEFMaxTopicLen || cfg.Control.MaxObject <= 0 {
+			return nil, fmt.Errorf("%w: the control topic needs a name of 1 to %d bytes and a bound", ErrConfig, objfmt.BEEFMaxTopicLen)
+		}
+		n.control = objfmt.TopicID(cfg.Control.Carry)
+	}
 	if n.cfg.Plane.MaxConnections <= 0 {
 		n.cfg.Plane.MaxConnections = DefaultDeliverConns
 	}
 	n.feeds = feeds{m: map[net.Conn]*feed{}, max: n.cfg.Plane.MaxConnections, evicted: &n.Counters.TopicEvicted}
+	v := &view{table: cfg.Table, peers: map[[33]byte]*peer{}}
 	for _, tp := range cfg.Table.Peers() {
-		p := &peer{key: tp.Key, locators: tp.Locators, q: make(chan []byte, queue),
-			// One end opens the link and the other answers: the lower key
-			// opens. Both ends compute it alone.
-			answer: bytes.Compare(cfg.Identity[:], tp.Key[:]) > 0}
-		if cfg.Meter != nil {
-			var err error
-			if p.out, err = cfg.Meter.Link(n.network, cfg.Identity, tp.Key); err != nil {
-				return nil, err
-			}
-			if p.in, err = cfg.Meter.Link(n.network, tp.Key, cfg.Identity); err != nil {
-				return nil, err
-			}
-		}
-		g, err := link.New(link.Config{
-			Wallet: cfg.Wallet, Originator: cfg.Originator, Identity: cfg.Identity, Peer: tp.Key, Network: n.network,
-			Verifier: cfg.Verifier, Stamps: cfg.Stamps, Answer: p.answer, Period: cfg.Period, Seq: &n.seq, Now: cfg.Now,
-			// The end that opens offers once more when the peer's offer is
-			// taken, so both ends hold proof; a write the peer does not
-			// take in time ends the stream, and the link is then down.
-			Confirm: !p.answer, WriteTimeout: writeTimeout,
-			Deliver: func(pkts [][]byte) { n.deliver(tp.Key, pkts, p.in) },
-		})
+		p, err := n.newPeer(tp)
 		if err != nil {
 			return nil, err
 		}
-		p.g = g
-		n.peers[tp.Key] = p
+		v.peers[tp.Key] = p
 	}
+	n.view.Store(v)
 	if !cfg.ClearTopic {
 		return n, nil
 	}
@@ -432,7 +476,7 @@ func New(cfg Config) (*Network, error) {
 		chk, err := fabric.New(fabric.Config{Verifier: cfg.Verifier, Now: cfg.Now,
 			// A batch on the topic is taken from a member only, and never
 			// from this gateway: its own batches come back from the fabric.
-			Admit: func(pub [33]byte, _ [32]byte) bool { return pub != cfg.Identity && cfg.Table.Member(pub, cfg.Now()) }})
+			Admit: func(pub [33]byte, _ [32]byte) bool { return pub != cfg.Identity && n.table().Member(pub, cfg.Now()) }})
 		if err != nil {
 			return nil, err
 		}
@@ -456,9 +500,149 @@ func New(cfg Config) (*Network, error) {
 	return n, nil
 }
 
+// newPeer makes the link to a gateway a table names. It opens nothing.
+func (n *Network) newPeer(tp fwd.Peer) (*peer, error) {
+	cfg := &n.cfg
+	p := &peer{key: tp.Key, q: make(chan []byte, queue),
+		// One end opens the link and the other answers: the lower key
+		// opens. Both ends compute it alone.
+		answer: bytes.Compare(cfg.Identity[:], tp.Key[:]) > 0}
+	locs := tp.Locators
+	p.locs.Store(&locs)
+	if cfg.Meter != nil {
+		var err error
+		if p.out, err = cfg.Meter.Link(n.network, cfg.Identity, tp.Key); err != nil {
+			return nil, err
+		}
+		if p.in, err = cfg.Meter.Link(n.network, tp.Key, cfg.Identity); err != nil {
+			return nil, err
+		}
+	}
+	g, err := link.New(link.Config{
+		Wallet: cfg.Wallet, Originator: cfg.Originator, Identity: cfg.Identity, Peer: tp.Key, Network: n.network,
+		Verifier: cfg.Verifier, Stamps: cfg.Stamps, Answer: p.answer, Period: cfg.Period, Seq: &n.seq, Now: cfg.Now,
+		// The end that opens offers once more when the peer's offer is
+		// taken, so both ends hold proof; a write the peer does not
+		// take in time ends the stream, and the link is then down.
+		Confirm: !p.answer, WriteTimeout: writeTimeout,
+		Deliver: func(pkts [][]byte) { n.deliver(tp.Key, pkts, p.in) },
+	})
+	if err != nil {
+		return nil, err
+	}
+	p.g = g
+	return p, nil
+}
+
+// table is the table the network forwards by now.
+func (n *Network) table() *fwd.Table { return n.view.Load().table }
+
+// Table is the table the network forwards by now.
+func (n *Network) Table() *fwd.Table { return n.table() }
+
+// launch starts a peer's loops. The caller holds runMu, and Run runs.
+func (n *Network) launch(p *peer) {
+	ctx, stop := context.WithCancel(n.runCtx)
+	p.stop, p.done = stop, make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	n.spawn(func() { defer wg.Done(); n.sendLoop(ctx, p) })
+	if !p.answer {
+		wg.Add(1)
+		n.spawn(func() { defer wg.Done(); n.dial(ctx, p) })
+	}
+	n.spawn(func() { wg.Wait(); stop(); close(p.done) })
+}
+
+// retire ends the link to a gateway the table no longer names: its loops
+// stop, the stream it runs on is closed, and when both have ended its keys
+// are destroyed and its counters kept. The caller holds runMu.
+func (n *Network) retire(p *peer) {
+	n.statMu.Lock()
+	n.leaving[p] = struct{}{}
+	n.statMu.Unlock()
+	p.gone.Store(true)
+	if p.stop != nil {
+		p.stop()
+	}
+	if s := p.cur.Load(); s != nil {
+		_ = s.conn.Close()
+	}
+	end := func() {
+		if p.done != nil {
+			<-p.done
+		}
+		for s := p.cur.Load(); s != nil; s = p.cur.Load() {
+			<-s.done
+		}
+		p.g.Close()
+		n.statMu.Lock()
+		add(n.retired, "link_", &p.g.Counters)
+		delete(n.leaving, p)
+		n.statMu.Unlock()
+	}
+	if n.spawn != nil {
+		n.spawn(end)
+	} else {
+		end()
+	}
+}
+
+// Swap puts a new table in force, whole: every packet after it is judged
+// by the new table and by no part of the old one. A gateway both tables
+// name keeps its link as it is: the same stream, the same keys, the same
+// counters, and no packet of it is touched; when its locators changed, the
+// new ones are used the next time the link is opened. A gateway only the
+// new table names gets a link. One only the old table named loses its
+// link, and its keys are destroyed.
+func (n *Network) Swap(t *fwd.Table) {
+	n.runMu.Lock()
+	defer n.runMu.Unlock()
+	old := n.view.Load()
+	nv := &view{table: t, peers: make(map[[33]byte]*peer, len(old.peers))}
+	var added []*peer
+	for _, tp := range t.Peers() {
+		if p := old.peers[tp.Key]; p != nil {
+			if !slices.Equal(*p.locs.Load(), tp.Locators) {
+				locs := tp.Locators
+				p.locs.Store(&locs)
+			}
+			nv.peers[tp.Key] = p
+			continue
+		}
+		p, err := n.newPeer(tp)
+		if err != nil {
+			n.Counters.LinkErrors.Add(1)
+			n.cfg.Logf("no link with %x: %v", tp.Key[:8], err)
+			continue
+		}
+		nv.peers[tp.Key] = p
+		added = append(added, p)
+	}
+	n.view.Store(nv)
+	n.Counters.TableSwaps.Add(1)
+	for k, p := range old.peers {
+		if nv.peers[k] == nil {
+			n.Counters.LinksRemoved.Add(1)
+			n.cfg.Logf("the link with %x ends: the table no longer names it", k[:8])
+			n.retire(p)
+		}
+	}
+	for _, p := range added {
+		n.Counters.LinksAdded.Add(1)
+		n.cfg.Logf("a link with %x: the table names it", p.key[:8])
+		if n.spawn != nil {
+			n.launch(p)
+		}
+	}
+	if n.spawn != nil && n.runCtx.Err() == nil {
+		n.routes(n.runCtx)
+	}
+}
+
 // Close destroys every key the network holds for its links.
 func (n *Network) Close() {
-	for _, p := range n.peers {
+	for _, p := range n.view.Load().peers {
 		p.g.Close()
 	}
 }
@@ -499,7 +683,7 @@ func (n *Network) Run(ctx context.Context) error {
 		lns = append(lns, ll)
 	}
 	var dl net.Listener
-	if n.chk != nil {
+	if n.chk != nil || n.cfg.Control.Take != nil {
 		if dl, err = listen(n.cfg.DeliverListener, n.cfg.Plane.Deliver); err != nil {
 			for _, l := range lns {
 				_ = l.Close()
@@ -523,12 +707,12 @@ func (n *Network) Run(ctx context.Context) error {
 	if dl != nil {
 		start(func() { accept(ctx, dl, n.feeds.admit, func(c net.Conn, _ func()) { n.deliveries(ctx, c) }) })
 	}
-	for _, p := range n.peers {
-		start(func() { n.sendLoop(ctx, p) })
-		if !p.answer {
-			start(func() { n.dial(ctx, p) })
-		}
+	n.runMu.Lock()
+	n.spawn, n.runCtx = start, ctx
+	for _, p := range n.view.Load().peers {
+		n.launch(p)
 	}
+	n.runMu.Unlock()
 	if n.pub != nil {
 		start(func() { n.topicLoop(ctx) })
 	}
@@ -539,6 +723,11 @@ func (n *Network) Run(ctx context.Context) error {
 	n.life.Lock()
 	n.ended = true
 	n.life.Unlock()
+	// No link is made from here on: a table swapped in now changes the
+	// view and starts nothing.
+	n.runMu.Lock()
+	n.spawn = nil
+	n.runMu.Unlock()
 	wg.Wait()
 	n.unroute()
 	if n.chk != nil {
@@ -579,7 +768,7 @@ func (n *Network) routes(ctx context.Context) {
 	if n.unrouted {
 		return
 	}
-	if err := n.cfg.Routes(ctx, n.cfg.Table.Prefixes(n.cfg.Now())); err != nil {
+	if err := n.cfg.Routes(ctx, n.table().Prefixes(n.cfg.Now())); err != nil {
 		n.Counters.RouteErrors.Add(1)
 		n.cfg.Logf("routes: %v", err)
 	}
@@ -597,8 +786,8 @@ func (n *Network) keep(ctx context.Context) {
 	defer expiry.Stop()
 	// The gateway's part ends with the last of its own grants, which is no
 	// later than the static file's end.
-	end, what := n.cfg.Table.End(), "this gateway's grant in the static file"
-	if !end.Before(n.cfg.Table.Expiry()) {
+	end, what := n.table().End(), "this gateway's grant in the static file"
+	if !end.Before(n.table().Expiry()) {
 		what = "the static file"
 	}
 	warned := 0
@@ -613,6 +802,11 @@ func (n *Network) keep(ctx context.Context) {
 				_ = n.chk.Sync()
 			}
 		case <-expiry.C:
+			if n.cfg.Live {
+				// Records end one by one, each at its own expiry, and a
+				// newer one may come: nothing here stops the network.
+				continue
+			}
 			left := end.Sub(n.cfg.Now())
 			switch {
 			case left <= 0:
@@ -632,7 +826,7 @@ func (n *Network) keep(ctx context.Context) {
 
 // Expires is when the network stops at this gateway: the end of the static
 // file, or of the gateway's own grant in it if that is earlier.
-func (n *Network) Expires() time.Time { return n.cfg.Table.End() }
+func (n *Network) Expires() time.Time { return n.table().End() }
 
 // accept hands each connection of ln that admit lets in to serve. admit
 // returns what to call when the connection is no longer counted (serve is
@@ -782,6 +976,10 @@ func (n *Network) serve(ctx context.Context, p *peer, conn net.Conn, held [][2][
 		p.cur.CompareAndSwap(s, nil)
 		close(s.done)
 	}()
+	if p.gone.Load() {
+		_ = conn.Close()
+		return errors.New("site: the table no longer names this gateway")
+	}
 	n.Counters.LinkStreams.Add(1)
 	pr, pw := io.Pipe()
 	done := make(chan struct{})
@@ -879,7 +1077,7 @@ func (n *Network) opening(ctx context.Context, held [][2][]byte, car []byte) (*p
 		return nil, nil
 	}
 	// Nothing is checked for a stream that names no gateway this one answers.
-	p := n.peers[pub]
+	p := n.view.Load().peers[pub]
 	if p == nil || !p.answer {
 		return nil, nil
 	}
@@ -989,8 +1187,9 @@ func (n *Network) dial(ctx context.Context, p *peer) {
 			}
 		}
 		reached = false
-		for i := range p.locators {
-			loc := p.locators[(at+i)%len(p.locators)]
+		locators := *p.locs.Load()
+		for i := range locators {
+			loc := locators[(at+i)%len(locators)]
 			conn, err := (&net.Dialer{Timeout: 10 * time.Second}).DialContext(ctx, "tcp", loc.String())
 			if err != nil {
 				continue // the next locator
@@ -1015,7 +1214,7 @@ func (n *Network) dial(ctx context.Context, p *peer) {
 				unanswered = 0
 			} else {
 				unanswered++
-				at = (at + i + 1) % len(p.locators)
+				at = (at + i + 1) % len(locators)
 			}
 			break // one stream a turn: each costs a stamp
 		}
@@ -1184,7 +1383,7 @@ func readRecords(ctx context.Context, conn net.Conn, last *feed, framing *atomic
 
 // Delivery takes one whole delivery record of the topic.
 func (n *Network) Delivery(ctx context.Context, rec []byte) {
-	if n.chk == nil {
+	if n.chk == nil && n.cfg.Control.Take == nil {
 		return
 	}
 	id, payload, k, err := objfmt.DecodeBEEFDelivery(rec)
@@ -1197,7 +1396,17 @@ func (n *Network) Delivery(ctx context.Context, rec []byte) {
 		n.Counters.TopicFraming.Add(1)
 		return
 	}
-	if id != n.carry {
+	if n.cfg.Control.Take != nil && id == n.control {
+		// A record of the control topic: its taker checks all of it.
+		if len(obj) > n.cfg.Control.MaxObject {
+			n.Counters.TopicFraming.Add(1)
+			return
+		}
+		n.Counters.ControlRecords.Add(1)
+		n.cfg.Control.Take(ctx, obj)
+		return
+	}
+	if n.chk == nil || id != n.carry {
 		n.Counters.TopicWrongNet.Add(1)
 		return
 	}
@@ -1236,6 +1445,7 @@ func carried(a netip.Addr) bool {
 // is never billed by this end for a packet this end refuses.
 func (n *Network) deliver(signer [33]byte, pkts [][]byte, from *flowtap.Link) {
 	now := n.cfg.Now()
+	tab := n.table()
 	c := &n.Counters
 	c.InPackets.Add(uint64(len(pkts)))
 	var took, sz uint64
@@ -1250,9 +1460,9 @@ func (n *Network) deliver(signer [33]byte, pkts [][]byte, from *flowtap.Link) {
 			c.InOversize.Add(1)
 		case in.SourceRouted:
 			c.InSourceRouted.Add(1)
-		case in.Src.IsMulticast() || !carried(in.Src) || !n.cfg.Table.Granted(signer, in.Src, now):
+		case in.Src.IsMulticast() || !carried(in.Src) || !tab.Granted(signer, in.Src, now):
 			c.InSource.Add(1)
-		case !carried(in.Dst) || (!in.Dst.IsMulticast() && !n.cfg.Table.Granted(n.cfg.Identity, in.Dst, now)):
+		case !carried(in.Dst) || (!in.Dst.IsMulticast() && !tab.Granted(n.cfg.Identity, in.Dst, now)):
 			c.InNotOurs.Add(1)
 		default:
 			took++
@@ -1302,6 +1512,8 @@ func (n *Network) tooBigAllowed(now time.Time) bool {
 // Out takes one packet from the site. pkt is kept.
 func (n *Network) Out(pkt []byte) {
 	now := n.cfg.Now()
+	// One view for the whole packet: the table and the links it names.
+	v := n.view.Load()
 	c := &n.Counters
 	c.OutPackets.Add(1)
 	in, err := packet.Parse(pkt)
@@ -1315,7 +1527,7 @@ func (n *Network) Out(pkt []byte) {
 	case in.Src.IsMulticast() || !carried(in.Src) || !carried(in.Dst):
 		c.OutScope.Add(1)
 		return
-	case !n.cfg.Table.Granted(n.cfg.Identity, in.Src, now):
+	case !v.table.Granted(n.cfg.Identity, in.Src, now):
 		// The loop rule's other half: the gateway signs only for sources
 		// inside its own grant, whatever the site routed to it.
 		c.OutSource.Add(1)
@@ -1332,14 +1544,14 @@ func (n *Network) Out(pkt []byte) {
 		}
 		return
 	}
-	gw, verdict := n.cfg.Table.Next(in.Dst, n.cfg.Table.FlowHash(in), now, func(k [33]byte) bool {
-		p := n.peers[k]
+	gw, verdict := v.table.Next(in.Dst, v.table.FlowHash(in), now, func(k [33]byte) bool {
+		p := v.peers[k]
 		return p != nil && p.up()
 	})
 	var q chan []byte
 	switch verdict {
 	case fwd.Unicast:
-		q = n.peers[gw].q
+		q = v.peers[gw].q
 	case fwd.Topic:
 		if q = n.topicQ; q == nil {
 			c.OutNoRoute.Add(1)

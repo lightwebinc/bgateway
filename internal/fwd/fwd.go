@@ -1,6 +1,6 @@
 // Package fwd is a site gateway's forwarding table for one network, built
-// from the network's verified static file (package grants): where a
-// destination's gateway is, which gateway of several carries a flow, and
+// from the network's verified static file (package grants) or from its
+// checked records (bvpc vrec): where a destination's gateway is, which gateway of several carries a flow, and
 // which sources a gateway may sign for. It also writes the ICMPv6 "packet
 // too big" answer. Nothing here touches a socket or the kernel.
 package fwd
@@ -9,9 +9,12 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
+	"math"
 	"net/netip"
 	"sort"
 	"time"
+
+	"github.com/lightwebinc/bvpc/vrec"
 
 	"github.com/lightwebinc/bgateway/internal/grants"
 	"github.com/lightwebinc/bgateway/internal/policy/packet"
@@ -84,6 +87,49 @@ type Table struct {
 // New builds the table of a verified static file for the gateway self.
 // seed keys the flow hash; a gateway picks it at random when it starts.
 func New(t *grants.Table, self [33]byte, seed uint64, now time.Time) (*Table, error) {
+	tab := build(t, self, seed)
+	if !tab.Member(self, now) {
+		return nil, ErrNotMember
+	}
+	return tab, nil
+}
+
+// FromRecords builds the table of a network's records in force for the
+// gateway self: the grants, and the route records whose authority is a
+// grant that bvpc's check found to cover them. A grant to a border gateway
+// gives what a grant to a gateway gives. Nothing ends the table as a whole:
+// each grant and each route ends at its own expiry. A gateway the records
+// grant nothing gets a table that carries nothing, for a grant may still
+// come; Member says which it is.
+func FromRecords(gs []*vrec.Grant, rs []*vrec.Route, self [33]byte, seed uint64) *Table {
+	t := &grants.Table{Expiry: math.MaxUint64}
+	prefixes := func(ps []vrec.Prefix) []grants.Prefix {
+		out := make([]grants.Prefix, len(ps))
+		for i, p := range ps {
+			out[i] = grants.Prefix{Prefix: p.Prefix, MaxLen: p.MaxLen}
+		}
+		return out
+	}
+	for _, g := range gs {
+		role := g.Role
+		if role == vrec.RoleBorder {
+			role = grants.RoleGateway
+		}
+		t.Grants = append(t.Grants, grants.Grant{Network: g.Network, Member: g.Member, Prefixes: prefixes(g.Prefixes), Role: role,
+			Evidence: g.Evidence, Expiry: g.Expiry, Sequence: g.Sequence})
+	}
+	for _, r := range rs {
+		ls := make([]grants.Locator, len(r.Locators))
+		for i, l := range r.Locators {
+			ls[i] = grants.Locator{Addr: l.Addr, Priority: l.Priority, Weight: l.Weight, Transport: l.Transport}
+		}
+		t.Routes = append(t.Routes, grants.Route{Network: r.Network, Gateway: r.Gateway, Prefixes: prefixes(r.Prefixes), Locators: ls,
+			Site: r.Site, Preference: r.Preference, Expiry: r.Expiry, Sequence: r.Sequence})
+	}
+	return build(t, self, seed)
+}
+
+func build(t *grants.Table, self [33]byte, seed uint64) *Table {
 	tab := &Table{self: self, expiry: t.Expiry, grants: map[[33]byte][]held{}, routes: map[netip.Prefix][]route{}, seed: seed}
 	for i := range t.Grants {
 		g := &t.Grants[i]
@@ -93,9 +139,6 @@ func New(t *grants.Table, self [33]byte, seed uint64, now time.Time) (*Table, er
 		for _, p := range g.Prefixes {
 			tab.grants[g.Member] = append(tab.grants[g.Member], held{p.Prefix, min(g.Expiry, t.Expiry)})
 		}
-	}
-	if !tab.Member(self, now) {
-		return nil, ErrNotMember
 	}
 	tab.held = map[netip.Prefix]uint8{}
 	hlen := map[int]bool{}
@@ -170,7 +213,12 @@ func New(t *grants.Table, self [33]byte, seed uint64, now time.Time) (*Table, er
 		tab.peers = append(tab.peers, *p)
 	}
 	sort.Slice(tab.peers, func(i, j int) bool { return string(tab.peers[i].Key[:]) < string(tab.peers[j].Key[:]) })
-	return tab, nil
+	if len(tab.grants[self]) == 0 {
+		// A gateway with no grant carries nothing, so it opens no link: a
+		// link costs stamps.
+		tab.peers = nil
+	}
+	return tab
 }
 
 // cover is the latest expiry of a grant of key's that holds all of p, or 0.

@@ -260,7 +260,7 @@ func linked(t *testing.T, gs ...*gw) {
 	t.Helper()
 	wait(t, "the links", func() bool {
 		for _, g := range gs {
-			for _, p := range g.n.peers {
+			for _, p := range g.n.view.Load().peers {
 				if !p.up() {
 					return false
 				}
@@ -312,14 +312,14 @@ func TestKnownUnicastAndTwoGateways(t *testing.T) {
 	}
 
 	b1.stop()
-	wait(t, "the sender to see one gateway gone", func() bool { return !a.n.peers[b1.id].up() })
+	wait(t, "the sender to see one gateway gone", func() bool { return !a.n.view.Load().peers[b1.id].up() })
 	before := b2.n.Counters.InDelivered.Load()
 	for i := range flows {
 		a.n.Out(udp("2001:db8:a::10", "2001:db8:b::10", uint16(1000+i), 100))
 	}
 	wait(t, "every flow through the gateway that is left", func() bool { return b2.n.Counters.InDelivered.Load() == before+flows })
 	b2.stop()
-	wait(t, "the sender to see both gone", func() bool { return !a.n.peers[b2.id].up() })
+	wait(t, "the sender to see both gone", func() bool { return !a.n.view.Load().peers[b2.id].up() })
 	a.n.Out(udp("2001:db8:a::10", "2001:db8:b::10", 1, 100))
 	if a.n.Counters.OutNoPath.Load() != 1 {
 		t.Fatal("no gateway up, and the packet was not counted as having no path")
@@ -592,7 +592,7 @@ func TestScreen(t *testing.T) {
 	}
 	// No link of a site gateway delivers a batch that is not sealed.
 	for _, g := range []*gw{a, b1, b2} {
-		for _, p := range g.n.peers {
+		for _, p := range g.n.view.Load().peers {
 			if !p.g.Sealed() {
 				t.Fatal("a link that takes batches in the clear")
 			}
@@ -779,7 +779,7 @@ func TestOfferShownElsewhere(t *testing.T) {
 	}
 	linked(t, a, b1, b2)
 	dial, ans, third := ends(a, b1, b2)
-	p := ans.n.peers[dial.id]
+	p := ans.n.view.Load().peers[dial.id]
 	if !p.answer {
 		t.Fatal("the test chose the wrong end")
 	}
@@ -842,7 +842,7 @@ func TestStrangersCannotKeepALinkDown(t *testing.T) {
 	_, old := dial.frames(t, offer(dial, ans.id, time.Now().Add(-10*time.Minute)))
 	show(t, ans, sheet, old)
 	wait(t, "the old offer to be refused", func() bool { return ans.n.Counters.LinkStrangers.Load() >= 2 })
-	if ans.n.peers[dial.id].cur.Load() != nil {
+	if ans.n.view.Load().peers[dial.id].cur.Load() != nil {
 		t.Fatal("a stranger holds the link")
 	}
 
@@ -889,7 +889,7 @@ func TestStrangersCannotKeepALinkDown(t *testing.T) {
 	strangers := dial.n.Counters.LinkStrangers.Load()
 	show(t, dial, sheet, car)
 	wait(t, "the stream at the end that opens", func() bool { return dial.n.Counters.LinkStrangers.Load() == strangers+1 })
-	if dial.n.Counters.LinkDisplaced.Load() != 0 || !dial.n.peers[ans.id].up() {
+	if dial.n.Counters.LinkDisplaced.Load() != 0 || !dial.n.view.Load().peers[ans.id].up() {
 		t.Fatal("the end that opens a link let a stream take it")
 	}
 
@@ -906,7 +906,7 @@ func TestStrangersCannotKeepALinkDown(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.start(&dial2, tab, false)
-	wait(t, "the link again", func() bool { return dial2.n.peers[ans.id].up() && ans.n.peers[dial.id].up() })
+	wait(t, "the link again", func() bool { return dial2.n.view.Load().peers[ans.id].up() && ans.n.view.Load().peers[dial.id].up() })
 }
 
 // routed is a packet with a Routing header that has a segment left.
@@ -1250,7 +1250,7 @@ func TestFloods(t *testing.T) {
 	dial, ans, third := ends(a, b1, b2)
 	w.start(ans, tab, false)
 	w.start(third, tab, false)
-	p := ans.n.peers[dial.id]
+	p := ans.n.view.Load().peers[dial.id]
 	// slow connects, waits, and then opens a stream in the peer's name. It
 	// reports whether the gateway answered.
 	slow := func(delay time.Duration) bool {
@@ -1383,7 +1383,7 @@ func TestCheckBound(t *testing.T) {
 	for range MaxChecks {
 		ans.n.checks <- struct{}{}
 	}
-	p := ans.n.peers[dial.id]
+	p := ans.n.view.Load().peers[dial.id]
 	sheet, car := dial.frames(t, offer(dial, ans.id, time.Now()))
 	c := show(t, ans, sheet, car)
 	wait(t, "the opening to give up its place in line", func() bool { return ans.n.Counters.LinkCheckBusy.Load() == 1 })
@@ -1422,7 +1422,7 @@ func TestDisplacement(t *testing.T) {
 	}
 	linked(t, a, b1, b2)
 	dial, ans, _ := ends(a, b1, b2)
-	p := ans.n.peers[dial.id]
+	p := ans.n.view.Load().peers[dial.id]
 	s1, c1 := dial.frames(t, offer(dial, ans.id, time.Now()))
 	s2, c2 := dial.frames(t, offer(dial, ans.id, time.Now()))
 	old := p.cur.Load()
@@ -1484,7 +1484,7 @@ func TestClearBatchAsOpening(t *testing.T) {
 	c := show(t, ans, sheet, tx.Bytes())
 	wait(t, "the batch to be turned away", func() bool { return ans.n.Counters.LinkStrangers.Load() == strangers+1 })
 	_, _ = io.ReadAll(c)
-	if ans.n.Counters.LinkDisplaced.Load() != 0 || !ans.n.peers[dial.id].up() {
+	if ans.n.Counters.LinkDisplaced.Load() != 0 || !ans.n.view.Load().peers[dial.id].up() {
 		t.Fatal("a batch of the topic's took a link")
 	}
 	sub, err := carrier.Submission("tm_site_test", obj, 1<<20)

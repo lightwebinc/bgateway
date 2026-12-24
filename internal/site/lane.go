@@ -112,13 +112,24 @@ func NewLane(maxConns int, nets ...*Network) (*Lane, error) {
 	l := &Lane{nets: map[[32]byte]*Network{}}
 	l.feeds = feeds{m: map[net.Conn]*feed{}, max: maxConns, evicted: &l.Counters.Evicted}
 	for _, n := range nets {
-		if n.chk == nil {
+		if n.chk == nil && n.cfg.Control.Take == nil {
 			return nil, errors.New("site: a network on a shared delivery listener takes nothing from its topic")
 		}
-		if _, ok := l.nets[n.carry]; ok {
-			return nil, fmt.Errorf("site: two networks on a shared delivery listener are carried under one name (%x)", n.carry[:8])
+		// A network is brought its topic's batches, its control topic's
+		// records, or both, each under a name of its own.
+		var names [][32]byte
+		if n.chk != nil {
+			names = append(names, n.carry)
 		}
-		l.nets[n.carry] = n
+		if n.cfg.Control.Take != nil {
+			names = append(names, n.control)
+		}
+		for _, name := range names {
+			if _, ok := l.nets[name]; ok {
+				return nil, fmt.Errorf("site: two networks on a shared delivery listener are carried under one name (%x)", name[:8])
+			}
+			l.nets[name] = n
+		}
 	}
 	if len(l.nets) == 0 {
 		return nil, errors.New("site: a shared delivery listener with no network")
