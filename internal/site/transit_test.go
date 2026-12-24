@@ -566,3 +566,22 @@ func TestTransitTwoPaths(t *testing.T) {
 		t.Fatal("a station did not send the opening on")
 	}
 }
+
+// A sheet is held for the neighbor that brought it: an origin's carrier
+// from another neighbor does not find it.
+func TestStationSheetPerNeighbor(t *testing.T) {
+	w := &world{t: t, tr: &goldentest.Tracker{Roots: map[uint32]string{}, Tip: 1000}, height: 900}
+	a, b, x, st := w.gateway(0xf1, "tm_site_e2e"), w.gateway(0xf2, "tm_site_e2e"), w.gateway(0xf3, transitTopic), w.gateway(0xf4, transitTopic)
+	s := w.stationOf(st, neighbor(a), neighbor(b), neighbor(x))
+	ra, rx := w.raw(a, st), w.raw(x, st)
+	_ = w.raw(b, st)
+	wait(t, "the hop links", func() bool { return s.Up(a.id) && s.Up(b.id) && s.Up(x.id) })
+	stA, sheet := nextStamp(t, a)
+	rx.send(t, st, record.Hop{Limit: 3, Origin: a.id, Destination: b.id, Previous: a.id, Stream: 1, Kind: record.HopSheet, Object: sheet})
+	wait(t, "x's sheet held", func() bool { return s.Counters.Sheets.Load() == 1 })
+	ra.send(t, st, record.Hop{Limit: 4, Origin: a.id, Destination: b.id, Previous: a.id, Stream: 1, Kind: record.HopCarrier, Object: mint(t, a, a.id, stA, offer(a, b.id, time.Now()))})
+	wait(t, "the carrier refused", func() bool { return s.Counters.RefusedSheet.Load() == 1 })
+	if s.Counters.Forwarded.Load() != 0 {
+		t.Fatal("a carrier went on with a sheet another neighbor brought")
+	}
+}
