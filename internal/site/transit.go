@@ -212,7 +212,7 @@ func (n *Network) newStream(k streamKey, p *peer, h *record.Hop) *vconn {
 	if h.Kind == record.HopSheet {
 		w := n.vpend[k]
 		if w == nil {
-			if len(n.vpend) >= MaxPendingVia {
+			if n.pendingVia(k.station) >= n.pendingShare() {
 				n.Counters.TransitStream.Add(1)
 				return nil
 			}
@@ -252,13 +252,7 @@ func (n *Network) newStream(k streamKey, p *peer, h *record.Hop) *vconn {
 		defer func() { _ = vc.Close() }()
 		got, first := n.opening(run.ctx, held, car)
 		n.vmu.Lock()
-		ok := got == p && n.vconns[k] == vc
-		if ok {
-			ok = n.verifiedVia(k.peer) < MaxStreamsVia
-		}
-		if ok {
-			vc.verified = true
-		}
+		ok := got == p && n.claim(k, vc)
 		n.vmu.Unlock()
 		if !ok {
 			n.Counters.TransitUnverified.Add(1)
@@ -271,6 +265,36 @@ func (n *Network) newStream(k streamKey, p *peer, h *record.Hop) *vconn {
 	})
 	// The carrier is the opening's, not a frame to read again.
 	return nil
+}
+
+// claim makes vc, whose opening verified, one of its origin's streams
+// through transit, if it is still held and the origin has a slot left now:
+// other openings may have verified while it was checked. Under vmu.
+func (n *Network) claim(k streamKey, vc *vconn) bool {
+	if n.vconns[k] != vc || n.verifiedVia(k.peer) >= MaxStreamsVia {
+		return false
+	}
+	vc.verified = true
+	return true
+}
+
+// pendingShare is the streams whose sheets may wait at once through one
+// station: a share of MaxPendingVia, so that one station cannot take every
+// place.
+func (n *Network) pendingShare() int {
+	return max(2, MaxPendingVia/max(1, len(n.stations)))
+}
+
+// pendingVia is how many streams through station have sheets waiting.
+// Under vmu.
+func (n *Network) pendingVia(station [33]byte) int {
+	c := 0
+	for k := range n.vpend {
+		if k.station == station {
+			c++
+		}
+	}
+	return c
 }
 
 // verifiedVia is how many verified streams through transit peer has, under

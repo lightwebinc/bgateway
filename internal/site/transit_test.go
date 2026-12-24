@@ -400,6 +400,14 @@ func TestStationChecksOrigin(t *testing.T) {
 	if len(rb.took()) != 2 {
 		t.Fatalf("b took %d frames", len(rb.took()))
 	}
+	// The next good carrier on that sheet goes alone: the stream had it.
+	stA, _ = nextStamp(t, a)
+	ra.send(t, st, hop(1, record.HopCarrier, mint(t, a, a.id, stA, offer(a, b.id, time.Now()))))
+	wait(t, "the next carrier at b", func() bool { return len(rb.took()) >= 3 })
+	time.Sleep(100 * time.Millisecond)
+	if got := rb.took(); len(got) != 3 || got[2].Kind != record.HopCarrier {
+		t.Fatalf("b took %d frames after the next carrier", len(got))
+	}
 	// A carrier of the origin's own hop link that names a station before
 	// it; one for the station itself; one naming the station before.
 	bad := hop(2, record.HopCarrier, good)
@@ -410,7 +418,7 @@ func TestStationChecksOrigin(t *testing.T) {
 	self.Destination = st.id
 	ra.send(t, st, self)
 	refused("a frame for the station", &s.Counters.RefusedLoop, 1)
-	if s.Counters.Forwarded.Load() != 2 {
+	if s.Counters.Forwarded.Load() != 3 {
 		t.Fatalf("forwarded %d", s.Counters.Forwarded.Load())
 	}
 }
@@ -605,5 +613,151 @@ func TestStationSheetPerNeighbor(t *testing.T) {
 	wait(t, "the carrier refused", func() bool { return s.Counters.RefusedSheet.Load() == 1 })
 	if s.Counters.Forwarded.Load() != 0 {
 		t.Fatal("a carrier went on with a sheet another neighbor brought")
+	}
+}
+
+// Sheets that wait for their carrier: at most 3 a stream, and a share of
+// MaxPendingVia for each station, so one station cannot take every place.
+func TestTransitPendingPerStation(t *testing.T) {
+	w, a, b, st, tab := transitWorld(t, 0x50)
+	st2 := w.gateway(0x5f, transitTopic)
+	s := w.station(st, nil, a, b)
+	for _, g := range []*gw{a, b} {
+		g.n = w.network(g, tab, false)
+		g.n.cfg.Transit = []TransitStation{{Key: st.id, Network: objfmt.TopicID(transitTopic)}, {Key: st2.id, Network: objfmt.TopicID(transitTopic)}}
+		if err := g.n.newHops(); err != nil {
+			t.Fatal(err)
+		}
+		w.run(g)
+	}
+	wait(t, "the hop links", func() bool { return s.Up(a.id) && s.Up(b.id) })
+	lo, hi := loHi(a, b)
+	sheet, _ := lo.frames(t, offer(lo, hi.id, time.Now()))
+	c := &hi.n.Counters
+	in := func(station *gw, stream uint64) {
+		hi.n.hopIn(station.id, hopBody(t, &record.Hop{Limit: 3, Origin: lo.id, Destination: hi.id, Previous: lo.id, Stream: stream, Kind: record.HopSheet, Object: sheet}))
+	}
+	if share := hi.n.pendingShare(); share != MaxPendingVia/2 {
+		t.Fatalf("share %d", share)
+	}
+	for range maxOpeningSheets {
+		in(st, 100)
+	}
+	if c.TransitStream.Load() != 0 {
+		t.Fatal("an opening's sheets refused")
+	}
+	in(st, 100)
+	if c.TransitStream.Load() != 1 {
+		t.Fatal("a fourth sheet for one opening was held")
+	}
+	for i := range MaxPendingVia/2 - 1 {
+		in(st, uint64(200+i))
+	}
+	before := c.TransitStream.Load()
+	in(st, 300)
+	if c.TransitStream.Load() != before+1 {
+		t.Fatal("one station took more than its share")
+	}
+	in(st2, 300)
+	hi.n.vmu.Lock()
+	n := len(hi.n.vpend)
+	hi.n.vmu.Unlock()
+	if c.TransitStream.Load() != before+1 || n != MaxPendingVia/2+1 {
+		t.Fatalf("another station's opening: %d waiting", n)
+	}
+}
+
+// An opening that verified takes a slot only if one is left when it is
+// done: others may have verified meanwhile.
+func TestTransitClaim(t *testing.T) {
+	w, a, b, st, tab := transitWorld(t, 0x40)
+	w.startVia(a, tab, st, 0)
+	n := a.n
+	peer := b.id
+	n.vmu.Lock()
+	defer n.vmu.Unlock()
+	k := streamKey{station: st.id, peer: peer, id: 9}
+	vc := n.newVconn(k)
+	n.vconns[k] = vc
+	for i := range MaxStreamsVia {
+		f := streamKey{station: st.id, peer: peer, id: uint64(100 + i)}
+		fv := n.newVconn(f)
+		fv.verified = true
+		n.vconns[f] = fv
+	}
+	if n.claim(k, vc) || vc.verified {
+		t.Fatal("a slot claimed past MaxStreamsVia")
+	}
+	delete(n.vconns, streamKey{station: st.id, peer: peer, id: 100})
+	if !n.claim(k, vc) || !vc.verified {
+		t.Fatal("a free slot not claimed")
+	}
+	other := n.newVconn(streamKey{station: st.id, peer: peer, id: 11})
+	if n.claim(streamKey{station: st.id, peer: peer, id: 11}, other) {
+		t.Fatal("a stream no longer held claimed a slot")
+	}
+}
+
+// A packet's batch shown again, through the same station and through
+// another, is delivered once: the destination checks the origin's stamp.
+func TestTransitDataOnce(t *testing.T) {
+	w, a, b, t1, tab := transitWorld(t, 0x20)
+	t2 := w.gateway(0x2f, transitTopic)
+	for i := range tab.Routes {
+		tab.Routes[i].Locators = append(tab.Routes[i].Locators,
+			grants.Locator{Addr: t2.locator(), Priority: 2, Weight: 1, Transport: grants.TransportLink, Via: t2.id})
+	}
+	var mu sync.Mutex
+	var seen []record.Hop
+	s1 := w.tapped(t1, nil, func(h record.Hop) {
+		if h.Origin != a.id {
+			return
+		}
+		h.Object = bytes.Clone(h.Object)
+		mu.Lock()
+		seen = append(seen, h)
+		mu.Unlock()
+	}, a, b)
+	s2 := w.station(t2, nil, a, b)
+	for _, g := range []*gw{a, b} {
+		g.n = w.network(g, tab, false)
+		g.n.cfg.Transit = []TransitStation{{Key: t1.id, Network: objfmt.TopicID(transitTopic)}, {Key: t2.id, Network: objfmt.TopicID(transitTopic)}}
+		if err := g.n.newHops(); err != nil {
+			t.Fatal(err)
+		}
+		w.run(g)
+	}
+	wait(t, "the hop links", func() bool { return s1.Up(a.id) && s1.Up(b.id) && s2.Up(a.id) && s2.Up(b.id) })
+	linked(t, a, b)
+	a.dev.in <- udp("2001:db8:a::1", "2001:db8:b::10", 1000, 100)
+	one(t, "the packet at b", b.dev)
+	mu.Lock()
+	var sheets, cars []record.Hop
+	for _, h := range seen {
+		switch h.Kind {
+		case record.HopSheet:
+			sheets = append(sheets, h)
+		case record.HopCarrier:
+			cars = append(cars, h)
+		}
+	}
+	mu.Unlock()
+	if len(cars) == 0 {
+		t.Fatal("no carrier of a's seen")
+	}
+	last := cars[len(cars)-1]
+	for _, st := range []*gw{t2, t1} {
+		for _, h := range append(sheets, last) {
+			if err := a.n.hops.Send(context.Background(), st.id, hopBody(t, &h)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	wait(t, "the copies refused", func() bool {
+		return s1.Counters.RefusedDuplicate.Load() >= 1 && s2.Counters.Forwarded.Load() >= 1
+	})
+	time.Sleep(500 * time.Millisecond)
+	if got := drain(b.dev); len(got) != 0 {
+		t.Fatalf("the packet was delivered %d times more", len(got))
 	}
 }

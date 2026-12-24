@@ -2,6 +2,7 @@ package transit
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"net"
@@ -27,6 +28,8 @@ const (
 	// what one neighbor brought, oldest first out: a neighbor pushes out
 	// only sheets it brought itself.
 	MaxSheetsPerNeighbor = 1024
+	// MaxSheetBytesPerNeighbor bounds the bytes of those sheets.
+	MaxSheetBytesPerNeighbor = 64 << 20
 	// MaxSheetStreams bounds the streams one sheet held waits to go on with.
 	MaxSheetStreams = 8
 	// QueueLen bounds the hop carriers waiting, from one neighbor to be
@@ -90,28 +93,32 @@ type Station struct {
 
 	qmu  sync.Mutex
 	inq  map[[33]byte]chan []byte // bodies from a neighbor, to be checked
-	outq map[[33]byte]chan []byte // bodies to a neighbor, to be sent
+	outq map[[33]byte]*outbox     // bodies to a neighbor, to be sent
 }
 
-// sheetKey names a sheet held: whose it was shown as, and its txid.
-type sheetKey struct {
+// originStream is one origin's stream.
+type originStream struct {
 	origin [33]byte
-	id     chainhash.Hash
+	stream uint64
 }
 
-// heldSheet is an origin's sheet that checked, and the streams it came on
+// heldSheet is a sheet that checked, and the origins' streams it came on
 // that have not had it sent on: it goes on just before the first carrier
 // on it that verifies, never alone.
 type heldSheet struct {
 	sh      *postage.Sheet
 	raw     []byte
-	streams map[uint64]struct{}
+	sum     [32]byte
+	streams map[originStream]struct{}
 }
 
-// shelf is the sheets of one neighbor's bringing.
+// shelf is the sheets of one neighbor's bringing, by txid, and by the
+// hash of their bytes.
 type shelf struct {
-	m     map[sheetKey]*heldSheet
-	order []sheetKey
+	m     map[chainhash.Hash]*heldSheet
+	raw   map[[32]byte]chainhash.Hash
+	order []chainhash.Hash
+	bytes int
 }
 
 // NewStation makes a transit station. It opens nothing.
@@ -124,7 +131,7 @@ func NewStation(cfg StationConfig) (*Station, error) {
 	}
 	link.Guard(cfg.Origin)
 	s := &Station{cfg: cfg, reach: map[[33]byte][][33]byte{}, shelves: map[[33]byte]*shelf{},
-		inq: map[[33]byte]chan []byte{}, outq: map[[33]byte]chan []byte{}}
+		inq: map[[33]byte]chan []byte{}, outq: map[[33]byte]*outbox{}}
 	ns := make([]Neighbor, 0, len(cfg.Neighbors))
 	for _, n := range cfg.Neighbors {
 		ns = append(ns, n.Neighbor)
@@ -270,56 +277,74 @@ func (s *Station) check(ctx context.Context, from [33]byte, body []byte) {
 	s.send(from, next, h)
 }
 
-// holdSheet checks an origin's sheet from headers and holds it in the
-// neighbor's shelf, under the origin it was shown as.
+// holdSheet checks a sheet from headers and holds it in the neighbor's
+// shelf, once whoever it is shown as: the station cannot tell a sheet's
+// issuer from the sheet (its stamps are locked to keys only the issuer can
+// derive), so the carrier on it, signed by the origin, is what ties the two.
+// The same bytes shown again are not checked again.
 func (s *Station) holdSheet(ctx context.Context, from [33]byte, h *record.Hop) {
-	sh, code, _ := s.cfg.Origin.AddSheet(ctx, h.Object, stamp.Profile())
-	if code != verify.Verified {
-		s.Counters.RefusedOrigin.Add(1)
-		return
-	}
-	s.Counters.Sheets.Add(1)
-	k := sheetKey{origin: h.Origin, id: sh.ID()}
+	sum := sha256.Sum256(h.Object)
 	s.smu.Lock()
+	sf := s.shelf(from)
+	e := sf.m[sf.raw[sum]]
+	if e == nil || sf.raw[sum] == (chainhash.Hash{}) {
+		s.smu.Unlock()
+		sh, code, _ := s.cfg.Origin.AddSheet(ctx, h.Object, stamp.Profile())
+		if code != verify.Verified {
+			s.Counters.RefusedOrigin.Add(1)
+			return
+		}
+		s.Counters.Sheets.Add(1)
+		s.smu.Lock()
+		e = sf.put(sh.ID(), sh, h.Object, sum)
+	}
 	defer s.smu.Unlock()
-	e := s.shelve(from, k, func() *heldSheet {
-		return &heldSheet{sh: sh, raw: append([]byte(nil), h.Object...), streams: map[uint64]struct{}{}}
-	})
-	if len(e.streams) >= MaxSheetStreams {
-		for id := range e.streams {
-			delete(e.streams, id)
+	o := originStream{origin: h.Origin, stream: h.Stream}
+	if _, ok := e.streams[o]; !ok && len(e.streams) >= MaxSheetStreams {
+		for k := range e.streams {
+			delete(e.streams, k)
 			break
 		}
 	}
-	e.streams[h.Stream] = struct{}{}
+	e.streams[o] = struct{}{}
 }
 
-// shelve is the sheet held under k of from's bringing, made by mk when it
-// is not held; past MaxSheetsPerNeighbor that neighbor's oldest goes. The
-// caller holds smu.
-func (s *Station) shelve(from [33]byte, k sheetKey, mk func() *heldSheet) *heldSheet {
+// shelf is from's shelf. The caller holds smu.
+func (s *Station) shelf(from [33]byte) *shelf {
 	sf := s.shelves[from]
 	if sf == nil {
-		sf = &shelf{m: map[sheetKey]*heldSheet{}}
+		sf = &shelf{m: map[chainhash.Hash]*heldSheet{}, raw: map[[32]byte]chainhash.Hash{}}
 		s.shelves[from] = sf
 	}
-	e := sf.m[k]
-	if e == nil {
-		e = mk()
-		sf.m[k] = e
-		sf.order = append(sf.order, k)
-		if len(sf.order) > MaxSheetsPerNeighbor {
-			delete(sf.m, sf.order[0])
-			sf.order = sf.order[1:]
-		}
+	return sf
+}
+
+// put holds a sheet that checked, once by its txid; past
+// MaxSheetsPerNeighbor sheets or MaxSheetBytesPerNeighbor bytes the oldest
+// go. The caller holds smu.
+func (sf *shelf) put(id chainhash.Hash, sh *postage.Sheet, raw []byte, sum [32]byte) *heldSheet {
+	if e := sf.m[id]; e != nil {
+		return e
+	}
+	e := &heldSheet{sh: sh, raw: append([]byte(nil), raw...), sum: sum, streams: map[originStream]struct{}{}}
+	sf.m[id] = e
+	sf.raw[sum] = id
+	sf.order = append(sf.order, id)
+	sf.bytes += len(raw)
+	for len(sf.order) > 1 && (len(sf.order) > MaxSheetsPerNeighbor || sf.bytes > MaxSheetBytesPerNeighbor) {
+		old := sf.m[sf.order[0]]
+		sf.bytes -= len(old.raw)
+		delete(sf.raw, old.sum)
+		delete(sf.m, sf.order[0])
+		sf.order = sf.order[1:]
 	}
 	return e
 }
 
 // carrier checks an origin's carrier: its record is a batch record of the
 // origin's, and its stamp and signature verify on a sheet this neighbor
-// showed as the origin's. It returns the sheet to send on first, when the
-// stream has not had it.
+// showed. It returns the sheet to send on first, when the origin's stream
+// has not had it.
 func (s *Station) carrier(ctx context.Context, from [33]byte, h *record.Hop) ([]byte, bool) {
 	p := stamp.Profile()
 	pk, err := postage.PeekCarrier(h.Object, stamp.MaxProof, p)
@@ -332,11 +357,10 @@ func (s *Station) carrier(ctx context.Context, from [33]byte, h *record.Hop) ([]
 		s.Counters.RefusedOrigin.Add(1)
 		return nil, false
 	}
-	k := sheetKey{origin: h.Origin, id: pk.Sheet}
 	s.smu.Lock()
 	var e *heldSheet
 	if sf := s.shelves[from]; sf != nil {
-		e = sf.m[k]
+		e = sf.m[pk.Sheet]
 	}
 	s.smu.Unlock()
 	if e == nil {
@@ -358,15 +382,18 @@ func (s *Station) carrier(ctx context.Context, from [33]byte, h *record.Hop) ([]
 	}
 	s.smu.Lock()
 	defer s.smu.Unlock()
-	if _, ok := e.streams[h.Stream]; ok {
-		delete(e.streams, h.Stream)
+	o := originStream{origin: h.Origin, stream: h.Stream}
+	if _, ok := e.streams[o]; ok {
+		delete(e.streams, o)
 		return e.raw, true
 	}
 	return nil, true
 }
 
 // send queues h for next, in a hop carrier of the station's own: the hop
-// limit one less, and the neighbor it came from as the one before.
+// limit one less, and the neighbor it came from as the one before. Each
+// neighbor has a queue of its own toward next, taken in turn: one that
+// fills its queue drops only its own.
 func (s *Station) send(from, next [33]byte, h record.Hop) {
 	h.Limit--
 	h.Previous = from
@@ -376,28 +403,66 @@ func (s *Station) send(from, next [33]byte, h record.Hop) {
 		return
 	}
 	s.qmu.Lock()
-	q := s.outq[next]
+	ob := s.outq[next]
+	if ob == nil {
+		ob = &outbox{queues: map[[33]byte]chan []byte{}, wake: make(chan struct{}, 1)}
+		s.outq[next] = ob
+		go s.sender(next, ob)
+	}
+	q := ob.queues[from]
 	if q == nil {
 		q = make(chan []byte, QueueLen)
-		s.outq[next] = q
-		go s.sender(next, q)
+		ob.queues[from] = q
+		ob.ring = append(ob.ring, from)
 	}
 	s.qmu.Unlock()
 	select {
 	case q <- out:
+		select {
+		case ob.wake <- struct{}{}:
+		default:
+		}
 	default:
 		s.Counters.QueueFull.Add(1)
 	}
 }
 
-func (s *Station) sender(next [33]byte, q chan []byte) {
-	ctx := s.runCtx()
-	for {
-		var out []byte
+// outbox is what waits to be sent to one neighbor: a queue for each
+// neighbor it came from.
+type outbox struct {
+	queues map[[33]byte]chan []byte // under the station's qmu
+	ring   [][33]byte               // under qmu
+	wake   chan struct{}
+}
+
+// take is the next body to send, from the queues in turn after the one at
+// *turn, or nil.
+func (s *Station) take(ob *outbox, turn *int) []byte {
+	s.qmu.Lock()
+	defer s.qmu.Unlock()
+	for range ob.ring {
+		*turn = (*turn + 1) % len(ob.ring)
 		select {
-		case <-ctx.Done():
-			return
-		case out = <-q:
+		case b := <-ob.queues[ob.ring[*turn]]:
+			return b
+		default:
+		}
+	}
+	return nil
+}
+
+func (s *Station) sender(next [33]byte, ob *outbox) {
+	ctx := s.runCtx()
+	turn := -1
+	for {
+		out := s.take(ob, &turn)
+		if out == nil {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ob.wake:
+			}
+			continue
 		}
 		sctx, cancel := context.WithTimeout(ctx, sendWait)
 		err := s.links.Send(sctx, next, out)
