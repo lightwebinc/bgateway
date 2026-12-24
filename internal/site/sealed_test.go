@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -23,6 +24,7 @@ import (
 	"github.com/lightwebinc/shard-common/objfmt"
 
 	"github.com/lightwebinc/bgateway/internal/fabric"
+	"github.com/lightwebinc/bgateway/internal/grants"
 	"github.com/lightwebinc/bgateway/internal/link"
 	"github.com/lightwebinc/bgateway/internal/record"
 	"github.com/lightwebinc/bgateway/internal/seal"
@@ -376,7 +378,8 @@ func TestSealedNothingOnDisk(t *testing.T) {
 	var secrets [][]byte
 	for _, g := range []*gw{a, b1} {
 		g.n.send.mu.Lock()
-		p, hand, ok := g.n.send.run.Current()
+		var hand [seal.HandLen]byte
+		p, ok := g.n.send.run.Current(&hand)
 		run := g.n.send.run.Run()
 		g.n.send.mu.Unlock()
 		if !ok {
@@ -460,7 +463,8 @@ func TestHandoverRules(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	period, hand, _ := sender.Current()
+	var hand [seal.HandLen]byte
+	period, _ := sender.Current(&hand)
 	h := record.Handover{Run: sender.Run(), Period: period, Hand: hand, NotAfter: uint32(now.Add(time.Hour).Unix())} //nolint:gosec // a test time
 	plain := []byte("a packets body, long enough to seal")
 	seq, ref, body, err := sender.Seal(record.Magic2, record.TypeIPPackets, plain)
@@ -619,8 +623,8 @@ func TestSchedule(t *testing.T) {
 		}
 		return run
 	}
-	cur := func(r *seal.TopicSender) uint32 { p, _, _ := r.Current(); return p }
-	next := func(r *seal.TopicSender) bool { _, _, ok := r.Next(); return ok }
+	cur := func(r *seal.TopicSender) uint32 { p, _ := r.Current(nil); return p }
+	next := func(r *seal.TopicSender) bool { _, ok := r.Next(nil); return ok }
 	r1 := at(0)
 	if cur(r1) != 1 || next(r1) || n.Counters.RunsStarted.Load() != 1 {
 		t.Fatal("the first period")
@@ -685,5 +689,221 @@ func TestPeriodBound(t *testing.T) {
 		Verifier: w.verifier(a), Stamps: a.st, Device: a.dev, MTU: 1280, Address: mustAddr("2001:db8:a::2"), LinkListener: a.ll, DeliverListener: a.dl})
 	if !errors.Is(err, ErrConfig) {
 		t.Fatalf("a period over a day at the start: %v", err)
+	}
+}
+
+// A network that does not use its topic (a name the plane cannot carry, and
+// no carry name) takes no handover: it has no checker to open with and
+// nothing that would destroy a key on schedule. One that comes is skipped
+// and counted on the link.
+func TestNoHandoverWithoutTopic(t *testing.T) {
+	w, a, b1, _, tab := three(t, "tm_site_"+strings.Repeat("s", 64), false, 0x3c)
+	tab.Grants, tab.Routes = tab.Grants[:2], tab.Routes[:2]
+	sink := newCapture(t)
+	w.carry = "lane_sealed"
+	w.start(a, tab, false, sink.ln.Addr().String())
+	w.carry = ""
+	w.start(b1, tab, false)
+	linked(t, a, b1)
+	if a.n.chk == nil || b1.n.chk != nil {
+		t.Fatal("the checkers")
+	}
+	wait(t, "a's handover", func() bool { return a.n.Counters.HandoversSent.Load() == 1 })
+	wait(t, "the handover skipped", func() bool { return b1.n.Snapshot()["link_skipped"] == 1 })
+	if s := b1.n.Snapshot(); b1.n.keys.len() != 0 || s["link_handovers"] != 0 {
+		t.Fatalf("a network with no topic holds %d keys", b1.n.keys.len())
+	}
+}
+
+// A party that takes the topic's batches and holds no grant in the network
+// is handed nothing and opens nothing, whatever table it runs by itself.
+func TestSealedNoGrant(t *testing.T) {
+	w, a, b1, _, tab := three(t, "tm_site_sealed", false, 0x70)
+	tab.Grants, tab.Routes = tab.Grants[:2], tab.Routes[:2]
+	x := w.gateway(0x7f, "tm_site_sealed")
+	net := objfmt.TopicID("tm_site_sealed")
+	// The table x runs by names x too. Nobody else's does.
+	own := *tab
+	own.Grants = append(append([]grants.Grant{}, tab.Grants...), grantOf(net, x, "2001:db8:b::/48"))
+	own.Routes = append(append([]grants.Route{}, tab.Routes...), routeOf(net, x, "b", "2001:db8:b::/64"))
+	w.start(a, tab, false, b1.dl.Addr().String(), x.dl.Addr().String())
+	w.start(b1, tab, false)
+	w.start(x, &own, false)
+	linked(t, a, b1)
+	wait(t, "the handover to b1", func() bool { return holds(b1.n, a.id, 1) != nil })
+	for i := range 3 {
+		a.n.Out(udp("2001:db8:a::10", "ff15::97", uint16(i), 10))                                                               //nolint:gosec // a small count
+		wait(t, "the group", func() bool { return b1.n.Counters.InDelivered.Load() == uint64(i+1) && noKey(x) == uint64(i+1) }) //nolint:gosec // a small count
+	}
+	if x.n.keys.len() != 0 || x.n.Counters.InDelivered.Load() != 0 || len(drain(x.dev)) != 0 {
+		t.Fatal("a party with no grant opened a batch")
+	}
+	if a.n.Counters.HandoversSent.Load() != 1 || a.n.Snapshot()["link_handovers"] != 0 {
+		t.Fatalf("a handed %d secrets", a.n.Counters.HandoversSent.Load())
+	}
+}
+
+// One identity on two networks has two runs, and their keys differ: a batch
+// of one network does not open under the key held for the other, and shown
+// under the other network's name it is refused before its stamp.
+func TestSealedTwoNetworks(t *testing.T) {
+	wx, ax, bx, _, tabx := three(t, "tm_site_sealed_x", false, 0x74)
+	wy, ay, by, _, taby := three(t, "tm_site_sealed_y", false, 0x74)
+	if ax.id != ay.id || bx.id != by.id {
+		t.Fatal("the identities differ")
+	}
+	for _, tab := range []*grants.Table{tabx, taby} {
+		tab.Grants, tab.Routes = tab.Grants[:2], tab.Routes[:2]
+	}
+	capx, capy := newCapture(t), newCapture(t)
+	wx.start(ax, tabx, false, capx.ln.Addr().String())
+	wy.start(ay, taby, false, capy.ln.Addr().String())
+	wx.start(bx, tabx, false)
+	wy.start(by, taby, false)
+	linked(t, ax, bx, ay, by)
+	wait(t, "the handovers", func() bool { return holds(bx.n, ax.id, 1) != nil && holds(by.n, ay.id, 1) != nil })
+	run := func(g *gw) [16]byte {
+		g.n.send.mu.Lock()
+		defer g.n.send.mu.Unlock()
+		return g.n.send.run.Run()
+	}
+	kx, ky := holds(bx.n, ax.id, 1), holds(by.n, ay.id, 1)
+	if run(ax) == run(ay) || kx.key.Equal(ky.key) {
+		t.Fatal("one identity's two networks share a run or a key")
+	}
+	ax.n.Out(udp("2001:db8:a::10", "ff15::97", 1, 10))
+	ay.n.Out(udp("2001:db8:a::10", "ff15::97", 1, 10))
+	wait(t, "the captures", func() bool { return len(capx.records(t)) == 1 && len(capy.records(t)) == 1 })
+	rx, ry := capx.records(t)[0], capy.records(t)[0]
+	if !opens(t, kx, rx) || !opens(t, ky, ry) || opens(t, ky, rx) || opens(t, kx, ry) {
+		t.Fatal("a batch of one network opens under the other's key")
+	}
+	// x's batch shown to the gateway on y, under y's name.
+	_, payload, _, err := objfmt.DecodeBEEFDelivery(rx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	by.n.Delivery(context.Background(), objfmt.EncodeBEEFDelivery(objfmt.TopicID("tm_site_sealed_y"), payload))
+	if by.n.chk.Counters.Refused[fabric.WrongNet].Load() != 1 || by.n.Counters.InDelivered.Load() != 0 {
+		t.Fatal("another network's batch was taken")
+	}
+	bx.n.Delivery(context.Background(), rx)
+	if bx.n.Counters.InDelivered.Load() != 1 {
+		t.Fatal("the stamp was used by the refusal on the other network")
+	}
+}
+
+// In clear mode nothing is sealed, so no run is kept and nothing is handed.
+// Back in sealed mode a new run starts.
+func TestClearModeKeepsNoRun(t *testing.T) {
+	w, a, b1, _, tab := three(t, "tm_site_sealed", true, 0x78)
+	tab.Grants, tab.Routes = tab.Grants[:2], tab.Routes[:2]
+	cap := newCapture(t)
+	w.bars = true // the owner does not allow clear traffic: sealed
+	w.start(a, tab, true, cap.ln.Addr().String())
+	w.start(b1, tab, true)
+	linked(t, a, b1)
+	wait(t, "the first handover", func() bool { return holds(b1.n, a.id, 1) != nil })
+	run := func() *seal.TopicSender {
+		a.n.send.mu.Lock()
+		defer a.n.send.mu.Unlock()
+		return a.n.send.run
+	}
+	first := run()
+	if first == nil {
+		t.Fatal("no run in sealed mode")
+	}
+	id := first.Run()
+	if err := a.n.Apply(Settings{SizeLimit: 1280, Period: time.Hour, ClearTopic: true}); err != nil {
+		t.Fatal(err)
+	}
+	wait(t, "the run to end", func() bool { return run() == nil })
+	if _, ok := first.Current(nil); ok {
+		t.Fatal("the run was dropped and not destroyed")
+	}
+	a.n.Out(udp("2001:db8:a::10", "ff15::97", 1, 10))
+	wait(t, "a clear batch", func() bool { return len(cap.records(t)) == 1 })
+	if r, _ := batchOf(t, cap.records(t)[0]); r.Suite != record.SuiteNone || run() != nil {
+		t.Fatalf("suite %d in clear mode", r.Suite)
+	}
+	sent := a.n.Counters.HandoversSent.Load()
+	a.n.BarTopic()
+	wait(t, "a new run", func() bool { r := run(); return r != nil && r.Run() != id })
+	wait(t, "its handover", func() bool { return a.n.Counters.HandoversSent.Load() == sent+1 })
+	if a.n.Counters.RunsStarted.Load() != 2 {
+		t.Fatalf("%d runs", a.n.Counters.RunsStarted.Load())
+	}
+}
+
+// The keys go when the network's run ends, and when it is closed: each on
+// its own.
+func TestKeysGoAtTheEnd(t *testing.T) {
+	w, a, b1, b2, tab := three(t, "tm_site_sealed", false, 0x7c)
+	sink := newCapture(t)
+	w.start(a, tab, false, sink.ln.Addr().String())
+	w.start(b1, tab, false)
+	wait(t, "the handover", func() bool { return holds(b1.n, a.id, 1) != nil })
+	held := holds(b1.n, a.id, 1)
+	a.n.send.mu.Lock()
+	run := a.n.send.run
+	a.n.send.mu.Unlock()
+	// The run of each ends, and nothing is closed yet.
+	a.stop()
+	b1.stop()
+	if _, ok := run.Current(nil); ok || a.n.send.run != nil {
+		t.Fatal("a stopped network kept its run")
+	}
+	if b1.n.keys.len() != 0 || held.key.Equal(held.key) {
+		t.Fatal("a stopped network kept a key")
+	}
+	// A network that never ran: Close destroys what it holds.
+	b2.n = w.network(b2, tab, false, sink.ln.Addr().String())
+	h := record.Handover{Period: 1, NotAfter: uint32(time.Now().Add(time.Hour).Unix())} //nolint:gosec // a test time
+	h.Hand[0] = 1
+	if v := b2.n.keys.take(a.id, b2.n.network, &h, time.Now()); v != link.HandoverTaken {
+		t.Fatalf("verdict %d", v)
+	}
+	if _, _, _, err := b2.n.sealBody(make([]byte, 20)); err != nil {
+		t.Fatal(err)
+	}
+	run, held = b2.n.send.run, holds(b2.n, a.id, 1)
+	b2.n.Close()
+	if _, ok := run.Current(nil); ok || b2.n.send.run != nil || b2.n.keys.len() != 0 || held.key.Equal(held.key) {
+		t.Fatal("a closed network kept its run or a key")
+	}
+}
+
+// A handover that cannot be signed or written is counted, and its peer is
+// not tried again at every turn: the link waits an interval first.
+func TestHandoverErrorWaits(t *testing.T) {
+	w, a, b1, _, tab := three(t, "tm_site_sealed", false, 0x80)
+	tab.Grants, tab.Routes = tab.Grants[:2], tab.Routes[:2]
+	clk := &fake{}
+	clk.ns.Store(time.Now().UnixNano())
+	w.now = clk.now
+	grp := &group{in: map[[33]byte]bool{a.id: true}}
+	w.group = grp
+	sink := newCapture(t)
+	w.start(a, tab, false, sink.ln.Addr().String())
+	w.group = nil
+	w.start(b1, tab, false)
+	linked(t, a, b1)
+	time.Sleep(5 * sealEvery)
+	a.st.mu.Lock()
+	a.st.fail = errors.New("the wallet is away")
+	a.st.mu.Unlock()
+	grp.set(b1.id, true)
+	wait(t, "the handover that fails", func() bool { return a.n.Counters.HandoverErrors.Load() == 1 })
+	a.st.mu.Lock()
+	a.st.fail = nil
+	a.st.mu.Unlock()
+	time.Sleep(10 * sealEvery)
+	if a.n.Counters.HandoverErrors.Load() != 1 || a.n.Counters.HandoversSent.Load() != 0 || holds(b1.n, a.id, 1) != nil {
+		t.Fatalf("%d errors and %d handed: the peer was tried again at once", a.n.Counters.HandoverErrors.Load(), a.n.Counters.HandoversSent.Load())
+	}
+	clk.add(link.DefaultProbe + time.Second)
+	wait(t, "the handover an interval later", func() bool { return holds(b1.n, a.id, 1) != nil })
+	if s := a.n.Snapshot(); s["handover_errors"] != 1 || s["handovers_sent"] != 1 {
+		t.Fatalf("%d errors, %d handed", s["handover_errors"], s["handovers_sent"])
 	}
 }

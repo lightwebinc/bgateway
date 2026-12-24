@@ -191,13 +191,34 @@ type network struct {
 	SheetEvery      int  `json:"sheet_every"`
 }
 
+// provable reports whether the network's topic is a provable name, whole:
+// the prefix alone says nothing.
+func (n *network) provable() bool {
+	_, _, err := postage.ParseTopicName(n.Topic)
+	return err == nil
+}
+
 // carry is the name the plane carries the network's data topic under, or
-// "" when it has none: the network does not use its topic then.
+// "" when it has none: the network does not use its topic then. A provable
+// name is longer than the plane carries, so the carry name is always
+// "plane.topic"; a network whose topic is not a provable name has none,
+// whatever is set, since nothing would say whose batches its checker took.
 func (n *network) carry() string {
-	if n.Plane.Topic != "" || len(n.Topic) > 64 {
-		return n.Plane.Topic
+	if !n.provable() {
+		return ""
 	}
-	return n.Topic
+	return n.Plane.Topic
+}
+
+// topicWarnings says, for each network whose topic is not a provable name,
+// that its topic is not used.
+func topicWarnings(c *config) (out []string) {
+	for i := range c.Networks {
+		if n := &c.Networks[i]; !n.provable() {
+			out = append(out, fmt.Sprintf("%s: %q is not a provable topic name (%s<sheet txid>_<n>): the network's topic is not used", n.Name, n.Topic, postage.TopicPrefix))
+		}
+	}
+	return out
 }
 
 // fromRecords reports whether the network reads records, not a static file.
@@ -372,6 +393,8 @@ func loadConfig(path string) (*config, error) {
 			return nil, fmt.Errorf(`%s: "device_mtu" %d is below "mtu" %d`, who, n.DeviceMTU, n.MTU)
 		case time.Duration(n.Link.Period) != 0 && time.Duration(n.Link.Period) < 2*link.Skew:
 			return nil, fmt.Errorf(`%s: "link.period" must be at least %s`, who, 2*link.Skew)
+		case time.Duration(n.Link.Period) > site.MaxPeriod:
+			return nil, fmt.Errorf(`%s: "link.period" is at most %s: a topic key would live too long`, who, site.MaxPeriod)
 		case time.Duration(n.Link.Retry) != 0 && time.Duration(n.Link.Retry) < time.Second:
 			return nil, fmt.Errorf(`%s: "link.retry" must be at least 1s: every stream costs a stamp`, who)
 		case time.Duration(n.Link.Probe) != 0 && (time.Duration(n.Link.Probe) < link.MinProbe || time.Duration(n.Link.Probe) > link.MaxProbe):
@@ -384,6 +407,8 @@ func loadConfig(path string) (*config, error) {
 			return nil, fmt.Errorf(`%s: "plane.max_connections" is 1 to %d (0 is %d)`, who, maxDeliverConns, site.DefaultDeliverConns)
 		case len(n.Plane.Topic) > 64:
 			return nil, fmt.Errorf(`%s: "plane.topic" is longer than 64 bytes`, who)
+		case !n.provable() && (n.AllowClearTopic || n.Plane.Topic != "" || n.Plane.Submit != "" || len(n.Plane.Copies) > 0):
+			return nil, fmt.Errorf(`%s: %q is not a provable topic name, so the network's topic is not used, and "plane" or "allow_clear_topic" ask for it`, who, n.Topic)
 		case n.carry() == "" && (n.AllowClearTopic || n.Plane.Submit != "" || len(n.Plane.Copies) > 0 || (n.Plane.Deliver != "" && !n.fromRecords())):
 			return nil, fmt.Errorf(`%s: "plane.topic" is required: the plane names a topic in at most 64 bytes, and the network's provable name is longer (a network on records may set "plane.deliver" alone, for its control topic)`, who)
 		}
@@ -1168,6 +1193,9 @@ func serve(ctx context.Context, path string, check bool, stats time.Duration, me
 	c, err := loadConfig(path)
 	if err != nil {
 		return err
+	}
+	for _, w := range topicWarnings(c) {
+		_, _ = fmt.Fprintln(stderr, "bgw-site:", w)
 	}
 	tracker, follow, err := openHeaders(ctx, c)
 	if err != nil {

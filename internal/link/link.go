@@ -213,6 +213,8 @@ const (
 	HandoverConflict
 	// HandoverBad: it ends too far ahead, or gives no key.
 	HandoverBad
+	// HandoverSkipped: the taker holds no topic keys; counted as skipped.
+	HandoverSkipped
 )
 
 // maxHanded bounds the periods remembered as handed on one stream.
@@ -406,6 +408,9 @@ type Gateway struct {
 	// handed are the periods (suite 2 key references) handed to the peer
 	// on this stream, newest last: under mu.
 	handed [][record.KeyRefSuite2]byte
+	// handTried is when a handover was last tried and not sent, its stamp
+	// perhaps spent. Under mu.
+	handTried time.Time
 
 	peerKey *ec.PublicKey
 	// The peer's certified addresses on this stream, how many certificates
@@ -544,7 +549,7 @@ func (g *Gateway) run(ctx context.Context, rw io.ReadWriter, first []byte, openi
 	g.life, g.answer = g.cfg.Now(), false
 	g.theirs, g.noted, g.offerTried = 0, false, time.Time{}
 	g.tried.Store(0)
-	g.handed = nil
+	g.handed, g.handTried = nil, time.Time{}
 	g.out.Store(g.life.UnixNano())
 	// An answering end spends nothing on a stream until the peer has
 	// proven itself, and does not wait long for that.
@@ -769,10 +774,7 @@ func (g *Gateway) keep(ctx context.Context) error {
 	due := !now.Before(g.offered.Add(g.every())) && (g.heard || !g.cfg.Answer)
 	// An offer that failed after its stamp was taken is not tried again at
 	// every turn: it waits an interval, as a probe does.
-	wait := g.interval()
-	if wait <= 0 {
-		wait = max(g.cfg.Probe, DefaultProbe)
-	}
+	wait := g.retryWait()
 	due = due && (g.offerTried.IsZero() || now.Sub(g.offerTried) >= wait)
 	// The peer passed over our certificates (its sheet check or its offer
 	// check ran late) and asks for them again: once a stream, and only
@@ -1357,6 +1359,17 @@ func (g *Gateway) Send(ctx context.Context, packets [][]byte, pad int) error {
 // peer's offer, and says which stream it is for. It uses up a seq, and
 // spends no stamp.
 func (g *Gateway) seal(typ uint8, plain []byte) (*record.Batch, uint64, error) {
+	return g.sealIf(typ, plain, nil)
+}
+
+// errNotNow is sealIf's answer when its condition does not hold.
+var errNotNow = errors.New("link: not now")
+
+// sealIf is seal where ok holds. ok is asked under mu, together with the
+// stream generation the record is sealed for: what it finds true of the
+// stream is true of the one stream the record can be written on. Nothing is
+// spent when it does not hold.
+func (g *Gateway) sealIf(typ uint8, plain []byte, ok func(now time.Time) bool) (*record.Batch, uint64, error) {
 	now := g.cfg.Now()
 	g.wmu.Lock()
 	up := g.w != nil
@@ -1368,6 +1381,9 @@ func (g *Gateway) seal(typ uint8, plain []byte) (*record.Batch, uint64, error) {
 	defer g.mu.Unlock()
 	if g.closed {
 		return nil, 0, ErrClosed
+	}
+	if ok != nil && !ok(now) {
+		return nil, 0, errNotNow
 	}
 	g.expire(now)
 	po := g.peer
@@ -1389,19 +1405,34 @@ func (g *Gateway) seal(typ uint8, plain []byte) (*record.Batch, uint64, error) {
 // that is not proven or that was handed this period already.
 func (g *Gateway) Hand(ctx context.Context, h *record.Handover) (bool, error) {
 	ref := h.KeyRef()
-	g.mu.Lock()
-	ok := g.running && g.proven && !slices.Contains(g.handed, ref)
-	g.mu.Unlock()
-	if !ok {
-		return false, nil
-	}
 	body := h.Bytes()
-	r, gen, err := g.seal(record.TypeHandover, body)
+	// The stream is proven, and the period not yet handed on it, as seen
+	// under the one lock that also reads the generation the record is
+	// sealed for: a stream that replaced a proven one is not handed on
+	// the old one's proof.
+	r, gen, err := g.sealIf(record.TypeHandover, body, func(now time.Time) bool {
+		if !g.running || !g.proven || slices.Contains(g.handed, ref) {
+			return false
+		}
+		return g.handTried.IsZero() || now.Sub(g.handTried) >= g.retryWait()
+	})
 	clear(body)
-	if err != nil {
+	switch {
+	case errors.Is(err, errNotNow), errors.Is(err, ErrNotRunning), errors.Is(err, ErrNoOffer):
+		return false, nil // nothing was spent: the next turn asks again
+	case err != nil:
 		return false, err
 	}
 	if err := g.mint(ctx, r, gen); err != nil {
+		// Its stamp may be spent: the next try on this stream waits an
+		// interval, as an offer that failed does.
+		if !errors.Is(err, ErrStamps) && !errors.Is(err, ErrNotRunning) {
+			g.mu.Lock()
+			if g.gen == gen {
+				g.handTried = g.cfg.Now()
+			}
+			g.mu.Unlock()
+		}
 		return false, err
 	}
 	g.mu.Lock()
@@ -1412,6 +1443,15 @@ func (g *Gateway) Hand(ctx context.Context, h *record.Handover) (bool, error) {
 	}
 	g.mu.Unlock()
 	return true, nil
+}
+
+// retryWait is how long a send that failed after its stamp was taken waits
+// before it is tried again: one probe interval. The caller holds mu.
+func (g *Gateway) retryWait() time.Duration {
+	if wait := g.interval(); wait > 0 {
+		return wait
+	}
+	return max(g.cfg.Probe, DefaultProbe)
 }
 
 // handover takes a handover of the peer's: sealed under suite 1, opened,
@@ -1443,6 +1483,8 @@ func (g *Gateway) handover(r *record.Batch) {
 		g.Counters.HandoverLate.Add(1)
 	case HandoverConflict:
 		g.Counters.HandoverConflict.Add(1)
+	case HandoverSkipped:
+		g.Counters.Skipped.Add(1)
 	default:
 		g.Counters.BadHandover.Add(1)
 	}

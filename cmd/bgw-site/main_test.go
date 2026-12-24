@@ -457,7 +457,10 @@ func TestConfigRefused(t *testing.T) {
 	}
 	with := func(n m, k string, v any) m { n[k] = v; return n }
 	for name, nets := range map[string][]m{
-		"a name that proves nothing": {with(base(), "topic", "tm_bgw_link")},
+		"a name that proves nothing":                {with(base(), "topic", "tm_bgw_link")},
+		"a name that is not provable, with a plane": {with(with(base(), "topic", "tm_pt_short"), "plane", m{"topic": "lane"})},
+		"a name that is not provable, in the clear": {with(with(base(), "topic", "tm_pt_short"), "allow_clear_topic", true)},
+		"a period over a day":                       {with(base(), "link", m{"period": "24h0m1s"})},
 		"two networks under one plane name": {with(with(base(), "allow_clear_topic", true), "plane", m{"topic": "lane"}),
 			with(with(second(), "allow_clear_topic", true), "plane", m{"topic": "lane"})},
 		"a carry name over 64 bytes":       {with(with(base(), "allow_clear_topic", true), "plane", m{"topic": strings.Repeat("c", 65)})},

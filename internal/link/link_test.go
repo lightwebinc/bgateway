@@ -1366,6 +1366,43 @@ func TestHandover(t *testing.T) {
 	if sent, err := a.g.Hand(ctx, h); sent || err != nil || used(a) != spent+1 {
 		t.Fatalf("the same period handed twice on a stream: %v %v", sent, err)
 	}
+	// A stream that is not proven is handed nothing: the proof is read
+	// under the lock that seals for the stream, and no stamp is spent.
+	late := *h
+	late.Period = 50
+	a.g.mu.Lock()
+	a.g.proven = false
+	a.g.mu.Unlock()
+	if sent, err := a.g.Hand(ctx, &late); sent || err != nil || used(a) != spent+1 {
+		t.Fatalf("a handover on a stream that is not proven: %v %v", sent, err)
+	}
+	a.g.mu.Lock()
+	a.g.proven = true
+	a.g.mu.Unlock()
+	// A handover that could not be written, its stamp spent, is not tried
+	// again at once: an interval later it is.
+	a.g.wmu.Lock()
+	good := a.g.w
+	a.g.w = failing{}
+	a.g.wmu.Unlock()
+	if sent, err := a.g.Hand(ctx, &late); sent || err == nil || used(a) != spent+2 {
+		t.Fatalf("a handover that cannot be written: %v %v", sent, err)
+	}
+	a.g.wmu.Lock()
+	a.g.w = good
+	a.g.wmu.Unlock()
+	if sent, err := a.g.Hand(ctx, &late); sent || err != nil || used(a) != spent+2 {
+		t.Fatalf("a failed handover tried again at once: %v %v", sent, err)
+	}
+	ck.Add(DefaultProbe - time.Second)
+	if sent, _ := a.g.Hand(ctx, &late); sent {
+		t.Fatal("a failed handover tried again inside the interval")
+	}
+	ck.Add(time.Second)
+	if sent, err := a.g.Hand(ctx, &late); !sent || err != nil {
+		t.Fatalf("a failed handover an interval later: %v %v", sent, err)
+	}
+	wait(t, "the late handover", func() bool { return b.g.Counters.Handovers.Load() == 2 })
 	// Each verdict has its counter.
 	cn := &b.g.Counters
 	for i, v := range []Verdict{HandoverKept, HandoverLate, HandoverConflict, HandoverBad} {
@@ -1408,7 +1445,7 @@ func TestHandover(t *testing.T) {
 	wait(t, "a handover nobody takes", func() bool { return a.g.Counters.Skipped.Load() == 1 })
 	mu.Lock()
 	defer mu.Unlock()
-	if len(got) != 5 {
-		t.Fatalf("%d handovers reached the taker, want 5", len(got))
+	if len(got) != 6 {
+		t.Fatalf("%d handovers reached the taker, want 6", len(got))
 	}
 }

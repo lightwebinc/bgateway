@@ -255,9 +255,10 @@ func TestInterestConfig(t *testing.T) {
 
 	var id [32]byte
 	id[0] = 0xab
-	static := &ready{cfg: &network{Topic: "tm_short", AllowClearTopic: true}, network: id}
-	if got := wanted(static); len(got) != 1 || got[0] != "tm_short" {
-		t.Fatalf("a static network on the topic wants %v", got)
+	name := "tm_pt_" + strings.Repeat("ab", 32) + "_0"
+	static := &ready{cfg: &network{Topic: name, AllowClearTopic: true}, network: id}
+	if got := wanted(static); len(got) != 0 {
+		t.Fatalf("a network with no carry name wants %v", got)
 	}
 	static.cfg.Plane.Topic = "lane"
 	if got := wanted(static); len(got) != 1 || got[0] != "lane" {
@@ -267,8 +268,13 @@ func TestInterestConfig(t *testing.T) {
 	if got := wanted(static); len(got) != 1 || got[0] != "lane" {
 		t.Fatalf("a sealed topic under a carry name: %v", got)
 	}
-	static.cfg.Plane.Topic, static.cfg.Topic = "", strings.Repeat("t", 65)
+	// A name that only starts like a provable one: its topic is not used,
+	// whatever the plane says, and the start says so.
+	static.cfg.Topic = "tm_pt_short"
 	if got := wanted(static); len(got) != 0 {
-		t.Fatalf("a network with no carry name wants %v", got)
+		t.Fatalf("a network whose name is not provable wants %v", got)
+	}
+	if got := topicWarnings(&config{Networks: []network{*static.cfg, {Name: "red", Topic: name}}}); len(got) != 1 || !strings.Contains(got[0], "tm_pt_short") || !strings.Contains(got[0], "not used") {
+		t.Fatalf("the warnings: %q", got)
 	}
 }

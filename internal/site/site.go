@@ -320,6 +320,7 @@ type Counters struct {
 	// Locators.
 	// Sealing to the topic.
 	HandoversSent    atomic.Uint64 // period secrets handed to members, one a member and stream
+	HandoverErrors   atomic.Uint64 // handovers that could not be signed or written: tried again an interval later
 	TopicKeysDropped atomic.Uint64 // period keys of other senders destroyed: ended, their sender gone, or one too many
 	RunsStarted      atomic.Uint64 // runs of this gateway's own period keys started
 
@@ -622,6 +623,17 @@ func (n *Network) newPeer(tp fwd.Peer) (*peer, error) {
 			return nil, err
 		}
 	}
+	// The peer's period secrets for its topic traffic. The key is derived
+	// with the peer as its sender: a link takes its peer's carriers only.
+	// A network that does not use its topic has no checker to open with
+	// and nothing that destroys keys on schedule: it takes no handover,
+	// and the link skips and counts one that comes (link_skipped).
+	take := func(h *record.Handover) link.Verdict {
+		if n.chk == nil {
+			return link.HandoverSkipped
+		}
+		return n.keys.take(tp.Key, n.network, h, cfg.Now())
+	}
 	g, err := link.New(link.Config{
 		Wallet: cfg.Wallet, Originator: cfg.Originator, Identity: cfg.Identity, Peer: tp.Key, Network: n.network,
 		Verifier: cfg.Verifier, Stamps: cfg.Stamps, Answer: p.answer, Period: time.Duration(n.period.Load()), Seq: &n.seq, Now: cfg.Now,
@@ -632,11 +644,8 @@ func (n *Network) newPeer(tp fwd.Peer) (*peer, error) {
 		Logf: func(format string, args ...any) {
 			cfg.Logf("the link with %x: "+format, append([]any{tp.Key[:8]}, args...)...)
 		},
-		Deliver: func(pkts [][]byte) { n.deliver(tp.Key, pkts, p.in) },
-		// The peer's period secrets for its topic traffic. The key is
-		// derived with the peer as its sender: a link takes its peer's
-		// carriers only.
-		Handover: func(h *record.Handover) link.Verdict { return n.keys.take(tp.Key, n.network, h, cfg.Now()) },
+		Deliver:  func(pkts [][]byte) { n.deliver(tp.Key, pkts, p.in) },
+		Handover: take,
 	})
 	if err != nil {
 		return nil, err

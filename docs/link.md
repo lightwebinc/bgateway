@@ -127,8 +127,11 @@ The sealing suites of the batch record:
 A handover the link takes is counted by what its taker said: `handovers`
 (a new key), `handover_kept` (already held), `handover_late` (the period
 has ended), `handover_conflict` (the period is held with another secret),
-`bad_handover` (it does not parse, or it ends too far ahead). A handover
-is sent on a proven stream only, and once a stream for each period.
+`bad_handover` (it does not parse, or it ends too far ahead), `skipped`
+(the taker holds no topic keys). A handover is sent on a proven stream
+only, and once a stream for each period. One whose stamp was taken and
+that could then not be signed or written waits one probe interval before
+it is tried again, as an offer does.
 
 The offer is the body of payload type 2, 87 bytes:
 

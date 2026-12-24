@@ -280,6 +280,15 @@ func (c *Checker) AddSheet(ctx context.Context, proof []byte) (chainhash.Hash, *
 }
 
 func (c *Checker) add(ctx context.Context, proof []byte) (*postage.Sheet, *Refusal) {
+	s, r, why := c.prove(ctx, proof)
+	if s == nil {
+		return nil, c.refuse(r, "%s", why)
+	}
+	return s, nil
+}
+
+// prove checks a sheet and holds it, or says why not. It counts nothing.
+func (c *Checker) prove(ctx context.Context, proof []byte) (*postage.Sheet, Reason, string) {
 	s, code, why := c.cfg.Verifier.AddSheet(ctx, proof, c.p)
 	if code != verify.Verified {
 		r := BadSheet
@@ -289,10 +298,10 @@ func (c *Checker) add(ctx context.Context, proof []byte) (*postage.Sheet, *Refus
 		case verify.Error:
 			r = Unavailable
 		}
-		return nil, c.refuse(r, "%s: %s", code, why)
+		return nil, r, fmt.Sprintf("%s: %s", code, why)
 	}
 	c.hold(s)
-	return s, nil
+	return s, 0, ""
 }
 
 func (c *Checker) hold(s *postage.Sheet) {
@@ -377,6 +386,7 @@ func (c *Checker) Check(ctx context.Context, obj []byte, network [32]byte) (*Bat
 	// a suite the topic does not carry, a period key that is not held.
 	var pkts [][]byte
 	var key Opener
+	noKey := false
 	switch rec.Suite {
 	case record.SuiteNone:
 		if c.cfg.Clear != nil && !c.cfg.Clear() {
@@ -389,11 +399,8 @@ func (c *Checker) Check(ctx context.Context, obj []byte, network [32]byte) (*Bat
 		if c.cfg.Key == nil {
 			return nil, c.refuse(Sealed, "suite %d", rec.Suite)
 		}
-		if key = c.cfg.Key(pub, [record.KeyRefSuite2]byte(rec.KeyRef)); key == nil {
-			r := c.refuse(NoKey, "no key for %x", rec.KeyRef)
-			r.Publisher, r.Claimed = pub, true
-			return nil, r
-		}
+		key = c.cfg.Key(pub, [record.KeyRefSuite2]byte(rec.KeyRef))
+		noKey = key == nil
 	default:
 		return nil, c.refuse(Sealed, "suite %d", rec.Suite)
 	}
@@ -401,35 +408,58 @@ func (c *Checker) Check(ctx context.Context, obj []byte, network [32]byte) (*Bat
 		r.Sheet, r.Publisher, r.Claimed = pk.Sheet, pub, true
 		return r
 	}
-	c.mu.RLock()
-	s := c.held[pk.Sheet]
-	until, bad := c.bad[pk.Sheet]
-	c.mu.RUnlock()
-	if s == nil {
-		src := tx.Inputs[0].SourceTransaction
-		switch {
-		case src == nil:
-			return nil, claim(c.refuse(Miss, "sheet %s is not held", pk.Sheet))
-		case src.MerklePath == nil:
-			return nil, claim(c.refuse(BadSheet, "the sheet came with no Merkle path"))
-		case bad && c.cfg.Now().Before(until):
-			return nil, claim(c.refuse(BadSheet, "sheet %s was refused a moment ago", pk.Sheet))
-		}
-		// The sheet came with the object: check it, once, and hold it.
-		proof, err := src.AtomicBEEF(false)
-		if err != nil {
-			return nil, claim(c.refuse(BadSheet, "%v", err))
-		}
-		var r *Refusal
-		if s, r = c.add(ctx, proof); r != nil {
-			if r.Reason != Unavailable {
-				c.remember(pk.Sheet, r.Reason == BadSheet)
+	// The sheet: held, or come with the object and then checked on its own
+	// Merkle proof, once, and held.
+	var s *postage.Sheet
+	sheet := func(refuse func(Reason, string, ...any) *Refusal) *Refusal {
+		c.mu.RLock()
+		s = c.held[pk.Sheet]
+		until, bad := c.bad[pk.Sheet]
+		c.mu.RUnlock()
+		if s == nil {
+			src := tx.Inputs[0].SourceTransaction
+			switch {
+			case src == nil:
+				return claim(refuse(Miss, "sheet %s is not held", pk.Sheet))
+			case src.MerklePath == nil:
+				return claim(refuse(BadSheet, "the sheet came with no Merkle path"))
+			case bad && c.cfg.Now().Before(until):
+				return claim(refuse(BadSheet, "sheet %s was refused a moment ago", pk.Sheet))
 			}
-			return nil, claim(r)
+			// The sheet came with the object: check it, once, and hold it.
+			proof, err := src.AtomicBEEF(false)
+			if err != nil {
+				return claim(refuse(BadSheet, "%v", err))
+			}
+			var r Reason
+			var why string
+			if s, r, why = c.prove(ctx, proof); s == nil {
+				if r != Unavailable {
+					c.remember(pk.Sheet, r == BadSheet)
+				}
+				return claim(refuse(r, "%s", why))
+			}
+			if s.ID() != pk.Sheet {
+				return claim(refuse(BadSheet, "the sheet that came is not the one the carrier spends"))
+			}
 		}
-		if s.ID() != pk.Sheet {
-			return nil, claim(c.refuse(BadSheet, "the sheet that came is not the one the carrier spends"))
-		}
+		return nil
+	}
+	if noKey {
+		// The stamp is not looked at and stays unused. A sheet that rides
+		// the batch is taken all the same: it is proven by its own Merkle
+		// path, whoever holds a key, and it costs this check once a sheet,
+		// as it does for a batch that opens. Without it the batches that
+		// follow the handover would wait for the next one that carries it.
+		// What is wrong with the sheet is not this batch's refusal, and is
+		// not counted as one.
+		_ = sheet(func(r Reason, _ string, _ ...any) *Refusal { return &Refusal{Reason: r} })
+		r := c.refuse(NoKey, "no key for %x", rec.KeyRef)
+		r.Publisher, r.Claimed = pub, true
+		return nil, r
+	}
+	if r := sheet(c.refuse); r != nil {
+		return nil, r
 	}
 	st, code, why := c.cfg.Verifier.CheckOn(ctx, s, raw, c.p)
 	if code != verify.Verified {

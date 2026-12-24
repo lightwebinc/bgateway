@@ -69,11 +69,15 @@ type stamps struct {
 	key   [16]byte
 	next  uint32
 	n     uint32
+	fail  error // what Next answers, when set: no stamp is taken
 }
 
 func (s *stamps) Next(context.Context) (link.Stamp, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.fail != nil {
+		return link.Stamp{}, s.fail
+	}
 	if s.next >= s.n {
 		return link.Stamp{}, fmt.Errorf("%w: out of stamps", link.ErrStamps)
 	}
@@ -117,6 +121,7 @@ type world struct {
 	now    func() time.Time // the clock; nil is the wall clock
 	period time.Duration    // the period; zero is the default
 	logf   func(format string, args ...any)
+	carry  string // the carry name of the next gateway made; empty is none
 }
 
 type gw struct {
@@ -224,7 +229,7 @@ func (w *world) network(g *gw, t *grants.Table, clearTopic bool, copies ...strin
 	}
 	n, err := New(Config{Topic: g.network, Wallet: g.w, Originator: orig, Identity: g.id, Table: tab, Now: w.now, Period: w.period, Logf: w.logf,
 		Verifier: &postage.Verifier{Headers: w.tr, MaxBytes: stamp.MaxProof, Policy: postage.Policy{MinValue: 1, MaxAge: 144, MinConf: 1, Seen: used}},
-		Stamps:   g.st, Device: g.dev, MTU: 1280, Address: addr, ClearTopic: clearTopic, OwnerBarsClearTopic: w.bars, Plane: Plane{Copies: copies, MaxConnections: w.conns, Shared: w.shared},
+		Stamps:   g.st, Device: g.dev, MTU: 1280, Address: addr, ClearTopic: clearTopic, OwnerBarsClearTopic: w.bars, Plane: Plane{Topic: w.carry, Copies: copies, MaxConnections: w.conns, Shared: w.shared},
 		Retry: retry, BatchWait: time.Millisecond, LinkListener: g.ll, DeliverListener: g.dl, Meter: g.tap, Group: w.group, Probe: w.probe, Draw: w.draw})
 	if err != nil {
 		w.t.Fatal(err)

@@ -34,7 +34,8 @@ func sealedObj(tb testing.TB, p *pub, s *seal.TopicSender, st Stamp, network [32
 // memberKey is the key a member derives from the sender's handover.
 func memberKey(tb testing.TB, s *seal.TopicSender, publisher [33]byte, network [32]byte) *seal.TopicKey {
 	tb.Helper()
-	period, hand, _ := s.Current()
+	var hand [seal.HandLen]byte
+	period, _ := s.Current(&hand)
 	k, err := seal.OpenOnly(&hand, seal.TopicNames{Publisher: publisher, Network: network, Run: s.Run(), Period: period})
 	if err != nil {
 		tb.Fatal(err)
@@ -152,5 +153,50 @@ func TestSealedTopic(t *testing.T) {
 	plainChecker := newChecker(t, tr, nil)
 	if _, r := plainChecker.Check(ctx, sealedObj(t, p, sender, at(6), net1, pk, true), net1); r == nil || r.Reason != Sealed {
 		t.Fatalf("a checker with no keys: %v", r)
+	}
+}
+
+// TestSealedSheetBeforeKey: the batch that carries a sender's sheet may come
+// before the sender's handover does. It is refused for want of the key, and
+// its sheet is taken all the same: the batches after the handover, which do
+// not carry the sheet, are then delivered and do not wait for the next one
+// that does.
+func TestSealedSheetBeforeKey(t *testing.T) {
+	ctx := context.Background()
+	tr := &goldentest.Tracker{Roots: map[uint32]string{}, Tip: 1000}
+	p := newPub(t, tr, 0x63)
+	st := p.sheet(t, 16)
+	at := func(v uint32) Stamp { s := st; s.Vout = v; return s }
+	var count atomic.Uint64
+	sender, err := seal.NewTopicSender(p.id, net1, &count)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var held atomic.Pointer[seal.TopicKey]
+	c := newChecker(t, tr, func(cfg *Config) {
+		cfg.Key = func([33]byte, [record.KeyRefSuite2]byte) Opener {
+			if k := held.Load(); k != nil {
+				return k
+			}
+			return nil
+		}
+	})
+	first := sealedObj(t, p, sender, at(0), net1, packets(1, 60), true)
+	bare := sealedObj(t, p, sender, at(1), net1, packets(1, 61), false)
+	if _, r := c.Check(ctx, bare, net1); r == nil || r.Reason != NoKey || c.Counters.Sheets.Load() != 0 {
+		t.Fatalf("a batch with no key and no sheet: %v", r)
+	}
+	if _, r := c.Check(ctx, first, net1); r == nil || r.Reason != NoKey {
+		t.Fatalf("the batch that carries the sheet, before the key: %v", r)
+	}
+	if c.Counters.Sheets.Load() != 1 || c.Counters.Refused[Miss].Load() != 0 || c.Counters.Refused[BadSheet].Load() != 0 {
+		t.Fatalf("%d sheets taken from a batch with no key", c.Counters.Sheets.Load())
+	}
+	held.Store(memberKey(t, sender, p.id, net1))
+	later := sealedObj(t, p, sender, at(2), net1, packets(1, 62), false)
+	for i, obj := range [][]byte{later, bare, first} {
+		if b, r := c.Check(ctx, obj, net1); r != nil || b == nil {
+			t.Fatalf("batch %d after the handover: %v", i, r)
+		}
 	}
 }

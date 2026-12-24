@@ -3,6 +3,7 @@ package seal
 import (
 	"bufio"
 	"bytes"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"math"
@@ -59,8 +60,8 @@ func TestTopicVector(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Equal(s.cur.key[:], v["k1"]) {
-		t.Fatalf("K(1) %x, want %x", s.cur.key, v["k1"])
+	if s.cur.mark != sha256.Sum256(v["k1"]) {
+		t.Fatalf("K(1) is not %x", v["k1"])
 	}
 	if got := nonce(7); !bytes.Equal(got, v["nonce7"]) {
 		t.Fatalf("nonce %x", got)
@@ -93,7 +94,7 @@ func TestTopicVector(t *testing.T) {
 	var h1 [HandLen]byte
 	copy(h1[:], v["h1"])
 	k, err := OpenOnly(&h1, n1)
-	if err != nil || !bytes.Equal(k.k[:], v["k1"]) {
+	if err != nil || k.mark != sha256.Sum256(v["k1"]) {
 		t.Fatalf("the member's K(1): %v", err)
 	}
 	if got, err := k.Open(7, v["aad"], v["sealed7"]); err != nil || !bytes.Equal(got, v["plain"]) {
@@ -103,9 +104,10 @@ func TestTopicVector(t *testing.T) {
 	if err := s.Step(); err != nil {
 		t.Fatal(err)
 	}
-	p, hand, ok := s.Current()
-	if !ok || p != 2 || !bytes.Equal(hand[:], v["h2"]) || !bytes.Equal(s.cur.key[:], v["k2"]) {
-		t.Fatalf("period %d: H %x K %x", p, hand, s.cur.key)
+	var hand [HandLen]byte
+	p, ok := s.Current(&hand)
+	if !ok || p != 2 || !bytes.Equal(hand[:], v["h2"]) || s.cur.mark != sha256.Sum256(v["k2"]) {
+		t.Fatalf("period %d: H %x", p, hand)
 	}
 	ho := record.Handover{Run: s.Run(), Period: p, Hand: hand, NotAfter: 1798765432}
 	if !bytes.Equal(ho.Bytes(), v["handover"]) {
@@ -186,7 +188,7 @@ func TestTopicKeyNames(t *testing.T) {
 		t.Error("one derivation gives two keys")
 	}
 	again.Forget()
-	if again.k != ([32]byte{}) || again.Equal(base) {
+	if again.mark != ([32]byte{}) || again.Equal(base) {
 		t.Error("a forgotten key keeps its bytes")
 	}
 	if _, err := again.Open(7, v["aad"], v["sealed7"]); !errors.Is(err, ErrOpen) {
@@ -209,7 +211,7 @@ func TestTopicSender(t *testing.T) {
 		t.Fatal(err)
 	}
 	b, _ := NewTopicSender(pub, net, &count)
-	if a.Run() == b.Run() || a.cur.key == b.cur.key || a.cur.hand == b.cur.hand {
+	if a.Run() == b.Run() || a.cur.mark == b.cur.mark || a.cur.hand == b.cur.hand {
 		t.Fatal("two runs share an id or a secret")
 	}
 	seen := map[uint64]bool{}
@@ -229,28 +231,29 @@ func TestTopicSender(t *testing.T) {
 	}
 	// No next period until it is prepared; then one, and the same until
 	// the step.
-	if _, _, ok := a.Next(); ok {
+	if _, ok := a.Next(nil); ok {
 		t.Fatal("a next period before it was prepared")
 	}
 	if err := a.Prepare(); err != nil {
 		t.Fatal(err)
 	}
-	p, h, ok := a.Next()
+	var h, again [HandLen]byte
+	p, ok := a.Next(&h)
 	if !ok || p != 2 || h == a.cur.hand || h == ([HandLen]byte{}) {
 		t.Fatalf("next period %d", p)
 	}
 	_ = a.Prepare()
-	if _, again, _ := a.Next(); again != h {
+	if a.Next(&again); again != h {
 		t.Fatal("preparing twice drew twice")
 	}
 	old := a.cur
 	if err := a.Step(); err != nil {
 		t.Fatal(err)
 	}
-	if old.hand != ([HandLen]byte{}) || old.key != ([32]byte{}) || old.aead != nil {
+	if old.hand != ([HandLen]byte{}) || old.mark != ([32]byte{}) || old.aead != nil {
 		t.Fatal("the period before was not destroyed")
 	}
-	if p, got, _ := a.Current(); p != 2 || got != h {
+	if p, _ := a.Current(&again); p != 2 || again != h {
 		t.Fatal("the step did not move to the prepared period")
 	}
 	// A spent key seals nothing and draws no seq.
@@ -277,13 +280,13 @@ func TestTopicSender(t *testing.T) {
 	}
 	cur := b.cur
 	b.Destroy()
-	if cur.hand != ([HandLen]byte{}) || cur.key != ([32]byte{}) {
+	if cur.hand != ([HandLen]byte{}) || cur.mark != ([32]byte{}) {
 		t.Fatal("a destroyed sender keeps its secrets")
 	}
 	if _, _, _, err := b.Seal(record.Magic2, 1, []byte{1}); !errors.Is(err, ErrGone) {
 		t.Fatalf("a destroyed sender sealed: %v", err)
 	}
-	if _, _, ok := b.Current(); ok {
+	if _, ok := b.Current(&again); ok || again != h {
 		t.Fatal("a destroyed sender hands a secret")
 	}
 }

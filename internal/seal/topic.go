@@ -75,12 +75,17 @@ func (n TopicNames) KeyRef() []byte {
 
 // topicKey derives a period's key from its hand secret:
 // HKDF-Expand(hand, label | suite | publisher | network | run | period).
-func topicKey(hand *[HandLen]byte, n TopicNames) (key [32]byte, aead cipher.AEAD, err error) {
+// It returns the cipher under the key and the key's mark, its SHA-256: two
+// keys are told apart by their marks, and the key's own bytes are
+// overwritten before it returns.
+func topicKey(hand *[HandLen]byte, n TopicNames) (mark [32]byte, aead cipher.AEAD, err error) {
+	var key [32]byte
+	defer clear(key[:])
 	if n.Period == 0 {
-		return key, nil, fmt.Errorf("%w: period zero", ErrKey)
+		return mark, nil, fmt.Errorf("%w: period zero", ErrKey)
 	}
 	if _, err := bguard.ParsePubKey(n.Publisher[:]); err != nil {
-		return key, nil, fmt.Errorf("%w: %v", ErrKey, err)
+		return mark, nil, fmt.Errorf("%w: %v", ErrKey, err)
 	}
 	info := make([]byte, 0, len(TopicLabel)+1+33+32+TopicKeyRefLen)
 	info = append(info, TopicLabel...)
@@ -90,7 +95,7 @@ func topicKey(hand *[HandLen]byte, n TopicNames) (key [32]byte, aead cipher.AEAD
 	info = append(info, n.KeyRef()...)
 	okm, err := hkdf.Expand(sha256.New, hand[:], string(info), 32)
 	if err != nil {
-		return key, nil, fmt.Errorf("seal: expand: %w", err)
+		return mark, nil, fmt.Errorf("seal: expand: %w", err)
 	}
 	copy(key[:], okm)
 	clear(okm)
@@ -99,16 +104,15 @@ func topicKey(hand *[HandLen]byte, n TopicNames) (key [32]byte, aead cipher.AEAD
 		aead, err = cipher.NewGCM(block)
 	}
 	if err != nil {
-		clear(key[:])
-		return key, nil, fmt.Errorf("seal: cipher: %w", err)
+		return mark, nil, fmt.Errorf("seal: cipher: %w", err)
 	}
-	return key, aead, nil
+	return sha256.Sum256(key[:]), aead, nil
 }
 
 // TopicKey is a period key as a member holds it: it opens, and has no way
 // to seal. It is not safe for use while Forget runs.
 type TopicKey struct {
-	k    [32]byte
+	mark [32]byte // SHA-256 of the key: what Equal compares
 	aead cipher.AEAD
 }
 
@@ -116,11 +120,11 @@ type TopicKey struct {
 // n names the sender as the carrier's signature proved it. The caller
 // clears hand.
 func OpenOnly(hand *[HandLen]byte, n TopicNames) (*TopicKey, error) {
-	k, aead, err := topicKey(hand, n)
+	mark, aead, err := topicKey(hand, n)
 	if err != nil {
 		return nil, err
 	}
-	return &TopicKey{k: k, aead: aead}, nil
+	return &TopicKey{mark: mark, aead: aead}, nil
 }
 
 // Open returns the body, or ErrOpen.
@@ -137,14 +141,14 @@ func (k *TopicKey) Open(seq uint64, aad, sealed []byte) ([]byte, error) {
 
 // Equal reports whether two keys are the same key.
 func (k *TopicKey) Equal(o *TopicKey) bool {
-	return k != nil && o != nil && k.aead != nil && o.aead != nil && subtle.ConstantTimeCompare(k.k[:], o.k[:]) == 1
+	return k != nil && o != nil && k.aead != nil && o.aead != nil && subtle.ConstantTimeCompare(k.mark[:], o.mark[:]) == 1
 }
 
-// Forget overwrites the key and makes it unusable. The cipher's own copy is
-// left to the collector: Go gives no way to clear it.
+// Forget makes the key unusable. The key's bytes live in the cipher alone,
+// and that copy is left to the collector: Go gives no way to clear it.
 func (k *TopicKey) Forget() {
 	if k != nil {
-		clear(k.k[:])
+		clear(k.mark[:])
 		k.aead = nil
 	}
 }
@@ -153,7 +157,7 @@ func (k *TopicKey) Forget() {
 type sending struct {
 	period uint32
 	hand   [HandLen]byte
-	key    [32]byte
+	mark   [32]byte
 	aead   cipher.AEAD
 	blocks uint64
 }
@@ -161,7 +165,7 @@ type sending struct {
 func (p *sending) destroy() {
 	if p != nil {
 		clear(p.hand[:])
-		clear(p.key[:])
+		clear(p.mark[:])
 		p.aead = nil
 	}
 }
@@ -218,7 +222,7 @@ func (s *TopicSender) draw(period uint32) (*sending, error) {
 		return nil, fmt.Errorf("seal: hand secret: %w", err)
 	}
 	var err error
-	if p.key, p.aead, err = topicKey(&p.hand, s.names(period)); err != nil {
+	if p.mark, p.aead, err = topicKey(&p.hand, s.names(period)); err != nil {
 		p.destroy()
 		return nil, err
 	}
@@ -228,25 +232,32 @@ func (s *TopicSender) draw(period uint32) (*sending, error) {
 // Run is the run id.
 func (s *TopicSender) Run() [RunIDLen]byte { return s.run }
 
-// Current is the period sealed under now and its hand secret, for a
-// handover. The caller clears the copy.
-func (s *TopicSender) Current() (period uint32, hand [HandLen]byte, ok bool) {
+// Current is the period sealed under now. Its hand secret, for a handover,
+// is written into hand when that is not nil: the one copy made, which the
+// caller owns and clears.
+func (s *TopicSender) Current(hand *[HandLen]byte) (period uint32, ok bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.gone {
-		return 0, hand, false
+		return 0, false
 	}
-	return s.cur.period, s.cur.hand, true
+	if hand != nil {
+		*hand = s.cur.hand
+	}
+	return s.cur.period, true
 }
 
 // Next is the prepared next period and its hand secret, if there is one.
-func (s *TopicSender) Next() (period uint32, hand [HandLen]byte, ok bool) {
+func (s *TopicSender) Next(hand *[HandLen]byte) (period uint32, ok bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.gone || s.next == nil {
-		return 0, hand, false
+		return 0, false
 	}
-	return s.next.period, s.next.hand, true
+	if hand != nil {
+		*hand = s.next.hand
+	}
+	return s.next.period, true
 }
 
 // Prepare draws the next period's secret, once.

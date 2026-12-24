@@ -301,12 +301,21 @@ func (n *Network) sealTurn(ctx context.Context) {
 	}
 	run, err := n.advance(now)
 	if err == nil {
-		if p, hand, ok := run.Current(); ok && n.send.end.Sub(now) > link.Skew {
-			hs = append(hs, record.Handover{Run: run.Run(), Period: p, Hand: hand, NotAfter: unixCeil(n.send.end)})
+		// Each secret is copied once, into the handover that is cleared
+		// when this turn ends.
+		hs = make([]record.Handover, 2)
+		k := 0
+		if n.send.end.Sub(now) > link.Skew {
+			if p, ok := run.Current(&hs[k].Hand); ok {
+				hs[k].Run, hs[k].Period, hs[k].NotAfter = run.Run(), p, unixCeil(n.send.end)
+				k++
+			}
 		}
-		if p, hand, ok := run.Next(); ok {
-			hs = append(hs, record.Handover{Run: run.Run(), Period: p, Hand: hand, NotAfter: unixCeil(n.send.nextEnd)})
+		if p, ok := run.Next(&hs[k].Hand); ok {
+			hs[k].Run, hs[k].Period, hs[k].NotAfter = run.Run(), p, unixCeil(n.send.nextEnd)
+			k++
 		}
+		hs = hs[:k]
 	}
 	n.send.mu.Unlock()
 	if len(hs) == 0 || !n.Member(n.cfg.Identity, now) {
@@ -326,6 +335,11 @@ func (n *Network) sealTurn(ctx context.Context) {
 			case errors.Is(err, link.ErrStamps):
 				n.fail(err)
 				return
+			case err != nil:
+				// The link waits an interval before it tries this peer
+				// again: a write that keeps failing costs one stamp an
+				// interval.
+				n.Counters.HandoverErrors.Add(1)
 			}
 		}
 	}
