@@ -60,8 +60,9 @@ const (
 	pE      = "2001:db8:e::10"
 )
 
-func bgrant(net [32]byte, g *gw, role uint8, prefixes ...string) *vrec.Grant {
-	v := &vrec.Grant{Network: net, Member: g.id, Role: role, Evidence: vrec.EvidenceGrant, Expiry: farAway, Sequence: 1}
+// bgrant is the owner's grant to g, naming its site.
+func bgrant(net [32]byte, g *gw, site string, role uint8, prefixes ...string) *vrec.Grant {
+	v := &vrec.Grant{Network: net, Member: g.id, Site: []byte(site), Role: role, Evidence: vrec.EvidenceGrant, Expiry: farAway, Sequence: 1}
 	for _, p := range prefixes {
 		v.Prefixes = append(v.Prefixes, vrec.Prefix{Prefix: netip.MustParsePrefix(p), MaxLen: 64})
 	}
@@ -73,7 +74,8 @@ func broute(net [32]byte, g *gw, site string, peer *[32]byte, prefixes ...string
 		Locators:  []vrec.Locator{{Addr: g.locator(), Priority: 1, Weight: 1, Transport: vrec.TransportLink}},
 		Authority: []vrec.Authority{{Kind: vrec.EvidenceGrant}}}
 	if peer != nil {
-		r.Site, r.Authority = nil, []vrec.Authority{{Kind: vrec.EvidencePeering, Evidence: peer[:]}}
+		// A route by peering names its gateway's grant site too.
+		r.Authority = []vrec.Authority{{Kind: vrec.EvidencePeering, Evidence: peer[:]}}
 	}
 	for _, p := range prefixes {
 		r.Prefixes = append(r.Prefixes, vrec.Prefix{Prefix: netip.MustParsePrefix(p)})
@@ -141,11 +143,11 @@ func (f *borders) table(g *gw, st bstate) *fwd.Table {
 	}
 	switch f.netOf(g) {
 	case f.x:
-		gs = []*vrec.Grant{bgrant(f.x, f.m, vrec.RoleGateway, "2001:db8:a::/48"), bgrant(f.x, f.bx, role, "2001:db8:b0::/48")}
+		gs = []*vrec.Grant{bgrant(f.x, f.m, "xm", vrec.RoleGateway, "2001:db8:a::/48"), bgrant(f.x, f.bx, "xb", role, "2001:db8:b0::/48")}
 		rs = []*vrec.Route{broute(f.x, f.m, "xm", nil, "2001:db8:a::/64"), broute(f.x, f.bx, "xb", nil, "2001:db8:b0::/64"),
-			broute(f.x, f.bx, "", &f.y, "2001:db8:c::/64")}
+			broute(f.x, f.bx, "xb", &f.y, "2001:db8:c::/64")}
 		if st.xImportsE {
-			rs[2] = broute(f.x, f.bx, "", &f.y, "2001:db8:c::/64", "2001:db8:e::/64")
+			rs[2] = broute(f.x, f.bx, "xb", &f.y, "2001:db8:c::/64", "2001:db8:e::/64")
 		}
 		pair(f.x, f.y)
 		if st.clash {
@@ -156,15 +158,15 @@ func (f *borders) table(g *gw, st bstate) *fwd.Table {
 		if byRole == 0 {
 			byRole = vrec.RoleBorder
 		}
-		if st.nMate {
+		if st.nMate { // the owner puts n in by's site
 			nSite = "yb"
 		}
-		gs = []*vrec.Grant{bgrant(f.y, f.by, byRole, "2001:db8:b1::/48"), bgrant(f.y, f.n, vrec.RoleGateway, "2001:db8:c::/48", "2001:db8:c1::/48"),
-			bgrant(f.y, f.cy, vrec.RoleBorder, "2001:db8:d0::/48")}
+		gs = []*vrec.Grant{bgrant(f.y, f.by, "yb", byRole, "2001:db8:b1::/48"), bgrant(f.y, f.n, nSite, vrec.RoleGateway, "2001:db8:c::/48", "2001:db8:c1::/48"),
+			bgrant(f.y, f.cy, "yc", vrec.RoleBorder, "2001:db8:d0::/48")}
 		rs = []*vrec.Route{broute(f.y, f.by, "yb", nil, "2001:db8:b1::/64"), broute(f.y, f.n, nSite, nil, "2001:db8:c::/64", "2001:db8:c1::/64"),
-			broute(f.y, f.cy, "yc", nil, "2001:db8:d0::/64"), broute(f.y, f.by, "", &f.x, "2001:db8:a::/64", "2001:db8:b0::/64")}
+			broute(f.y, f.cy, "yc", nil, "2001:db8:d0::/64"), broute(f.y, f.by, "yb", &f.x, "2001:db8:a::/64", "2001:db8:b0::/64")}
 		if st.yz {
-			rs = append(rs, broute(f.y, f.cy, "", &f.z, "2001:db8:e::/64"))
+			rs = append(rs, broute(f.y, f.cy, "yc", &f.z, "2001:db8:e::/64"))
 		}
 		pair(f.y, f.x)
 		pair(f.y, f.z)
@@ -172,10 +174,10 @@ func (f *borders) table(g *gw, st bstate) *fwd.Table {
 			ps[len(ps)-1].Clash = true
 		}
 	case f.z:
-		gs = []*vrec.Grant{bgrant(f.z, f.cz, vrec.RoleBorder, "2001:db8:d1::/48"), bgrant(f.z, f.p, vrec.RoleGateway, "2001:db8:e::/48")}
+		gs = []*vrec.Grant{bgrant(f.z, f.cz, "zc", vrec.RoleBorder, "2001:db8:d1::/48"), bgrant(f.z, f.p, "zp", vrec.RoleGateway, "2001:db8:e::/48")}
 		rs = []*vrec.Route{broute(f.z, f.cz, "zc", nil, "2001:db8:d1::/64"), broute(f.z, f.p, "zp", nil, "2001:db8:e::/64")}
 		if st.yz {
-			rs = append(rs, broute(f.z, f.cz, "", &f.y, "2001:db8:c::/64"))
+			rs = append(rs, broute(f.z, f.cz, "zc", &f.y, "2001:db8:c::/64"))
 		}
 		pair(f.z, f.y)
 	}
@@ -507,11 +509,11 @@ func tableWithout(f *borders, g *gw, st bstate) *fwd.Table {
 	role := vrec.RoleBorder
 	switch f.netOf(g) {
 	case f.x:
-		return fwd.FromRecords([]*vrec.Grant{bgrant(f.x, f.m, vrec.RoleGateway, "2001:db8:a::/48"), bgrant(f.x, f.bx, role, "2001:db8:b0::/48")},
+		return fwd.FromRecords([]*vrec.Grant{bgrant(f.x, f.m, "xm", vrec.RoleGateway, "2001:db8:a::/48"), bgrant(f.x, f.bx, "xb", role, "2001:db8:b0::/48")},
 			[]*vrec.Route{broute(f.x, f.m, "xm", nil, "2001:db8:a::/64"), broute(f.x, f.bx, "xb", nil, "2001:db8:b0::/64")}, nil, g.id, 7)
 	default:
-		return fwd.FromRecords([]*vrec.Grant{bgrant(f.y, f.by, role, "2001:db8:b1::/48"), bgrant(f.y, f.n, vrec.RoleGateway, "2001:db8:c::/48", "2001:db8:c1::/48"),
-			bgrant(f.y, f.cy, role, "2001:db8:d0::/48")},
+		return fwd.FromRecords([]*vrec.Grant{bgrant(f.y, f.by, "yb", role, "2001:db8:b1::/48"), bgrant(f.y, f.n, "yn", vrec.RoleGateway, "2001:db8:c::/48", "2001:db8:c1::/48"),
+			bgrant(f.y, f.cy, "yc", role, "2001:db8:d0::/48")},
 			[]*vrec.Route{broute(f.y, f.by, "yb", nil, "2001:db8:b1::/64"), broute(f.y, f.n, "yn", nil, "2001:db8:c::/64", "2001:db8:c1::/64"),
 				broute(f.y, f.cy, "yc", nil, "2001:db8:d0::/64")}, nil, g.id, 7)
 	}

@@ -15,28 +15,28 @@ before this construction was built.
 
 | # | Fact | Where |
 |---|---|---|
-| A1 | Suite 1 is the only suite. Its salt is `bgateway seal v1`; the key is one HKDF-Expand block over suite, both one-time keys, both identities and the network | `internal/seal/seal.go:25`, `:28`, `:143`, `:148-155` |
+| A1 | Two sealing suites exist: suite 1 seals a link (`internal/seal/seal.go`), suite 2 the topic (`internal/seal/topic.go`). Suite 1's salt is `bgateway seal v1`; its key is one HKDF-Expand block over suite, both one-time keys, both identities and the network | `internal/record/batch.go:83-86`, `internal/seal/topic.go:28`, `internal/seal/seal.go:25`, `:28`, `:143`, `:148-155` |
 | A2 | The cipher is AES-256-GCM with the standard 12-byte nonce and 16-byte tag | `internal/seal/seal.go:161-166`, `internal/record/batch.go:65` |
 | A3 | The nonce is 4 zero bytes, then `seq` as 8 bytes | `internal/seal/seal.go:187-191` |
 | A4 | The associated data is magic, publisher, network, payload type, suite, key reference. `seq` is not in it: it is the nonce | `internal/seal/seal.go:178-185` |
 | A5 | A key cannot be cleared: `Forget` drops the cipher and leaves its copy of the key to the collector. `Zero` on a scalar is best effort | `internal/seal/seal.go:66-73`, `:172-174` |
 | A6 | The batch record has suite (0 to 255), key reference (0 to 64 bytes) and `seq` (1 or more; 0 is refused) | `internal/record/batch.go:19-23`, `:55`, `:121` |
-| A7 | A record of a suite the reader does not know still decodes: the suite switch has no default | `internal/record/batch.go:133-157` |
-| A8 | Payload type 3 is kept for the handover and has no code. Type 4 is the probe. An offer is never sealed, a probe always | `internal/record/batch.go:73-78`, `:159-167` |
-| A9 | A site gateway has one `seq` count for a network. Every link and the topic's publisher draw from it with an atomic add | `internal/site/site.go:473`, `:721`, `:763`; `internal/link/link.go:1205-1208`; `internal/pubsink/publisher.go:246-248` |
+| A7 | A record of a suite the reader does not know still decodes: the suite switch checks suites 0, 1 and 2 and has no default | `internal/record/batch.go:133-158` |
+| A8 | Payload type 3 is the handover: always sealed, sent and taken on a link. Type 4 is the probe. An offer is never sealed, a probe always | `internal/record/batch.go:73-78`, `:159-167`; `internal/link/link.go:1427`, `:1650-1651` |
+| A9 | A site gateway has one `seq` count for a network. Every link, the topic's publisher for a clear batch, and the suite 2 topic sender for a sealed one draw from it with an atomic add | `internal/site/site.go:473`, `:721`, `:763`; `internal/link/link.go:1205-1211`; `internal/pubsink/publisher.go:246-248`; `internal/site/sealed.go:219`; `internal/seal/topic.go:314` |
 | A10 | The count lives in memory in the `Network` value and starts at 0 with it. It is never written to disk, so `seq` starts again at 1 after every start | `internal/site/site.go:473`, `:637` |
-| A11 | The publisher is used from one goroutine (`topicLoop`); it takes one `seq` for one batch | `internal/pubsink/publisher.go:108-109`, `internal/site/site.go:1894-1921` |
+| A11 | The publisher is used from one goroutine (`topicLoop`); it takes one `seq` for one batch, from its own add for a clear batch or from the suite 2 sender for a sealed one | `internal/pubsink/publisher.go:108-109`, `:224-243`, `internal/site/site.go:1894-1921` |
 | A12 | On a link the stamp is recorded as used first; the body is opened after. A body that does not open is `unopened`, and its stamp is used | `internal/link/link.go:1620-1629`, `:1782-1797`, `:1845-1852` |
 | A13 | On the topic the record is judged before the stamp: network, payload type, suite and, for a clear body, the packets. Each of those refusals leaves the stamp unused | `internal/fabric/fabric.go:371-406`, stamp at `:465` |
-| A14 | On the topic any suite but 0 is refused as `sealed`, and any payload type but 1 as `type`, both before the stamp | `internal/fabric/fabric.go:380-406` |
-| A15 | The topic's checker and publisher are made only when the operator allows clear traffic | `internal/site/site.go:684-708` |
+| A14 | On the topic any payload type but 1 is refused as `type`. Suite 0 is refused as `closed` unless clear traffic is allowed; suite 2 is refused as `sealed` when no key lookup is set; any other suite as `sealed`. All before the stamp | `internal/fabric/fabric.go:378-406` |
+| A15 | The topic's checker is made whenever the gateway takes deliveries, and its publisher whenever it has an outlet, whatever the clear setting. Clear or sealed is decided for each batch: sent sealed unless owner and operator both allow clear traffic | `internal/site/site.go:684-708`, `:713-725`, `:1914-1920`; `internal/site/sealed.go:192` |
 | A16 | A topic batch is admitted on the grant first (claimed key, before any signature), then stamped, then judged by the group (`topic_not_member`) | `internal/site/site.go:692-698`, `:2061-2065` |
 | A17 | `Member` is a live grant and, when the group is read, the group. `Members` lists them | `internal/site/site.go:842-857` |
 | A18 | A group state is used for at most one period after the read that proved it began | `internal/members/members.go:218-228`, `cmd/bgw-site/main.go:1048` |
 | A19 | A link is made to a gateway of another site that has a route with a locator of transport `link`, and only while this gateway holds a grant. Gateways of this gateway's own site get no link. The group is not asked | `internal/fwd/fwd.go:325-328`, `:330-337`, `:375-379`; `docs/site.md:371-373` |
 | A20 | A link carries a batch only when it is proven on the running stream | `internal/site/site.go:448-450`, `internal/link/link.go:763-767` |
 | A21 | A link takes carriers from its peer only | `internal/link/link.go:1580-1583` |
-| A22 | Before a link's verifier sees a carrier, the site screens it: another network's, or packets in the clear, are dropped with the stamp untouched. Packets under any other suite pass | `internal/site/site.go:1389-1411` |
+| A22 | Before a link's verifier sees a carrier, the site screens it: another network's, or packets under any suite but 1 (in the clear, or sealed for the topic), are dropped with the stamp untouched. Other payload types pass | `internal/site/site.go:1389-1411` |
 | A23 | On a link a payload type that is not known is `skipped`, after its stamp was recorded | `internal/link/link.go:1642-1654` |
 | A24 | An offer lasts two periods; its private key is held until it ends. The sender's own one-time key for a peer's offer is held until a later offer is taken or the offer ends | `internal/link/link.go:1155`, `:1037-1043`, `:1755`, `:1045-1051` |
 | A25 | Every batch written to a link moves the time of the last write. A probe is sent only when nothing was written for one probe interval (30 s by default) | `internal/link/link.go:1125`, `:836`, `:69` |
