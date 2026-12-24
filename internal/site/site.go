@@ -288,6 +288,11 @@ type Config struct {
 	Group Group
 	// Bounds are what the network may use of the gateway.
 	Bounds Bounds
+	// Agreement, when set, gives this network's own peering record about
+	// another network as it is held this moment, or nil. It is asked for
+	// every packet that would cross to a network this one was joined with
+	// (Join), and must not wait. Without it nothing crosses.
+	Agreement func(peer [32]byte) *fwd.Peering
 	// Now is the clock; nil is time.Now.
 	Now func() time.Time
 	// Logf, when set, is told what an operator would want to read.
@@ -402,6 +407,19 @@ type Counters struct {
 	CheckWaitMillis atomic.Uint64 // how long they waited, in all
 	InQueueFull     atomic.Uint64 // delivery records from the shared listener dropped: the network checks more slowly than they come
 	Panics          atomic.Uint64 // faults in the gateway's own code while it worked for this network: the network stopped
+
+	// Peering (border.go). Each is counted in the network the packet came
+	// from, but for CrossIn and CrossDelivered.
+	CrossOut       atomic.Uint64 // packets handed to a peer network's table at this gateway
+	CrossIn        atomic.Uint64 // packets taken from a peer network's table: queued for a gateway of this network, or written to its device
+	CrossDelivered atomic.Uint64 // those of CrossIn written to this network's device
+	CrossNoPeering atomic.Uint64 // not crossed: the two peering records are not both in force naming this gateway, or it holds no live grant as a border in both networks
+	CrossClash     atomic.Uint64 // not crossed: the peering's prefixes clash
+	CrossSource    atomic.Uint64 // not crossed: the source is not its signer's own in this network, or is outside what the peer imports
+	CrossTransit   atomic.Uint64 // not crossed: the destination is not the peer's own, but a prefix the peer imports from a third network
+	CrossNoPath    atomic.Uint64 // not crossed: the peer network has no gateway that is up for the destination
+	CrossHopLimit  atomic.Uint64 // not crossed: the hop limit ran out here
+	CrossTooBig    atomic.Uint64 // not crossed: larger than the peer network's inner size limit
 }
 
 type peer struct {
@@ -564,6 +582,10 @@ type Network struct {
 	// The network's bounds (bounds.go): what is spent goes through stamps,
 	// slots holds one token for each batch or record being checked, and
 	// inbox and inboxCtl hold what a shared listener handed over.
+	// others are the other networks of this gateway a packet may cross
+	// to (Join); nil is none.
+	others atomic.Pointer[[]*Network]
+
 	bounds          Bounds
 	stamps          link.Stamps
 	budget          *budget
@@ -800,7 +822,7 @@ func (n *Network) newPeer(tp fwd.Peer) (*peer, error) {
 		}
 		return n.keys.take(tp.Key, n.network, h, cfg.Now())
 	}
-	deliver := func(pkts [][]byte) { n.deliver(tp.Key, pkts, p.in) }
+	deliver := func(pkts [][]byte) { n.deliverFrom(tp.Key, pkts, p.in, true) }
 	var state func(*record.SiteState, time.Time)
 	if p.control {
 		deliver = func(pkts [][]byte) { n.Counters.SiteLinkPackets.Add(uint64(len(pkts))) }
@@ -2202,12 +2224,27 @@ func carried(a netip.Addr) bool {
 // counts on it the packets that pass those checks, written or not: a peer
 // is never billed by this end for a packet this end refuses.
 func (n *Network) deliver(signer [33]byte, pkts [][]byte, from *flowtap.Link) (whole bool) {
+	return n.deliverFrom(signer, pkts, from, false)
+}
+
+// deliverFrom is deliver, and for a batch that came on a link (onLink)
+// also the two things peering adds (border.go): a source inside a prefix
+// this network imports is taken from a border gateway of that peering, and
+// a packet for a prefix this network imports from a network this gateway
+// also runs crosses to it. A batch of the topic gets neither: topic
+// traffic does not cross a border.
+func (n *Network) deliverFrom(signer [33]byte, pkts [][]byte, from *flowtap.Link, onLink bool) (whole bool) {
 	failed := false
 	now := n.cfg.Now()
 	tab := n.table()
 	c := &n.Counters
 	c.InPackets.Add(uint64(len(pkts)))
 	var took, sz uint64
+	// signs reports whether the signer may sign for a source: its own
+	// grant, or on a link what it carried in as a border.
+	signs := func(src netip.Addr) bool {
+		return tab.Granted(signer, src, now) || (onLink && tab.Carries(signer, src, now))
+	}
 	for _, p := range pkts {
 		in, err := packet.Parse(p)
 		switch {
@@ -2219,9 +2256,16 @@ func (n *Network) deliver(signer [33]byte, pkts [][]byte, from *flowtap.Link) (w
 			c.InOversize.Add(1)
 		case in.SourceRouted:
 			c.InSourceRouted.Add(1)
-		case in.Src.IsMulticast() || !carried(in.Src) || !tab.Granted(signer, in.Src, now):
+		case in.Src.IsMulticast() || !carried(in.Src) || !signs(in.Src):
 			c.InSource.Add(1)
 		case !carried(in.Dst) || (!in.Dst.IsMulticast() && !tab.Granted(n.cfg.Identity, in.Dst, now)):
+			if o := n.peerFor(in.Dst); o != nil && onLink {
+				if n.cross(o, signer, p, in, now, false) {
+					took++
+					sz += uint64(len(p))
+				}
+				break
+			}
 			c.InNotOurs.Add(1)
 		default:
 			took++
@@ -2307,6 +2351,19 @@ func (n *Network) Out(pkt []byte) {
 		}
 		return
 	}
+	if o := n.peerFor(in.Dst); o != nil {
+		// For a prefix this network imports from a network this gateway
+		// also runs: the site's own packet crosses here.
+		n.cross(o, n.cfg.Identity, pkt, in, now, true)
+		return
+	}
+	n.forward(v, pkt, in, now)
+}
+
+// forward queues a packet that may be sent for the gateway the table
+// names, or for the topic. pkt is kept.
+func (n *Network) forward(v *view, pkt []byte, in packet.Info, now time.Time) {
+	c := &n.Counters
 	gw, verdict := v.table.Next(in.Dst, v.table.FlowHash(in), now, func(k [33]byte) bool {
 		p := v.peers[k]
 		return p != nil && p.up()

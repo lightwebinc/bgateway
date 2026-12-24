@@ -20,7 +20,8 @@ published under them. IPv6 is the only family carried.
 | Interest | The gateway's own signed topic interest in its networks' data and control topics | `internal/announce`, on shard-common `interest` and bcommon `interestsig` |
 | Headers | The gateway's own headers: a file, or sources that follow the chain | `internal/chain`, on bcommon `headers` and `headerwork` |
 | Members | Who is a member of a network: a key with a live grant that is also in the group the network record names, read with borg's `reader` | `internal/members`, on borg `reader`, `hostclient` and `nodespend`; asked in `internal/site` |
-| Forwarding table | Longest prefix, preference, flow hash, the source check, the "packet too big" answer | `internal/fwd` |
+| Forwarding table | Longest prefix, preference, flow hash, the source check, the peerings in force, the "packet too big" and "hop limit exceeded" answers | `internal/fwd` |
+| Peering | A border gateway: a packet crosses between two networks of one gateway whose owners peer | `internal/site` (`border.go`), `internal/records` (`peering.go`) |
 | Attachments | The VRF, the data device, VLAN sub-interfaces, the routes | `internal/attach` |
 | One network at a gateway | Links to the other gateways, the topic, the checks at both doors | `internal/site` |
 | Link meter | What each link carried, both ways, as bflow `flow5-v1` leaves on loopback | `internal/flowtap` |
@@ -651,6 +652,7 @@ Each network:
 | `records.allow_one_host` | `false` | let `records.hosts` name one host. That host can then withhold a newer record for as long as the older one lives |
 | `records.every` | `30s` | how often the hosts are asked again for what changed, at least `1s` |
 | `records.reset_floors` | `false` | start once with no floor after `state/records/` was lost: set it for one start, then remove it ([What is kept on disk](#what-is-kept-on-disk)) |
+| `records.peers` | none | the networks this one peers with that are not networks of this gateway, at most 16, each `{"topic": ..., "topic_proof": ...}`: the peer's provable topic name and its ownership proof. The gateway reads that owner's peering record about this network and checks it under that proof ([Peering](#peering)). `hosts` names the overlay hosts asked for it, by the rule of `records.hosts`; without it the network's own hosts are asked, which must then carry both networks. `reset_floors` is the peer's own, for one start after `state/peers/<TopicID>/records/` was lost. A peer that is a network of this gateway is refused here: its records are read where they are |
 | `home` | required | this gateway's identity and sheets for the network. One network holds a home |
 | `members.hosts` | none | the base URLs of the borg hosts that hold the records of the network's group: 2 to 16, from operators that are independent where there are any. With it the gateway reads the group; without it the group is not read and every key with a live grant is a member ([Members](#members)). Only on a network on records |
 | `members.allow_one_host` | `false` | let `members.hosts` name one host. That host can then keep the gateway from reading the group at all |
@@ -658,7 +660,7 @@ Each network:
 | `members.allow_one_chain` | `false` | let one node of `members.chain` be enough: `members.chain` may then name one node, and an "unspent" is taken on one node's word. That node can then show an older state of the group as the current one ([Members](#members)) |
 | `members.every` | `30s` | how often the group is read again, at least `1s`. With a read's own time (up to 60 s) it must be shorter than the network record's period, or the network does not start ([Members](#members)) |
 | `members.reset_floor` | `false` | start once with no floor after `state/members.seen` was lost: set it for one start, then remove it ([Members](#members)) |
-| `state` | required | a directory this gateway alone holds: the highest static file sequence seen, or under `records/` the floor of every record name and the records in force (with `records.kept` beside it, which says floors were kept), `members.seen` (what the gateway has seen of the network's group, with `members.kept` beside it, which says it was kept), and the record of stamps used. Keep it across runs |
+| `state` | required | a directory this gateway alone holds: the highest static file sequence seen, or under `records/` the floor of every record name and the records in force (with `records.kept` beside it, which says floors were kept), `members.seen` (what the gateway has seen of the network's group, with `members.kept` beside it, which says it was kept), under `peers/` what is kept for each network of `records.peers` ([Peering](#what-is-kept-for-a-peer)), and the record of stamps used. Keep it across runs |
 | `vrf`, `table` | required | the VRF's name and table number (not 0 or 253 to 255) |
 | `device` | required | the data device, a TUN the gateway makes |
 | `mtu` | `1280` | the inner size limit. On records the network record's size limit is used |
@@ -703,8 +705,9 @@ gateway's own grant ends) and `bgw_site_network_up` (1 for a network that
 runs, 0 for one that was skipped at start or has stopped). A network on
 records adds the gauges of [its own table](#records):
 `bgw_site_records_generation`, `bgw_site_records_last_answer`,
-`bgw_site_records_floors`, `bgw_site_records_unwritten` and the records in
-force by kind. A network that reads its group adds the gauges of
+`bgw_site_records_floors`, `bgw_site_records_unwritten`, the records in
+force by kind, and `bgw_site_peerings` (the [peerings](#peering) the table
+acts on). A network that reads its group adds the gauges of
 [the group](#members): `bgw_site_members_epoch`, `bgw_site_members_record`,
 `bgw_site_members_keys`, `bgw_site_members_proven_at` and
 `bgw_site_members_in_use`. A network that is not up has no other series.
@@ -814,8 +817,9 @@ check of its own. The check proves the stamp on its sheet against the
 gateway's own headers, the signature, that the signer may sign that kind
 (the owner the topic's proof names for a grant, the gateway itself for its
 route record), the sequence against what the gateway holds, and that every
-prefix of a route lies inside a live grant to its gateway. A host cannot
-forge a record. It can only withhold one.
+prefix of a route lies inside a live grant to its gateway or, for a route
+by [peering](#peering), inside the import list of a peering in force. A
+host cannot forge a record. It can only withhold one.
 
 | When | What the gateway does |
 |---|---|
@@ -830,8 +834,9 @@ forge a record. It can only withhold one.
 | No host answers while running | runs on the records it holds until each expires |
 
 A record is replaced by one of a higher sequence under the same name (the
-member for a grant, the gateway for a route record) and withdrawn by one of
-a higher sequence that has already expired.
+member for a grant, the gateway for a route record, the gateway and the
+peer for a route record by peering, the peer for a peering record) and
+withdrawn by one of a higher sequence that has already expired.
 
 ### The table swap
 
@@ -1075,12 +1080,165 @@ proven, in unix seconds) and `members_in_use` (1 while a proven state is
 in use). `members_in_use` at 0 on a network that carries topic traffic
 needs an operator.
 
-### Not read yet
+## Peering
 
-| Record | Today |
+Two networks peer when each owner signs a peering record that names the
+other network, the prefixes of the other it accepts (its import list), and
+the border gateways. Only a network on [records](#records) peers: a static
+file has no peering record, and its reader gives a grant with the role
+border nothing.
+
+### One border gateway
+
+A border gateway is one `bgw-site` process with a network block for each
+of the two networks: a home, an identity key, a table, a device and a
+VRF for each, as for any two networks of a gateway. Nothing in the
+configuration says "border". The records do:
+
+| What the records must say | Where |
 |---|---|
-| A route record whose authority is peering | kept and counted (`records_routes_by_peering`), not installed |
-| A peering record | kept, so that a route by peering can be named |
+| the gateway's key in each network holds a grant with the role border (2) | each owner's grant |
+| both keys are among the border gateways | both peering records. The gateway has one key in each network, so each record names two keys for it |
+| the gateway reaches the peer's imported prefixes | a route record by peering (authority kind 4, carrying the peer's TopicID) that the gateway signs in each network: `bvpc route publish -peer` |
+
+A gateway that is a member of only one of the two networks names the
+other under `records.peers`, with its ownership proof. It then holds both
+records too, and so can check a border's routes and sources for itself.
+Without that entry it uses no route by peering and takes no imported
+source: it can reach its own network and nothing else.
+
+### When a peering is in force
+
+| Condition | Checked by |
+|---|---|
+| this network's own peering record for the peer is held and has not ended | bvpc `vrec.Authorized` for each route, and the gateway for each pair |
+| the peer's record about this network is held and has not ended. It was checked under the peer's own topic proof and owner, by this gateway: in the records of the other network block, or in those kept for `records.peers` | the same |
+| at least one key is named as a border by both | the gateway |
+| the prefixes do not clash | the gateway (below) |
+
+A route by peering is used only under a peering in force, when both
+records name its gateway, the gateway holds a live grant with the role
+border, and the prefix lies inside this network's import list. It ends
+with the first of the route, the two peering records and that grant.
+Until then it is kept and counted as waiting (`records_routes_waiting`).
+
+A change of this network's own record builds a new table at once. A
+change of the peer's record tells this network's records, which work out
+again what is in force with no wait: in the package test a route by
+peering was in the table, and out of it again, within the 10 ms the test
+can tell apart.
+
+### Clashing prefixes
+
+A peering is not acted on while a prefix this network imports under it
+overlaps a prefix this network has granted, a prefix the peer imports from
+this network under the same peering, or a prefix this network imports from
+another peer. Nothing is translated at a border. Such a peering gives no
+route and carries nothing; the gateway says `PEERING NOT ACTED ON, THE
+PREFIXES CLASH` with the two prefixes, counts it in
+`records_peerings_clash`, and a border counts each packet it refuses for
+it (`cross_clash`). It is acted on again as soon as a record changes so
+that nothing overlaps.
+
+### A packet that crosses
+
+A packet from a member of network X for an address that X imports from Y
+goes, by X's table, to a border gateway's key in X over a sealed link, as
+to any gateway. The border checks and opens the batch as always. Then,
+for each packet whose destination is not its own site's:
+
+| Step | Check | Counted when it fails |
+|---|---|---|
+| 1 | the destination is inside the import list of a peering record X holds this moment, with a network this gateway also runs | `in_not_ours`: the packet is X's alone |
+| 2 | both peering records are held this moment and neither has ended; both name this gateway's key in X and its key in Y; it holds a live grant with the role border in both | `cross_no_peering` |
+| 3 | the peering does not clash, in either table | `cross_clash` |
+| 4 | the source is inside a grant of X to the gateway that signed the batch (never a prefix X itself imports), and inside the prefixes Y imports from X | `cross_source` |
+| 5 | the hop limit is above 1. The crossing is a routed hop and takes one | `cross_hop_limit`, answered with ICMPv6 "hop limit exceeded" |
+| 6 | the packet is within Y's inner size limit | `cross_too_big`, answered with ICMPv6 "packet too big" naming Y's limit |
+| 7 | Y's table reaches the destination by a grant of Y's own: not by a prefix Y imports from a third network | `cross_transit` |
+| 8 | a gateway of Y for the destination is up, or the destination is this gateway's own site in Y | `cross_no_path`. Nothing that crossed goes to a topic |
+
+A packet that passes waits in Y's queue for its gateway and leaves in a
+new batch that the border signs with its own stamp in Y. The first
+sender's proof ends at the border, and the border answers for what it
+passes. Steps 1 and 2 read the records as they are held when the packet
+arrives, not the table: a record withdrawn or ended stops the crossing
+with the next packet, before any table is built. What takes time is the
+record reaching the border: in the command test, with no control topic
+and the hosts asked every second, traffic stopped 1.0 s after the
+withdrawal was on the hosts. Where the control topic brings the
+withdrawal, nothing waits for a host.
+
+The two answers of steps 5 and 6 come from the border's address in X and
+travel back through X's table to the gateway the source is behind, in a
+batch of the border's in X. They share the rate of the "packet too big"
+answers.
+
+A packet from the border gateway's own site in X crosses by the same
+steps, with the gateway itself as the signer, and one for its own site in
+Y is written to Y's device (`cross_delivered`). The gateway installs the
+prefixes it reaches by peering in each network's routing table, as it
+does the routes of other sites.
+
+### The source rule on the far side
+
+A gateway of Y takes a packet whose source is not inside its signer's
+grant only when all of this holds: the batch came on a link; a peering in
+force names the signer as a border; the signer holds a live grant with
+the role border; and the source is inside the prefixes Y imports under
+that peering. Otherwise `in_source`, as before.
+
+A border gateway signs for an imported source only what came out of the
+other network's table. A host of its own site in Y that sends from the
+imported range is refused like any source outside the gateway's grant
+(`out_source`).
+
+### What does not cross
+
+| Traffic | Why |
+|---|---|
+| A third network's | no record names it: no route toward it exists, and its batches are another network's at every door (`topic_wrong_net`, `link_screened`, `topic_refused_wrong_network`) |
+| What came in by one peering, out by another | peering is not transitive: steps 4 and 7, at every border, whatever the owners list |
+| Topic traffic | a batch of the topic is delivered or dropped, and never crosses. A group's packets stay in their network. Nothing that crossed is sent to a topic |
+| Anything while a border's network is stopped | a network block that stopped answers for no peering: the other's routes by peering go, and what would cross is refused (`cross_no_peering`) |
+
+### Bounds and the meter
+
+Crossing traffic is the far network's own load at the border gateway. It
+waits in that network's queues (`bounds.queue`; one more is dropped and
+counted there as `out_queue_full`), and each batch takes a stamp from
+that network's home, within its `bounds.stamps_per_second`. The near
+network pays the check of the batch it arrived in, within its own
+`bounds.checks`.
+
+The [link meter](bflow-seam.md#the-link-meter-flow5-v1) counts a packet
+that crosses in each network, as that network's link traffic of the
+border gateway:
+
+| Leaf | Counts |
+|---|---|
+| network X, the member's key to the border's key in X | the packet as it arrived, when it was handed to Y's table |
+| network Y, the border's key in Y to the gateway it left for | the packet as it left, in the border's batch |
+
+A packet that crossed from or to the border gateway's own site has no
+link in that network, and so no leaf there. No leaf names both networks.
+
+`cross_out` counts the packets a network handed to a peer's table and
+`cross_in` those it took from one; over a gateway's two networks they are
+equal. `peerings` is how many peerings the table acts on, and
+`records_peerings_in_force` the same as the records worked it out.
+
+### What is kept for a peer
+
+For each network under `records.peers` the gateway asks the hosts for that
+network's changes, as it does for its own, and keeps one record: that
+owner's peering record about this network, with its floor, in
+`state/peers/<the peer's TopicID>/records/`. Every other record of the
+peer is dropped unchecked (`records_skipped`, in the peer's own source,
+which has no counters line of its own). It does not listen to the peer's
+control topic: a change reaches it when the hosts are next asked
+(`records.every`). The border gateway itself runs both networks, and
+hears both control topics.
 
 ## The static file
 
@@ -1209,8 +1367,14 @@ One JSON line per network. Each counter is one cause.
 | `out_malformed`, `out_not_ipv6` | is not a whole IPv6 packet |
 | `out_queue_full`, `out_no_offer`, `out_send_errors`, `topic_write_errs` | could not be sent |
 | `out_route_ended` | was waiting on a link for a route that a new table took from that gateway |
-| `in_source` | arrived with a source outside the grant of the gateway that signed its batch |
-| `in_not_ours` | arrived for a destination outside this gateway's grant |
+| `in_source` | arrived with a source outside the grant of the gateway that signed its batch, and not one a border gateway may sign for ([Peering](#the-source-rule-on-the-far-side)) |
+| `in_not_ours` | arrived for a destination outside this gateway's grant, and not one that crosses to a peer network here |
+| `cross_no_peering` | would cross to a peer network and the two peering records are not both in force naming this gateway's two keys, or it holds no live grant as a border in both ([Peering](#a-packet-that-crosses)) |
+| `cross_clash` | would cross under a peering whose prefixes clash |
+| `cross_source` | would cross with a source that is not its signer's own in this network, or that the peer does not import |
+| `cross_transit` | would cross to a destination the peer network itself reaches by peering: a third network's |
+| `cross_no_path` | would cross and the peer network has no gateway up for it |
+| `cross_hop_limit`, `cross_too_big` | would cross with its hop limit run out, or over the peer network's size limit: answered |
 | `in_oversize`, `in_source_routed`, `in_malformed`, `in_not_ipv6` | arrived over the limit, source routed, or not IPv6 |
 | `link_strangers` | a stream that did not open with a good offer, made out to this gateway, of a gateway it answers |
 | `link_displaced`, `link_evicted` | a stream ended because the peer opened a newer one that verified; a stream still waited on, ended to make room |
@@ -1275,8 +1439,9 @@ shared `plane.deliver` waiting to be checked; `checks_busy` and
 network's own `plane.deliver`. `deliver_conns` is the same for the shared
 one, in its line.
 
-`out_unicast`, `out_topic`, `in_packets`, `in_delivered`, `links`,
-`links_up` and `stamps_left` count what went well. `links` and `links_up`
+`out_unicast`, `out_topic`, `in_packets`, `in_delivered`, `cross_out`,
+`cross_in`, `cross_delivered`, `links`, `links_up` and `stamps_left` count
+what went well. `links` and `links_up`
 are the links that carry packets. The links with gateways of this
 gateway's own site are `site_links` and `site_links_up`; `forwarder` is 1
 while this gateway has the lowest rank of its site's live gateways for a
@@ -1294,8 +1459,12 @@ A network on records also counts `records_taken_<source>` and
 `records_generation` (the number of tables built: it goes up by one at each
 swap), `records_last_answer` (when a host last answered, in unix seconds; 0
 is never), and the records in force by kind: `records_grants`,
-`records_routes`, `records_routes_waiting` (a route whose grant is not in
-force), `records_routes_by_peering`, `records_network`, `records_peerings`,
+`records_routes` (by a grant), `records_routes_waiting` (a route whose grant
+or peering is not in force), `records_routes_by_peering` (in force by
+peering), `records_network`, `records_peerings` (this network's own
+peering records), `records_peerings_in_force` (peerings both owners'
+records hold and the table acts on), `records_peerings_clash` (those not
+acted on because the prefixes clash; anything but 0 needs the owners),
 `records_names` (names held, floors included), `records_floors` (names
 held as a floor alone: withdrawn or expired) and `records_unwritten` (names
 whose last write to disk failed; anything but 0 needs an operator).
@@ -1312,6 +1481,10 @@ whose last write to disk failed; anything but 0 needs an operator).
 | A host that never answers delays each round of asking by up to 30 s | every host is asked at once, but the answers are taken in the order the hosts are named, so the hosts after a stalled one wait for its time to run out. Nothing is lost, and expiry does not wait |
 | A link past the meter's bound is not made | with `meter.listen`, a gateway a new table names gets no link when the meter already holds its most (`link_errors`) |
 | A network that cannot be attached at start ends the gateway | only files that do not check are skipped; a device, VRF or listener that cannot be opened is an error for the whole start |
+| Topic traffic does not cross a border | only unicast crosses between peered networks; a group stays in its network |
+| Nothing is translated at a border | two networks whose prefixes clash do not peer ([Clashing prefixes](#clashing-prefixes)) |
+| A network on a static file does not peer | a peering needs the records |
+| A member gateway learns of the peer's record from hosts only | it asks every `records.every`; only the border gateway hears both control topics. Until it has asked, a member may still send toward a border that already refuses |
 | A network that stopped alone stays down | it starts again only with the gateway, on a restart |
 | The bounds of a shared gateway are not measured yet | `bounds.checks` and `bounds.deliver_queue` take the numbers openings are held to, and `bounds.stamps_per_second` is off until set: the run with one tenant past its bounds beside another's steady stream is still to be made ([A shared gateway](#the-bounds)) |
 | A network's links are not bounded | a tenant's table has as many gateways as its records name, and each link has its own queue, send loop and connection; the meter's 2,048 directed links are shared by all networks, first come, first served ([A shared gateway](#between-tenants)) |

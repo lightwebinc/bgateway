@@ -452,7 +452,7 @@ func TestTopicAndMend(t *testing.T) {
 	}
 	want(t, s, "records_routes_waiting", 1)
 
-	// A route by peering is kept, counted and not installed.
+	// A route by peering with one of the two peering records waits.
 	var peerNet [32]byte
 	peerNet[0] = 0x77
 	imported := vrec.Prefix{Prefix: netip.MustParsePrefix("2001:db8:77::/48"), MaxLen: 64}
@@ -462,7 +462,9 @@ func TestTopicAndMend(t *testing.T) {
 	byPeering.Authority = []vrec.Authority{{Kind: vrec.EvidencePeering, Evidence: peerNet[:]}}
 	s.Take(ctx, r.c.Carry(t, byPeering))
 	want(t, s, "records_peerings", 1)
-	want(t, s, "records_routes_by_peering", 1)
+	want(t, s, "records_peerings_in_force", 0)
+	want(t, s, "records_routes_by_peering", 0)
+	want(t, s, "records_routes_waiting", 2)
 	if tab := s.Table(); has(tab, netip.MustParsePrefix("2001:db8:77::/64")) || peer(tab, r.c.ID) != nil {
 		t.Fatalf("a route by peering was installed: %v", tab.Prefixes(time.Now()))
 	}

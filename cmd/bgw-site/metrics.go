@@ -24,7 +24,9 @@ var gauges = func() map[string]bool {
 	out := map[string]bool{"links": true, "links_up": true,
 		// What a network's bounds hold now (site.Bounds).
 		"out_queued": true, "out_queued_max": true, "in_queued": true, "checks_busy": true, "openings_busy": true,
-		"topic_conns": true, "deliver_conns": true}
+		"topic_conns": true, "deliver_conns": true,
+		// The peerings in force that the table acts on.
+		"peerings": true}
 	for _, g := range records.Gauges {
 		out[g] = true
 	}

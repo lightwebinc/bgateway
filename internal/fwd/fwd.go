@@ -1,8 +1,10 @@
 // Package fwd is a site gateway's forwarding table for one network, built
 // from the network's verified static file (package grants) or from its
 // checked records (bvpc vrec): where a destination's gateway is, which gateway of several carries a flow, and
-// which sources a gateway may sign for. It also writes the ICMPv6 "packet
-// too big" answer. Nothing here touches a socket or the kernel.
+// which sources a gateway may sign for. It also holds the peerings in force
+// with other networks (peering.go), and writes the ICMPv6 "packet too big"
+// and "hop limit exceeded" answers. Nothing here touches a socket or the
+// kernel.
 package fwd
 
 import (
@@ -118,6 +120,7 @@ type route struct {
 	salt    uint64 // of the gateway's key, for the flow's choice
 	pref    uint32
 	local   bool // this gateway's, or its site's
+	peered  bool // by peering: the prefix is another network's
 	expiry  uint64
 }
 
@@ -145,6 +148,10 @@ type Table struct {
 	siteEnd  map[[33]byte]uint64
 	unbound  [][33]byte
 	twoSites int
+	// The peerings in force with other networks, and until when each key
+	// holds a grant with the role border (peering.go).
+	peerings []Peering
+	border   map[[33]byte]uint64
 }
 
 // New builds the table of a verified static file for the gateway self.
@@ -158,14 +165,18 @@ func New(t *grants.Table, self [33]byte, seed uint64, now time.Time) (*Table, er
 }
 
 // FromRecords builds the table of a network's records in force for the
-// gateway self: the grants, and the route records whose authority is a
-// grant that bvpc's check found to cover them. A grant to a border gateway
-// gives what a grant to a gateway gives. Nothing ends the table as a whole:
-// each grant and each route ends at its own expiry. A gateway the records
-// grant nothing gets a table that carries nothing, for a grant may still
-// come; Member says which it is.
-func FromRecords(gs []*vrec.Grant, rs []*vrec.Route, self [33]byte, seed uint64) *Table {
+// gateway self: the grants, the route records whose authority bvpc's check
+// found to hold (a grant that covers them, or the two peering records of a
+// peering), and the peerings ps that are in force and may be acted on. A
+// grant to a border gateway gives what a grant to a gateway gives, and
+// lets its holder carry for a peering that names it. A route by peering
+// whose peering is not among ps is left out. Nothing ends the table as a
+// whole: each grant, each route and each peering ends at its own expiry. A
+// gateway the records grant nothing gets a table that carries nothing, for
+// a grant may still come; Member says which it is.
+func FromRecords(gs []*vrec.Grant, rs []*vrec.Route, ps []Peering, self [33]byte, seed uint64) *Table {
 	t := &grants.Table{Expiry: math.MaxUint64}
+	border := map[[33]byte]uint64{}
 	prefixes := func(ps []vrec.Prefix) []grants.Prefix {
 		out := make([]grants.Prefix, len(ps))
 		for i, p := range ps {
@@ -177,6 +188,9 @@ func FromRecords(gs []*vrec.Grant, rs []*vrec.Route, self [33]byte, seed uint64)
 		role := g.Role
 		if role == vrec.RoleBorder {
 			role = grants.RoleGateway
+			if g.Evidence == vrec.EvidenceGrant {
+				border[g.Member] = max(border[g.Member], g.Expiry)
+			}
 		}
 		t.Grants = append(t.Grants, grants.Grant{Network: g.Network, Member: g.Member, Prefixes: prefixes(g.Prefixes), Role: role,
 			Evidence: g.Evidence, Expiry: g.Expiry, Sequence: g.Sequence})
@@ -186,14 +200,35 @@ func FromRecords(gs []*vrec.Grant, rs []*vrec.Route, self [33]byte, seed uint64)
 		for i, l := range r.Locators {
 			ls[i] = grants.Locator{Addr: l.Addr, Priority: l.Priority, Weight: l.Weight, Transport: l.Transport}
 		}
+		var as []grants.Authority
+		for _, a := range r.Authority {
+			as = append(as, grants.Authority{Kind: a.Kind, Evidence: a.Evidence})
+		}
 		t.Routes = append(t.Routes, grants.Route{Network: r.Network, Gateway: r.Gateway, Prefixes: prefixes(r.Prefixes), Locators: ls,
-			Site: r.Site, Preference: r.Preference, Expiry: r.Expiry, Sequence: r.Sequence})
+			Site: r.Site, Preference: r.Preference, Authority: as, Expiry: r.Expiry, Sequence: r.Sequence})
 	}
-	return build(t, self, seed)
+	return buildPeered(t, self, seed, ps, border)
+}
+
+// peerOf is the network a route's prefixes belong to when the route is by
+// peering: its one authority is of the kind peering and carries the peer.
+func peerOf(r *grants.Route) (peer [32]byte, ok bool) {
+	if len(r.Authority) != 1 || r.Authority[0].Kind != vrec.EvidencePeering || len(r.Authority[0].Evidence) != len(peer) {
+		return peer, false
+	}
+	copy(peer[:], r.Authority[0].Evidence)
+	return peer, true
 }
 
 func build(t *grants.Table, self [33]byte, seed uint64) *Table {
-	tab := &Table{self: self, expiry: t.Expiry, grants: map[[33]byte][]held{}, routes: map[netip.Prefix][]route{}, seed: seed}
+	return buildPeered(t, self, seed, nil, nil)
+}
+
+// buildPeered is build with the peerings a table is made with, and until
+// when each key holds a grant with the role border.
+func buildPeered(t *grants.Table, self [33]byte, seed uint64, ps []Peering, border map[[33]byte]uint64) *Table {
+	tab := &Table{self: self, expiry: t.Expiry, grants: map[[33]byte][]held{}, routes: map[netip.Prefix][]route{}, seed: seed,
+		peerings: ps, border: border}
 	for i := range t.Grants {
 		g := &t.Grants[i]
 		if g.Role != grants.RoleGateway || g.Evidence != grants.EvidenceGrant {
@@ -227,8 +262,8 @@ func build(t *grants.Table, self [33]byte, seed uint64) *Table {
 	clash := map[[33]byte]bool{}
 	for i := range t.Routes {
 		r := &t.Routes[i]
-		if len(r.Site) == 0 {
-			continue
+		if _, peered := peerOf(r); len(r.Site) == 0 || peered {
+			continue // a route by peering says nothing of its gateway's site
 		}
 		if s, named := sites[r.Gateway]; named && !bytes.Equal(s, r.Site) {
 			clash[r.Gateway] = true
@@ -251,16 +286,33 @@ func build(t *grants.Table, self [33]byte, seed uint64) *Table {
 		mate := r.Gateway != self && len(tab.site) > 0 && bytes.Equal(sites[r.Gateway], tab.site)
 		local := r.Gateway == self || mate
 		h := sha256.Sum256(r.Gateway[:])
+		peer, peered := peerOf(r)
+		var pg *Peering
+		if peered {
+			// A route by peering is used only under a peering in force that
+			// names its gateway, and only for what that peering imports.
+			if pg = tab.peering(peer); pg == nil || pg.Clash || !pg.Names(r.Gateway) || border[r.Gateway] == 0 {
+				continue
+			}
+		}
 		for _, p := range r.Prefixes {
 			// A route lives no longer than the grant under it.
 			exp := min(r.Expiry, t.Expiry, tab.cover(r.Gateway, p.Prefix))
+			if peered {
+				// By peering: no longer than the peering and the gateway's
+				// grant as a border.
+				if !pg.holds(p.Prefix) {
+					continue
+				}
+				exp = min(r.Expiry, pg.Expiry, border[r.Gateway])
+			}
 			tab.routes[p.Prefix] = append(tab.routes[p.Prefix], route{gateway: r.Gateway, salt: binary.BigEndian.Uint64(h[:8]),
-				pref: r.Preference, local: local, expiry: exp})
+				pref: r.Preference, local: local, peered: peered, expiry: exp})
 			if !seenLen[p.Bits()] {
 				seenLen[p.Bits()] = true
 				tab.bits = append(tab.bits, p.Bits())
 			}
-			if mate {
+			if mate && !peered {
 				tab.siteEnd[r.Gateway] = max(tab.siteEnd[r.Gateway], exp)
 			}
 		}
@@ -473,8 +525,9 @@ func (t *Table) Granted(key [33]byte, src netip.Addr, now time.Time) bool {
 // is among them, whether it counts for the forwarder or not.
 func (t *Table) Peers() []Peer { return t.peers }
 
-// Prefixes lists the prefixes other sites' gateways hold a live route for:
-// what this gateway installs in the network's routing table.
+// Prefixes lists the prefixes other sites' gateways hold a live route for,
+// and those this gateway itself reaches by peering: what this gateway
+// installs in the network's routing table.
 func (t *Table) Prefixes(now time.Time) []netip.Prefix {
 	at := unix(now)
 	var out []netip.Prefix
@@ -483,7 +536,10 @@ func (t *Table) Prefixes(now time.Time) []netip.Prefix {
 		for _, r := range rs {
 			if at < r.expiry {
 				live = true
-				local = local || r.local
+				// What this gateway reaches by peering is not its site's:
+				// the site sends it here, to cross.
+				crosses := r.peered && r.gateway == t.self
+				local = local || (r.local && !crosses)
 			}
 		}
 		if live && !local {
@@ -503,9 +559,17 @@ func (t *Table) Prefixes(now time.Time) []netip.Prefix {
 // picks one: the same one for every packet of the flow, and when a gateway
 // stops, only its flows move.
 func (t *Table) Next(dst netip.Addr, flow uint64, now time.Time, up func([33]byte) bool) ([33]byte, Verdict) {
+	gw, verdict, _ := t.Lookup(dst, flow, now, up)
+	return gw, verdict
+}
+
+// Lookup is Next, and also says whether the prefix that decided is one the
+// network reaches by peering: another network's, which a packet that came
+// from a third network must never be sent on to.
+func (t *Table) Lookup(dst netip.Addr, flow uint64, now time.Time, up func([33]byte) bool) (gw [33]byte, verdict Verdict, peered bool) {
 	var none [33]byte
 	if dst.IsMulticast() {
-		return none, Topic
+		return none, Topic, false
 	}
 	at := unix(now)
 	named := false
@@ -528,8 +592,9 @@ func (t *Table) Next(dst netip.Addr, flow uint64, now time.Time, up func([33]byt
 				continue
 			}
 			live = true
+			peered = peered || r.peered
 			if r.local {
-				return none, Local
+				return none, Local, r.peered
 			}
 			if !up(r.gateway) {
 				continue
@@ -540,10 +605,10 @@ func (t *Table) Next(dst netip.Addr, flow uint64, now time.Time, up func([33]byt
 			}
 		}
 		if best != nil {
-			return best.gateway, Unicast
+			return best.gateway, Unicast, peered
 		}
 		if live {
-			return none, NoPath
+			return none, NoPath, peered
 		}
 	}
 	// What the static file names is never sent in the clear: a destination
@@ -551,7 +616,7 @@ func (t *Table) Next(dst netip.Addr, flow uint64, now time.Time, up func([33]byt
 	// grant, has no path until a sealed one exists. Only what no route and
 	// no grant covers goes to the topic.
 	if named {
-		return none, NoPath
+		return none, NoPath, false
 	}
 	// This gateway's own grant is looked for first: a prefix it shares with
 	// another gateway of its site is its site's, whatever else holds it.
@@ -566,11 +631,11 @@ func (t *Table) Next(dst netip.Addr, flow uint64, now time.Time, up func([33]byt
 	}
 	switch {
 	case who&heldSelf != 0:
-		return none, Local
+		return none, Local, false
 	case who&heldOther != 0:
-		return none, NoPath
+		return none, NoPath, false
 	}
-	return none, Topic
+	return none, Topic, false
 }
 
 // mix is the finalizer of SplitMix64.
@@ -614,6 +679,20 @@ const MinMTU = 1280
 // address from. It reports false when no answer is due: pkt is an ICMPv6
 // error or redirect, or its source is not an address an answer can go to.
 func TooBig(pkt []byte, in packet.Info, mtu int, from netip.Addr) ([]byte, bool) {
+	return icmpError(pkt, in, 2, uint32(mtu), from) //nolint:gosec // an MTU
+}
+
+// HopLimit is the ICMPv6 "hop limit exceeded in transit" message (RFC 4443
+// section 3.3) that answers pkt, an IPv6 packet whose hop limit ran out at
+// this gateway, from the gateway's address from. It reports false when no
+// answer is due, as TooBig does.
+func HopLimit(pkt []byte, in packet.Info, from netip.Addr) ([]byte, bool) {
+	return icmpError(pkt, in, 3, 0, from)
+}
+
+// icmpError writes the ICMPv6 error of one type, with code 0 and the four
+// bytes after the checksum set to word, that answers pkt.
+func icmpError(pkt []byte, in packet.Info, typ byte, word uint32, from netip.Addr) ([]byte, bool) {
 	if in.Version != 6 || len(pkt) < 40 || !from.Is6() || from.Is4In6() {
 		return nil, false
 	}
@@ -637,8 +716,8 @@ func TooBig(pkt []byte, in packet.Info, mtu int, from netip.Addr) ([]byte, bool)
 	s, d := from.As16(), in.Src.As16()
 	copy(b[8:], s[:])
 	copy(b[24:], d[:])
-	b[40] = 2                                       // packet too big
-	binary.BigEndian.PutUint32(b[44:], uint32(mtu)) //nolint:gosec // an MTU
+	b[40] = typ
+	binary.BigEndian.PutUint32(b[44:], word)
 	copy(b[48:], pkt[:quoted])
 	sum := packet.Checksum16(0, b[8:40])
 	sum = packet.Checksum16(sum+uint32(len(b)-40)+packet.ProtoICMPv6, b[40:]) //nolint:gosec // at most 1240

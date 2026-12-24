@@ -512,6 +512,13 @@ A network reads its grants and routes from a static file (`grants`) or from
 overlay hosts and the control topic while it runs (`records.hosts`,
 `records.allow_one_host`, `records.every`, `records.reset_floors`):
 [site.md](site.md#records).
+
+Two networks on records whose owners peer are joined by a border gateway:
+one `bgw-site` with a network block for each, and nothing else to set. A
+gateway that is a member of one of the two names the other under
+`records.peers` (its `topic` and `topic_proof`, and `hosts` when the
+network's own hosts do not carry it):
+[site.md](site.md#peering).
 There is no flag for either: both are fields of the configuration.
 
 The gateway's headers are the headers file (`headers`) or the header

@@ -89,6 +89,7 @@ func (n *Network) Snapshot() map[string]uint64 {
 	out["checks_busy"], out["openings_busy"] = uint64(len(n.slots)), uint64(len(n.checks)) //nolint:gosec // counts
 	t := n.table()
 	out["site_unbound"], out["routes_two_sites"] = uint64(len(t.Unbound())), uint64(t.TwoSites()) //nolint:gosec // counts
+	out["peerings"] = uint64(t.Peerings())                                                        //nolint:gosec // a count
 	if n.chk != nil {
 		out["topic_accepted"] = n.chk.Counters.Accepted.Load()
 		out["topic_sheets"] = n.chk.Counters.Sheets.Load()

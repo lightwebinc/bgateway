@@ -21,6 +21,12 @@
 // own time limit, so one that stalls costs only its own answer; the answers
 // are taken in the order the hosts are named. Expiry runs on its own timer
 // and never waits for a host.
+//
+// A peering with another network is acted on only while both owners'
+// records are in force (peering.go). This network's own record comes with
+// its other records. The other owner's comes from Config.Theirs: the
+// records of that network at the same gateway, or a Source that follows
+// that network for this one record (Config.PeerOf).
 package records
 
 import (
@@ -136,6 +142,18 @@ type Config struct {
 	Logf func(format string, args ...any)
 	// Client asks the hosts; nil is one made from Headers and MinValue.
 	Client *vlook.Client
+	// Theirs, when set, gives the peering record that another network's
+	// owner signed about this network, or nil: one that passed the same
+	// check under that network and its owner, and is held now. Without it
+	// no peering is in force here, and every route by peering waits. It is
+	// called with the records locked and must not wait.
+	Theirs func(peer [32]byte) *vrec.Peering
+	// PeerOf, when set, makes this the records of a network this gateway
+	// only peers with: Network is that network, and the one record kept is
+	// its owner's peering record about *PeerOf. Nothing else is checked or
+	// kept, no table is built, and a start with nothing held is no error:
+	// the record may still come.
+	PeerOf *[32]byte
 }
 
 // kept is what is held for one name: the floor, and the record while it is
@@ -186,6 +204,15 @@ type Source struct {
 	marked    bool // the marker is on disk
 	// check is vrec.CheckCarrier; a test counts its calls.
 	check func(context.Context, *postage.Verifier, []byte, *vrec.State) (*vrec.Carried, error)
+	// own are this network's peering records in force, by peer, as they
+	// are held this moment: what a border reads for every packet, with
+	// nothing locked. onPeerings is told when they change, stale says
+	// another network's did (Kick), and saidClash is what was last logged
+	// of peerings that clash (peering.go).
+	own        atomic.Pointer[map[[32]byte]ownPeering]
+	onPeerings func()
+	stale      atomic.Bool
+	saidClash  string
 
 	stats stats
 }
@@ -235,6 +262,7 @@ func New(cfg Config) (*Source, error) {
 	for _, h := range cfg.Hosts {
 		s.hosts = append(s.hosts, host{base: h})
 	}
+	s.own.Store(&map[[32]byte]ownPeering{})
 	s.stats.init()
 	return s, nil
 }
@@ -267,7 +295,7 @@ func (s *Source) held(n vrec.Name) *vrec.Held {
 
 // state is what vrec's check is given. The caller holds mu.
 func (s *Source) state(now time.Time) *vrec.State {
-	return &vrec.State{Network: s.cfg.Network, Owner: s.owner, Now: now, Held: s.held, Grants: s.grants, Peerings: s.peerings}
+	return &vrec.State{Network: s.cfg.Network, Owner: s.owner, Now: now, Held: s.held, Grants: s.grants, Peerings: s.bothSides()}
 }
 
 // isRoute reports whether a proof carries a route record, unchecked: the
@@ -296,6 +324,9 @@ func (s *Source) set(n vrec.Name, h vrec.Held, rec vrec.Record, proof []byte) {
 	case *vrec.Peering:
 		s.peerings[n] = r
 	}
+	if n.Kind == vrec.KindPeering {
+		s.publish()
+	}
 }
 
 // take checks one carrier with vrec.CheckCarrier and acts on the decision.
@@ -304,6 +335,10 @@ func (s *Source) set(n vrec.Name, h vrec.Held, rec vrec.Record, proof []byte) {
 // The caller holds mu.
 func (s *Source) take(ctx context.Context, proof []byte, from string) (changed bool, reason string, notYet bool) {
 	now := s.cfg.Now()
+	if s.cfg.PeerOf != nil && !s.wanted(proof) {
+		s.stats.skipped.Add(1)
+		return false, "", false
+	}
 	if s.known(proof, now) {
 		// A replay costs a parse and a comparison, and no check.
 		s.stats.same[from].Add(1)
@@ -498,6 +533,7 @@ func (s *Source) rebuild() {
 		s.nudge()
 	}
 	st := s.state(now)
+	pairs, usable, pairHashes, clashes := s.pairs(st, now)
 	var netRec *vrec.Network
 	var netHash [32]byte
 	var gs []*vrec.Grant
@@ -512,12 +548,16 @@ func (s *Source) rebuild() {
 			hashes = append(hashes, k.Hash)
 		case *vrec.Route:
 			switch {
-			case n.Authority == vrec.EvidencePeering:
-				// A route by peering is kept and not installed: a border
-				// gateway's routes are not carried yet.
-				g.peeringRoutes++
 			case vrec.Authorized(r, st) != nil:
 				g.waiting++
+			case n.Authority == vrec.EvidencePeering && !usable[n.Peer]:
+				// Both records are in force and the pair is not acted on:
+				// the prefixes clash.
+				g.waiting++
+			case n.Authority == vrec.EvidencePeering:
+				g.peeringRoutes++
+				rs = append(rs, r)
+				hashes = append(hashes, k.Hash)
 			default:
 				g.routes++
 				rs = append(rs, r)
@@ -533,11 +573,16 @@ func (s *Source) rebuild() {
 		}
 	}
 	g.names = uint64(len(s.names))
+	g.pairs, g.clashes = uint64(len(pairs))-clashes, clashes
 	s.stats.set(g)
+	if s.cfg.PeerOf != nil {
+		return // a network that is only peered with: one record, no table
+	}
+	hashes = append(hashes, pairHashes...)
 	if netRec == nil {
 		// The network record says what every gateway agrees on. With none
 		// in force nothing is carried: the table names no one.
-		gs, rs, hashes = nil, nil, nil
+		gs, rs, hashes, pairs = nil, nil, nil, nil
 		if s.network.Load() != nil || s.table.Load() == nil {
 			s.cfg.Logf("records: NO NETWORK RECORD IN FORCE: nothing is carried until the owner's next one arrives")
 		}
@@ -574,11 +619,11 @@ func (s *Source) rebuild() {
 	// The table is built in one order whatever order the records came in.
 	sort.Slice(gs, func(i, j int) bool { return bytes.Compare(gs[i].Member[:], gs[j].Member[:]) < 0 })
 	sort.Slice(rs, func(i, j int) bool { return bytes.Compare(rs[i].Gateway[:], rs[j].Gateway[:]) < 0 })
-	t := fwd.FromRecords(gs, rs, s.cfg.Self, s.cfg.Seed)
+	t := fwd.FromRecords(gs, rs, pairs, s.cfg.Self, s.cfg.Seed)
 	s.built, s.builtFrom, s.builtNet, s.builtAt = built, hashes, netHash, now
 	s.table.Store(t)
 	gen := s.stats.generation.Add(1)
-	s.cfg.Logf("records: table %d: %d grants, %d routes, %d links", gen, len(gs), len(rs), len(t.Peers()))
+	s.cfg.Logf("records: table %d: %d grants, %d routes, %d links, %d peerings in force", gen, len(gs), len(rs), len(t.Peers()), t.Peerings())
 	if s.onTable != nil {
 		s.onTable(t)
 	}
@@ -652,6 +697,9 @@ func (s *Source) Start(ctx context.Context) error {
 		s.cfg.Logf("records: NO HOST ANSWERED: %v: starting on the records kept on disk that are still in force", err)
 	}
 	s.rebuild()
+	if s.cfg.PeerOf != nil {
+		return nil // the one record this is for may still come
+	}
 	g := s.stats.gauges()
 	if err != nil && g.grants+g.routes+g.network+g.peerings == 0 {
 		return fmt.Errorf("%w (%w)", ErrNoRecords, err)
@@ -844,7 +892,7 @@ func (s *Source) tick() {
 	defer s.mu.Unlock()
 	s.flush()
 	now := s.cfg.Now()
-	if (s.next != 0 && vrec.Expired(s.next, now)) || (!s.due.IsZero() && !now.Before(s.due)) {
+	if s.stale.Swap(false) || (s.next != 0 && vrec.Expired(s.next, now)) || (!s.due.IsZero() && !now.Before(s.due)) {
 		s.rebuild()
 	}
 }
@@ -874,6 +922,11 @@ func (s *Source) Run(ctx context.Context) {
 	expiry := time.NewTimer(time.Hour)
 	defer expiry.Stop()
 	for {
+		// Another network's peering record changed: what is in force here
+		// may have, with no record of this network's own changing.
+		if s.stale.Swap(false) {
+			s.Expire()
+		}
 		// The next thing due: a record's expiry, or a table that was put
 		// off.
 		s.mu.Lock()

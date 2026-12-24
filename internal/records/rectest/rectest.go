@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -312,4 +313,24 @@ func (h *Host) Must(proofs ...[]byte) {
 			h.t.Fatalf("the host refused a record: %v", err)
 		}
 	}
+}
+
+// Peering is the owner's peering record about another network: the
+// prefixes of the peer it accepts and the border gateways it names.
+func Peering(network, peer [32]byte, imports []string, borders [][33]byte, seq uint64, expiry time.Time) *vrec.Peering {
+	p := &vrec.Peering{Network: network, Peer: peer, Borders: slices.Clone(borders), Expiry: uint64(expiry.Unix()), Sequence: seq} //nolint:gosec // a test's time
+	for _, s := range imports {
+		p.Import = append(p.Import, vrec.Prefix{Prefix: netip.MustParsePrefix(s), MaxLen: 64})
+	}
+	// Lists travel in ascending order.
+	slices.SortFunc(p.Borders, func(a, b [33]byte) int { return bytes.Compare(a[:], b[:]) })
+	return p
+}
+
+// RouteBy is a border gateway's route record for one prefix of a peer
+// network, by peering, at one locator.
+func RouteBy(network, peer [32]byte, gateway [33]byte, prefix, locator string, seq uint64, expiry time.Time) *vrec.Route {
+	r := Route(network, gateway, "", prefix, locator, seq, expiry)
+	r.Authority = []vrec.Authority{{Kind: vrec.EvidencePeering, Evidence: peer[:]}}
+	return r
 }
