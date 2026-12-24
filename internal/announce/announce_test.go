@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -13,107 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lightwebinc/bcommon/interestsig"
-	"github.com/lightwebinc/shard-common/interest"
-	"github.com/lightwebinc/shard-common/objfmt"
+	"github.com/lightwebinc/bgateway/internal/announce/hoptest"
 )
-
-// hop is the hop above the gateway: shard-common's receiver on a socket,
-// taking signed interest from the keys it lists, and honoring a delivery
-// address.
-type hop struct {
-	mu       sync.Mutex
-	keys     interestsig.KeySet
-	live     map[interest.TopicID]bool
-	deliver  map[interest.TopicID]netip.AddrPort
-	signedBy map[string]bool
-	unsigned int
-	addr     netip.AddrPort
-}
-
-func (h *hop) Identify(netip.AddrPort) (string, bool)        { return "gateway", true }
-func (h *hop) Scope(string) *interest.Scope                  { return nil }
-func (h *hop) Bound(string, interest.TopicID) interest.Bound { return interest.BoundFree }
-func (h *hop) Quota(string) int                              { return -1 }
-func (h *hop) Honor(string, netip.AddrPort, interest.TopicID, interest.Delivery) interest.Status {
-	return interest.StatusOK
-}
-
-func (h *hop) Verify(_ string, _ netip.AddrPort, signed, sig []byte) ([]byte, bool) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if sig == nil {
-		h.unsigned++
-		return nil, false
-	}
-	key, err := h.keys.Verify(signed, sig)
-	if err != nil {
-		return nil, false
-	}
-	h.signedBy[fmt.Sprintf("%x", key)] = true
-	return key, true
-}
-
-func (h *hop) Admit(string, []byte, interest.TopicID, []byte) interest.Status {
-	return interest.StatusUnsupported
-}
-func (h *hop) Object(string, []byte, byte, []byte) interest.Status { return interest.StatusUnsupported }
-func (h *hop) Terms(string) []byte                                 { return nil }
-
-func newHop(t *testing.T, keys string) *hop {
-	t.Helper()
-	ks, err := interestsig.ParseKeys(keys)
-	if err != nil {
-		t.Fatal(err)
-	}
-	h := &hop{keys: ks, live: map[interest.TopicID]bool{}, deliver: map[interest.TopicID]netip.AddrPort{}, signedBy: map[string]bool{}}
-	conn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	h.addr = conn.LocalAddr().(*net.UDPAddr).AddrPort()
-	r := interest.NewReceiver(interest.ReceiverConfig{Policy: h, Authorizer: h,
-		OnChange: func(_ string, x interest.TopicID, on bool) {
-			h.mu.Lock()
-			defer h.mu.Unlock()
-			if on {
-				h.live[x] = true
-			} else {
-				delete(h.live, x)
-			}
-		},
-		OnDelivery: func(x interest.TopicID, d interest.Delivery, on bool) {
-			h.mu.Lock()
-			defer h.mu.Unlock()
-			if on {
-				h.deliver[x] = netip.AddrPortFrom(d.Addr, d.Port)
-			} else {
-				delete(h.deliver, x)
-			}
-		}})
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		_ = interest.ServeReceiver(ctx, conn, r, interest.ServeOptions{Tick: 20 * time.Millisecond})
-	}()
-	t.Cleanup(func() { cancel(); <-done; _ = conn.Close() })
-	return h
-}
-
-func (h *hop) holds(names ...string) bool {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if len(h.live) != len(names) {
-		return false
-	}
-	for _, n := range names {
-		if !h.live[interest.TopicID(objfmt.TopicID(n))] {
-			return false
-		}
-	}
-	return true
-}
 
 func wait(t *testing.T, what string, ok func() bool) {
 	t.Helper()
@@ -155,10 +55,10 @@ func TestAnnounceAndWithdraw(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := newHop(t, mk.Key())
+	h := hoptest.New(t, mk.Key())
 	var l logs
 	to := netip.MustParseAddrPort("192.0.2.7:9171")
-	a, err := New(Config{Upstreams: []netip.AddrPort{h.addr}, Bind: netip.MustParseAddrPort("127.0.0.1:0"), KeyFile: file, DeliverTo: to, Logf: l.logf})
+	a, err := New(Config{Upstreams: []netip.AddrPort{h.Addr()}, Bind: netip.MustParseAddrPort("127.0.0.1:0"), KeyFile: file, DeliverTo: to, Logf: l.logf})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -176,11 +76,9 @@ func TestAnnounceAndWithdraw(t *testing.T) {
 	done := make(chan struct{})
 	go func() { defer close(done); a.Run(ctx) }()
 	defer func() { cancel(); <-done }()
-	wait(t, "both networks' topics at the hop", func() bool { return h.holds(append(blue, red...)...) })
-	h.mu.Lock()
-	signed, unsigned := h.signedBy[a.Key()], h.unsigned
-	got := h.deliver[interest.TopicID(objfmt.TopicID(blue[1]))]
-	h.mu.Unlock()
+	wait(t, "both networks' topics at the hop", func() bool { return h.Holds(append(blue, red...)...) })
+	signed, unsigned := h.SignedBy(a.Key())
+	got := h.DeliverTo(blue[1])
 	if !signed || unsigned != 0 {
 		t.Fatalf("signed by the gateway's key: %v; unsigned messages: %d", signed, unsigned)
 	}
@@ -189,11 +87,11 @@ func TestAnnounceAndWithdraw(t *testing.T) {
 	}
 	// One network stops: its two topics are withdrawn, the other's stay.
 	a.Remove(red...)
-	wait(t, "one network withdrawn", func() bool { return h.holds(blue...) })
+	wait(t, "one network withdrawn", func() bool { return h.Holds(blue...) })
 	// The gateway stops: everything is withdrawn at once.
 	cancel()
 	<-done
-	wait(t, "everything withdrawn", func() bool { return h.holds() })
+	wait(t, "everything withdrawn", func() bool { return h.Holds() })
 	raw, err := os.ReadFile(file)
 	if err != nil {
 		t.Fatal(err)
@@ -211,8 +109,8 @@ func TestKeyNotListed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := newHop(t, other.Key())
-	a, err := New(Config{Upstreams: []netip.AddrPort{h.addr}, KeyFile: filepath.Join(dir, "interest.key")})
+	h := hoptest.New(t, other.Key())
+	a, err := New(Config{Upstreams: []netip.AddrPort{h.Addr()}, KeyFile: filepath.Join(dir, "interest.key")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -229,7 +127,7 @@ func TestKeyNotListed(t *testing.T) {
 		}
 		return false
 	})
-	if !h.holds() {
+	if !h.Holds() {
 		t.Fatal("the hop holds a topic for a key it does not list")
 	}
 }

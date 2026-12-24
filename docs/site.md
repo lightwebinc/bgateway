@@ -609,13 +609,14 @@ answers, 30 s for the rest). So `members.every` plus 60 s must be less
 than the network record's period, or the state in use would run out
 between two good reads and nobody would be a member for a moment. A
 network whose configuration does not fit does not start, and `-check`
-says so. With the default `30s` the period must be above 90 s. When a
+says so. The default `30s` fits every period the gateway runs by (2
+minutes at least). When a
 newer network record shortens the period below what fits while the gateway
 runs, the gateway does not stop: it logs `THE NETWORK'S PERIOD ... IS TOO
 SHORT FOR READING THE GROUP EVERY ...` and reads at half of what the
 period leaves after a read's own time, and no more often than every 1 s.
-A period of 60 s or less cannot be kept by any interval: set a longer
-period in the network record.
+The gateway runs by no period under 2 minutes, so there is always such an
+interval.
 
 **A network whose group is not read.** Without `members.hosts`, and on a
 static file (which has no network record and so names no group), every key
