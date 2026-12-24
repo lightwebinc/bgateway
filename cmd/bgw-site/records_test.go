@@ -1,0 +1,285 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/lightwebinc/shard-common/objfmt"
+
+	"github.com/lightwebinc/bgateway/internal/lab"
+	"github.com/lightwebinc/bgateway/internal/realtree"
+	"github.com/lightwebinc/bgateway/internal/records/rectest"
+)
+
+// signer opens a home as a signer of records, with a sheet of record
+// stamps in a block of its own that the fixture's headers file will hold.
+// A home is used by one program at a time, so a test makes every carrier a
+// home signs before the gateway on that home starts, and then calls done.
+func (x *fixture) signer(home string) (p *rectest.Party, done func()) {
+	x.t.Helper()
+	h, err := realtree.Open(home)
+	if err != nil {
+		x.t.Fatal(err)
+	}
+	var id [33]byte
+	copy(id[:], h.Signer().Identity.Compressed())
+	x.recHeight++
+	p = rectest.PartyOf(x.t, h.Wallet(), realtree.Originator, id, x.recHeight)
+	x.headers = append(x.headers, fmt.Sprintf("%d %s", p.Height, p.Sheet.TxID()))
+	return p, h.Close
+}
+
+// hosts are n overlay hosts that carry the network's control topic, on the
+// fixture's headers. Each listens on a listener of lns, when given.
+func (x *fixture) hosts(n int, topic, proofFile, headers string, lns ...net.Listener) []*rectest.Host {
+	x.t.Helper()
+	proof, err := readBounded(proofFile, 1<<20)
+	if err != nil {
+		x.t.Fatal(err)
+	}
+	tracker, err := lab.LoadHeaders(headers)
+	if err != nil {
+		x.t.Fatal(err)
+	}
+	var out []*rectest.Host
+	for i := range n {
+		var ln net.Listener
+		if i < len(lns) {
+			ln = lns[i]
+		}
+		out = append(out, rectest.NewHost(x.t, topic, proof, tracker, ln))
+	}
+	return out
+}
+
+// deliver writes delivery records to a gateway's delivery listener, as the
+// consumer of the multicast network does.
+func deliver(t *testing.T, addr string, recs ...[]byte) {
+	t.Helper()
+	c, err := net.DialTimeout("tcp", addr, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	for _, r := range recs {
+		if _, err := c.Write(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// metric reads one value of a gateway's metrics.
+func metric(port, name string) float64 {
+	resp, err := http.Get("http://127.0.0.1:" + port + "/metrics")
+	if err != nil {
+		return -1
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	for _, line := range strings.Split(string(b), "\n") {
+		if rest, ok := strings.CutPrefix(line, name+`{network="blue"} `); ok {
+			v, _ := strconv.ParseFloat(rest, 64)
+			return v
+		}
+	}
+	return -1
+}
+
+func until(t *testing.T, what string, d time.Duration, ok func() bool) {
+	t.Helper()
+	for end := time.Now().Add(d); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+		if ok() {
+			return
+		}
+	}
+	t.Fatalf("timed out waiting for %s", what)
+}
+
+// crosses sends a packet into one gateway's device until it comes out of
+// another's, and reports whether it did within d.
+func crosses(from, to *gateway, src, dst string, d time.Duration) bool {
+	pkt := udp(src, dst, 100)
+	for end := time.Now().Add(d); time.Now().Before(end); {
+		from.dev.in <- pkt
+		select {
+		case got := <-to.dev.out:
+			if bytes.Equal(got, pkt) {
+				return true
+			}
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+	return false
+}
+
+// TestRecordsGateways runs gateways as the command does, with the network
+// read from records: two overlay hosts hold the owner's grants and each
+// gateway's route record, both gateways check them and link, and a packet
+// crosses. A third site then joins with no gateway restarted and is
+// reached: one gateway learns it from the control topic, the other from
+// its hosts. Its route is withdrawn and stops carrying. A gateway starts
+// again with no host answering, on the records it kept.
+func TestRecordsGateways(t *testing.T) {
+	x := newFixture(t)
+	homeA, _ := x.home("a", 64, 1)
+	homeB, _ := x.home("b", 64, 1)
+	homeC, _ := x.home("c", 64, 1)
+	topic, proof := x.topic(homeA, 0)
+	// The owner is a's home: it signs the grants, and its own route.
+	pa, doneA := x.signer(homeA)
+	pb, doneB := x.signer(homeB)
+	pc, doneC := x.signer(homeC)
+	headers := x.headersFile()
+	la, lb, lc := freePort(t), freePort(t), freePort(t)
+	da := freePort(t)
+	later, past := time.Now().Add(time.Hour), time.Now().Add(-time.Minute)
+	id := objfmt.TopicID(topic)
+	grant := func(p *rectest.Party, site string, seq uint64, exp time.Time) []byte {
+		return pa.Carry(t, rectest.Grant(id, p.ID, "2001:db8:"+site+"::/48", 64, seq, exp))
+	}
+	route := func(p *rectest.Party, site, loc string, seq uint64, exp time.Time) []byte {
+		return p.Carry(t, rectest.Route(id, p.ID, site, "2001:db8:"+site+"::/64", loc, seq, exp))
+	}
+	base := [][]byte{grant(pa, "a", 1, later), grant(pb, "b", 1, later), route(pa, "a", la, 1, later), route(pb, "b", lb, 1, later)}
+	grantC, routeC := grant(pc, "c", 1, later), route(pc, "c", lc, 1, later)
+	withdrawC := route(pc, "c", lc, 2, past)
+	doneA()
+	doneB()
+	doneC()
+
+	hs := x.hosts(2, topic, proof, headers)
+	hs[0].Must(base...)
+	hs[1].Must(base...)
+	config := func(name, home, listen, addr, deliverAt string) string {
+		n := m{"name": "blue", "topic": topic, "topic_proof": proof, "home": home, "state": filepath.Join(x.dir, name+"-state"),
+			"records": m{"hosts": []string{hs[0].URL, hs[1].URL}, "every": "1s"},
+			"vrf":     "blue", "table": 1001, "device": "bgwblue", "address": addr,
+			"attachments": []m{{"kind": "tun"}}, "link": m{"listen": listen, "retry": "1s"}}
+		if deliverAt != "" {
+			n["plane"] = m{"deliver": deliverAt}
+		}
+		return x.write(name+".json", m{"headers": headers, "max_age": 0, "networks": []m{n}})
+	}
+	cfgA, cfgB, cfgC := config("a", homeA, la, "2001:db8:a::2", da), config("b", homeB, lb, "2001:db8:b::2", ""), config("c", homeC, lc, "2001:db8:c::2", "")
+
+	var so, se bytes.Buffer
+	if code := run(context.Background(), []string{"-config", cfgB, "-check"}, &so, &se, env{}); code != 0 ||
+		!strings.Contains(so.String(), "route 2001:db8:a::/64") || !strings.Contains(so.String(), "records from 2 hosts, 2 grants and 2 routes in force") {
+		t.Fatalf("check: %s %s", so.String(), se.String())
+	}
+	if m, _ := filepath.Glob(filepath.Join(x.dir, "b-state", "*")); len(m) != 0 {
+		t.Fatalf("a check wrote %v", m)
+	}
+	// A gateway the records grant nothing does not start.
+	se.Reset()
+	if code := run(context.Background(), []string{"-config", cfgC, "-check"}, &so, &se, env{}); code == 0 || !strings.Contains(se.String(), "no grant to this gateway is in force") {
+		t.Fatalf("a gateway with no grant: %s", se.String())
+	}
+
+	mport := freePort(t)
+	_, mport, _ = strings.Cut(mport, ":")
+	a, b := start(t, cfgA, "-metrics", mport), start(t, cfgB)
+	if !crosses(a, b, "2001:db8:a::10", "2001:db8:b::10", 20*time.Second) {
+		t.Fatalf("the packet did not cross: a: %s\nb: %s", a.errs.String(), b.errs.String())
+	}
+	if !a.kernel.has("-6 route replace 2001:db8:b::/64 dev bgwblue table 1001 proto 201") {
+		t.Fatalf("no route to site b:\n%s", strings.Join(a.kernel.calls, "\n"))
+	}
+	if v := metric(mport, "bgw_site_records_generation"); v != 1 {
+		t.Fatalf("the table's generation is %v, want 1", v)
+	}
+
+	// A third site joins. Its gateway starts on records its hosts hold; a
+	// hears of it on the control topic, b from the hosts it asks again.
+	hs[0].Must(grantC, routeC)
+	hs[1].Must(grantC, routeC)
+	c := start(t, cfgC)
+	joined := time.Now()
+	deliver(t, da, rectest.Delivery(t, id, grantC), rectest.Delivery(t, id, routeC))
+	if !crosses(a, c, "2001:db8:a::10", "2001:db8:c::10", 20*time.Second) {
+		t.Fatalf("the third site was not reached from a: a: %s\nc: %s", a.errs.String(), c.errs.String())
+	}
+	t.Logf("a reached the third site %s after its records were published", time.Since(joined).Round(10*time.Millisecond))
+	if !crosses(b, c, "2001:db8:b::10", "2001:db8:c::10", 20*time.Second) || !crosses(c, a, "2001:db8:c::10", "2001:db8:a::10", 20*time.Second) {
+		t.Fatalf("the third site and b, or the way back to a: b: %s\nc: %s", b.errs.String(), c.errs.String())
+	}
+	// The first link went on: a packet still crosses it, and no gateway
+	// was started again.
+	if !crosses(a, b, "2001:db8:a::10", "2001:db8:b::10", 5*time.Second) {
+		t.Fatal("the link with b did not go on")
+	}
+	for name, v := range map[string]float64{"bgw_site_control_records_total": 2, "bgw_site_records_taken_topic_total": 2, "bgw_site_links_added_total": 1,
+		"bgw_site_links_removed_total": 0, "bgw_site_records_grants": 3, "bgw_site_records_routes": 3, "bgw_site_links": 2} {
+		if got := metric(mport, name); got != v {
+			t.Errorf("%s is %v, want %v", name, got, v)
+		}
+	}
+	if metric(mport, "bgw_site_records_last_answer") < float64(joined.Unix()-5) || metric(mport, "bgw_site_records_refused_topic_lower_sequence_total") != 0 {
+		t.Error("no time of a host's answer, or no counter for a refusal from the topic")
+	}
+
+	// The third site's route is withdrawn at the hosts: every gateway stops
+	// carrying to it when it next asks.
+	hs[0].Must(withdrawC)
+	hs[1].Must(withdrawC)
+	withdrawn := time.Now()
+	until(t, "a and b to drop the withdrawn route", 20*time.Second, func() bool {
+		return a.kernel.has("-6 route del 2001:db8:c::/64 dev bgwblue table 1001 proto 201") && b.kernel.has("-6 route del 2001:db8:c::/64 dev bgwblue table 1001 proto 201")
+	})
+	t.Logf("the withdrawn route stopped carrying %s after it was withdrawn at the hosts (asked every 1s)", time.Since(withdrawn).Round(10*time.Millisecond))
+	if crosses(a, c, "2001:db8:a::10", "2001:db8:c::10", time.Second) {
+		t.Fatal("a withdrawn route still carries")
+	}
+	if got := metric(mport, "bgw_site_links_removed_total"); got != 1 {
+		t.Errorf("a removed %v links, want 1", got)
+	}
+	// A rolled-back record on the topic is refused and counted.
+	deliver(t, da, rectest.Delivery(t, id, routeC))
+	until(t, "the rolled-back record to be refused", 10*time.Second, func() bool {
+		return metric(mport, "bgw_site_records_refused_topic_lower_sequence_total") == 1
+	})
+	if !crosses(a, b, "2001:db8:a::10", "2001:db8:b::10", 5*time.Second) {
+		t.Fatal("the link with b did not go on after the withdrawal")
+	}
+
+	for name, g := range map[string]*gateway{"a": a, "b": b, "c": c} {
+		if code := g.stop(); code != 0 {
+			t.Fatalf("%s: exit %d: %s", name, code, g.errs.String())
+		}
+	}
+	ca := a.counters(t)
+	if ca["records_generation"].(float64) < 3 || ca["table_swaps"].(float64) < 2 || ca["records_withdrawn"].(float64) != 1 {
+		t.Fatalf("a's counters: %v", ca)
+	}
+	// What the records and the table swap say names a key by its start.
+	for _, line := range strings.Split(a.errs.String()+b.errs.String()+c.errs.String(), "\n") {
+		if !strings.Contains(line, "records:") && !strings.Contains(line, "link with") {
+			continue
+		}
+		for _, p := range []*rectest.Party{pa, pb, pc} {
+			if strings.Contains(line, fmt.Sprintf("%x", p.ID)) {
+				t.Errorf("a whole key in a log line: %s", line)
+			}
+		}
+	}
+
+	// No host answers: a gateway starts on what it kept, and a rolled-back
+	// record stays refused.
+	hs[0].Stop()
+	hs[1].Stop()
+	so.Reset()
+	se.Reset()
+	if code := run(context.Background(), []string{"-config", cfgA, "-check"}, &so, &se, env{}); code != 0 ||
+		!strings.Contains(se.String(), "NO HOST ANSWERED") || !strings.Contains(so.String(), "route 2001:db8:b::/64") || strings.Contains(so.String(), "route 2001:db8:c::/64") {
+		t.Fatalf("a start with no host: %s\n%s", so.String(), se.String())
+	}
+}

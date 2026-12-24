@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/lightwebinc/bgateway/internal/flowtap"
+	"github.com/lightwebinc/bgateway/internal/records"
 	"github.com/lightwebinc/bgateway/internal/site"
 )
 
@@ -18,7 +19,13 @@ import (
 // maxNetworks; nothing a peer sends names a series.
 
 // gauges are the snapshot's values that go up and down.
-var gauges = map[string]bool{"links": true, "links_up": true}
+var gauges = func() map[string]bool {
+	out := map[string]bool{"links": true, "links_up": true}
+	for _, g := range records.Gauges {
+		out[g] = true
+	}
+	return out
+}()
 
 // metricsAddr is where -metrics listens: a bare port, or ":port", is that
 // port on the loopback address; anything else is taken as written.
@@ -62,7 +69,16 @@ func writeMetrics(w io.Writer, up []*running, skipped []string, lane *site.Lane,
 			continue
 		}
 		add("bgw_site_network_up", "gauge", name, 1)
-		for k, v := range r.net.Snapshot() {
+		snap := r.net.Snapshot()
+		if r.src != nil {
+			// A network on records: what was taken and refused, by where it
+			// came from and why, the table's generation, when a host last
+			// answered, and the records in force by kind.
+			for k, v := range r.src.Snapshot() {
+				snap[k] = v
+			}
+		}
+		for k, v := range snap {
 			if gauges[k] {
 				add("bgw_site_"+k, "gauge", name, float64(v))
 			} else {
@@ -71,7 +87,9 @@ func writeMetrics(w io.Writer, up []*running, skipped []string, lane *site.Lane,
 		}
 		add("bgw_site_stamps_left", "gauge", name, float64(r.stamps.Left()))
 		add("bgw_site_table_expiry_seconds", "gauge", name, r.net.Expires().Sub(now).Seconds())
-		add("bgw_site_table_sequence", "gauge", name, float64(r.table.Sequence))
+		if r.table != nil {
+			add("bgw_site_table_sequence", "gauge", name, float64(r.table.Sequence))
+		}
 		r.mu.Unlock()
 	}
 	// The shared delivery listener belongs to no network: its counters

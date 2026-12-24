@@ -37,6 +37,9 @@ type fixture struct {
 	dir     string
 	headers []string
 	key     byte
+	// recHeight is the height of the last block made for a sheet of record
+	// stamps: blocks of the test's own, below the lab chain's.
+	recHeight uint32
 }
 
 func newFixture(t *testing.T) *fixture {
