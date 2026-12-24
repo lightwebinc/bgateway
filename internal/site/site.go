@@ -318,6 +318,11 @@ type Counters struct {
 	LinksHeld      atomic.Uint64 // links a new table named that wait: the gateway's last link ended less than Retry ago
 
 	// Locators.
+	// Sealing to the topic.
+	HandoversSent    atomic.Uint64 // period secrets handed to members, one a member and stream
+	TopicKeysDropped atomic.Uint64 // period keys of other senders destroyed: ended, their sender gone, or one too many
+	RunsStarted      atomic.Uint64 // runs of this gateway's own period keys started
+
 	LinksDead atomic.Uint64 // streams ended: no sign of life from the peer for two probe intervals, three at the end that answers
 	Failovers atomic.Uint64 // links opened again at once at another locator, after such an end
 }
@@ -386,6 +391,11 @@ type Network struct {
 	topicQ  chan []byte
 	outlets []*outlet
 	seq     atomic.Uint64
+	// send is this gateway's own run of period keys on the topic, which
+	// draws from seq and lives exactly as long; keys are the period keys
+	// other senders handed it (sealed.go).
+	send sending
+	keys keyStore
 	// What the network agrees on, which Apply changes while it runs: the
 	// inner size limit, the period (nanoseconds), and whether the network's
 	// owner lets packets travel on the topic.
@@ -469,6 +479,8 @@ func New(cfg Config) (*Network, error) {
 		return nil, fmt.Errorf("%w: %d packets a batch, at most %d", ErrConfig, cfg.Batch, MaxBatch)
 	case cfg.Retry != 0 && cfg.Retry < time.Second:
 		return nil, fmt.Errorf("%w: a retry under 1s: every stream costs a stamp", ErrConfig)
+	case cfg.Period > MaxPeriod:
+		return nil, fmt.Errorf("%w: a period of %s, over %s", ErrConfig, cfg.Period, MaxPeriod)
 	case cfg.Probe != 0 && (cfg.Probe < probeFloor || cfg.Probe > link.MaxProbe):
 		return nil, fmt.Errorf("%w: a probe interval of %s, outside %s to %s", ErrConfig, cfg.Probe, probeFloor, link.MaxProbe)
 	}
@@ -517,6 +529,7 @@ func New(cfg Config) (*Network, error) {
 	n := &Network{cfg: cfg, network: objfmt.TopicID(cfg.Topic), profile: stamp.Profile(),
 		icmpTokens: tooBigPerSecond, icmpAt: now, checks: make(chan struct{}, MaxChecks),
 		retired: map[string]uint64{}, leaving: map[*peer]struct{}{}, endedAt: map[[33]byte]time.Time{}}
+	n.keys = keyStore{m: map[keyID]*heldKey{}, dropped: &n.Counters.TopicKeysDropped}
 	if cfg.Control.Take != nil {
 		if len(cfg.Control.Carry) < 1 || len(cfg.Control.Carry) > objfmt.BEEFMaxTopicLen || cfg.Control.MaxObject <= 0 {
 			return nil, fmt.Errorf("%w: the control topic needs a name of 1 to %d bytes and a bound", ErrConfig, objfmt.BEEFMaxTopicLen)
@@ -543,12 +556,14 @@ func New(cfg Config) (*Network, error) {
 	// to the verifier while the network runs: its record is guarded here,
 	// after everything that wraps it.
 	defer link.Guard(cfg.Verifier)
-	if !cfg.ClearTopic {
-		return n, nil
-	}
 	carry := cfg.Plane.Topic
 	if carry == "" {
 		carry = cfg.Topic
+	}
+	if len(carry) > objfmt.BEEFMaxTopicLen && !cfg.ClearTopic {
+		// No name the plane could carry the network under: its topic is
+		// not used. Its control topic has a name of its own.
+		return n, nil
 	}
 	if len(carry) > objfmt.BEEFMaxTopicLen {
 		return nil, fmt.Errorf("site: the plane's topic name %q is longer than %d bytes: set a shorter one", carry, objfmt.BEEFMaxTopicLen)
@@ -558,7 +573,14 @@ func New(cfg Config) (*Network, error) {
 		chk, err := fabric.New(fabric.Config{Verifier: cfg.Verifier, Now: cfg.Now,
 			// A batch on the topic is taken from a member only, and never
 			// from this gateway: its own batches come back from the fabric.
-			Admit: func(pub [33]byte, _ [32]byte) bool { return pub != cfg.Identity && n.table().Member(pub, cfg.Now()) }})
+			Admit: func(pub [33]byte, _ [32]byte) bool { return pub != cfg.Identity && n.table().Member(pub, cfg.Now()) },
+			// The topic is sealed unless owner and operator both allow
+			// clear traffic; a sealed batch opens under the period key its
+			// sender handed this gateway.
+			Clear: n.clearMode,
+			Key: func(pub [33]byte, ref [record.KeyRefSuite2]byte) fabric.Opener {
+				return n.keys.find(pub, ref, cfg.Now())
+			}})
 		if err != nil {
 			return nil, err
 		}
@@ -611,6 +633,10 @@ func (n *Network) newPeer(tp fwd.Peer) (*peer, error) {
 			cfg.Logf("the link with %x: "+format, append([]any{tp.Key[:8]}, args...)...)
 		},
 		Deliver: func(pkts [][]byte) { n.deliver(tp.Key, pkts, p.in) },
+		// The peer's period secrets for its topic traffic. The key is
+		// derived with the peer as its sender: a link takes its peer's
+		// carriers only.
+		Handover: func(h *record.Handover) link.Verdict { return n.keys.take(tp.Key, n.network, h, cfg.Now()) },
 	})
 	if err != nil {
 		return nil, err
@@ -642,6 +668,8 @@ func (s Settings) Check(max int) error {
 		return fmt.Errorf("%w: inner size limit %d is above the device's MTU %d", ErrConfig, s.SizeLimit, max)
 	case s.Period < 2*link.Skew:
 		return fmt.Errorf("%w: a period of %s, under %s", ErrConfig, s.Period, 2*link.Skew)
+	case s.Period > MaxPeriod:
+		return fmt.Errorf("%w: a period of %s, over %s: a period key would live too long", ErrConfig, s.Period, MaxPeriod)
 	}
 	return nil
 }
@@ -738,6 +766,7 @@ func (n *Network) retire(p *peer) {
 			<-s.done
 		}
 		p.g.Close()
+		n.keys.forget(p.key)
 		n.statMu.Lock()
 		add(n.retired, "link_", &p.g.Counters)
 		delete(n.leaving, p)
@@ -848,6 +877,7 @@ func (n *Network) Close() {
 	for _, p := range n.view.Load().peers {
 		p.g.Close()
 	}
+	n.forgetKeys()
 }
 
 func (n *Network) fail(err error) {
@@ -918,6 +948,9 @@ func (n *Network) Run(ctx context.Context) error {
 	n.runMu.Unlock()
 	if n.pub != nil {
 		start(func() { n.topicLoop(ctx) })
+	}
+	if n.pub != nil || n.chk != nil {
+		start(func() { n.sealLoop(ctx) })
 	}
 	start(func() { n.egress(ctx) })
 	<-ctx.Done()
@@ -1129,7 +1162,8 @@ type stream struct {
 func (s *stream) Read(b []byte) (int, error) { return s.Reader.Read(b) }
 
 // pass reports whether a frame goes on to the link. A carrier whose record
-// is for another network, or is packets in the clear, is dropped here,
+// is for another network, or is packets under any suite but the link's own
+// (in the clear, or sealed for the topic), is dropped here,
 // before the link's verifier would record its stamp as used: a copy of a
 // batch from the topic, shown on a link, must not use up the stamp the
 // topic's own copy needs.
@@ -1145,7 +1179,7 @@ func (n *Network) pass(kind byte, obj []byte) bool {
 	if err != nil {
 		return true
 	}
-	return r.Network == n.network && (r.Type != record.TypeIPPackets || r.Suite != record.SuiteNone)
+	return r.Network == n.network && (r.Type != record.TypeIPPackets || r.Suite == record.SuiteOneTime)
 }
 
 // serve runs p's link over conn. held are frames already read from it, and
@@ -1634,11 +1668,6 @@ func (n *Network) topicLoop(ctx context.Context) {
 		}
 	}()
 	n.batches(ctx, n.topicQ, func(batch [][]byte) {
-		if !n.clear.Load() {
-			// Queued before the owner closed the topic: not sent.
-			n.Counters.OutNoRoute.Add(uint64(len(batch)))
-			return
-		}
 		if !n.Member(n.cfg.Identity, n.cfg.Now()) {
 			// No gateway takes a batch on the topic from a key that is not
 			// a member, so this one would be dropped everywhere: it is
@@ -1646,7 +1675,16 @@ func (n *Network) topicLoop(ctx context.Context) {
 			n.Counters.OutNotMember.Add(uint64(len(batch)))
 			return
 		}
-		s, err := n.pub.Build(ctx, &pubsink.Batch{Packets: batch})
+		// Sealed unless owner and operator both allow clear traffic: the
+		// mode is read for each batch, so the owner's closing of the clear
+		// topic holds from the next one.
+		var s *pubsink.Sent
+		var err error
+		if n.clearMode() {
+			s, err = n.pub.Build(ctx, &pubsink.Batch{Packets: batch})
+		} else {
+			s, err = n.pub.BuildSealed(ctx, &pubsink.Batch{Packets: batch}, n.sealBody)
+		}
 		if err != nil {
 			n.Counters.OutSendErrors.Add(uint64(len(batch)))
 			if errors.Is(err, link.ErrStamps) {
@@ -1769,15 +1807,15 @@ func (n *Network) Delivery(ctx context.Context, rec []byte) {
 		n.Counters.TopicWrongNet.Add(1)
 		return
 	}
-	if !n.clear.Load() {
-		// The operator allows the topic and the network's owner does not.
-		n.Counters.TopicClosed.Add(1)
-		return
-	}
 	// The plane's name only brings the object here: the checker holds the
 	// signed record to this network.
 	b, rf := n.chk.Check(ctx, obj, n.network)
 	if rf != nil {
+		if rf.Reason == fabric.Closed {
+			// A batch in the clear while owner and operator do not both
+			// allow clear traffic.
+			n.Counters.TopicClosed.Add(1)
+		}
 		return // counted by the checker, by reason
 	}
 	if !n.Member(b.Publisher, n.cfg.Now()) {
@@ -1921,7 +1959,7 @@ func (n *Network) Out(pkt []byte) {
 	case fwd.Unicast:
 		q = v.peers[gw].q
 	case fwd.Topic:
-		if q = n.topicQ; q == nil || !n.clear.Load() {
+		if q = n.topicQ; q == nil {
 			c.OutNoRoute.Add(1)
 			return
 		}

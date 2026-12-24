@@ -8,6 +8,7 @@ import (
 	"io"
 	"math"
 	"net/netip"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -188,9 +189,34 @@ type Config struct {
 	// keepEvery, when set, is how often the housekeeping runs. Tests that
 	// run it by hand set it long.
 	keepEvery time.Duration
+	// Handover, when set, is handed each handover of the peer's that opened
+	// and parsed: the secret of one period of the peer's topic traffic
+	// (docs/topic-sealing.md). It says what became of it. The secret is
+	// cleared when it returns. Nil skips payload type 3.
+	Handover func(h *record.Handover) Verdict
 	// Now is the clock; nil is time.Now.
 	Now func() time.Time
 }
+
+// Verdict is what became of a handover.
+type Verdict uint8
+
+// The verdicts.
+const (
+	// HandoverTaken: a new key is held.
+	HandoverTaken Verdict = iota
+	// HandoverKept: the key was held already; nothing changed.
+	HandoverKept
+	// HandoverLate: its period has ended.
+	HandoverLate
+	// HandoverConflict: another key is held under the same name, and stays.
+	HandoverConflict
+	// HandoverBad: it ends too far ahead, or gives no key.
+	HandoverBad
+)
+
+// maxHanded bounds the periods remembered as handed on one stream.
+const maxHanded = 4
 
 // Counters count what a gateway did with what arrived. Each is one cause.
 type Counters struct {
@@ -230,6 +256,12 @@ type Counters struct {
 	Late           atomic.Uint64 // checked records that are no sign of life: made too long ago, or ahead of the clock
 	NoProbe        atomic.Uint64 // streams on which the peer's offer stated no probe interval this gateway takes: no probes, and silence ends nothing
 	ProbeBad       atomic.Uint64 // offers of the peer's that stated a probe interval outside the bounds: taken as stating none
+
+	Handovers        atomic.Uint64 // handovers of the peer's that gave a new key
+	HandoverKept     atomic.Uint64 // handovers of a key held already
+	HandoverLate     atomic.Uint64 // handovers of a period that has ended
+	HandoverConflict atomic.Uint64 // handovers of another key under a name held: the key held stays
+	BadHandover      atomic.Uint64 // handovers that do not parse, or end too far ahead
 }
 
 // own is one of this gateway's offers: the one-time key and the keys agreed
@@ -371,6 +403,9 @@ type Gateway struct {
 	// of Probe. Tests set it.
 	stating    atomic.Pointer[time.Duration]
 	offerTried time.Time
+	// handed are the periods (suite 2 key references) handed to the peer
+	// on this stream, newest last: under mu.
+	handed [][record.KeyRefSuite2]byte
 
 	peerKey *ec.PublicKey
 	// The peer's certified addresses on this stream, how many certificates
@@ -509,6 +544,7 @@ func (g *Gateway) run(ctx context.Context, rw io.ReadWriter, first []byte, openi
 	g.life, g.answer = g.cfg.Now(), false
 	g.theirs, g.noted, g.offerTried = 0, false, time.Time{}
 	g.tried.Store(0)
+	g.handed = nil
 	g.out.Store(g.life.UnixNano())
 	// An answering end spends nothing on a stream until the peer has
 	// proven itself, and does not wait long for that.
@@ -1347,6 +1383,71 @@ func (g *Gateway) seal(typ uint8, plain []byte) (*record.Batch, uint64, error) {
 	return &record.Batch{Seq: seq, Type: typ, Suite: record.SuiteOneTime, KeyRef: po.ref, Body: body}, gen, nil
 }
 
+// Hand gives the peer the secret of one period of this gateway's topic
+// traffic, sealed like any batch of the link, once a stream: it reports
+// whether it was sent now. Nothing is sent, and no stamp spent, on a stream
+// that is not proven or that was handed this period already.
+func (g *Gateway) Hand(ctx context.Context, h *record.Handover) (bool, error) {
+	ref := h.KeyRef()
+	g.mu.Lock()
+	ok := g.running && g.proven && !slices.Contains(g.handed, ref)
+	g.mu.Unlock()
+	if !ok {
+		return false, nil
+	}
+	body := h.Bytes()
+	r, gen, err := g.seal(record.TypeHandover, body)
+	clear(body)
+	if err != nil {
+		return false, err
+	}
+	if err := g.mint(ctx, r, gen); err != nil {
+		return false, err
+	}
+	g.mu.Lock()
+	if g.gen == gen {
+		if g.handed = append(g.handed, ref); len(g.handed) > maxHanded {
+			g.handed = g.handed[1:]
+		}
+	}
+	g.mu.Unlock()
+	return true, nil
+}
+
+// handover takes a handover of the peer's: sealed under suite 1, opened,
+// parsed, and then judged by whoever holds the keys (Config.Handover).
+func (g *Gateway) handover(r *record.Batch) {
+	if g.cfg.Handover == nil || r.Suite != record.SuiteOneTime {
+		g.Counters.Skipped.Add(1)
+		return
+	}
+	plain, ok := g.open(r)
+	if !ok {
+		g.Counters.Unopened.Add(1)
+		return
+	}
+	h, err := record.ParseHandover(plain)
+	clear(plain)
+	if err != nil {
+		g.Counters.BadHandover.Add(1)
+		return
+	}
+	v := g.cfg.Handover(&h)
+	clear(h.Hand[:])
+	switch v {
+	case HandoverTaken:
+		g.Counters.Handovers.Add(1)
+	case HandoverKept:
+		g.Counters.HandoverKept.Add(1)
+	case HandoverLate:
+		g.Counters.HandoverLate.Add(1)
+	case HandoverConflict:
+		g.Counters.HandoverConflict.Add(1)
+	default:
+		g.Counters.BadHandover.Add(1)
+	}
+}
+
 // resend answers a request for one of this gateway's sheets.
 func (g *Gateway) resend(obj []byte) {
 	if len(obj) != chainhash.HashSize {
@@ -1485,6 +1586,8 @@ func (g *Gateway) act(payload []byte) {
 		g.packets(r)
 	case record.TypeProbe:
 		g.probed(r)
+	case record.TypeHandover:
+		g.handover(r)
 	default:
 		g.Counters.Skipped.Add(1)
 	}

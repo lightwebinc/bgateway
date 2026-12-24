@@ -114,6 +114,9 @@ type world struct {
 	group  Group         // the network's group as the next gateway made reads it; nil reads none
 	probe  time.Duration // the probe interval; zero is the default
 	draw   func(n uint64) uint64
+	now    func() time.Time // the clock; nil is the wall clock
+	period time.Duration    // the period; zero is the default
+	logf   func(format string, args ...any)
 }
 
 type gw struct {
@@ -128,6 +131,7 @@ type gw struct {
 	seen    *memSeen
 	network string
 	tap     *flowtap.Tap // the link meter, when the test sets one
+	disk    postage.Seen // the record of stamps used, when it is not seen
 }
 
 func (w *world) gateway(seed byte, topic string) *gw {
@@ -214,8 +218,12 @@ func (w *world) network(g *gw, t *grants.Table, clearTopic bool, copies ...strin
 	if retry == 0 {
 		retry = time.Second
 	}
-	n, err := New(Config{Topic: g.network, Wallet: g.w, Originator: orig, Identity: g.id, Table: tab,
-		Verifier: &postage.Verifier{Headers: w.tr, MaxBytes: stamp.MaxProof, Policy: postage.Policy{MinValue: 1, MaxAge: 144, MinConf: 1, Seen: g.seen}},
+	var used postage.Seen = g.seen
+	if g.disk != nil {
+		used = g.disk
+	}
+	n, err := New(Config{Topic: g.network, Wallet: g.w, Originator: orig, Identity: g.id, Table: tab, Now: w.now, Period: w.period, Logf: w.logf,
+		Verifier: &postage.Verifier{Headers: w.tr, MaxBytes: stamp.MaxProof, Policy: postage.Policy{MinValue: 1, MaxAge: 144, MinConf: 1, Seen: used}},
 		Stamps:   g.st, Device: g.dev, MTU: 1280, Address: addr, ClearTopic: clearTopic, OwnerBarsClearTopic: w.bars, Plane: Plane{Copies: copies, MaxConnections: w.conns, Shared: w.shared},
 		Retry: retry, BatchWait: time.Millisecond, LinkListener: g.ll, DeliverListener: g.dl, Meter: g.tap, Group: w.group, Probe: w.probe, Draw: w.draw})
 	if err != nil {
@@ -987,6 +995,13 @@ func mustParse(t *testing.T, p []byte) packet.Info {
 // seqOf is the seq of the batch record in one delivery record.
 func seqOf(t *testing.T, rec []byte) uint64 {
 	t.Helper()
+	r, _ := batchOf(t, rec)
+	return r.Seq
+}
+
+// batchOf is the batch record a delivery record carries, and its carrier.
+func batchOf(t *testing.T, rec []byte) (*record.Batch, []byte) {
+	t.Helper()
 	_, payload, _, err := objfmt.DecodeBEEFDelivery(rec)
 	if err != nil {
 		t.Fatal(err)
@@ -1007,7 +1022,7 @@ func seqOf(t *testing.T, rec []byte) uint64 {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return r.Seq
+	return r, tx.Bytes()
 }
 
 // A gateway's batches are numbered by one counter, whatever they travel on:
@@ -1721,8 +1736,9 @@ func TestLane(t *testing.T) {
 	if _, err := NewLane(0, ab.n, bb.n); err == nil {
 		t.Fatal("two networks under one name share a listener")
 	}
-	_, sealed, _, _, tabs := three(t, "tm_site_sealed", false, 0xd8)
-	wb.shared = true // asked for, and still nothing is taken from a topic that is not allowed
+	// A name longer than the plane carries, and no carry name set.
+	_, sealed, _, _, tabs := three(t, "tm_site_"+strings.Repeat("x", 64), false, 0xd8)
+	wb.shared = true // asked for, and still nothing is taken from a topic the plane cannot name
 	wb.start(sealed, tabs, false)
 	wb.shared = false
 	if _, err := NewLane(0, ab.n, sealed.n); err == nil || sealed.n.chk != nil {

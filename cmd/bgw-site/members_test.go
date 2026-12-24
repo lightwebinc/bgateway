@@ -264,7 +264,11 @@ func TestInterestConfig(t *testing.T) {
 		t.Fatalf("under a carry name: %v", got)
 	}
 	static.cfg.AllowClearTopic = false
+	if got := wanted(static); len(got) != 1 || got[0] != "lane" {
+		t.Fatalf("a sealed topic under a carry name: %v", got)
+	}
+	static.cfg.Plane.Topic, static.cfg.Topic = "", strings.Repeat("t", 65)
 	if got := wanted(static); len(got) != 0 {
-		t.Fatalf("a network that takes nothing from the topic wants %v", got)
+		t.Fatalf("a network with no carry name wants %v", got)
 	}
 }

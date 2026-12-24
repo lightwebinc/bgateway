@@ -504,10 +504,9 @@ func netnsInner(t *testing.T) {
 	redNet := func(tag, other, home, addr, hostAddr string) m {
 		return m{"name": "red", "topic": red, "topic_proof": redProof, redKey: redSource, "home": home, "state": filepath.Join(x.dir, tag+"-red-state"),
 			"vrf": "l97s3vr", "table": 1102, "device": "l97s3tr", "address": addr,
-			"attachments":       []m{{"kind": "tun", "addresses": []string{hostAddr}}},
-			"link":              m{"listen": "[2001:db8:ffff::" + tag + "]:8751", "retry": "1s"},
-			"allow_clear_topic": true,
-			"plane":             m{"topic": "tm_l97s3_red", "deliver": "[2001:db8:ffff::" + tag + "]:8761", "copies": []string{"[2001:db8:ffff::" + other + "]:8761"}}}
+			"attachments": []m{{"kind": "tun", "addresses": []string{hostAddr}}},
+			"link":        m{"listen": "[2001:db8:ffff::" + tag + "]:8751", "retry": "1s"},
+			"plane":       m{"topic": "tm_l97s3_red", "deliver": "[2001:db8:ffff::" + tag + "]:8761", "copies": []string{"[2001:db8:ffff::" + other + "]:8761"}}}
 	}
 	conf := func(name string, nets ...m) string {
 		return x.write(name+".json", m{"headers": headers, "max_age": 0, "networks": nets, "meter": m{"listen": "127.0.0.1:9751", "period": "1s"}})
@@ -562,7 +561,7 @@ func netnsInner(t *testing.T) {
 	}
 	l.ns(ga, "ping", "-6", "-c", "2", "-i", "0.2", "-W", "2", "-I", "l97s3vr", "2001:db8:b::10")
 
-	// A UDP group on red, across the topic.
+	// A UDP group on red, across the topic, sealed to the members.
 	rx := l.help(gb1, "mrecv", "ff15::97", "7001", "l97s3tr")
 	l.until("the group's receiver", 10*time.Second, func() bool { return strings.Contains(rx.out.String(), "ready") })
 	l.until("a datagram for the group", 20*time.Second, func() bool {
@@ -707,6 +706,8 @@ func netnsInner(t *testing.T) {
 		t.Fatalf("ga blue: %v", ab)
 	case ab["out_topic"] != 0 || ab["in_source"] != 0 || ab["link_double_use"] != 0:
 		t.Fatalf("ga blue: %v", ab)
+	case ar["handovers_sent"] == 0 || ar["link_handovers"] == 0 || ar["topic_closed"] != 0 || ar["topic_refused_unopened"] != 0:
+		t.Fatalf("red's topic was not sealed: %v", ar)
 	case ar["out_topic"] == 0 || ar["out_unicast"] == 0 || ar["in_delivered"] == 0 || ar["in_source"] != 0:
 		t.Fatalf("ga red: %v", ar)
 	case b2["in_delivered"] <= b2Before:

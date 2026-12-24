@@ -592,7 +592,11 @@ writes the same text to stderr at the end. Every series is `bgw_router_*`:
 The refusal reasons before policy: `delivery`, `oversize`, `malformed`,
 `shape`, `sheet_miss`, `bad_sheet`, `not_allowed`, `duplicate`,
 `double_use`, `stale`, `refused`, `wrong_network`, `type`, `sealed`,
-`bad_body`, `unavailable`, `park_full`, `panic`. In the per-publisher
+`bad_body`, `unavailable`, `no_key`, `unopened`, `closed`, `park_full`,
+`panic`. The router holds no topic key and takes clear batches, so the
+last three before `park_full` stay at zero there and a batch sealed to a
+topic (suite 2) is refused as `sealed`; the site gateway counts them
+([site.md](site.md#the-topic-is-sealed)). In the per-publisher
 counters every refusal before policy is counted under the unknown
 publisher: a refused batch's publisher is not proven. The policy drop
 reasons: `publisher`, `topic`, `mode`, `late`, `batch_size`,

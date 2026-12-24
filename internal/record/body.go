@@ -181,3 +181,61 @@ func ParseProbe(b []byte) (byte, error) {
 	}
 	return b[0], nil
 }
+
+// A handover: the body of payload type 3 before sealing. A sender gives one
+// member, over the sealed link with it, the secret of one period of its
+// topic traffic (docs/topic-sealing.md, section 6.1).
+const (
+	// HandoverVersion is the handover's version byte.
+	HandoverVersion = 1
+	// HandSize is the length of a hand secret.
+	HandSize = 32
+	// HandoverLen is the exact length of a handover.
+	HandoverLen = 1 + RunIDSize + 4 + HandSize + 4
+)
+
+// Handover is one period's secret: the sender's run, the period (1 or
+// more), the hand secret the period's key is derived from, and when the
+// period ends (unix seconds).
+type Handover struct {
+	Run      [RunIDSize]byte
+	Period   uint32
+	Hand     [HandSize]byte
+	NotAfter uint32
+}
+
+// KeyRef is the suite 2 key reference of the period the handover is for.
+func (h *Handover) KeyRef() [KeyRefSuite2]byte {
+	var r [KeyRefSuite2]byte
+	copy(r[:], h.Run[:])
+	binary.BigEndian.PutUint32(r[RunIDSize:], h.Period)
+	return r
+}
+
+// Bytes is the handover's encoding: the version, the run id, the period,
+// the hand secret, NotAfter, the integers big-endian.
+func (h *Handover) Bytes() []byte {
+	b := make([]byte, 0, HandoverLen)
+	b = append(b, HandoverVersion)
+	b = append(b, h.Run[:]...)
+	b = binary.BigEndian.AppendUint32(b, h.Period)
+	b = append(b, h.Hand[:]...)
+	return binary.BigEndian.AppendUint32(b, h.NotAfter)
+}
+
+// ParseHandover reads a handover: exactly HandoverLen bytes, version 1, a
+// period that is not zero.
+func ParseHandover(b []byte) (Handover, error) {
+	var h Handover
+	if len(b) != HandoverLen || b[0] != HandoverVersion {
+		return h, fmt.Errorf("%w: not a version %d handover of %d bytes", ErrField, HandoverVersion, HandoverLen)
+	}
+	copy(h.Run[:], b[1:1+RunIDSize])
+	h.Period = binary.BigEndian.Uint32(b[1+RunIDSize:])
+	if h.Period == 0 {
+		return Handover{}, fmt.Errorf("%w: handover period is zero", ErrField)
+	}
+	copy(h.Hand[:], b[5+RunIDSize:])
+	h.NotAfter = binary.BigEndian.Uint32(b[5+RunIDSize+HandSize:])
+	return h, nil
+}

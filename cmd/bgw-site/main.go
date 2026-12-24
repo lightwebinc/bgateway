@@ -15,11 +15,13 @@
 // single signed records that overlay hosts hold, which a gateway reads at
 // start and follows while it runs, from those hosts and from the network's
 // control topic ("records" in the configuration). Packets for a destination a route names go straight
-// to that route's gateway on a sealed link; with "allow_clear_topic", every
-// other packet goes to the network's topic. The plane names a topic in at
-// most 64 bytes and a provable name is longer, so a network on the topic
-// is carried under a short carry name of its own ("plane.topic"); the
-// network a batch belongs to is the one its signed record names.
+// to that route's gateway on a sealed link; every other packet goes to the
+// network's topic, sealed under a key only the members hold, or in the
+// clear where the owner and "allow_clear_topic" both say so
+// (docs/topic-sealing.md). The plane names a topic in at most 64 bytes and
+// a provable name is longer, so a network on the topic is carried under a
+// short carry name of its own ("plane.topic"); the network a batch belongs
+// to is the one its signed record names.
 // docs/site.md describes the configuration, the static file and every
 // counter.
 //
@@ -187,6 +189,15 @@ type network struct {
 	BatchPackets    int  `json:"batch_packets"`
 	BatchWait       dur  `json:"batch_wait"`
 	SheetEvery      int  `json:"sheet_every"`
+}
+
+// carry is the name the plane carries the network's data topic under, or
+// "" when it has none: the network does not use its topic then.
+func (n *network) carry() string {
+	if n.Plane.Topic != "" || len(n.Topic) > 64 {
+		return n.Plane.Topic
+	}
+	return n.Topic
 }
 
 // fromRecords reports whether the network reads records, not a static file.
@@ -373,10 +384,8 @@ func loadConfig(path string) (*config, error) {
 			return nil, fmt.Errorf(`%s: "plane.max_connections" is 1 to %d (0 is %d)`, who, maxDeliverConns, site.DefaultDeliverConns)
 		case len(n.Plane.Topic) > 64:
 			return nil, fmt.Errorf(`%s: "plane.topic" is longer than 64 bytes`, who)
-		case len(n.Plane.Topic) == 0 && len(n.Topic) > 64 && n.AllowClearTopic:
-			return nil, fmt.Errorf(`%s: "plane.topic" is required: the plane names a topic in at most 64 bytes, and the network's provable name is longer`, who)
-		case !n.AllowClearTopic && (n.Plane.Topic != "" || n.Plane.Submit != "" || len(n.Plane.Copies) > 0 || (n.Plane.Deliver != "" && !n.fromRecords())):
-			return nil, fmt.Errorf(`%s: "plane" is set without "allow_clear_topic": nothing on the topic is sealed, so it is used only when asked for (a network on records may set "plane.deliver" alone, for its control topic)`, who)
+		case n.carry() == "" && (n.AllowClearTopic || n.Plane.Submit != "" || len(n.Plane.Copies) > 0 || (n.Plane.Deliver != "" && !n.fromRecords())):
+			return nil, fmt.Errorf(`%s: "plane.topic" is required: the plane names a topic in at most 64 bytes, and the network's provable name is longer (a network on records may set "plane.deliver" alone, for its control topic)`, who)
 		}
 		hostOnce := map[string]bool{}
 		for _, h := range n.Records.Hosts {
@@ -402,13 +411,9 @@ func loadConfig(path string) (*config, error) {
 			}
 		}
 		keys := []string{"name " + n.Name, "topic " + n.Topic, "home " + n.Home, "state " + n.State}
-		if n.AllowClearTopic {
+		if carry := n.carry(); carry != "" {
 			// The plane tells networks apart by the name it carries each
 			// under: two under one name would each be shown the other's.
-			carry := n.Plane.Topic
-			if carry == "" {
-				carry = n.Topic
-			}
 			keys = append(keys, `the plane's name `+carry)
 		}
 		if n.fromRecords() {
@@ -420,13 +425,13 @@ func loadConfig(path string) (*config, error) {
 			}
 			once[k] = who
 		}
-		if n.AllowClearTopic || n.fromRecords() {
+		if n.carry() != "" || n.fromRecords() {
 			shared++
 		}
 		kernel = append(kernel, kernelOf(n))
 	}
 	if c.Plane.Deliver != "" && shared == 0 {
-		return nil, errors.New(`"plane.deliver" is set and no network has "allow_clear_topic" or "records": nothing would take what it brings`)
+		return nil, errors.New(`"plane.deliver" is set and no network has a carry name ("plane.topic") or "records": nothing would take what it brings`)
 	}
 	if err := attach.Validate(kernel); err != nil {
 		return nil, err
@@ -728,12 +733,8 @@ func interestConfig(c *config, logf func(string, ...any)) (announce.Config, erro
 // from the topic, and its control topic when it is on records.
 func wanted(r *ready) []string {
 	var out []string
-	if n := r.cfg; n.AllowClearTopic {
-		if n.Plane.Topic != "" {
-			out = append(out, n.Plane.Topic)
-		} else {
-			out = append(out, n.Topic)
-		}
+	if carry := r.cfg.carry(); carry != "" {
+		out = append(out, carry)
 	}
 	if r.src != nil {
 		out = append(out, vrec.CarryName(r.network))
@@ -907,7 +908,7 @@ const recordsMarker = "records.kept"
 func sourceLine(r *ready) string {
 	if r.src != nil {
 		s := r.src.Snapshot()
-		return fmt.Sprintf("records from %d hosts, %d grants and %d routes in force; network record %d: period %s, packets on the topic %s by the owner and %s here",
+		return fmt.Sprintf("records from %d hosts, %d grants and %d routes in force; network record %d: period %s, packets in the clear on the topic %s by the owner and %s here",
 			len(r.cfg.Records.Hosts), s["records_grants"], s["records_routes"], r.netSeq, r.settings.Period, yesNo(r.settings.ClearTopic), yesNo(r.cfg.AllowClearTopic))
 	}
 	return fmt.Sprintf("static file sequence %d", r.table.Sequence)
@@ -1290,7 +1291,7 @@ func serve(ctx context.Context, path string, check bool, stats time.Duration, me
 				Policy: postage.Policy{MinValue: minValue(c), MaxAge: maxAge(c), MinConf: 1, Seen: r.seen}},
 			Stamps: r.stamps, Device: r.dev, MTU: n.MTU, Address: n.Address, Listen: n.Link.Listen,
 			Plane: site.Plane{Topic: n.Plane.Topic, Submit: n.Plane.Submit, Deliver: n.Plane.Deliver, Copies: n.Plane.Copies,
-				MaxConnections: n.Plane.MaxConnections, Shared: c.Plane.Deliver != "" && (n.AllowClearTopic || n.fromRecords())},
+				MaxConnections: n.Plane.MaxConnections, Shared: c.Plane.Deliver != "" && (n.carry() != "" || n.fromRecords())},
 			ClearTopic: n.AllowClearTopic, Period: time.Duration(n.Link.Period), Retry: time.Duration(n.Link.Retry), Probe: time.Duration(n.Link.Probe),
 			Batch: n.BatchPackets, BatchWait: time.Duration(n.BatchWait), SheetEvery: n.SheetEvery,
 			Routes: binding.Sync, Meter: tap,
@@ -1315,7 +1316,7 @@ func serve(ctx context.Context, path string, check bool, stats time.Duration, me
 					// says the owner still allows that.
 					have = false
 					nw.BarTopic()
-					logf("NO NETWORK RECORD IS IN FORCE: packets on the topic stop until one is")
+					logf("NO NETWORK RECORD IS IN FORCE: packets in the clear on the topic stop until one is")
 				}
 				if nr != nil && (!have || nr.Sequence != seq) {
 					have = true
@@ -1326,12 +1327,12 @@ func serve(ctx context.Context, path string, check bool, stats time.Duration, me
 						// the owner's bar on the topic, which Apply takes.
 						topic := "the topic stays as it was"
 						if !st.ClearTopic {
-							topic = "packets on the topic are not allowed by the owner from now on"
+							topic = "packets in the clear on the topic are not allowed by the owner from now on"
 						}
 						logf("THE NETWORK RECORD OF SEQUENCE %d CANNOT BE RUN BY HERE, AND THE EARLIER ONE'S SIZE LIMIT AND PERIOD STAY; %s: %v", nr.Sequence, topic, err)
 					} else {
 						period = st.Period
-						logf("network record %d: size limit %d, period %s, packets on the topic %s by the owner", nr.Sequence, st.SizeLimit, st.Period, yesNo(st.ClearTopic))
+						logf("network record %d: size limit %d, period %s, packets in the clear on the topic %s by the owner", nr.Sequence, st.SizeLimit, st.Period, yesNo(st.ClearTopic))
 					}
 					if grp != nil {
 						// The group the record names now, under the period
@@ -1383,7 +1384,7 @@ func serve(ctx context.Context, path string, check bool, stats time.Duration, me
 	if c.Plane.Deliver != "" {
 		var nets []*site.Network
 		for _, r := range up {
-			if r.cfg.AllowClearTopic || r.src != nil {
+			if r.cfg.carry() != "" || r.src != nil {
 				nets = append(nets, r.net)
 			}
 		}

@@ -62,8 +62,12 @@ func (n *Network) Snapshot() map[string]uint64 {
 		out["topic_accepted"] = n.chk.Counters.Accepted.Load()
 		out["topic_sheets"] = n.chk.Counters.Sheets.Load()
 		for _, r := range fabric.Reasons() {
+			if r == fabric.Closed {
+				continue // counted as topic_closed
+			}
 			out["topic_refused_"+r.String()] = n.chk.Counters.Refused[r].Load()
 		}
+		out["topic_keys"] = uint64(n.keys.len()) //nolint:gosec // a count
 	}
 	return out
 }

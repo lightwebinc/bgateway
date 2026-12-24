@@ -12,6 +12,7 @@ import (
 
 	"github.com/lightwebinc/bgateway/internal/fwd"
 	"github.com/lightwebinc/bgateway/internal/grants"
+	"github.com/lightwebinc/bgateway/internal/record"
 )
 
 func tableFor(t *testing.T, g *gw, tab *grants.Table) *fwd.Table {
@@ -51,22 +52,27 @@ func TestApplyRefusedBarsTopic(t *testing.T) {
 	if a.n.mtu.Load() != 1280 || time.Duration(a.n.period.Load()) != defaultPeriod(a.n) {
 		t.Fatal("settings that were refused changed the size limit or the period")
 	}
+	// From the next packet nothing goes out in the clear: it is sealed.
+	suite := func(i int) uint8 { r, _ := batchOf(t, out.records(t)[i]); return r.Suite }
 	group()
-	wait(t, "the packet with no way out", func() bool { return a.n.Counters.OutNoRoute.Load() == 1 })
+	wait(t, "a sealed batch", func() bool { return len(out.records(t)) == 2 })
 	// A refused record does not open it again.
 	if err := a.n.Apply(Settings{SizeLimit: 1400, Period: time.Second, ClearTopic: true}); !errors.Is(err, ErrConfig) {
 		t.Fatalf("settings that cannot be run by: %v", err)
 	}
 	group()
-	wait(t, "the second packet with no way out", func() bool { return a.n.Counters.OutNoRoute.Load() == 2 })
-	if a.n.Counters.OutTopic.Load() != 1 || len(out.records(t)) != 1 {
-		t.Fatal("a packet went out on a topic its owner closed")
+	wait(t, "a second sealed batch", func() bool { return len(out.records(t)) == 3 })
+	if suite(0) != record.SuiteNone || suite(1) != record.SuiteTopic || suite(2) != record.SuiteTopic || a.n.Counters.RunsStarted.Load() != 1 {
+		t.Fatal("a packet went out in the clear on a topic its owner closed")
 	}
 	if err := a.n.Apply(Settings{SizeLimit: 1280, Period: time.Hour, ClearTopic: true}); err != nil {
 		t.Fatal(err)
 	}
 	group()
-	wait(t, "a batch on the topic the owner opened", func() bool { return len(out.records(t)) == 2 })
+	wait(t, "a batch on the topic the owner opened", func() bool { return len(out.records(t)) == 4 })
+	if suite(3) != record.SuiteNone {
+		t.Fatal("a batch went out sealed in clear mode")
+	}
 }
 
 // A batch on the topic is taken from a member of the table in force, not

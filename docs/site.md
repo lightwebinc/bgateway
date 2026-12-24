@@ -148,10 +148,24 @@ needs.
 | inside a live route, no gateway of it up | nowhere (`out_no_path`) |
 | inside a route that has ended, or inside any other member's grant | nowhere (`out_no_path`): what the static file names is never sent in the clear |
 | inside this gateway's own grant | nowhere (`out_local`) |
-| inside no route and no grant, or a multicast group | to the topic, when `allow_clear_topic` is set; otherwise nowhere (`out_no_route`) |
+| inside no route and no grant, or a multicast group | to the topic, sealed to the members; nowhere (`out_no_route`) when the network has no carry name or nowhere to write a topic batch |
 
-Nothing on the topic is sealed, so it is used only when the configuration
-asks for it.
+### The topic is sealed
+
+A batch on the topic is sealed under a key only the members hold, unless
+the owner and the operator both ask for clear traffic.
+[topic-sealing.md](topic-sealing.md) gives the construction, what it
+claims and what it does not.
+
+| Point | What happens |
+|---|---|
+| The key | each sending gateway seals under a key of its own that it changes every period (the network record's period, or `link.period`; 2 minutes to 24 hours). A period's secret is drawn fresh, not worked out from the one before |
+| Handing it to members | the secret goes to each [member](#members) on another site over the sealed link with that gateway (payload type 3): when the link comes up, when a gateway becomes a member, and for the next period at the lead time, 2 minutes before the period ends or half the period when that is shorter. A gateway that is not a member itself hands nothing |
+| A member that is removed | is handed no further secret. It opens what is sealed until the last period it was handed ends: at most two periods, the lead, and one read of the group after the owner's change |
+| A gateway that holds no key | refuses the batch before its stamp is looked at (`topic_refused_no_key`), so the same batch is taken once the key arrives |
+| Keys held | for each sender at most 8, each until 2 minutes after its period ended; then the bytes are overwritten. Keys live in memory only: nothing of them is written to disk or logged, and a stop destroys them. After a restart a gateway sends under a new run and is handed the other senders' keys again when its links come up |
+| On a link | a topic batch shown on a link is dropped at the link's screen before its stamp is looked at (`link_screened`) |
+| Clear mode | with `allow_clear_topic` set here and allowed by the owner, this gateway sends topic batches in the clear and takes clear ones. In sealed mode a clear batch is refused (`topic_closed`). A sealed batch is taken in either mode. Gateways of one network set it alike: one in clear mode is not heard by one in sealed mode |
 
 The plane names a topic in at most 64 bytes, and a provable topic name is
 longer. A network on the topic is therefore carried under a carry name,
@@ -257,7 +271,7 @@ payload type.
 
 A gateway with several networks on one plane connection sets
 `plane.deliver` once, at the top of the configuration, in place of one in
-each network. Every network with `allow_clear_topic` takes its records
+each network. Every network with a carry name takes its records
 from it; a network may still have a `plane.deliver` of its own beside it.
 A record under a name no network of the gateway is carried under is
 counted once, for the gateway (`deliver_unknown_topic`), and shown to no
@@ -327,12 +341,12 @@ Each network:
 | `route_protocol` | `201` | the mark on the routes it installs; a number a routing daemon holds is refused ([the table above](#routes-and-the-loop-rule)) |
 | `attachments` | required | at least one; see [Attachments](#attachments) |
 | `link.listen` | none | where gateways with a lower identity key open their links. Of two gateways, the lower key dials |
-| `link.period`, `link.retry` | `1h`, `5s` | how often a new one-time key is offered (on records the network record's period is used); how long before a failed dial is tried again |
+| `link.period`, `link.retry` | `1h`, `5s` | the period, at most 24 h: how often a new one-time key is offered and how long one topic key is sealed under (on records the network record's period is used); how long before a failed dial is tried again |
 | `link.probe` | `30s` | this gateway's probe interval, 5 s to 1 h. A link runs on the longer of its two ends' intervals: how long an end may send nothing before it sends a probe, and two of them with no sign of life end the link ([Several locators, and liveness](#several-locators-and-liveness)). A shorter interval moves a link off a dead path sooner and costs more ([What probes cost](#what-probes-cost)) |
-| `allow_clear_topic` | `false` | carry packets on the topic, unsealed. On records the network record must allow it too |
-| `plane.topic` | none | the carry name: the name the plane carries the network under, 1 to 64 bytes, the same at every gateway of the network. Required with `allow_clear_topic` when `topic` is longer than 64 bytes, as a provable name is; a longer carry name is refused |
+| `allow_clear_topic` | `false` | send and take packets on the topic in the clear, where the default is sealed ([The topic is sealed](#the-topic-is-sealed)). On records the network record must allow it too |
+| `plane.topic` | none | the carry name: the name the plane carries the network under, 1 to 64 bytes, the same at every gateway of the network. Required to use the topic when `topic` is longer than 64 bytes, as a provable name is; a longer carry name is refused. A network with no carry name does not use its topic |
 | `plane.submit` | none | the plane's ingress: submission records are written here |
-| `plane.deliver` | none | accept delivery records here. A network on records may set it without `allow_clear_topic`: it then takes the signed records of the control topic only, and no packet |
+| `plane.deliver` | none | accept delivery records here. A network on records may set it without a carry name: it then takes the signed records of the control topic only, and no packet |
 | `plane.max_connections` | `256` | connections held at `plane.deliver`, 1 to 4096; one source holds at most a quarter of them, and at least 4 |
 | `plane.copies` | none | other gateways' `plane.deliver` addresses: each topic batch is also written to each (a lab without a plane) |
 | `batch_packets`, `batch_wait` | `8`, `5ms` | packets in a batch (1 to 64), and the longest one waits. A batch takes one stamp, so 64 cuts stamps and the record of stamps used by 8 and raised the rate 6.5 times on loopback ([measurements.md](measurements.md) section 22). The setting serves links and the topic alike, and on the topic a larger batch is lost whole more often under loss (sections 11 and 11.4), so 64 suits a site whose traffic is mostly to known gateways |
@@ -414,7 +428,7 @@ protocol is shard-common's `interest` client and the signature bcommon's
 
 | Point | What happens |
 |---|---|
-| Which topics | for each network that runs: its data topic, under the name the plane carries it by (`plane.topic`, or the topic's own name), when `allow_clear_topic` is set; and its control topic, when the network is on records |
+| Which topics | for each network that runs: its data topic, under the name the plane carries it by (`plane.topic`, or the topic's own name when that fits in 64 bytes); and its control topic, when the network is on records |
 | The key | every message is signed with the interest key of `interest.key_file`. It is a key of its own, not the gateway's identity. The gateway logs its public half at start, which the operator of the hop above lists for this gateway. The private key is never logged |
 | Where records arrive | with `interest.deliver_to`, each topic names that address as where its delivery records should go, as a TCP stream of delivery records: what `plane.deliver` accepts. A hop that does not distribute holds the topic and delivers as it was set up to |
 | A network stops | its topics are withdrawn; the others stay |
@@ -556,8 +570,8 @@ network record in force, signed by the network's owner.
 | Field | What the gateway does with it |
 |---|---|
 | Size limit | the inner size limit. It replaces `mtu`. When `device_mtu` is not set the data device takes this size at start |
-| Period | how often a new one-time key is offered. It replaces `link.period` |
-| Clear topic | the owner's permission for packets on the topic. The operator's is `allow_clear_topic`. Packets travel on the topic, out or in, only when both allow it. With either one off the topic carries no packets; a batch that arrives while only the owner's is off is counted (`topic_closed`) |
+| Period | how often a new one-time key is offered, and how long one topic key is sealed under. It replaces `link.period` |
+| Clear topic | the owner's permission for packets in the clear on the topic. The operator's is `allow_clear_topic`. Packets travel on the topic in the clear, out or in, only when both allow it. With either one off the topic is sealed, and a clear batch that arrives is refused and counted (`topic_closed`) |
 
 When the configuration also sets `mtu` or `link.period` and the value is
 not the record's, the gateway says so once at start and uses the record's.
@@ -577,11 +591,13 @@ ends:
 | Clear topic | from the next packet |
 
 The data device's MTU is set once, at start. A newer record whose size
-limit is above it, or whose period is under 2 minutes, cannot be run by:
-the gateway logs it and keeps the earlier size limit and period. One thing
-in such a record is still taken: when it says the owner does not allow
-packets on the topic, the topic is closed from the next packet. A record
-that cannot be run by never opens the topic. Set `device_mtu` to the
+limit is above it, or whose period is under 2 minutes or over 24 hours,
+cannot be run by: the gateway logs it and keeps the earlier size limit and
+period. One thing in such a record is still taken: when it says the owner
+does not allow packets in the clear on the topic, the topic is sealed from
+the next packet. A record that cannot be run by never opens the topic.
+The topic's own key keeps the length it was drawn with: a new period holds
+from the next key drawn. Set `device_mtu` to the
 largest size limit the network may come to use.
 
 ### Members
@@ -602,8 +618,10 @@ What membership decides today:
 
 A batch on the topic is judged in this order. First the grant, on the key
 the batch names, before anything is verified: a key with no live grant is
-refused there, under the checker's own count (`topic_refused_*`). Then the
-signature and the stamp. Then the group. The stamp is checked before the
+refused there, under the checker's own count (`topic_refused_*`). Then,
+for a sealed batch, whether its key is held (`topic_refused_no_key`). Then
+the signature and the stamp, and the sealed body is opened
+(`topic_refused_unopened`). Then the group. The stamp is checked before the
 group on purpose: `topic_not_member` then counts only batches a granted key
 really signed, so nobody can raise it by naming someone else's key, and the
 stamp is recorded as used, so the same batch cannot be shown again once the
@@ -844,7 +862,7 @@ One JSON line per network. Each counter is one cause.
 | `out_source_routed` | carries a routing header with segments left |
 | `out_too_big`, `out_too_big_quiet` | is over the limit: answered, or not (rate, or a packet that must not be answered) |
 | `out_local` | is for this site's own routes |
-| `out_no_route`, `out_no_path` | is named by nothing in the file and the topic is not allowed; is named by the file and has no sealed path now |
+| `out_no_route`, `out_no_path` | is named by nothing in the file and the network does not use its topic; is named by the file and has no sealed path now |
 | `out_malformed`, `out_not_ipv6` | is not a whole IPv6 packet |
 | `out_queue_full`, `out_no_offer`, `out_send_errors`, `topic_write_errs` | could not be sent |
 | `out_route_ended` | was waiting on a link for a route that a new table took from that gateway |
@@ -858,11 +876,15 @@ One JSON line per network. Each counter is one cause.
 | `topic_evicted` | a `plane.deliver` connection closed to make room: the one silent longest |
 | `deliver_records`, `deliver_unknown_topic`, `deliver_stopped`, `deliver_framing`, `deliver_evicted` | the gateway's shared `plane.deliver`, in a line of its own (`bgw_site_deliver_<name>_total`, no label): records read, records under a name no network has, records for a network that has stopped, connections ended on a record that did not parse, connections closed to make room |
 | `link_other_offer` | an offer made out to another gateway |
-| `link_screened` | a carrier on a link for another network, or packets in the clear: dropped before its stamp is looked at |
+| `link_screened` | a carrier on a link for another network, or packets not sealed to the link (in the clear, or a topic batch): dropped before its stamp is looked at |
 | `link_double_use`, `topic_refused_double_use` | a stamp used before, on either path |
 | `link_*`, `topic_refused_*` | the link's and the topic checker's own refusals, summed over the network's links |
 | `topic_wrong_net`, `topic_framing` | a delivery record under another name, or one that did not parse |
-| `topic_closed` | a batch on the topic while the network's owner does not allow packets there |
+| `topic_closed` | a batch in the clear on the topic while the owner or this gateway's `allow_clear_topic` does not allow clear traffic |
+| `topic_refused_no_key`, `topic_refused_unopened` | a sealed batch whose period key is not held, refused before its stamp; one whose stamp was good and whose body the key held does not open |
+| `handovers_sent`, `link_handovers`, `link_handover_kept` | period secrets handed to members, one a member and stream; taken from a peer; shown again and already held |
+| `link_handover_late`, `link_handover_conflict`, `link_bad_handover` | a peer's handover for a period that has ended; one that names a period already held with another secret or end (the key held stays); one that does not parse or ends more than 48 hours ahead |
+| `topic_keys`, `topic_keys_dropped`, `runs_started` | period keys of other senders held now; keys destroyed (ended, pushed out by the bound of 8, or their sender's link gone); sending runs started: the first, and one more each time the clock lost the schedule, a key was spent, or the topic went from clear back to sealed |
 | `topic_not_member` | a batch on the topic that checked (signature and stamp) and whose signer holds a live grant but is not a [member](#members): the key is outside the group, or no state of the group is proven. A key with no live grant never gets this far: it is refused before the signature is checked, under `topic_refused_*` |
 | `out_not_member` | packets for the topic that were not sent because this gateway is not a [member](#members) now |
 | `route_errors` | the table could not be set |
@@ -933,7 +955,8 @@ whose last write to disk failed; anything but 0 needs an operator).
 | Only evidence kind 1 gives anything | kinds 2 and 3 are carried in the format and checked by nothing |
 | A group sent by a host behind a VLAN sub-interface does not reach the network | the kernel forwards a group only where multicast routing is set up between the sub-interface and the data device, and the gateway sets none up. Hosts on the TUN attachment send groups; a site that needs groups from a VLAN runs its own multicast routing there |
 | IPv6 only | an IPv4 prefix is good in the file and carries nothing |
-| The topic is not sealed | hence `allow_clear_topic` |
+| A sealed topic hides packets from the fabric, not who sends | the publisher, the network, the sizes and the times of topic batches are in the clear; a member can read every other member's topic traffic, and a removed member reads on for up to two periods ([topic-sealing.md](topic-sealing.md)) |
+| A gateway that restarts cannot open topic batches until its links are up | keys are held in memory only, and each sender hands them again when its link comes up |
 | A topic batch whose sheet is not held is dropped | it is not parked; `sheet_every` bounds the wait |
 | Two gateways of one site both deliver topic traffic | a group's receiver behind both sees a datagram twice; one forwarder per site belongs to the virtual network step |
 | A stranger can hold a place at `link.listen` for 10 s | as on the link: nothing is spent on a stream until its first offer verifies |

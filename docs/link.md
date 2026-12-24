@@ -15,7 +15,7 @@ before anything is published under them.
 |---|---|---|
 | The batch record | `internal/record` (`batch.go`, `body.go`) | the record `gwr` `0x02`: network, seq, sheet key, payload type, sealing suite, key reference, body. Keys of 64 and above must be understood |
 | The stamp profile | `internal/stamp` | what makes a stamp a batch stamp for bcommon `postage`: made out to no door, one stamp key per sheet |
-| Sealing | `internal/seal` | suite 1: one-time keys on secp256k1, HKDF-SHA-256, AES-256-GCM |
+| Sealing | `internal/seal` | suite 1: one-time keys on secp256k1, HKDF-SHA-256, AES-256-GCM. Suite 2 (`topic.go`): a sender's period key for the topic, from a random secret by HKDF-SHA-256 ([topic-sealing.md](topic-sealing.md)) |
 | The link | `internal/link` | frames, offers, key life, parking, counters |
 | Sheets | `internal/realtree` (`stamps.go`), `bgw-pub chain mint` | a sheet whose stamps are under a key of its own, and a source that never hands a stamp out twice across runs |
 | The command | `cmd/bgw-link` | one end of a link |
@@ -96,9 +96,9 @@ The payload types of the batch record:
 | Type | Body | Sealed |
 |---|---|---|
 | 0 | reserved: refused | |
-| 1 | packets | on a link always, unless clear traffic is allowed; on the topic never |
+| 1 | packets | on a link always (suite 1), unless clear traffic is allowed; on the topic under suite 2, or in the clear where the owner and the operator allow it |
 | 2 | a key offer | never |
-| 3 | kept for the handover of a topic's sending key | |
+| 3 | the handover of a topic's period secret, 57 bytes: version `01`, the run id (16), the period (4), the secret (32), the period's end in Unix seconds (4). The site gateway sends and takes them ([site.md](site.md#the-topic-is-sealed)); `bgw-link` skips them | always, under suite 1: one in the clear is refused as a record, and one under another suite is skipped |
 | 4 | a probe of a quiet link, or its answer: 1 to 64 bytes, the first `01` for a probe and `02` for its answer. A reader ignores the bytes after the first and skips a first byte it does not know. The site gateway sends and answers probes ([site.md](site.md#several-locators-and-liveness)); `bgw-link` does neither | always: one in the clear is refused |
 
 A type a reader does not know is skipped and counted (`skipped`).
@@ -115,6 +115,20 @@ An offer whose stamp was taken and that could then not be signed or
 written is not made again at the next turn: the next try waits one probe
 interval (30 s where the link has none), so a write that keeps failing
 costs one stamp an interval and not one a second.
+
+The sealing suites of the batch record:
+
+| Suite | Key reference | Where |
+|---|---|---|
+| 0 | none | in the clear |
+| 1 | 49 bytes: the sender's one-time key and the offer it answers | a link |
+| 2 | 20 bytes: the sender's run id (16) and the period (4, 1 or more) | the topic. On a link the site gateway drops it before its stamp is looked at |
+
+A handover the link takes is counted by what its taker said: `handovers`
+(a new key), `handover_kept` (already held), `handover_late` (the period
+has ended), `handover_conflict` (the period is held with another secret),
+`bad_handover` (it does not parse, or it ends too far ahead). A handover
+is sent on a proven stream only, and once a stream for each period.
 
 The offer is the body of payload type 2, 87 bytes:
 

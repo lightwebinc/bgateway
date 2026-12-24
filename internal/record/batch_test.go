@@ -252,6 +252,92 @@ func TestPacketsBody(t *testing.T) {
 	}
 }
 
+// TestSuite2AndHandover: the record's rules for suite 2 and payload type 3,
+// and the handover body, each bound from both sides.
+func TestSuite2AndHandover(t *testing.T) {
+	ref := func(n int, period byte) []byte {
+		b := make([]byte, n)
+		b[n-1] = period
+		return b
+	}
+	for name, c := range map[string]struct {
+		typ, suite uint8
+		ref        []byte
+		body       int
+		ok         bool
+	}{
+		"suite 2":                       {TypeIPPackets, SuiteTopic, ref(20, 1), 17, true},
+		"suite 2, 19 byte reference":    {TypeIPPackets, SuiteTopic, ref(19, 1), 17, false},
+		"suite 2, 21 byte reference":    {TypeIPPackets, SuiteTopic, ref(21, 1), 17, false},
+		"suite 2, period 0":             {TypeIPPackets, SuiteTopic, ref(20, 0), 17, false},
+		"suite 2, a body of the tag":    {TypeIPPackets, SuiteTopic, ref(20, 1), 16, false},
+		"suite 2, another payload type": {200, SuiteTopic, ref(20, 1), 17, true},
+		"a handover in the clear":       {TypeHandover, SuiteNone, nil, 57, false},
+		"a handover, suite 2":           {TypeHandover, SuiteTopic, ref(20, 1), 73, true},
+		"a handover, an unknown suite":  {TypeHandover, 9, []byte{1}, 73, true},
+	} {
+		r := sampleBatch(t)
+		r.Type, r.Suite, r.KeyRef, r.Body = c.typ, c.suite, c.ref, make([]byte, c.body)
+		b, err := r.Encode()
+		if (err == nil) != c.ok {
+			t.Errorf("%s: %v", name, err)
+		}
+		if err == nil {
+			if _, err := DecodeBatch(b); err != nil {
+				t.Errorf("%s: decode: %v", name, err)
+			}
+		}
+	}
+	h := Handover{Period: 7, NotAfter: 1_900_000_000}
+	for i := range h.Run {
+		h.Run[i] = byte(0xc0 + i)
+	}
+	for i := range h.Hand {
+		h.Hand[i] = byte(i + 1)
+	}
+	enc := h.Bytes()
+	if back, err := ParseHandover(enc); err != nil || back != h || len(enc) != 57 || enc[0] != 1 {
+		t.Fatalf("handover: %v", err)
+	}
+	if !bytes.Equal(enc[1:17], h.Run[:]) || binary.BigEndian.Uint32(enc[17:]) != 7 || !bytes.Equal(enc[21:53], h.Hand[:]) ||
+		binary.BigEndian.Uint32(enc[53:]) != h.NotAfter {
+		t.Fatalf("handover layout: %x", enc)
+	}
+	if k := h.KeyRef(); !bytes.Equal(k[:16], h.Run[:]) || binary.BigEndian.Uint32(k[16:]) != 7 {
+		t.Fatalf("key reference %x", k)
+	}
+	for name, bad := range map[string][]byte{
+		"56 bytes":  enc[:56],
+		"58 bytes":  append(bytes.Clone(enc), 0),
+		"version 0": append([]byte{0}, enc[1:]...),
+		"version 2": append([]byte{2}, enc[1:]...),
+		"period 0":  append(append(bytes.Clone(enc[:17]), 0, 0, 0, 0), enc[21:]...),
+		"empty":     nil,
+	} {
+		if got, err := ParseHandover(bad); !errors.Is(err, ErrField) || got != (Handover{}) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+func FuzzParseHandover(f *testing.F) {
+	h := Handover{Period: 1, NotAfter: 1}
+	f.Add(h.Bytes())
+	f.Add([]byte{1})
+	f.Fuzz(func(t *testing.T, in []byte) {
+		got, err := ParseHandover(in)
+		if err != nil {
+			if got != (Handover{}) {
+				t.Fatal("a refused handover left fields behind")
+			}
+			return
+		}
+		if len(in) != HandoverLen || got.Period == 0 || !bytes.Equal(got.Bytes(), in) {
+			t.Fatalf("an accepted handover does not encode back: %x", in)
+		}
+	})
+}
+
 func FuzzDecodeBatch(f *testing.F) {
 	r := &Batch{Seq: 1, Type: 200, Body: []byte{1}}
 	copy(r.Publisher[:], []byte{0x02, 0x79, 0xbe, 0x66, 0x7e, 0xf9, 0xdc, 0xbb, 0xac, 0x55, 0xa0, 0x62, 0x95, 0xce, 0x87, 0x0b, 0x07,

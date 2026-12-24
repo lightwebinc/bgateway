@@ -10,14 +10,19 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/lightwebinc/bcommon/postage"
 	"github.com/lightwebinc/shard-common/objfmt"
 
+	"github.com/lightwebinc/bgateway/internal/carrier"
 	"github.com/lightwebinc/bgateway/internal/lab"
 	"github.com/lightwebinc/bgateway/internal/realtree"
+	"github.com/lightwebinc/bgateway/internal/record"
 	"github.com/lightwebinc/bgateway/internal/records/rectest"
+	"github.com/lightwebinc/bgateway/internal/stamp"
 )
 
 // signer opens a home as a signer of records, with a sheet of record
@@ -200,7 +205,7 @@ func TestRecordsGateways(t *testing.T) {
 		!strings.Contains(so.String(), "route 2001:db8:a::/64") || !strings.Contains(so.String(), "records from 2 hosts, 2 grants and 2 routes in force") {
 		t.Fatalf("check: %s %s", so.String(), se.String())
 	}
-	if !strings.Contains(so.String(), "inner size limit 1280") || !strings.Contains(so.String(), "network record 1: period 1h0m0s, packets on the topic not allowed by the owner and not allowed here") ||
+	if !strings.Contains(so.String(), "inner size limit 1280") || !strings.Contains(so.String(), "network record 1: period 1h0m0s, packets in the clear on the topic not allowed by the owner and not allowed here") ||
 		strings.Count(se.String(), `"mtu" 1400 is not the network record's size limit 1280: the record's is used`) != 1 ||
 		strings.Count(se.String(), `"link.period" 10m0s is not the network record's period 1h0m0s: the record's is used`) != 1 {
 		t.Fatalf("the network record's settings: %s %s", so.String(), se.String())
@@ -290,7 +295,7 @@ func TestRecordsGateways(t *testing.T) {
 	hs[0].Must(netRec2)
 	hs[1].Must(netRec2)
 	deliver(t, da, rectest.Delivery(t, id, netRec2))
-	const applied = "network record 2: size limit 1280, period 2h0m0s, packets on the topic allowed by the owner"
+	const applied = "network record 2: size limit 1280, period 2h0m0s, packets in the clear on the topic allowed by the owner"
 	until(t, "a and b to take the next network record", 20*time.Second, func() bool {
 		return strings.Contains(a.errs.String(), applied) && strings.Contains(b.errs.String(), applied)
 	})
@@ -337,11 +342,46 @@ func TestRecordsGateways(t *testing.T) {
 	}
 }
 
+// suites are the sealing suites of the batches in a stream of delivery
+// records, in order.
+func suites(t *testing.T, b []byte) (out []uint8) {
+	t.Helper()
+	for len(b) > 0 {
+		k, err := objfmt.BEEFDeliverySize(b)
+		if err != nil || k > len(b) {
+			break
+		}
+		_, payload, _, err := objfmt.DecodeBEEFDelivery(b[:k])
+		if err != nil {
+			t.Fatal(err)
+		}
+		obj, _, err := objfmt.SplitBEEFPayload(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tx, _, _, err := carrier.DecodeBEEFWithID(obj, stamp.MaxProof)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pk, err := postage.PeekCarrier(tx.Bytes(), stamp.MaxProof, stamp.Profile())
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, err := record.DecodeBatch(pk.Payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, b = append(out, r.Suite), b[k:]
+	}
+	return out
+}
+
 // TestRecordsOwnerBarsTopic runs one gateway as the command does, with the
-// operator allowing packets on the topic: they travel there only while the
-// network record in force allows it too. A newer record this gateway cannot
-// run by (a size limit above its device's MTU) still closes the topic when
-// the owner closes it there, and does not open it.
+// operator allowing packets in the clear on the topic: they travel in the
+// clear only while the network record in force allows it too, and sealed
+// otherwise. A newer record this gateway cannot run by (a size limit above
+// its device's MTU) still closes the topic when the owner closes it there,
+// and does not open it.
 func TestRecordsOwnerBarsTopic(t *testing.T) {
 	x := newFixture(t)
 	homeA, _ := x.home("a", 64, 1)
@@ -363,7 +403,8 @@ func TestRecordsOwnerBarsTopic(t *testing.T) {
 	hs := x.hosts(2, topic, proof, headers)
 	hs[0].Must(base...)
 	hs[1].Must(base...)
-	// Where the topic's batches are written: read and dropped.
+	// Where the topic's batches are written: read and dropped, and a copy
+	// of each that is kept.
 	sink, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -378,58 +419,91 @@ func TestRecordsOwnerBarsTopic(t *testing.T) {
 			go func() { _, _ = io.Copy(io.Discard, c); _ = c.Close() }()
 		}
 	}()
+	copies, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = copies.Close() }()
+	var copyMu sync.Mutex
+	var copied bytes.Buffer
+	go func() {
+		c, err := copies.Accept()
+		if err != nil {
+			return
+		}
+		b := make([]byte, 64<<10)
+		for {
+			k, err := c.Read(b)
+			copyMu.Lock()
+			copied.Write(b[:k])
+			copyMu.Unlock()
+			if err != nil {
+				return
+			}
+		}
+	}()
 	cfg := x.write("bars.json", m{"headers": headers, "max_age": 0, "networks": []m{{
 		"name": "blue", "topic": topic, "topic_proof": proof, "home": homeA, "state": filepath.Join(x.dir, "bars-state"),
 		"records": m{"hosts": []string{hs[0].URL, hs[1].URL}, "every": "1h"},
 		"vrf":     "blue", "table": 1001, "device": "bgwblue", "address": "2001:db8:a::2",
 		"attachments": []m{{"kind": "tun"}}, "link": m{"listen": la, "retry": "1s"},
-		"allow_clear_topic": true, "plane": m{"topic": "lane_bars", "submit": sink.Addr().String(), "deliver": da}}}})
+		"allow_clear_topic": true, "plane": m{"topic": "lane_bars", "submit": sink.Addr().String(), "deliver": da, "copies": []string{copies.Addr().String()}}}}})
 	mport := freePort(t)
 	_, mport, _ = strings.Cut(mport, ":")
 	a := start(t, cfg, "-metrics", mport)
-	// One packet for a group, which only the topic carries, and where it went.
-	group := func(what string, noRoute, onTopic float64) {
+	// One packet for a group, which only the topic carries, and how it went:
+	// sealed to the topic (suite 2) or in the clear (suite 0).
+	sent := 0
+	group := func(what string, suite uint8) {
 		t.Helper()
+		sent++
 		a.dev.in <- udp("2001:db8:a::10", "ff15::97", 100)
+		var got []uint8
 		until(t, what, 20*time.Second, func() bool {
-			return metric(mport, "bgw_site_out_no_route_total") == noRoute && metric(mport, "bgw_site_out_topic_total") == onTopic
+			copyMu.Lock()
+			got = suites(t, copied.Bytes())
+			copyMu.Unlock()
+			return len(got) == sent && metric(mport, "bgw_site_out_topic_total") == float64(sent)
 		})
+		if got[sent-1] != suite || metric(mport, "bgw_site_out_no_route_total") != 0 {
+			t.Fatalf("%s: suite %d, want %d", what, got[sent-1], suite)
+		}
 	}
 	said := func(what, line string, times int) {
 		t.Helper()
 		until(t, what, 20*time.Second, func() bool { return strings.Count(a.errs.String(), line) == times })
 	}
 	until(t, "the gateway to start", 20*time.Second, func() bool { return metric(mport, "bgw_site_out_packets_total") == 0 })
-	if !strings.Contains(a.errs.String(), "packets on the topic not allowed by the owner and allowed here") {
+	if !strings.Contains(a.errs.String(), "packets in the clear on the topic not allowed by the owner and allowed here") {
 		t.Fatalf("the start: %s", a.errs.String())
 	}
-	group("a packet while the owner does not allow the topic", 1, 0)
+	group("a packet while the owner does not allow the clear topic", 2)
 
 	deliver(t, da, rectest.Delivery(t, id, opened))
-	said("the record that opens the topic", "network record 2: size limit 1280, period 1h0m0s, packets on the topic allowed by the owner", 1)
-	group("a packet on the topic the owner opened", 1, 1)
+	said("the record that opens the topic", "network record 2: size limit 1280, period 1h0m0s, packets in the clear on the topic allowed by the owner", 1)
+	group("a packet on the topic the owner opened", 0)
 
 	const refused = "THE NETWORK RECORD OF SEQUENCE %d CANNOT BE RUN BY HERE, AND THE EARLIER ONE'S SIZE LIMIT AND PERIOD STAY; %s"
 	deliver(t, da, rectest.Delivery(t, id, tooBigClosed))
-	said("the record that cannot be run by and closes the topic", fmt.Sprintf(refused, 3, "packets on the topic are not allowed by the owner from now on"), 1)
-	group("a packet after the owner closed the topic in a record that is refused", 2, 1)
+	said("the record that cannot be run by and closes the topic", fmt.Sprintf(refused, 3, "packets in the clear on the topic are not allowed by the owner from now on"), 1)
+	group("a packet after the owner closed the topic in a record that is refused", 2)
 
 	deliver(t, da, rectest.Delivery(t, id, tooBigOpen))
 	said("the record that cannot be run by and opens the topic", fmt.Sprintf(refused, 4, "the topic stays as it was"), 1)
-	group("a packet after a refused record that would open the topic", 3, 1)
+	group("a packet after a refused record that would open the topic", 2)
 
 	// A record that opens the topic and soon ends, with none after it: the
 	// table names no one then, and nothing may go out on the topic.
 	deliver(t, da, rectest.Delivery(t, id, brief))
-	said("the brief record that opens the topic", "network record 5: size limit 1280, period 1h0m0s, packets on the topic allowed by the owner", 1)
-	group("a packet on the topic the brief record opened", 3, 2)
+	said("the brief record that opens the topic", "network record 5: size limit 1280, period 1h0m0s, packets in the clear on the topic allowed by the owner", 1)
+	group("a packet on the topic the brief record opened", 0)
 	until(t, "the end of the network record", 45*time.Second, func() bool { return strings.Contains(a.errs.String(), "NO NETWORK RECORD IS IN FORCE") })
 	// The packet is refused before the topic is even asked: with no table
 	// the gateway holds no grant to sign under. The bar is the second lock.
 	before := metric(mport, "bgw_site_out_source_total")
 	a.dev.in <- udp("2001:db8:a::10", "ff15::97", 100)
 	until(t, "a packet with no network record in force", 20*time.Second, func() bool {
-		return metric(mport, "bgw_site_out_source_total") == before+1 && metric(mport, "bgw_site_out_topic_total") == 2
+		return metric(mport, "bgw_site_out_source_total") == before+1 && metric(mport, "bgw_site_out_topic_total") == 5
 	})
 	if code := a.stop(); code != 0 {
 		t.Fatalf("exit %d: %s", code, a.errs.String())

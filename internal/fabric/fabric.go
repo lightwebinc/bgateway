@@ -31,6 +31,7 @@ import (
 
 	"github.com/lightwebinc/bgateway/internal/carrier"
 	"github.com/lightwebinc/bgateway/internal/record"
+	"github.com/lightwebinc/bgateway/internal/seal"
 	"github.com/lightwebinc/bgateway/internal/stamp"
 )
 
@@ -56,6 +57,9 @@ const (
 	Sealed             // a sealed batch: nothing on the fabric is
 	BadBody            // not packets
 	Unavailable        // no verdict: the header source or the record of stamps used did not answer
+	NoKey              // sealed under a period key that is not held: the stamp was not looked at
+	Unopened           // sealed, stamped, and the key held does not open it
+	Closed             // in the clear, where clear traffic is not allowed
 	nReasons
 )
 
@@ -64,7 +68,8 @@ const (
 const NReasons = int(nReasons)
 
 var reasonNames = [nReasons]string{"ok", "oversize", "malformed", "shape", "sheet_miss", "bad_sheet", "not_allowed",
-	"duplicate", "double_use", "stale", "refused", "wrong_network", "type", "sealed", "bad_body", "unavailable"}
+	"duplicate", "double_use", "stale", "refused", "wrong_network", "type", "sealed", "bad_body", "unavailable",
+	"no_key", "unopened", "closed"}
 
 func (r Reason) String() string {
 	if r < nReasons {
@@ -109,6 +114,8 @@ type Batch struct {
 	// Carrier is the carrier's txid.
 	Carrier chainhash.Hash
 	Packets [][]byte
+	// Sealed says the batch came sealed under a period key.
+	Sealed bool
 }
 
 // DefaultMaxSheets bounds the sheets a Checker holds.
@@ -127,6 +134,14 @@ type Config struct {
 	// can name an admitted publisher, and is found out only at the
 	// signature.
 	Admit func(publisher [33]byte, network [32]byte) bool
+	// Clear, when set, says whether a batch in the clear is taken now. Nil
+	// takes it.
+	Clear func() bool
+	// Key, when set, finds the period key a batch sealed under suite 2
+	// names: the publisher the record claims, and its key reference. Nil
+	// refuses every sealed batch. A key it returns is used once, after the
+	// stamp, whatever becomes of it meanwhile.
+	Key func(publisher [33]byte, ref [record.KeyRefSuite2]byte) Opener
 	// MaxObject bounds an object; zero is stamp.MaxProof.
 	MaxObject int
 	// MaxSheets bounds the sheets held; zero is DefaultMaxSheets. The
@@ -135,6 +150,11 @@ type Config struct {
 	MaxSheets int
 	// Now is the clock; nil is time.Now.
 	Now func() time.Time
+}
+
+// Opener opens a sealed body: a period key as a member holds it.
+type Opener interface {
+	Open(seq uint64, aad, sealed []byte) ([]byte, error)
 }
 
 // The record of stamps used (Verifier.Policy.Seen) is wrapped by New in a
@@ -351,12 +371,31 @@ func (c *Checker) Check(ctx context.Context, obj []byte, network [32]byte) (*Bat
 		return nil, c.refuse(WrongNet, "the record is for network %x", rec.Network[:8])
 	case rec.Type != record.TypeIPPackets:
 		return nil, c.refuse(Type, "payload type %d", rec.Type)
-	case rec.Suite != record.SuiteNone:
-		return nil, c.refuse(Sealed, "suite %d", rec.Suite)
 	}
-	pkts, err := record.DecodePackets(rec.Body)
-	if err != nil {
-		return nil, c.refuse(BadBody, "%v", err)
+	// What the record's clear fields and this gateway's own state decide is
+	// decided here, before the stamp: a clear batch where none is allowed,
+	// a suite the topic does not carry, a period key that is not held.
+	var pkts [][]byte
+	var key Opener
+	switch rec.Suite {
+	case record.SuiteNone:
+		if c.cfg.Clear != nil && !c.cfg.Clear() {
+			return nil, c.refuse(Closed, "a batch in the clear")
+		}
+		if pkts, err = record.DecodePackets(rec.Body); err != nil {
+			return nil, c.refuse(BadBody, "%v", err)
+		}
+	case record.SuiteTopic:
+		if c.cfg.Key == nil {
+			return nil, c.refuse(Sealed, "suite %d", rec.Suite)
+		}
+		if key = c.cfg.Key(pub, [record.KeyRefSuite2]byte(rec.KeyRef)); key == nil {
+			r := c.refuse(NoKey, "no key for %x", rec.KeyRef)
+			r.Publisher, r.Claimed = pub, true
+			return nil, r
+		}
+	default:
+		return nil, c.refuse(Sealed, "suite %d", rec.Suite)
 	}
 	claim := func(r *Refusal) *Refusal {
 		r.Sheet, r.Publisher, r.Claimed = pk.Sheet, pub, true
@@ -414,10 +453,25 @@ func (c *Checker) Check(ctx context.Context, obj []byte, network [32]byte) (*Bat
 	// The stamp is recorded, and reaches the disk at the caller's next
 	// Sync: after a crash a batch from the last interval may be delivered
 	// once more, which IP allows.
+	if key != nil {
+		// A sealed body is opened only now, as on a link: its sender has
+		// signed and paid for it.
+		plain, err := key.Open(rec.Seq, seal.AAD(record.Magic2, rec.Publisher, rec.Network, rec.Type, rec.Suite, rec.KeyRef), rec.Body)
+		if err != nil {
+			rf := c.refuse(Unopened, "the key held does not open it")
+			rf.Sheet = pk.Sheet
+			return nil, rf
+		}
+		if pkts, err = record.DecodePackets(plain); err != nil {
+			rf := c.refuse(BadBody, "%v", err)
+			rf.Sheet = pk.Sheet
+			return nil, rf
+		}
+	}
 	c.Counters.Accepted.Add(1)
 	c.Counters.Packets.Add(uint64(len(pkts)))
 	return &Batch{Publisher: rec.Publisher, Network: rec.Network, Seq: rec.Seq, Created: rec.Created,
-		Sheet: pk.Sheet, Vout: pk.Vout, Carrier: st.Carrier, Packets: pkts}, nil
+		Sheet: pk.Sheet, Vout: pk.Vout, Carrier: st.Carrier, Packets: pkts, Sealed: key != nil}, nil
 }
 
 // ErrSize is an object Mint built that is larger than a router takes.
@@ -443,8 +497,16 @@ func Mint(ctx context.Context, w wallet.Interface, originator string, identity [
 	if err != nil {
 		return nil, none, err
 	}
-	rec := &record.Batch{Publisher: identity, Network: network, Seq: seq, SheetKey: st.Key,
-		Type: record.TypeIPPackets, Suite: record.SuiteNone, Body: body, Created: created}
+	return MintRecord(ctx, w, originator, st, &record.Batch{Publisher: identity, Network: network, Seq: seq,
+		Type: record.TypeIPPackets, Suite: record.SuiteNone, Body: body, Created: created}, withSheet)
+}
+
+// MintRecord makes one object from a batch record on the stamp, whose sheet
+// key it writes into the record: Mint, for a record built elsewhere (a
+// sealed one).
+func MintRecord(ctx context.Context, w wallet.Interface, originator string, st Stamp, rec *record.Batch, withSheet bool) ([]byte, chainhash.Hash, error) {
+	var none chainhash.Hash
+	rec.SheetKey = st.Key
 	payload, err := rec.Encode()
 	if err != nil {
 		return nil, none, err

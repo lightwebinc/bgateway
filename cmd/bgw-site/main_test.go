@@ -466,7 +466,7 @@ func TestConfigRefused(t *testing.T) {
 		"an attachment kind not built":     {with(base(), "attachments", []m{{"kind": "vxlan"}})},
 		"a limit under IPv6's":             {with(base(), "mtu", 1000)},
 		"a device smaller than the limit":  {with(with(base(), "mtu", 1500), "device_mtu", 1400)},
-		"the topic without leave":          {with(base(), "plane", m{"deliver": "127.0.0.1:1"})},
+		"the plane with no carry name":     {with(base(), "plane", m{"deliver": "127.0.0.1:1"})},
 		"an unknown field":                 {with(base(), "tunnel", true)},
 		"two networks, one table":          {base(), with(second(), "table", 1001)},
 		"two networks, one device":         {base(), with(second(), "device", "bgwblue")},

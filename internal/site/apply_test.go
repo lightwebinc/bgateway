@@ -9,6 +9,7 @@ import (
 
 	"github.com/lightwebinc/bcommon/goldentest"
 	"github.com/lightwebinc/bgateway/internal/grants"
+	"github.com/lightwebinc/bgateway/internal/record"
 	"github.com/lightwebinc/shard-common/objfmt"
 )
 
@@ -116,7 +117,7 @@ func TestClearTopicBoth(t *testing.T) {
 			t.Fatalf("%s: delivered %d, closed %d: both allow it", who, in, closed)
 		case c.operator && !c.owner && (in != 0 || closed != 1):
 			t.Fatalf("%s: delivered %d, closed %d: the owner does not allow it", who, in, closed)
-		case !c.operator && (in != 0 || closed != 0):
+		case !c.operator && (in != 0 || closed != 1):
 			t.Fatalf("%s: delivered %d, closed %d: the operator does not allow it", who, in, closed)
 		}
 		// Out: a packet for a group, which only the topic carries.
@@ -125,9 +126,10 @@ func TestClearTopicBoth(t *testing.T) {
 			wait(t, who+": the batch on the topic", func() bool { return len(c.cap.records(t)) == 1 })
 			continue
 		}
-		wait(t, who+": the packet with no way out", func() bool { return c.g.n.Counters.OutNoRoute.Load() == 1 })
-		if c.g.n.Counters.OutTopic.Load() != 0 || len(c.cap.records(t)) != 0 {
-			t.Fatalf("%s: a packet went out on the topic", who)
+		// Without both, the packet goes out sealed, never in the clear.
+		wait(t, who+": the sealed batch on the topic", func() bool { return len(c.cap.records(t)) == 1 })
+		if r, _ := batchOf(t, c.cap.records(t)[0]); r.Suite != record.SuiteTopic || c.g.n.Counters.OutNoRoute.Load() != 0 {
+			t.Fatalf("%s: a packet went out on the topic under suite %d", who, r.Suite)
 		}
 	}
 
