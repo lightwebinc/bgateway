@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -186,6 +187,68 @@ func TestInterestConfig(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "interest.key")); err == nil {
 		t.Fatal("reading the configuration made a key")
+	}
+
+	// -check reads the key file as the start would, and makes none.
+	var said bytes.Buffer
+	if err := checkInterest(c, &said); err != nil || !strings.Contains(said.String(), "no key file") {
+		t.Fatalf("a check with no key file yet: %v %q", err, said.String())
+	}
+	if _, err := os.Stat(c.Interest.KeyFile); err == nil {
+		t.Fatal("a check made a key")
+	}
+	good := strings.Repeat("11", 32)
+	for name, f := range map[string]struct {
+		body string
+		mode os.FileMode
+		ok   bool
+	}{
+		"a key":                   {good, 0o600, true},
+		"a key others can read":   {good, 0o644, false},
+		"a key of the wrong size": {good[:60], 0o600, false},
+	} {
+		if err := os.WriteFile(c.Interest.KeyFile, []byte(f.body), f.mode); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(c.Interest.KeyFile, f.mode); err != nil {
+			t.Fatal(err)
+		}
+		said.Reset()
+		err := checkInterest(c, &said)
+		if (err == nil) != f.ok || said.Len() != 0 {
+			t.Errorf("%s: %v %q", name, err, said.String())
+		}
+		if err != nil && strings.Contains(err.Error(), f.body) {
+			t.Errorf("%s: the error names the key", name)
+		}
+	}
+	if err := os.Remove(c.Interest.KeyFile); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkInterest(&config{}, &said); err != nil || said.Len() != 0 {
+		t.Fatal("a check of no interest")
+	}
+
+	// Where the hop is told to deliver against where the gateway listens.
+	for name, k := range map[string]struct {
+		to, shared, own string
+		warns           bool
+	}{
+		"not set":                        {"", "", "", false},
+		"the shared listener":            {"192.0.2.9:9171", "192.0.2.9:9171", "", false},
+		"a network's listener":           {"192.0.2.9:9171", "", "192.0.2.9:9171", false},
+		"a listener on every address":    {"192.0.2.9:9171", "0.0.0.0:9171", "", false},
+		"a listener with no address":     {"192.0.2.9:9171", ":9171", "", false},
+		"another port":                   {"192.0.2.9:9172", "192.0.2.9:9171", "", true},
+		"another address":                {"192.0.2.8:9171", "192.0.2.9:9171", "", true},
+		"no listener":                    {"192.0.2.9:9171", "", "", true},
+		"another port, on every address": {"192.0.2.9:9172", "[::]:9171", "", true},
+	} {
+		w := &config{Networks: []network{{}}}
+		w.Interest.DeliverTo, w.Plane.Deliver, w.Networks[0].Plane.Deliver = k.to, k.shared, k.own
+		if got := deliverWarning(w); (got != "") != k.warns {
+			t.Errorf("%s: %q", name, got)
+		}
 	}
 
 	var id [32]byte

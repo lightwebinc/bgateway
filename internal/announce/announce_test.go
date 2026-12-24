@@ -249,11 +249,25 @@ func TestKeyFile(t *testing.T) {
 	if len(a.Key()) != 66 {
 		t.Fatalf("public key %q", a.Key())
 	}
+	// A check reads the file as New does and makes none.
+	if found, err := CheckKey(file); !found || err != nil {
+		t.Fatalf("a check of the key made: %v %v", found, err)
+	}
+	none := filepath.Join(dir, "none.key")
+	if found, err := CheckKey(none); found || err != nil {
+		t.Fatalf("a check of no file: %v %v", found, err)
+	}
+	if _, err := os.Stat(none); err == nil {
+		t.Fatal("a check made a key file")
+	}
 	if err := os.Chmod(file, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := New(Config{Upstreams: up, KeyFile: file}); err == nil {
 		t.Fatal("a key file others can read was taken")
+	}
+	if _, err := CheckKey(file); err == nil {
+		t.Fatal("a check passed a key file others can read")
 	}
 	for name, body := range map[string]string{"short": "abcd", "zero": strings.Repeat("00", 32), "above the order": strings.Repeat("ff", 32), "not hex": strings.Repeat("zz", 32)} {
 		bad := filepath.Join(dir, "bad.key")

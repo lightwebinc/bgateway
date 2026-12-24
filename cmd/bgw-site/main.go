@@ -628,6 +628,59 @@ const spendLimit = members.DefaultTimeout / 3
 // group is refused by.
 const membersFile = "members.seen"
 
+// checkInterest is what -check says of the interest key file: it is read
+// as the start would read it, and not made.
+func checkInterest(c *config, stderr io.Writer) error {
+	if len(c.Interest.Upstreams) == 0 {
+		return nil
+	}
+	found, err := announce.CheckKey(c.Interest.KeyFile)
+	switch {
+	case err != nil:
+		return fmt.Errorf("interest.key_file: %w", err)
+	case !found:
+		fmt.Fprintf(stderr, "bgw-site: interest: there is no key file at %s yet: the first start makes it, and the hops must then list its public key\n", c.Interest.KeyFile)
+	}
+	return nil
+}
+
+// deliverWarning says, when "interest.deliver_to" is set, whether it names
+// a place this gateway listens for delivery records ("plane.deliver", the
+// shared one or a network's): the same port, and the same address unless
+// the listener takes every address. It is a warning and not a refusal,
+// since an address may be mapped on the way here.
+func deliverWarning(c *config) string {
+	if c.Interest.DeliverTo == "" {
+		return ""
+	}
+	to, err := netip.ParseAddrPort(c.Interest.DeliverTo)
+	if err != nil {
+		return ""
+	}
+	listens := []string{c.Plane.Deliver}
+	for i := range c.Networks {
+		listens = append(listens, c.Networks[i].Plane.Deliver)
+	}
+	var named []string
+	for _, l := range listens {
+		if l == "" {
+			continue
+		}
+		named = append(named, l)
+		host, port, err := net.SplitHostPort(l)
+		if err != nil || port != strconv.Itoa(int(to.Port())) {
+			continue
+		}
+		if a, err := netip.ParseAddr(host); host == "" || (err == nil && (a.IsUnspecified() || a == to.Addr())) {
+			return ""
+		}
+	}
+	if len(named) == 0 {
+		return fmt.Sprintf(`"interest.deliver_to" is %s and no "plane.deliver" is set: the hop would deliver to a place where this gateway does not listen`, to)
+	}
+	return fmt.Sprintf(`"interest.deliver_to" is %s, which is not where this gateway listens for delivery records ("plane.deliver": %s): unless the address is mapped on the way, what the hop delivers arrives nowhere`, to, strings.Join(named, ", "))
+}
+
 // interestConfig reads the "interest" block.
 func interestConfig(c *config, logf func(string, ...any)) (announce.Config, error) {
 	out := announce.Config{KeyFile: c.Interest.KeyFile, Lifetime: time.Duration(c.Interest.Lifetime), Label: c.Interest.Bind, Logf: logf}
@@ -1153,7 +1206,13 @@ func serve(ctx context.Context, path string, check bool, stats time.Duration, me
 			return fmt.Errorf("meter: the networks have %d directed links and the meter holds at most %d", links, flowtap.MaxLinks)
 		}
 	}
+	if w := deliverWarning(c); w != "" {
+		fmt.Fprintf(stderr, "bgw-site: interest: %s\n", w)
+	}
 	if check {
+		if err := checkInterest(c, stderr); err != nil {
+			return err
+		}
 		if len(skipped) > 0 {
 			return fmt.Errorf("%d of %d networks do not check: %s", len(skipped), len(c.Networks), strings.Join(skipped, ", "))
 		}

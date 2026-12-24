@@ -246,9 +246,9 @@ from the file's own directory.
 | `meter.listen` | none | the link meter's loopback address (an IP literal and a port): what each link carried, both ways, per network, as bflow `flow5-v1` leaves ([bflow-seam.md](bflow-seam.md#the-link-meter-flow5-v1)) |
 | `meter.period` | `60s` | the meter's period, whole seconds from 1s to 24h, aligned to the unix epoch: the contract's `interval_sec` |
 | `interest.upstreams` | none | where the gateway announces its own topic interest, each an IP address and a port, 1 to 8: an interest relay or the delivery edge. Without it nothing is announced ([The gateway's interest](#the-gateways-interest)) |
-| `interest.key_file` | required with `interest.upstreams` | the file of the interest key: the private key as 64 hex characters, mode `0600`. A file that is not there is made with a new key. A path that is not absolute is beside the configuration |
+| `interest.key_file` | required with `interest.upstreams` | the file of the interest key: the private key as 64 hex characters, mode `0600`. A file that is not there is made with a new key at the first start. `-check` reads the file as a start would (its mode, that it is one key) and never makes it; it says so when there is none yet. A path that is not absolute is beside the configuration |
 | `interest.bind` | any | the local address and port the interest is sent from, and answered at |
-| `interest.deliver_to` | none | where the hop above should send each topic's delivery records, as it reaches this gateway: the address and port of `plane.deliver` |
+| `interest.deliver_to` | none | where the hop above should send each topic's delivery records, as it reaches this gateway: the address and port of `plane.deliver`. The gateway warns at start and at `-check` when it names a place where no `plane.deliver` listens (another port, or another address than a listener bound to one address); it does not refuse, since the address may be mapped on the way |
 | `interest.lifetime` | the hop's own | the lifetime asked for, up to `24h` |
 | `meter.ring` | `256` | period records the meter holds, 1 to 65,536 |
 

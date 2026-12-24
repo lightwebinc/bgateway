@@ -76,10 +76,29 @@ type Announcer struct {
 // loadKey reads the interest key, or makes one when the file is not there.
 // The mode is checked on the file opened, before the secret is read.
 func loadKey(path string) (*ec.PrivateKey, error) {
-	f, err := os.Open(path) //nolint:gosec // the operator's own file
+	priv, err := readKey(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return newKey(path)
 	}
+	return priv, err
+}
+
+// CheckKey reads the key file as New would and makes nothing: found is
+// false, with no error, when there is no file yet (New makes it). The key
+// is not returned.
+func CheckKey(path string) (found bool, err error) {
+	if _, err := readKey(path); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
+}
+
+// readKey reads a key file: for its owner only, one private key in hex.
+func readKey(path string) (*ec.PrivateKey, error) {
+	f, err := os.Open(path) //nolint:gosec // the operator's own file
 	if err != nil {
 		return nil, err
 	}
