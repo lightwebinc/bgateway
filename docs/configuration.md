@@ -540,7 +540,7 @@ a member: [site.md](site.md#members).
 
 Each network of a gateway that several tenants share is held to bounds of
 its own (`bounds.queue`, `bounds.checks`, `bounds.deliver_queue`,
-`bounds.stamps_per_second`), and what a bound refuses or delays is counted
+`bounds.standby_bytes`, `bounds.stamps_per_second`), and what a bound refuses or delays is counted
 under that network's name:
 
 | Field | Default | Bounds | At the bound |
@@ -548,6 +548,7 @@ under that network's name:
 | `bounds.queue` | `1024` | packets waiting for one destination, 1 to 65,536 | dropped (`out_queue_full`) |
 | `bounds.checks` | `4` | batches and records checked at once, 1 to 1,024 | waits (`check_waits`) |
 | `bounds.deliver_queue` | `64` | records from the shared `plane.deliver` waiting to be checked, 1 to 4,096 | dropped (`in_queue_full`) |
+| `bounds.standby_bytes` | `3932160` | bytes of packets kept of batches left to the site's forwarder, 1 to 1,073,741,824 | the oldest goes (`standby_dropped`) |
 | `bounds.stamps_per_second` | none | stamps spent a second, on anything | a batch waits (`stamp_waits`); an offer, a probe or a handover past a second's worth ahead is not sent (`stamp_refused`) |
 
 A value outside its range is refused, at `-check` too. Where each default
