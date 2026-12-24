@@ -334,6 +334,9 @@ func nextStamp(t *testing.T, g *gw) (link.Stamp, []byte) {
 func TestStationChecksOrigin(t *testing.T) {
 	w := &world{t: t, tr: &goldentest.Tracker{Roots: map[uint32]string{}, Tip: 1000}, height: 900}
 	a, b, x, st := w.gateway(0xd1, "tm_site_e2e"), w.gateway(0xd2, "tm_site_e2e"), w.gateway(0xd3, "tm_site_e2e"), w.gateway(0xd4, transitTopic)
+	// y's sheet is in a block the headers do not hold.
+	y := w.gateway(0xd5, "tm_site_e2e")
+	delete(w.tr.Roots, w.height)
 	s := w.stationOf(st, neighbor(a), neighbor(b))
 	ra, rb := w.raw(a, st), w.raw(b, st)
 	wait(t, "the hop links", func() bool { return s.Up(a.id) && s.Up(b.id) })
@@ -342,6 +345,12 @@ func TestStationChecksOrigin(t *testing.T) {
 	}
 	stA, sheetA := nextStamp(t, a)
 	stX, sheetX := nextStamp(t, x)
+	_, sheetY := nextStamp(t, y)
+	ra.send(t, st, hop(1, record.HopSheet, sheetY))
+	wait(t, "a sheet not in the headers refused", func() bool { return s.Counters.RefusedOrigin.Load() == 1 })
+	if s.Counters.Sheets.Load() != 0 {
+		t.Fatal("a sheet not in the headers was held")
+	}
 	// A sheet alone goes nowhere.
 	ra.send(t, st, hop(1, record.HopSheet, sheetA))
 	ra.send(t, st, hop(1, record.HopSheet, sheetX)) // x's, shown as a's
@@ -358,14 +367,14 @@ func TestStationChecksOrigin(t *testing.T) {
 	// everything a station can see says a, but for the signature and the
 	// stamp's key.
 	ra.send(t, st, hop(1, record.HopCarrier, mint(t, x, a.id, stX, offer(a, b.id, time.Now()))))
-	refused("a carrier signed by another key, on its stamp", &s.Counters.RefusedOrigin, 1)
+	refused("a carrier signed by another key, on its stamp", &s.Counters.RefusedOrigin, 2)
 	// Bytes of a good carrier of a's changed in its signed part.
 	bent := mint(t, a, a.id, stA, offer(a, b.id, time.Now()))
 	for i := len(bent) - 40; i < len(bent); i++ {
 		bent[i] ^= 0x01
 	}
 	ra.send(t, st, hop(1, record.HopCarrier, bent))
-	refused("a carrier whose signature does not verify", &s.Counters.RefusedOrigin, 2)
+	refused("a carrier whose signature does not verify", &s.Counters.RefusedOrigin, 3)
 	if s.Counters.Forwarded.Load() != 0 || len(rb.took()) != 0 {
 		t.Fatal("the station forwarded a carrier that does not verify")
 	}
