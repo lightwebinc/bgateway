@@ -17,6 +17,8 @@ published under them. IPv6 is the only family carried.
 |---|---|---|
 | Static file | The network owner's signed list of grants and routes, read at start | `internal/grants` |
 | Records | The same grants and routes as single signed records, read from overlay hosts and from the control topic while the gateway runs | `internal/records`, on bvpc `vrec` and `vlook` |
+| Interest | The gateway's own signed topic interest in its networks' data and control topics | `internal/announce`, on shard-common `interest` and bcommon `interestsig` |
+| Headers | The gateway's own headers: a file, or sources that follow the chain | `internal/chain`, on bcommon `headers` and `headerwork` |
 | Members | Who is a member of a network: a key with a live grant that is also in the group the network record names, read with borg's `reader` | `internal/members`, on borg `reader`, `hostclient` and `nodespend`; asked in `internal/site` |
 | Forwarding table | Longest prefix, preference, flow hash, the source check, the "packet too big" answer | `internal/fwd` |
 | Attachments | The VRF, the data device, VLAN sub-interfaces, the routes | `internal/attach` |
@@ -243,6 +245,11 @@ from the file's own directory.
 | `plane.max_connections` | `256` | connections held at the gateway's `plane.deliver`, 1 to 4096, with the same share for one source as a network's own |
 | `meter.listen` | none | the link meter's loopback address (an IP literal and a port): what each link carried, both ways, per network, as bflow `flow5-v1` leaves ([bflow-seam.md](bflow-seam.md#the-link-meter-flow5-v1)) |
 | `meter.period` | `60s` | the meter's period, whole seconds from 1s to 24h, aligned to the unix epoch: the contract's `interval_sec` |
+| `interest.upstreams` | none | where the gateway announces its own topic interest, each an IP address and a port, 1 to 8: an interest relay or the delivery edge. Without it nothing is announced ([The gateway's interest](#the-gateways-interest)) |
+| `interest.key_file` | required with `interest.upstreams` | the file of the interest key: the private key as 64 hex characters, mode `0600`. A file that is not there is made with a new key. A path that is not absolute is beside the configuration |
+| `interest.bind` | any | the local address and port the interest is sent from, and answered at |
+| `interest.deliver_to` | none | where the hop above should send each topic's delivery records, as it reaches this gateway: the address and port of `plane.deliver` |
+| `interest.lifetime` | the hop's own | the lifetime asked for, up to `24h` |
 | `meter.ring` | `256` | period records the meter holds, 1 to 65,536 |
 
 Each network:
@@ -342,6 +349,26 @@ With several sources:
 
 At start at least one source must answer with a height above 0, or the
 gateway does not start.
+
+## The gateway's interest
+
+With `interest.upstreams` set the gateway tells the multicast network
+itself which topics it wants (BRC-223 topic interest, signed mode). The
+protocol is shard-common's `interest` client and the signature bcommon's
+`interestsig`; `internal/announce` keeps the key and names the topics.
+
+| Point | What happens |
+|---|---|
+| Which topics | for each network that runs: its data topic, under the name the plane carries it by (`plane.topic`, or the topic's own name), when `allow_clear_topic` is set; and its control topic, when the network is on records |
+| The key | every message is signed with the interest key of `interest.key_file`. It is a key of its own, not the gateway's identity. The gateway logs its public half at start, which the operator of the hop above lists for this gateway. The private key is never logged |
+| Where records arrive | with `interest.deliver_to`, each topic names that address as where its delivery records should go, as a TCP stream of delivery records: what `plane.deliver` accepts. A hop that does not distribute holds the topic and delivers as it was set up to |
+| A network stops | its topics are withdrawn; the others stay |
+| The gateway stops | everything is withdrawn with one message to each hop, so delivery ends at once and not when the lifetime runs out |
+| The hop does not answer, or refuses | the gateway goes on announcing and logs each topic that is not served, with the hop's reason. A key the hop does not list is refused there |
+
+Without `interest.upstreams` the gateway announces nothing, and its topics
+arrive only because the consumer it reads from (`plane.deliver`) was set
+up to take them.
 
 ## When the static file ends
 
@@ -768,7 +795,7 @@ whose last write to disk failed; anything but 0 needs an operator).
 |---|---|
 | The static file is read once at start | a new file needs a restart; a network stops itself when its file or the gateway's grant ends. A network on [records](#records) follows them while it runs |
 | A network on records that is not granted at start is skipped | it starts again only with the gateway, on a restart |
-| The gateway does not announce its own interest in the data topic and the control topic | it still takes both from the consumer named by `plane.deliver`, which announces for it |
+| The gateway announces interest and receives nothing from the multicast network itself | it sends topic interest, and takes delivery records on `plane.deliver`. Something above it must turn the network's frames into delivery records for that address: a relay that distributes, or the consumer it reads from today |
 | A network that reads its group needs `header_sources` | on a headers file the group stops reading when the chain moves past the file and, one period later, nobody is a member ([Members](#members)) |
 | A network on records holds at most 8,192 record names, and never forgets one | no rule makes a floor safe to forget ([What is kept on disk](#what-is-kept-on-disk)); past the bound a new name is refused |
 | A host that never answers delays each round of asking by up to 30 s | every host is asked at once, but the answers are taken in the order the hosts are named, so the hosts after a stalled one wait for its time to run out. Nothing is lost, and expiry does not wait |

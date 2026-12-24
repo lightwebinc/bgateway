@@ -518,6 +518,11 @@ The gateway's headers are the headers file (`headers`) or header sources
 that follow the chain (`header_sources`, `header_network`), one of the two:
 [site.md](site.md#the-gateways-headers).
 
+The gateway announces its own topic interest when `interest.upstreams` is
+set (`interest.upstreams`, `interest.key_file`, `interest.bind`,
+`interest.deliver_to`, `interest.lifetime`):
+[site.md](site.md#the-gateways-interest).
+
 A network on records reads the borg group its network record names when
 `members.hosts` is set (`members.hosts`, `members.allow_one_host`,
 `members.chain`, `members.every`, `members.reset_floor`): a key is then a member only with a live

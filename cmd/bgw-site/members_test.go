@@ -123,3 +123,56 @@ func TestHeadersConfig(t *testing.T) {
 		t.Fatal("headers opened with no source answering")
 	}
 }
+
+// The "interest" block, and the topics a network wants.
+func TestInterestConfig(t *testing.T) {
+	dir := t.TempDir()
+	net := m{"name": "blue", "topic": "tm_pt_" + strings.Repeat("ab", 32) + "_0", "topic_proof": "p", "grants": "g", "home": "h", "state": "s",
+		"vrf": "blue", "table": 1001, "device": "bgwblue", "address": "2001:db8:a::2", "attachments": []m{{"kind": "tun"}}}
+	load := func(in m) (*config, error) {
+		p := filepath.Join(dir, "c.json")
+		b, _ := json.Marshal(m{"headers": "h.txt", "networks": []m{net}, "interest": in})
+		if err := os.WriteFile(p, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return loadConfig(p)
+	}
+	c, err := load(m{"upstreams": []string{"192.0.2.1:9300", "[2001:db8::1]:9300"}, "bind": "192.0.2.9:9301", "key_file": "interest.key",
+		"deliver_to": "192.0.2.9:9171", "lifetime": "5m"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Interest.KeyFile != filepath.Join(dir, "interest.key") {
+		t.Fatalf("the key file is not beside the configuration: %s", c.Interest.KeyFile)
+	}
+	for name, in := range map[string]m{
+		"no key file":           {"upstreams": []string{"192.0.2.1:9300"}},
+		"a name for an address": {"upstreams": []string{"relay.example:9300"}, "key_file": "k"},
+		"a bind that is none":   {"upstreams": []string{"192.0.2.1:9300"}, "key_file": "k", "bind": "x"},
+		"a key and no upstream": {"key_file": "k"},
+		"a lifetime of days":    {"upstreams": []string{"192.0.2.1:9300"}, "key_file": "k", "lifetime": "48h"},
+		"an unknown field":      {"upstreams": []string{"192.0.2.1:9300"}, "key_file": "k", "relay": "x"},
+	} {
+		if _, err := load(in); err == nil {
+			t.Errorf("%s: loaded", name)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "interest.key")); err == nil {
+		t.Fatal("reading the configuration made a key")
+	}
+
+	var id [32]byte
+	id[0] = 0xab
+	static := &ready{cfg: &network{Topic: "tm_short", AllowClearTopic: true}, network: id}
+	if got := wanted(static); len(got) != 1 || got[0] != "tm_short" {
+		t.Fatalf("a static network on the topic wants %v", got)
+	}
+	static.cfg.Plane.Topic = "lane"
+	if got := wanted(static); len(got) != 1 || got[0] != "lane" {
+		t.Fatalf("under a carry name: %v", got)
+	}
+	static.cfg.AllowClearTopic = false
+	if got := wanted(static); len(got) != 0 {
+		t.Fatalf("a network that takes nothing from the topic wants %v", got)
+	}
+}

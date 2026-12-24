@@ -62,6 +62,7 @@ import (
 	"github.com/lightwebinc/bvpc/vrec"
 	"github.com/lightwebinc/shard-common/objfmt"
 
+	"github.com/lightwebinc/bgateway/internal/announce"
 	"github.com/lightwebinc/bgateway/internal/attach"
 	"github.com/lightwebinc/bgateway/internal/chain"
 	"github.com/lightwebinc/bgateway/internal/emit"
@@ -206,6 +207,16 @@ type config struct {
 		Deliver        string `json:"deliver"`
 		MaxConnections int    `json:"max_connections"`
 	} `json:"plane"`
+	// Interest is the gateway's own topic interest (BRC-223, signed
+	// mode): with Upstreams set it tells the hop above which topics its
+	// networks want. Without it nothing is announced.
+	Interest struct {
+		Upstreams []string `json:"upstreams"`
+		Bind      string   `json:"bind"`
+		KeyFile   string   `json:"key_file"`
+		DeliverTo string   `json:"deliver_to"`
+		Lifetime  dur      `json:"lifetime"`
+	} `json:"interest"`
 	// Meter is the link meter: what each link carried, both ways, as
 	// bflow flow5-v1 leaves on a loopback listener (docs/bflow-seam.md).
 	Meter struct {
@@ -255,6 +266,17 @@ func loadConfig(path string) (*config, error) {
 	}
 	if c.Headers != "" {
 		abs(&c.Headers)
+	}
+	if len(c.Interest.Upstreams) > 0 {
+		if c.Interest.KeyFile == "" {
+			return nil, errors.New(`"interest.key_file" is required with "interest.upstreams": the interest is signed`)
+		}
+		abs(&c.Interest.KeyFile)
+		if _, err := interestConfig(&c, nil); err != nil {
+			return nil, err
+		}
+	} else if c.Interest.Bind != "" || c.Interest.KeyFile != "" || c.Interest.DeliverTo != "" || c.Interest.Lifetime != 0 {
+		return nil, errors.New(`"interest" is set without "interest.upstreams"`)
 	}
 	if len(c.HeaderSources) > 0 {
 		if _, err := chain.Open(c.HeaderSources, c.HeaderNetwork); err != nil {
@@ -578,6 +600,57 @@ func openGroup(n *network, tracker chain.Headers, check bool, logf func(string, 
 // "state", what it has seen of the group: the floor an older state of the
 // group is refused by.
 const membersFile = "members.seen"
+
+// interestConfig reads the "interest" block.
+func interestConfig(c *config, logf func(string, ...any)) (announce.Config, error) {
+	out := announce.Config{KeyFile: c.Interest.KeyFile, Lifetime: time.Duration(c.Interest.Lifetime), Label: c.Interest.Bind, Logf: logf}
+	for _, u := range c.Interest.Upstreams {
+		ap, err := netip.ParseAddrPort(u)
+		if err != nil {
+			return out, fmt.Errorf(`"interest.upstreams": %q is not an IP address and a port`, u)
+		}
+		out.Upstreams = append(out.Upstreams, ap)
+	}
+	if len(out.Upstreams) > announce.MaxUpstreams {
+		return out, fmt.Errorf(`at most %d "interest.upstreams"`, announce.MaxUpstreams)
+	}
+	for _, f := range []struct {
+		name string
+		s    string
+		dst  *netip.AddrPort
+	}{{"bind", c.Interest.Bind, &out.Bind}, {"deliver_to", c.Interest.DeliverTo, &out.DeliverTo}} {
+		if f.s == "" {
+			continue
+		}
+		ap, err := netip.ParseAddrPort(f.s)
+		if err != nil {
+			return out, fmt.Errorf(`"interest.%s": %q is not an IP address and a port`, f.name, f.s)
+		}
+		*f.dst = ap
+	}
+	if out.Lifetime < 0 || out.Lifetime > 24*time.Hour {
+		return out, errors.New(`"interest.lifetime" is 0 to 24h`)
+	}
+	return out, nil
+}
+
+// wanted are the topics a network wants from the multicast network, by the
+// names the plane carries them under: its data topic when it takes packets
+// from the topic, and its control topic when it is on records.
+func wanted(r *ready) []string {
+	var out []string
+	if n := r.cfg; n.AllowClearTopic {
+		if n.Plane.Topic != "" {
+			out = append(out, n.Plane.Topic)
+		} else {
+			out = append(out, n.Topic)
+		}
+	}
+	if r.src != nil {
+		out = append(out, vrec.CarryName(r.network))
+	}
+	return out
+}
 
 // membersMarker is the file, beside membersFile, that says it was kept: a
 // start that finds the marker and no file does not go on.
@@ -1251,6 +1324,24 @@ func serve(ctx context.Context, path string, check bool, stats time.Duration, me
 	// on, and the gateway ends when none is left.
 	left := int64(len(up))
 	var leftMu sync.Mutex
+	var ann *announce.Announcer
+	if len(c.Interest.Upstreams) > 0 {
+		ic, err := interestConfig(c, func(format string, args ...any) { _, _ = fmt.Fprintf(stderr, "bgw-site: "+format+"\n", args...) })
+		if err != nil {
+			return err
+		}
+		if ann, err = announce.New(ic); err != nil {
+			return err
+		}
+		for _, r := range up {
+			ann.Add(wanted(r.ready)...)
+		}
+		// The public half is what the hop's operator lists for this gateway.
+		_, _ = fmt.Fprintf(stderr, "bgw-site: interest: %d topics announced to %d hops, signed by the interest key %s\n", ann.Wanted(), len(ic.Upstreams), ann.Key())
+		wg.Add(1)
+		// It ends with the gateway, and then withdraws everything.
+		go func() { defer wg.Done(); ann.Run(ctx) }()
+	}
 	for _, r := range up {
 		wg.Add(1)
 		go func() {
@@ -1276,6 +1367,10 @@ func serve(ctx context.Context, path string, check bool, stats time.Duration, me
 			unfollow()
 			if r.err == nil {
 				return // the gateway is stopping
+			}
+			if ann != nil {
+				// A network that stopped wants nothing more.
+				ann.Remove(wanted(r.ready)...)
 			}
 			r.close(stderr, errors.Is(r.err, site.ErrExpired))
 			leftMu.Lock()
