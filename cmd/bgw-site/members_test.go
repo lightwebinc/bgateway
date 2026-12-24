@@ -60,6 +60,7 @@ func TestMembersConfig(t *testing.T) {
 		"an unknown field":           with(base(), m{"hosts": two, "chain": node, "group": "x"}),
 		"more hosts than are asked":  with(base(), m{"hosts": strings.Fields(strings.Repeat("https://h.example ", 17)), "chain": node}),
 		"allow_one_host and no host": with(base(), m{"allow_one_host": true}),
+		"reset_floor and no host":    with(base(), m{"reset_floor": true}),
 	} {
 		if _, err := load(n); err == nil {
 			t.Errorf("%s: loaded", name)

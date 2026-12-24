@@ -74,6 +74,11 @@ type Config struct {
 	// the life of the process only. ReadOnly reads it and writes nothing.
 	File     string
 	ReadOnly bool
+	// Marker is a file beside File that is written before File first is.
+	// A start that finds it and no File fails with ErrGone, unless Reset:
+	// the operator's word, for one start, to begin with nothing seen.
+	Marker string
+	Reset  bool
 	// Every is how often the group is read again; zero is DefaultEvery.
 	Every time.Duration
 	// Timeout bounds each host's first answer in a read, each host on its
@@ -132,7 +137,7 @@ func New(cfg Config) (*Group, error) {
 	if cfg.Logf == nil {
 		cfg.Logf = func(string, ...any) {}
 	}
-	mem, err := openMemory(cfg.File, cfg.ReadOnly)
+	mem, err := openMemory(cfg.File, cfg.Marker, cfg.ReadOnly, cfg.Reset, cfg.Logf)
 	if err != nil {
 		return nil, err
 	}

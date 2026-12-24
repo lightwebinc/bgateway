@@ -158,6 +158,49 @@ func Durable(path string, b []byte) error {
 	return d.Sync()
 }
 
+// Start is what a start makes of floors kept on disk and their marker.
+type Start uint8
+
+// The verdicts of JudgeStart.
+const (
+	// StartOK: floors were read, or none were ever kept.
+	StartOK Start = iota
+	// StartGone: the marker says floors were kept and none was read.
+	StartGone
+	// StartReset: as StartGone, and the operator said to begin without.
+	StartReset
+	// StartResetLeftOn: the operator's word is set while floors are held.
+	StartResetLeftOn
+)
+
+// JudgeStart judges a start: marked says the marker is on disk, held that
+// floors were read, reset that the operator said, for one start, to begin
+// without them. It is the one rule for everything this gateway keeps a
+// floor of.
+func JudgeStart(marked, held, reset bool) Start {
+	switch {
+	case held && reset:
+		return StartResetLeftOn
+	case held || !marked:
+		return StartOK
+	case reset:
+		return StartReset
+	}
+	return StartGone
+}
+
+// Marked reports whether a marker is on disk.
+func Marked(path string) (bool, error) {
+	switch _, err := os.Stat(path); {
+	case err == nil:
+		return true, nil
+	case errors.Is(err, os.ErrNotExist):
+		return false, nil
+	default:
+		return false, err
+	}
+}
+
 // ErrResetLeftOn is a start with "records.reset_floors" set while floors
 // are on disk.
 var ErrResetLeftOn = errors.New("records: reset_floors left on")
@@ -166,16 +209,16 @@ var ErrResetLeftOn = errors.New("records: reset_floors left on")
 // were kept and are gone, and the start fails unless the operator has said
 // to begin without them. The caller holds mu.
 func (s *Source) gone() error {
-	if !s.marked || len(s.names) > 0 {
-		if s.cfg.ResetFloors && len(s.names) > 0 {
-			// Left on, it would wave through the next loss unseen.
-			return fmt.Errorf(`%w: "records.reset_floors" is set and %s holds floors: it is for one start after a loss. Remove it from the configuration`, ErrResetLeftOn, s.cfg.Dir)
-		}
+	switch JudgeStart(s.marked, len(s.names) > 0, s.cfg.ResetFloors) {
+	case StartOK:
 		return nil
-	}
-	if !s.cfg.ResetFloors {
+	case StartResetLeftOn:
+		// Left on, it would wave through the next loss unseen.
+		return fmt.Errorf(`%w: "records.reset_floors" is set and %s holds floors: it is for one start after a loss. Remove it from the configuration`, ErrResetLeftOn, s.cfg.Dir)
+	case StartGone:
 		return fmt.Errorf(`%w: %s says floors were kept for this network's records, and %s holds none. Without them a record that was withdrawn or replaced can be taken again for as long as it has not expired. Put the directory back from a copy, or, to start without the floors, set "records.reset_floors": true for this network for one start and then remove it`,
 			ErrFloorsGone, s.cfg.Marker, s.cfg.Dir)
+	case StartReset:
 	}
 	s.cfg.Logf(`records: THE FLOORS ARE GONE AND "records.reset_floors" IS SET: starting with no floor. A record that was withdrawn or replaced before now can be taken again until it expires. Remove "records.reset_floors" from the configuration`)
 	return nil
@@ -190,10 +233,8 @@ func (s *Source) load() ([][]byte, error) {
 		return nil, nil
 	}
 	if s.cfg.Marker != "" {
-		switch _, err := os.Stat(s.cfg.Marker); {
-		case err == nil:
-			s.marked = true
-		case !errors.Is(err, os.ErrNotExist):
+		var err error
+		if s.marked, err = Marked(s.cfg.Marker); err != nil {
 			return nil, err
 		}
 	}

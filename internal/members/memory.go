@@ -33,6 +33,14 @@ const (
 	maxMemory = 16 << 20
 )
 
+// ErrGone is a start that finds the marker and no file: what was seen of
+// the group was kept, and is gone.
+var ErrGone = errors.New("members: the file of what was seen of the group is gone")
+
+// markerText is what the marker says to whoever opens it.
+const markerText = "This gateway keeps what it has seen of this network's group in the file \"members.seen\" beside this file.\n" +
+	"Do not delete this file. If that file is lost, see \"members.reset_floor\" in the gateway's documentation.\n"
+
 // ErrMemory is a memory file that does not read. Nothing is believed below
 // a floor that cannot be read until an operator has looked.
 var ErrMemory = errors.New("members: the file of what was seen of the group does not read")
@@ -71,6 +79,8 @@ type memory struct {
 	readOnly bool
 	doc      kept
 	dirty    bool // the last write failed: the file is behind doc
+	marker   string
+	marked   bool // the marker is on disk
 }
 
 var _ reader.Memory = (*memory)(nil)
@@ -114,19 +124,48 @@ func orgOf(parts []string) (hall string, origin [borgrec.OriginLen]byte, err err
 	return parts[0], origin, unhex(origin[:], parts[1])
 }
 
+// start judges a start by the rule of the records' floors
+// (records.JudgeStart): held says the file was read.
+func (m *memory) start(held, reset bool, logf func(string, ...any)) error {
+	switch records.JudgeStart(m.marked, held, reset) {
+	case records.StartResetLeftOn:
+		return fmt.Errorf(`%w: "members.reset_floor" is set and %s is there: it is for one start after a loss. Remove it from the configuration`, records.ErrResetLeftOn, m.path)
+	case records.StartGone:
+		return fmt.Errorf(`%w: %s says it was kept, and %s is not there. Without it an older state of the group, with a key that was since removed, can be believed again. Put the file back from a copy, or, to start without it, set "members.reset_floor": true for this network for one start and then remove it`,
+			ErrGone, m.marker, m.path)
+	case records.StartReset:
+		logf(`members: WHAT WAS SEEN OF THE GROUP IS GONE AND "members.reset_floor" IS SET: starting with no floor. An older state of the group can be believed until a newer one is read. Remove "members.reset_floor" from the configuration`)
+	case records.StartOK:
+	}
+	return nil
+}
+
 // openMemory reads the file at path, or starts empty when there is none.
-// An empty path keeps everything for the life of the process only.
-func openMemory(path string, readOnly bool) (*memory, error) {
-	m := &memory{in: reader.NewMemMemory(), path: path, readOnly: readOnly,
+// An empty path keeps everything for the life of the process only. marker,
+// when set, is a file written before the first write of path: a start
+// that finds it and no file fails (ErrGone) unless reset, the operator's
+// word for one start.
+func openMemory(path, marker string, readOnly, reset bool, logf func(string, ...any)) (*memory, error) {
+	m := &memory{in: reader.NewMemMemory(), path: path, readOnly: readOnly, marker: marker,
 		doc: kept{V: memoryV, Walks: map[string]keptWalk{}, Groups: map[string]keptSeen{}, Finals: map[string]keptFinal{}}}
 	if path == "" {
 		return m, nil
 	}
+	if marker != "" {
+		var err error
+		if m.marked, err = records.Marked(marker); err != nil {
+			return nil, err
+		}
+	}
 	f, err := os.Open(path) //nolint:gosec // the gateway's own file
 	if errors.Is(err, os.ErrNotExist) {
-		return m, nil
+		return m, m.start(false, reset, logf)
 	}
 	if err != nil {
+		return nil, err
+	}
+	if err := m.start(true, reset, logf); err != nil {
+		_ = f.Close()
 		return nil, err
 	}
 	defer func() { _ = f.Close() }()
@@ -217,6 +256,13 @@ func (m *memory) write(changed bool) error {
 	b, err := json.Marshal(&m.doc)
 	if err != nil {
 		return err
+	}
+	if !m.marked && m.marker != "" {
+		// The marker goes first: the file is never on disk without it.
+		if err := records.Durable(m.marker, []byte(markerText)); err != nil {
+			return fmt.Errorf("members: %s: %w", m.marker, err)
+		}
+		m.marked = true
 	}
 	if err := records.Durable(m.path, b); err != nil {
 		return fmt.Errorf("members: %s: %w", m.path, err)

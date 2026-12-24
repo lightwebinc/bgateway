@@ -262,7 +262,8 @@ Each network:
 | `members.allow_one_host` | `false` | let `members.hosts` name one host. That host can then keep the gateway from reading the group at all |
 | `members.chain` | required with `members.hosts` | the nodes asked which transaction spent an output, each one node's asset API, for example `["asset:http://node-a.example:8090", "asset:http://node-b.example:8090"]`: 1 to 16. Name more than one where there is more than one |
 | `members.every` | `30s` | how often the group is read again, at least `1s` |
-| `state` | required | a directory this gateway alone holds: the highest static file sequence seen, or under `records/` the floor of every record name and the records in force (with `records.kept` beside it, which says floors were kept), `members.seen` (what the gateway has seen of the network's group), and the record of stamps used. Keep it across runs |
+| `members.reset_floor` | `false` | start once with no floor after `state/members.seen` was lost: set it for one start, then remove it ([Members](#members)) |
+| `state` | required | a directory this gateway alone holds: the highest static file sequence seen, or under `records/` the floor of every record name and the records in force (with `records.kept` beside it, which says floors were kept), `members.seen` (what the gateway has seen of the network's group, with `members.kept` beside it, which says it was kept), and the record of stamps used. Keep it across runs |
 | `vrf`, `table` | required | the VRF's name and table number (not 0 or 253 to 255) |
 | `device` | required | the data device, a TUN the gateway makes |
 | `mtu` | `1280` | the inner size limit. On records the network record's size limit is used |
@@ -538,9 +539,17 @@ ends before the state already seen (`members_read_rollback`), or that gives
 the group at a lower record number or epoch (`members_read_behind`), is a
 failed read: the state in use stays. The file is written before the read
 that changed it is used, and is read at start, so the same holds after a
-restart. A file that does not read stops the network from starting. If the
-file is lost the gateway starts with no floor for the group: it then
-depends on its nodes alone not to answer from an older chain.
+restart. A file that does not read stops the network from starting.
+
+Before the file is first written the gateway writes `state/members.kept`.
+A start that finds that file and no `state/members.seen` does not go on:
+the network is skipped and the error says why. Put the file back from a
+copy. If there is none, set `"members.reset_floor": true` for that network
+for one start: the gateway then starts with no floor, says so on stderr,
+and depends on its nodes alone not to answer from an older chain until a
+newer state is read. Remove the setting afterwards: a start that finds it
+set while the file is there is refused, since left on it would wave the
+next loss through unseen.
 
 **When the group cannot be read.** The last state that was proven goes on
 being used, for at most one period of the network record counted from the
@@ -761,7 +770,6 @@ whose last write to disk failed; anything but 0 needs an operator).
 | A network on records that is not granted at start is skipped | it starts again only with the gateway, on a restart |
 | The gateway does not announce its own interest in the data topic and the control topic | it still takes both from the consumer named by `plane.deliver`, which announces for it |
 | A network that reads its group needs `header_sources` | on a headers file the group stops reading when the chain moves past the file and, one period later, nobody is a member ([Members](#members)) |
-| What is kept of the group has no marker | a lost `state/members.seen` is not noticed at start, as lost record floors are |
 | A network on records holds at most 8,192 record names, and never forgets one | no rule makes a floor safe to forget ([What is kept on disk](#what-is-kept-on-disk)); past the bound a new name is refused |
 | A host that never answers delays each round of asking by up to 30 s | every host is asked at once, but the answers are taken in the order the hosts are named, so the hosts after a stalled one wait for its time to run out. Nothing is lost, and expiry does not wait |
 | A link past the meter's bound is not made | with `meter.listen`, a gateway a new table names gets no link when the meter already holds its most (`link_errors`) |

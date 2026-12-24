@@ -13,6 +13,8 @@ import (
 	"github.com/lightwebinc/borg/borgrec"
 	"github.com/lightwebinc/borg/borgtest"
 	"github.com/lightwebinc/borg/reader"
+
+	"github.com/lightwebinc/bgateway/internal/records"
 )
 
 var ctx = context.Background()
@@ -280,13 +282,13 @@ func TestMemoryFile(t *testing.T) {
 		if err := os.WriteFile(file, []byte(bad), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := openMemory(file, false); !errors.Is(err, ErrMemory) {
+		if _, err := openMemory(file, "", false, false, t.Logf); !errors.Is(err, ErrMemory) {
 			t.Fatalf("%q: got %v", bad, err)
 		}
 	}
 	// Read only: nothing is written.
 	ro := filepath.Join(dir, "none")
-	m, err := openMemory(ro, true)
+	m, err := openMemory(ro, "", true, false, t.Logf)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -297,7 +299,7 @@ func TestMemoryFile(t *testing.T) {
 		t.Fatal("a read-only memory wrote")
 	}
 	// A write that fails is the error, and is tried again.
-	m, err = openMemory(filepath.Join(dir, "gone", "members.seen"), false)
+	m, err = openMemory(filepath.Join(dir, "gone", "members.seen"), "", false, false, t.Logf)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -310,7 +312,7 @@ func TestMemoryFile(t *testing.T) {
 	if err := m.See(borgtest.Hall, [borgrec.OriginLen]byte{1}, [borgrec.GroupIDLen]byte{2}, 3, 4); err != nil {
 		t.Fatal(err)
 	}
-	m, err = openMemory(filepath.Join(dir, "gone", "members.seen"), false)
+	m, err = openMemory(filepath.Join(dir, "gone", "members.seen"), "", false, false, t.Logf)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -377,5 +379,68 @@ func TestHeadersMustFollow(t *testing.T) {
 	}
 	if follows.Holds(key(borgtest.Bob), c.t) || !follows.Holds(key(borgtest.Alice), c.t) {
 		t.Fatal("headers that follow: not the new epoch")
+	}
+}
+
+// The marker: a start that finds it and no file fails, unless the operator
+// says, for one start, to begin without; that word left on is refused.
+func TestMarker(t *testing.T) {
+	dir := t.TempDir()
+	file, marker := filepath.Join(dir, "members.seen"), filepath.Join(dir, "members.kept")
+	open := func(reset bool) (*memory, error) { return openMemory(file, marker, false, reset, t.Logf) }
+	see := func(m *memory) {
+		t.Helper()
+		if err := m.See(borgtest.Hall, [borgrec.OriginLen]byte{1}, [borgrec.GroupIDLen]byte{2}, 3, 4); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Nothing was ever kept: a start with the word set is no loss.
+	m, err := open(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("a marker before anything was kept")
+	}
+	see(m)
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatal("no marker beside the file")
+	}
+	if _, err := open(false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := open(true); !errors.Is(err, records.ErrResetLeftOn) {
+		t.Fatalf("the word left on: %v", err)
+	}
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := open(false); !errors.Is(err, ErrGone) {
+		t.Fatalf("the file gone: %v", err)
+	}
+	m, err = open(true)
+	if err != nil {
+		t.Fatalf("the file gone and the word given: %v", err)
+	}
+	if _, _, ok := m.Seen(borgtest.Hall, [borgrec.OriginLen]byte{1}, [borgrec.GroupIDLen]byte{2}); ok {
+		t.Fatal("something seen after a reset")
+	}
+	// Until something is kept again the word may stay; after, it may not.
+	if _, err := open(true); err != nil {
+		t.Fatal(err)
+	}
+	see(m)
+	if _, err := open(true); !errors.Is(err, records.ErrResetLeftOn) {
+		t.Fatalf("the word left on after a reset: %v", err)
+	}
+	// A check of the configuration writes no marker.
+	other := filepath.Join(dir, "other.kept")
+	ro, err := openMemory(filepath.Join(dir, "other.seen"), other, true, false, t.Logf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	see(ro)
+	if _, err := os.Stat(other); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("a read-only memory wrote its marker")
 	}
 }

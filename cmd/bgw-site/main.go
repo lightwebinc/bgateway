@@ -148,6 +148,9 @@ type network struct {
 		// output: each one node's asset API ("asset:http://node:8090").
 		Chain []string `json:"chain"`
 		Every dur      `json:"every"`
+		// ResetFloor lets the network start once with what it had seen
+		// of the group gone: the operator's word, to be taken out again.
+		ResetFloor bool `json:"reset_floor"`
 	} `json:"members"`
 	Home          string       `json:"home"`
 	State         string       `json:"state"`
@@ -311,7 +314,7 @@ func loadConfig(path string) (*config, error) {
 			return nil, fmt.Errorf(`%s: "records.hosts" names one host: name at least %d, from operators that are independent where there are any, or set "records.allow_one_host"`, who, records.MinHosts)
 		case time.Duration(n.Records.Every) != 0 && time.Duration(n.Records.Every) < records.MinEvery:
 			return nil, fmt.Errorf(`%s: "records.every" must be at least %s`, who, records.MinEvery)
-		case !n.readsGroup() && (n.Members.AllowOneHost || len(n.Members.Chain) > 0 || n.Members.Every != 0):
+		case !n.readsGroup() && (n.Members.AllowOneHost || len(n.Members.Chain) > 0 || n.Members.Every != 0 || n.Members.ResetFloor):
 			return nil, fmt.Errorf(`%s: "members" is set without "members.hosts"`, who)
 		case n.readsGroup() && !n.fromRecords():
 			return nil, fmt.Errorf(`%s: "members" is set on a network with a static file: the group is named by the network record, which only a network on records has`, who)
@@ -567,6 +570,7 @@ func openGroup(n *network, tracker chain.Headers, check bool, logf func(string, 
 			return out
 		},
 		Spends: spends, Headers: tracker, File: filepath.Join(n.State, membersFile), ReadOnly: check,
+		Marker: filepath.Join(n.State, membersMarker), Reset: n.Members.ResetFloor,
 		Every: time.Duration(n.Members.Every), Logf: logf})
 }
 
@@ -574,6 +578,10 @@ func openGroup(n *network, tracker chain.Headers, check bool, logf func(string, 
 // "state", what it has seen of the group: the floor an older state of the
 // group is refused by.
 const membersFile = "members.seen"
+
+// membersMarker is the file, beside membersFile, that says it was kept: a
+// start that finds the marker and no file does not go on.
+const membersMarker = "members.kept"
 
 // yesNo is how a permission reads in a log line.
 func yesNo(b bool) string {
