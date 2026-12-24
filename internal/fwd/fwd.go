@@ -45,9 +45,58 @@ var ErrNotMember = errors.New("fwd: the static file grants this gateway nothing"
 // Peer is another gateway this one may open a link to.
 type Peer struct {
 	Key [33]byte
-	// Locators are where it is reached, in the order to try them: lowest
-	// priority first, then highest weight.
-	Locators []netip.AddrPort
+	// Locators are where it is reached, each address once: lowest priority
+	// first, then highest weight. Choose picks the one a new stream goes to.
+	Locators []Locator
+}
+
+// Locator is one place a gateway is reached, as its route record gives it.
+type Locator struct {
+	Addr netip.AddrPort
+	// Priority orders locators, lowest first. Weight is a locator's share
+	// of new streams among the locators of its priority.
+	Priority, Weight uint8
+}
+
+// Choose picks the locator a new stream goes to: among those usable, the
+// ones of the lowest priority, and of them one at random, each with a
+// chance in proportion to its weight. A locator of weight 0 is chosen only
+// when every usable locator of that priority has weight 0; they then share
+// alike. draw gives a number below n, each with the same chance. Choose
+// reports false when no locator is usable.
+func Choose(ls []Locator, usable func(netip.AddrPort) bool, draw func(n uint64) uint64) (int, bool) {
+	var first, count int
+	var total uint64
+	for i, l := range ls {
+		if !usable(l.Addr) {
+			continue
+		}
+		if count == 0 || l.Priority < ls[first].Priority {
+			first, count, total = i, 0, 0
+		}
+		if l.Priority == ls[first].Priority {
+			count++
+			total += uint64(l.Weight)
+		}
+	}
+	if count == 0 {
+		return 0, false
+	}
+	pick := draw(max(total, uint64(count))) //nolint:gosec // a count
+	for i, l := range ls {
+		if !usable(l.Addr) || l.Priority != ls[first].Priority {
+			continue
+		}
+		share := uint64(l.Weight)
+		if total == 0 {
+			share = 1
+		}
+		if pick < share {
+			return i, true
+		}
+		pick -= share
+	}
+	return first, true // draw broke its bound
 }
 
 type held struct {
@@ -192,6 +241,20 @@ func build(t *grants.Table, self [33]byte, seed uint64) *Table {
 		if len(ls) == 0 {
 			continue
 		}
+		p := peers[r.Gateway]
+		if p == nil {
+			p = &Peer{Key: r.Gateway}
+			peers[r.Gateway] = p
+		}
+		for _, l := range ls {
+			p.Locators = append(p.Locators, Locator{Addr: l.Addr, Priority: l.Priority, Weight: l.Weight})
+		}
+	}
+	sort.Sort(sort.Reverse(sort.IntSlice(tab.bits)))
+	for _, p := range peers {
+		// A gateway's routes may each name locators: they are one list, and
+		// an address named twice counts once, at its lowest priority.
+		ls := p.Locators
 		sort.SliceStable(ls, func(i, j int) bool {
 			if ls[i].Priority != ls[j].Priority {
 				return ls[i].Priority < ls[j].Priority
@@ -201,17 +264,12 @@ func build(t *grants.Table, self [33]byte, seed uint64) *Table {
 			}
 			return ls[i].Addr.Compare(ls[j].Addr) < 0
 		})
-		p := peers[r.Gateway]
-		if p == nil {
-			p = &Peer{Key: r.Gateway}
-			peers[r.Gateway] = p
-		}
-		for _, l := range ls {
-			p.Locators = append(p.Locators, l.Addr)
-		}
-	}
-	sort.Sort(sort.Reverse(sort.IntSlice(tab.bits)))
-	for _, p := range peers {
+		seen := map[netip.AddrPort]bool{}
+		p.Locators = slices.DeleteFunc(ls, func(l Locator) bool {
+			dup := seen[l.Addr]
+			seen[l.Addr] = true
+			return dup
+		})
 		tab.peers = append(tab.peers, *p)
 	}
 	sort.Slice(tab.peers, func(i, j int) bool { return string(tab.peers[i].Key[:]) < string(tab.peers[j].Key[:]) })

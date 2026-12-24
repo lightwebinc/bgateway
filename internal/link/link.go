@@ -61,6 +61,13 @@ const (
 	housekeeping = time.Second
 	// maxReplies bounds the replies waiting to be written.
 	maxReplies = 16
+	// DefaultProbe is how long a link may be quiet one way before the quiet
+	// end sends a probe; MinProbe and MaxProbe bound it where an operator
+	// sets it. Two intervals with no sign of life from the peer end the
+	// stream (ErrDead), three at the end that answers.
+	DefaultProbe = 30 * time.Second
+	MinProbe     = 5 * time.Second
+	MaxProbe     = time.Hour
 )
 
 // Errors.
@@ -76,6 +83,9 @@ var (
 	// ErrNotRunning is a send or an offer with no stream to write to. No
 	// stamp is spent on it.
 	ErrNotRunning = errors.New("link: no stream")
+	// ErrDead is a stream that brought no sign of life from the peer for two
+	// probe intervals, or three at the end that answers. Run returns it.
+	ErrDead = errors.New("link: no sign of life from the peer")
 	// ErrClosed is a gateway used after Close.
 	ErrClosed = errors.New("link: closed")
 )
@@ -152,6 +162,17 @@ type Config struct {
 	// write deadlines (a network connection): a write that takes longer
 	// ends the stream.
 	WriteTimeout time.Duration
+	// Probe, when not zero, is the probe interval, the same at both ends. An
+	// end that has sent no batch for one interval sends a probe, and answers
+	// a probe of the peer's when it has sent no batch for one interval: so
+	// an end spends at most one stamp an interval on probes and answers
+	// together, and none while it sends anything else. A sign of life is a
+	// checked record of the peer's, made within the last interval and Skew,
+	// that is an offer made out to this gateway or opens under a key of this
+	// gateway's. A stream with none for two intervals ends with ErrDead, at
+	// an answering end (Answer) with none for three.
+	// Zero sends and answers no probe and never ends a stream for silence.
+	Probe time.Duration
 	// Now is the clock; nil is time.Now.
 	Now func() time.Time
 }
@@ -186,6 +207,12 @@ type Counters struct {
 	NotIPv6       atomic.Uint64 // packets dropped: not IPv6, where a source is checked
 	OutsidePrefix atomic.Uint64 // packets dropped: the source is outside the network's prefix
 	ForgedSource  atomic.Uint64 // packets dropped: the source is no certified address of the peer's
+
+	ProbesSent     atomic.Uint64 // probes sent: nothing else was, for an interval
+	ProbesAnswered atomic.Uint64 // answers of the peer's taken
+	ProbesTaken    atomic.Uint64 // probes of the peer's taken
+	AnswersSent    atomic.Uint64 // answers sent
+	Late           atomic.Uint64 // checked records that are no sign of life: made too long ago, or ahead of the clock
 }
 
 // own is one of this gateway's offers: the one-time key and the keys agreed
@@ -305,6 +332,14 @@ type Gateway struct {
 	parked    map[chainhash.Hash]*waiting
 	nPark     int
 
+	// life is when the peer last gave a sign of life on this stream, or
+	// when the stream began; answer says a probe of the peer's waits for
+	// its answer. Both under mu. out is when this gateway last wrote a batch
+	// to the stream, in unix nanoseconds.
+	life   time.Time
+	answer bool
+	out    atomic.Int64
+
 	peerKey *ec.PublicKey
 	// The peer's certified addresses on this stream, how many certificates
 	// it has had checked, and whether ours were shown: the read loop's and
@@ -336,6 +371,8 @@ func New(cfg Config) (*Gateway, error) {
 		return nil, fmt.Errorf("%w: %v is not a masked IPv6 prefix", ErrConfig, cfg.Prefix)
 	case len(cfg.Certs) > MaxCerts:
 		return nil, fmt.Errorf("%w: %d certificates, at most %d", ErrConfig, len(cfg.Certs), MaxCerts)
+	case cfg.Probe < 0:
+		return nil, fmt.Errorf("%w: a probe interval below zero", ErrConfig)
 	}
 	for i, c := range cfg.Certs {
 		if len(c) == 0 || len(c) > MaxCert {
@@ -434,6 +471,8 @@ func (g *Gateway) run(ctx context.Context, rw io.ReadWriter, first []byte, openi
 	g.heard, g.quiet, g.proven = false, nil, false
 	g.certs, g.certTries, g.showed = map[netip.Addr]struct{}{}, 0, false
 	g.early, g.asked, g.again, g.reshown = false, false, false, false
+	g.life, g.answer = g.cfg.Now(), false
+	g.out.Store(g.life.UnixNano())
 	// An answering end spends nothing on a stream until the peer has
 	// proven itself, and does not wait long for that.
 	if d, ok := rw.(interface{ SetReadDeadline(time.Time) error }); ok && g.cfg.Answer {
@@ -460,8 +499,9 @@ func (g *Gateway) run(ctx context.Context, rw io.ReadWriter, first []byte, openi
 
 	ctx, cancel := context.WithCancel(ctx)
 	var wg sync.WaitGroup
-	// stampErr is the housekeeping's failure for want of a stamp.
-	var stampErr atomic.Pointer[error]
+	// keepErr is why the housekeeping ended the stream: no stamp to be had,
+	// or no sign of life from the peer.
+	var keepErr atomic.Pointer[error]
 	defer func() {
 		cancel()
 		wg.Wait()
@@ -503,7 +543,12 @@ func (g *Gateway) run(ctx context.Context, rw io.ReadWriter, first []byte, openi
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		keep := time.NewTicker(housekeeping)
+		every := housekeeping
+		if g.cfg.Probe > 0 {
+			// Silence is measured in quarters of an interval at the least.
+			every = min(every, g.cfg.Probe/4)
+		}
+		keep := time.NewTicker(every)
 		flush := time.NewTicker(g.cfg.SyncEvery)
 		defer keep.Stop()
 		defer flush.Stop()
@@ -518,7 +563,7 @@ func (g *Gateway) run(ctx context.Context, rw io.ReadWriter, first []byte, openi
 			case <-g.kick:
 			}
 			if err := g.keep(ctx); err != nil {
-				stampErr.Store(&err)
+				keepErr.Store(&err)
 				cancel() // ends the stream: Run returns the error
 				return
 			}
@@ -543,6 +588,7 @@ func (g *Gateway) run(ctx context.Context, rw io.ReadWriter, first []byte, openi
 		_, err := w.Write(opening.frames)
 		g.sent[opening.sheet] = true
 		g.wmu.Unlock()
+		g.out.Store(g.cfg.Now().UnixNano())
 		if err != nil {
 			return err
 		}
@@ -562,7 +608,7 @@ func (g *Gateway) run(ctx context.Context, rw io.ReadWriter, first []byte, openi
 	for {
 		kind, obj, err := ReadFrame(rw)
 		if err != nil {
-			if e := stampErr.Load(); e != nil {
+			if e := keepErr.Load(); e != nil {
 				return *e
 			}
 			if ctx.Err() != nil {
@@ -629,6 +675,10 @@ func (g *Gateway) Proven() bool {
 // waited too long for a sheet are dropped, and a new offer is made when one
 // is due. A failed offer is tried again at the next turn, unless it failed
 // for want of a stamp (ErrStamps), which keep returns to end the stream.
+// With a probe interval it also ends a stream the peer has been silent on
+// for two intervals, or three at an answering end (ErrDead), answers a probe, and sends one: each only
+// when this gateway has written no batch for an interval, so the answer
+// and the probe of one interval are one stamp at most.
 func (g *Gateway) keep(ctx context.Context) error {
 	now := g.cfg.Now()
 	g.mu.Lock()
@@ -649,7 +699,21 @@ func (g *Gateway) keep(ctx context.Context) error {
 		g.again, g.reshown = false, true
 	}
 	gen := g.gen
+	probe := g.cfg.Probe
+	// The end that answers waits an interval longer: it cannot move the
+	// link, and were it first to end the stream, the end that opens would
+	// see a stream that closed, not one that died.
+	limit := 2 * probe
+	if g.cfg.Answer {
+		limit = 3 * probe
+	}
+	dead := probe > 0 && now.Sub(g.life) >= limit
+	answer := g.answer
+	g.answer = false
 	g.mu.Unlock()
+	if dead {
+		return ErrDead
+	}
 	if again {
 		_ = g.show(gen)
 	}
@@ -660,7 +724,94 @@ func (g *Gateway) keep(ctx context.Context) error {
 			return err
 		}
 	}
+	// A probe is a batch and costs a stamp: neither it nor an answer is
+	// sent while anything else was sent in the interval, the offer above
+	// included. An answer that is not sent now is not owed later: this
+	// gateway's own batches are the peer's sign of life.
+	if probe > 0 && now.Sub(time.Unix(0, g.out.Load())) >= probe {
+		kind, sent := record.ProbeAsk, &g.Counters.ProbesSent
+		if answer {
+			kind, sent = record.ProbeAnswer, &g.Counters.AnswersSent
+		}
+		switch err := g.probe(ctx, kind); {
+		case err == nil:
+			sent.Add(1)
+		case errors.Is(err, ErrStamps):
+			return err
+		}
+	}
 	return nil
+}
+
+// probe sends a probe or its answer, sealed to the peer's offer.
+func (g *Gateway) probe(ctx context.Context, kind byte) error {
+	r, gen, err := g.seal(record.TypeProbe, record.Probe(kind))
+	if err != nil {
+		return err
+	}
+	return g.mint(ctx, r, gen)
+}
+
+// sign takes a checked record of the peer's, made at created by the peer's
+// clock, as a sign of life, when it was made within the last interval and
+// Skew. An older record proves the peer was there then, and whoever held it
+// back could show it now. The caller holds mu.
+func (g *Gateway) sign(created uint64, now time.Time) {
+	switch {
+	case g.cfg.Probe <= 0:
+	case !g.fresh(created, now):
+		g.Counters.Late.Add(1)
+	default:
+		g.life = now
+	}
+}
+
+// fresh reports whether a record made at created was made within the last
+// probe interval and Skew.
+func (g *Gateway) fresh(created uint64, now time.Time) bool {
+	made := time.UnixMicro(int64(min(created, math.MaxInt64))) //nolint:gosec // bounded
+	d := now.Sub(made)
+	return d <= g.cfg.Probe+Skew && d >= -Skew
+}
+
+// probed is what a checked probe of the peer's does: opened, it is a sign
+// of life, and one that asks is answered from the housekeeping when this
+// gateway has been quiet. Nothing of it is delivered.
+func (g *Gateway) probed(r *record.Batch) {
+	if r.Suite != record.SuiteOneTime {
+		g.Counters.Skipped.Add(1)
+		return
+	}
+	plain, ok := g.open(r)
+	if !ok {
+		g.Counters.Unopened.Add(1)
+		return
+	}
+	kind, err := record.ParseProbe(plain)
+	if err != nil {
+		g.Counters.BadBody.Add(1)
+		return
+	}
+	switch kind {
+	case record.ProbeAsk:
+		g.Counters.ProbesTaken.Add(1)
+		// One made too long ago is not answered: it is no sign of life,
+		// and its sender is not waiting for the answer.
+		if g.cfg.Probe <= 0 || !g.fresh(r.Created, g.cfg.Now()) {
+			return
+		}
+		g.mu.Lock()
+		g.answer = true
+		g.mu.Unlock()
+		select {
+		case g.kick <- struct{}{}:
+		default:
+		}
+	case record.ProbeAnswer:
+		g.Counters.ProbesAnswered.Add(1)
+	default:
+		g.Counters.Skipped.Add(1)
+	}
 }
 
 // sync makes the record of stamps used durable.
@@ -783,7 +934,11 @@ func (g *Gateway) mint(ctx context.Context, r *record.Batch, gen uint64) error {
 		}
 		g.sent[id] = true
 	}
-	return WriteFrame(g.w, KindCarrier, car)
+	if err := WriteFrame(g.w, KindCarrier, car); err != nil {
+		return err
+	}
+	g.out.Store(g.cfg.Now().UnixNano())
+	return nil
 }
 
 // Opening is the first offer of a stream, made before the stream exists:
@@ -1020,33 +1175,41 @@ func (g *Gateway) Send(ctx context.Context, packets [][]byte, pad int) error {
 	if err != nil {
 		return err
 	}
+	r, gen, err := g.seal(record.TypeIPPackets, plain)
+	if err != nil {
+		return err
+	}
+	return g.mint(ctx, r, gen)
+}
+
+// seal makes the record of payload type typ that holds plain sealed to the
+// peer's offer, and says which stream it is for. It uses up a seq, and
+// spends no stamp.
+func (g *Gateway) seal(typ uint8, plain []byte) (*record.Batch, uint64, error) {
 	now := g.cfg.Now()
 	g.wmu.Lock()
 	up := g.w != nil
 	g.wmu.Unlock()
 	if !up {
-		return ErrNotRunning // before a seq or a stamp is spent
+		return nil, 0, ErrNotRunning // before a seq or a stamp is spent
 	}
 	g.mu.Lock()
+	defer g.mu.Unlock()
 	if g.closed {
-		g.mu.Unlock()
-		return ErrClosed
+		return nil, 0, ErrClosed
 	}
 	g.expire(now)
 	po := g.peer
 	if po == nil || !now.Before(po.notAfter.Add(-Skew)) {
-		g.mu.Unlock()
-		return ErrNoOffer
+		return nil, 0, ErrNoOffer
 	}
 	seq, gen := g.next(), g.gen
-	aad := seal.AAD(record.Magic2, g.cfg.Identity, g.cfg.Network, record.TypeIPPackets, seal.Suite, po.ref)
+	aad := seal.AAD(record.Magic2, g.cfg.Identity, g.cfg.Network, typ, seal.Suite, po.ref)
 	body, err := po.key.Seal(nil, seq, aad, plain)
-	ref := po.ref
-	g.mu.Unlock()
 	if err != nil {
-		return err
+		return nil, 0, err
 	}
-	return g.mint(ctx, &record.Batch{Seq: seq, Type: record.TypeIPPackets, Suite: record.SuiteOneTime, KeyRef: ref, Body: body}, gen)
+	return &record.Batch{Seq: seq, Type: typ, Suite: record.SuiteOneTime, KeyRef: po.ref, Body: body}, gen, nil
 }
 
 // resend answers a request for one of this gateway's sheets.
@@ -1185,6 +1348,8 @@ func (g *Gateway) act(payload []byte) {
 		g.takeOffer(r)
 	case record.TypeIPPackets:
 		g.packets(r)
+	case record.TypeProbe:
+		g.probed(r)
 	default:
 		g.Counters.Skipped.Add(1)
 	}
@@ -1267,6 +1432,7 @@ func (g *Gateway) takeOffer(r *record.Batch) {
 	if mine := g.offers[o.Answers]; mine != nil && mine.gen == g.gen {
 		g.proven = true
 	}
+	g.sign(r.Created, now)
 	if g.peer != nil && !end.After(g.peer.notAfter) {
 		g.Counters.OfferKept.Add(1)
 		return // the one held ends no earlier
@@ -1354,7 +1520,8 @@ func (g *Gateway) open(r *record.Batch) ([]byte, bool) {
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.expire(g.cfg.Now())
+	now := g.cfg.Now()
+	g.expire(now)
 	o := g.offers[offerRef]
 	if o == nil {
 		return nil, false
@@ -1374,8 +1541,11 @@ func (g *Gateway) open(r *record.Batch) ([]byte, bool) {
 		o.keys[ref] = k
 	}
 	plain, err := k.Open(r.Seq, seal.AAD(record.Magic2, r.Publisher, r.Network, r.Type, r.Suite, r.KeyRef), r.Body)
-	if err == nil && o.gen == g.gen {
-		g.proven = true // sealed to an offer made on this stream
+	if err == nil {
+		if o.gen == g.gen {
+			g.proven = true // sealed to an offer made on this stream
+		}
+		g.sign(r.Created, now)
 	}
 	return plain, err == nil
 }

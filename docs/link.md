@@ -91,6 +91,18 @@ it (`other_offer`): one read off another stream of the same publisher is
 worth nothing elsewhere. An offer is itself a stamped batch record, so it
 is signed like any other and costs a stamp.
 
+The payload types of the batch record:
+
+| Type | Body | Sealed |
+|---|---|---|
+| 0 | reserved: refused | |
+| 1 | packets | on a link always, unless clear traffic is allowed; on the topic never |
+| 2 | a key offer | never |
+| 3 | kept for the handover of a topic's sending key | |
+| 4 | a probe of a quiet link, or its answer: 1 to 64 bytes, the first `01` for a probe and `02` for its answer. A reader ignores the bytes after the first and skips a first byte it does not know. The site gateway sends and answers probes ([site.md](site.md#several-locators-and-liveness)); `bgw-link` does neither | always: one in the clear is refused |
+
+A type a reader does not know is skipped and counted (`skipped`).
+
 The offer is the body of payload type 2, 87 bytes:
 
 | Offset | Bytes | Field |

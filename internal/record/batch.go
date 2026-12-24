@@ -65,6 +65,9 @@ const (
 	TypeReserved  uint8 = 0
 	TypeIPPackets uint8 = 1
 	TypeOffer     uint8 = 2
+	// 3 is kept for the handover of a topic's sending key.
+	// TypeProbe is a probe of a quiet link or its answer: always sealed.
+	TypeProbe uint8 = 4
 )
 
 // Sealing suites.
@@ -135,6 +138,9 @@ func (r *Batch) validateRest() error {
 	}
 	if r.Type == TypeOffer && r.Suite != SuiteNone {
 		return fmt.Errorf("%w: an offer is never sealed", ErrField)
+	}
+	if r.Type == TypeProbe && r.Suite == SuiteNone {
+		return fmt.Errorf("%w: a probe is always sealed", ErrField)
 	}
 	if r.Suite == SuiteNone {
 		switch r.Type {

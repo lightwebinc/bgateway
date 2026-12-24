@@ -15,6 +15,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	crand "crypto/rand"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -91,6 +92,10 @@ var (
 	displaceEvery = 5 * time.Second
 	checkWait     = 2 * time.Second
 )
+
+// probeFloor is the least probe interval a network takes. A variable for
+// the tests.
+var probeFloor = link.MinProbe
 
 // ErrExpired is a network at a gateway whose part in it has ended: the
 // static file has, or the gateway's own grant in it. The network stops,
@@ -197,6 +202,18 @@ type Config struct {
 	// Retry is the least wait between two tries to open a link; every
 	// stream costs a stamp.
 	Retry time.Duration
+	// Probe is the network's probe interval, the same at every gateway of
+	// the network: link.MinProbe to link.MaxProbe, and zero is
+	// link.DefaultProbe. A link that is quiet one way costs the quiet end
+	// one stamp an interval, and a link with nothing from the peer for two
+	// intervals is ended and opened again at another locator.
+	Probe time.Duration
+	// Draw, when set, gives a number below n, each with the same chance: it
+	// picks the locator a link's next stream goes to, by weight. Nil draws
+	// from a generator seeded from the system's random source when the
+	// network is made, so that no peer and no third party can tell or steer
+	// which locator comes next. A test sets it.
+	Draw func(n uint64) uint64
 	// Routes, when set, is told the prefixes to hold in the network's
 	// routing table, at start and every RoutesEvery after.
 	Routes      func(ctx context.Context, want []netip.Prefix) error
@@ -295,13 +312,17 @@ type Counters struct {
 	LinksRemoved   atomic.Uint64 // links ended for a gateway a new table no longer named
 	LinkErrors     atomic.Uint64 // links a new table named that could not be made
 	LinksHeld      atomic.Uint64 // links a new table named that wait: the gateway's last link ended less than Retry ago
+
+	// Locators.
+	LinksDead atomic.Uint64 // streams ended: no sign of life from the peer for two probe intervals, three at the end that answers
+	Failovers atomic.Uint64 // links opened again at once at another locator, after such an end
 }
 
 type peer struct {
 	key [33]byte
 	// locs are where the peer is reached. A new table may change them
 	// under a link that runs: they are read at the next try to open it.
-	locs    atomic.Pointer[[]netip.AddrPort]
+	locs    atomic.Pointer[[]fwd.Locator]
 	g       *link.Gateway
 	out, in *flowtap.Link // the link's two directions at the meter; nil without one
 	answer  bool          // this gateway waits for the peer to open the link
@@ -444,6 +465,8 @@ func New(cfg Config) (*Network, error) {
 		return nil, fmt.Errorf("%w: %d packets a batch, at most %d", ErrConfig, cfg.Batch, MaxBatch)
 	case cfg.Retry != 0 && cfg.Retry < time.Second:
 		return nil, fmt.Errorf("%w: a retry under 1s: every stream costs a stamp", ErrConfig)
+	case cfg.Probe != 0 && (cfg.Probe < probeFloor || cfg.Probe > link.MaxProbe):
+		return nil, fmt.Errorf("%w: a probe interval of %s, outside %s to %s", ErrConfig, cfg.Probe, probeFloor, link.MaxProbe)
 	}
 	if cfg.Now == nil {
 		cfg.Now = time.Now
@@ -456,6 +479,20 @@ func New(cfg Config) (*Network, error) {
 	}
 	if cfg.Retry == 0 {
 		cfg.Retry = DefaultRetry
+	}
+	if cfg.Probe == 0 {
+		cfg.Probe = link.DefaultProbe
+	}
+	if cfg.Draw == nil {
+		var seed [32]byte
+		_, _ = crand.Read(seed[:]) // never fails
+		var mu sync.Mutex
+		r := rand.New(rand.NewChaCha8(seed)) //nolint:gosec // seeded from crypto/rand
+		cfg.Draw = func(k uint64) uint64 {
+			mu.Lock()
+			defer mu.Unlock()
+			return r.Uint64N(k)
+		}
 	}
 	if cfg.SheetEvery <= 0 {
 		cfg.SheetEvery = DefaultSheetEvery
@@ -565,7 +602,7 @@ func (n *Network) newPeer(tp fwd.Peer) (*peer, error) {
 		// The end that opens offers once more when the peer's offer is
 		// taken, so both ends hold proof; a write the peer does not
 		// take in time ends the stream, and the link is then down.
-		Confirm: !p.answer, WriteTimeout: writeTimeout,
+		Confirm: !p.answer, WriteTimeout: writeTimeout, Probe: cfg.Probe,
 		Deliver: func(pkts [][]byte) { n.deliver(tp.Key, pkts, p.in) },
 	})
 	if err != nil {
@@ -1184,6 +1221,9 @@ func (n *Network) serve(ctx context.Context, p *peer, conn net.Conn, held [][2][
 	if errors.Is(err, link.ErrStamps) {
 		n.fail(err)
 	}
+	if errors.Is(err, link.ErrDead) {
+		n.Counters.LinksDead.Add(1)
+	}
 	return err
 }
 
@@ -1315,8 +1355,71 @@ func retryWait(retry time.Duration, unanswered int) time.Duration {
 	return min(w, max(unansweredWait, retry))
 }
 
-// dial keeps p's link open: it tries the peer's locators in turn and waits
-// between tries, and up to a quarter more, at random.
+// tries is what the end that opens a link remembers of its tries.
+type tries struct {
+	retry time.Duration
+	// failed counts the streams in a row that ended unanswered or dead: it
+	// sets the wait before the next try, whatever the locator.
+	failed int
+	at     map[netip.AddrPort]*tried
+}
+
+// tried is one locator's part: its own failed streams in a row, and until
+// when it is passed over for a locator that is not waiting.
+type tried struct {
+	fails int
+	until time.Time
+}
+
+// usable reports whether loc is not in its wait.
+func (t *tries) usable(loc netip.AddrPort, now time.Time) bool {
+	st := t.at[loc]
+	return st == nil || !now.Before(st.until)
+}
+
+// ended takes in how a stream at loc ended: whether an offer of the peer's
+// was taken on it, whether it ended dead (link.ErrDead), and how long it
+// lived. A stream that was answered and did not end dead, or that lived
+// unansweredWait, sets the counts back. One that was not answered, or
+// ended dead, puts its locator in a wait that doubles each time, from
+// twice the retry up to unansweredWait: longer than the wait before the
+// next try, so that the next try goes to another locator.
+func (t *tries) ended(loc netip.AddrPort, now time.Time, answered, dead bool, lived time.Duration) {
+	st := t.at[loc]
+	if st == nil {
+		st = &tried{}
+		t.at[loc] = st
+	}
+	if answered && (!dead || lived >= unansweredWait) {
+		t.failed, st.fails = 0, 0
+	}
+	if !answered || dead {
+		t.failed++
+		st.fails++
+		st.until = now.Add(retryWait(t.retry, flatTries+st.fails))
+	}
+}
+
+// soonest is the locator whose wait ends first, of those not in skip.
+func (t *tries) soonest(ls []fwd.Locator, skip map[netip.AddrPort]bool) (int, bool) {
+	best, found := 0, false
+	for i, l := range ls {
+		if skip[l.Addr] {
+			continue
+		}
+		if !found || t.at[l.Addr].until.Before(t.at[ls[best].Addr].until) {
+			best, found = i, true
+		}
+	}
+	return best, found
+}
+
+// dial keeps p's link open. Each try goes to one locator: of those not in
+// a wait, the lowest priority, and within it one drawn by weight
+// (fwd.Choose); when every locator is in its wait, the one whose wait ends
+// first. A locator that does not connect is passed over and the next one
+// tried in the same turn. Between tries it waits, and up to a quarter
+// more, at random.
 //
 // A stream costs this gateway a stamp for the offer it opens with: the end
 // that answers spends nothing until that offer has verified, so the one
@@ -1327,13 +1430,20 @@ func retryWait(retry time.Duration, unanswered int) time.Duration {
 // connect none is made ahead, so a peer that is away costs one stamp, not
 // one a try, and is tried every Retry. A stream that opened and brought no
 // offer of the peer's back, closed or silent for firstAnswer alike, has
-// cost its stamp: see retryWait. The next try then starts at the next
-// locator.
+// cost its stamp: see retryWait, and tries.ended for its locator.
+//
+// A stream that ended dead is opened again at once at another locator
+// that is not waiting: the first such stream since the link was last
+// sound, and never sooner than Retry after the dead stream opened. So a
+// link that loses its path moves without a wait, and a peer that goes
+// silent over and over costs this gateway no more stamps than streams it
+// leaves unanswered do. Nothing here is a link that a table ended (retire):
+// the wait after that is swap's, and is not touched.
 func (n *Network) dial(ctx context.Context, p *peer) {
 	var op *link.Opening
 	defer func() { p.g.Discard(op) }()
-	reached := true
-	unanswered, at := 0, 0
+	reached, fast := true, false
+	t := &tries{retry: n.cfg.Retry, at: map[netip.AddrPort]*tried{}}
 	for ctx.Err() == nil {
 		if op != nil && n.cfg.Now().Sub(op.Made()) > openingLife {
 			p.g.Discard(op)
@@ -1351,13 +1461,30 @@ func (n *Network) dial(ctx context.Context, p *peer) {
 		}
 		reached = false
 		locators := *p.locs.Load()
-		for i := range locators {
-			loc := locators[(at+i)%len(locators)]
+		for a := range t.at {
+			if !slices.ContainsFunc(locators, func(l fwd.Locator) bool { return l.Addr == a }) {
+				delete(t.at, a) // the table no longer names it
+			}
+		}
+		skip := map[netip.AddrPort]bool{}
+		usable := func(a netip.AddrPort) bool { return !skip[a] && t.usable(a, n.cfg.Now()) }
+		again := false
+		for range locators {
+			i, ok := fwd.Choose(locators, usable, n.cfg.Draw)
+			if !ok && !fast {
+				i, ok = t.soonest(locators, skip)
+			}
+			if !ok {
+				break
+			}
+			loc := locators[i].Addr
 			conn, err := (&net.Dialer{Timeout: 10 * time.Second}).DialContext(ctx, "tcp", loc.String())
 			if err != nil {
+				skip[loc] = true
 				continue // the next locator
 			}
 			reached = true
+			began := n.cfg.Now()
 			stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 			taken := p.g.Counters.Offers.Load()
 			late := time.AfterFunc(firstAnswer, func() {
@@ -1373,20 +1500,31 @@ func (n *Network) dial(ctx context.Context, p *peer) {
 			if ctx.Err() == nil {
 				n.cfg.Logf("link to %x at %v ended: %v", p.key[:8], loc, err)
 			}
-			if p.g.Counters.Offers.Load() != taken {
-				unanswered = 0
-			} else {
-				unanswered++
-				at = (at + i + 1) % len(locators)
+			now, dead := n.cfg.Now(), errors.Is(err, link.ErrDead)
+			t.ended(loc, now, p.g.Counters.Offers.Load() != taken, dead, now.Sub(began))
+			if dead && t.failed == 1 {
+				// The move to another locator, if one is not waiting.
+				if _, other := fwd.Choose(locators, usable, func(uint64) uint64 { return 0 }); other {
+					again = true
+					n.Counters.Failovers.Add(1)
+					select {
+					case <-ctx.Done():
+					case <-time.After(n.cfg.Retry - now.Sub(began)):
+					}
+				}
 			}
 			break // one stream a turn: each costs a stamp
 		}
 		if n.fatal.Load() != nil {
 			return
 		}
+		if fast = again; fast {
+			reached = true
+			continue
+		}
 		wait := n.cfg.Retry
 		if reached {
-			wait = retryWait(n.cfg.Retry, unanswered)
+			wait = retryWait(n.cfg.Retry, t.failed)
 		}
 		wait += time.Duration(rand.Int64N(int64(wait)/4 + 1)) //nolint:gosec // jitter
 		select {

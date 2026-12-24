@@ -89,6 +89,7 @@ func TestBatchRefusals(t *testing.T) {
 		"sealed offer":         {func(r *Batch) { r.Type = TypeOffer; r.Suite = 9 }, ErrField},
 		"clear body not array": {func(r *Batch) { r.Body = []byte{0x01} }, ErrShape},
 		"bad padding":          {func(r *Batch) { r.Body = append(r.Body, 1) }, ErrMalformed},
+		"clear probe":          {func(r *Batch) { r.Type = TypeProbe; r.Body = Probe(ProbeAsk) }, ErrField},
 		"bad offer":            {func(r *Batch) { r.Type = TypeOffer; r.Body = make([]byte, OfferLen) }, ErrField},
 		"publisher not a key":  {func(r *Batch) { r.Publisher[0] = 4 }, ErrField},
 		"unknown key 64":       {func(r *Batch) { r.Unknown = map[uint64]RawMessage{64: {0x01}} }, ErrField},
@@ -109,6 +110,33 @@ func TestBatchRefusals(t *testing.T) {
 
 // TestBatchCritical: a key of 64 or above refuses the record on decode, and a
 // version 1 record is not a version 2 one.
+// TestProbeBody: a probe's body is 1 to MaxProbe bytes and its first byte
+// says which it is; a sealed probe is a record like any other.
+func TestProbeBody(t *testing.T) {
+	for _, k := range []byte{ProbeAsk, ProbeAnswer} {
+		if got, err := ParseProbe(Probe(k)); err != nil || got != k {
+			t.Fatalf("probe %d: %d, %v", k, got, err)
+		}
+	}
+	if got, err := ParseProbe(append(Probe(ProbeAsk), make([]byte, MaxProbe-1)...)); err != nil || got != ProbeAsk {
+		t.Fatalf("a probe with bytes after the first: %d, %v", got, err)
+	}
+	for _, b := range [][]byte{nil, make([]byte, MaxProbe+1)} {
+		if _, err := ParseProbe(b); !errors.Is(err, ErrBounds) {
+			t.Fatalf("a probe of %d bytes: %v", len(b), err)
+		}
+	}
+	r := sampleBatch(t)
+	r.Type, r.Suite, r.KeyRef, r.Body = TypeProbe, SuiteOneTime, append(r.Publisher[:], make([]byte, 16)...), make([]byte, SealOverhead+1)
+	b, err := r.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if back, err := DecodeBatch(b); err != nil || back.Type != 4 {
+		t.Fatalf("a sealed probe: %v", err)
+	}
+}
+
 func TestBatchCritical(t *testing.T) {
 	r := sampleBatch(t)
 	b, _ := r.Encode()

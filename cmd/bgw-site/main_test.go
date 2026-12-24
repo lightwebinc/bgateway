@@ -475,6 +475,8 @@ func TestConfigRefused(t *testing.T) {
 		"two networks, one topic":          {base(), with(second(), "topic", base()["topic"])},
 		"two networks, one tag of a trunk": {with(base(), "attachments", []m{{"kind": "vlan", "parent": "eth1", "vlan": 7}}), with(second(), "attachments", []m{{"kind": "vlan", "parent": "eth1", "vlan": 7, "interface": "x"}})},
 		"a retry that spends stamps":       {with(base(), "link", m{"retry": "10ms"})},
+		"a probe that spends stamps":       {with(base(), "link", m{"probe": "1s"})},
+		"a probe too seldom to tell":       {with(base(), "link", m{"probe": "2h"})},
 		"no networks":                      {},
 	} {
 		if err := load(nets...); err == nil {

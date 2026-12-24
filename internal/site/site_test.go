@@ -112,6 +112,8 @@ type world struct {
 	shared bool          // a shared listener brings the delivery records
 	bars   bool          // the network's owner does not allow packets on the topic
 	group  Group         // the network's group as the next gateway made reads it; nil reads none
+	probe  time.Duration // the probe interval; zero is the default
+	draw   func(n uint64) uint64
 }
 
 type gw struct {
@@ -215,7 +217,7 @@ func (w *world) network(g *gw, t *grants.Table, clearTopic bool, copies ...strin
 	n, err := New(Config{Topic: g.network, Wallet: g.w, Originator: orig, Identity: g.id, Table: tab,
 		Verifier: &postage.Verifier{Headers: w.tr, MaxBytes: stamp.MaxProof, Policy: postage.Policy{MinValue: 1, MaxAge: 144, MinConf: 1, Seen: g.seen}},
 		Stamps:   g.st, Device: g.dev, MTU: 1280, Address: addr, ClearTopic: clearTopic, OwnerBarsClearTopic: w.bars, Plane: Plane{Copies: copies, MaxConnections: w.conns, Shared: w.shared},
-		Retry: retry, BatchWait: time.Millisecond, LinkListener: g.ll, DeliverListener: g.dl, Meter: g.tap, Group: w.group})
+		Retry: retry, BatchWait: time.Millisecond, LinkListener: g.ll, DeliverListener: g.dl, Meter: g.tap, Group: w.group, Probe: w.probe, Draw: w.draw})
 	if err != nil {
 		w.t.Fatal(err)
 	}
@@ -690,6 +692,8 @@ func TestConfig(t *testing.T) {
 		"an address outside the grant": func(c *Config) { c.Address = netip.MustParseAddr("2001:db8:b::2") },
 		"too many packets a batch":     func(c *Config) { c.Batch = MaxBatch + 1 },
 		"a retry that spends stamps":   func(c *Config) { c.Retry = time.Millisecond },
+		"a probe a second":             func(c *Config) { c.Probe = time.Second },
+		"a probe every two hours":      func(c *Config) { c.Probe = 2 * time.Hour },
 		"no record of stamps used":     func(c *Config) { c.Verifier = &postage.Verifier{Headers: w.tr} },
 	} {
 		c := good()

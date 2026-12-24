@@ -174,6 +174,7 @@ type network struct {
 		Listen string `json:"listen"`
 		Period dur    `json:"period"`
 		Retry  dur    `json:"retry"`
+		Probe  dur    `json:"probe"`
 	} `json:"link"`
 	Plane struct {
 		Submit         string   `json:"submit"`
@@ -362,6 +363,8 @@ func loadConfig(path string) (*config, error) {
 			return nil, fmt.Errorf(`%s: "link.period" must be at least %s`, who, 2*link.Skew)
 		case time.Duration(n.Link.Retry) != 0 && time.Duration(n.Link.Retry) < time.Second:
 			return nil, fmt.Errorf(`%s: "link.retry" must be at least 1s: every stream costs a stamp`, who)
+		case time.Duration(n.Link.Probe) != 0 && (time.Duration(n.Link.Probe) < link.MinProbe || time.Duration(n.Link.Probe) > link.MaxProbe):
+			return nil, fmt.Errorf(`%s: "link.probe" must be %s to %s: a quiet link costs a stamp each interval`, who, link.MinProbe, link.MaxProbe)
 		case n.BatchPackets < 0 || n.BatchPackets > site.MaxBatch || n.SheetEvery < 0 || n.BatchWait < 0:
 			return nil, fmt.Errorf(`%s: "batch_packets" is 1 to %d; "sheet_every" and "batch_wait" are not negative`, who, site.MaxBatch)
 		case len(n.Plane.Copies) > 64:
@@ -999,7 +1002,7 @@ func describe(w io.Writer, r *ready, now time.Time, meter bool) {
 	for _, p := range r.fwd.Peers() {
 		at := make([]string, len(p.Locators))
 		for i, l := range p.Locators {
-			at[i] = l.String()
+			at[i] = l.Addr.String()
 		}
 		fmt.Fprintf(w, "  link with %x at %s\n", p.Key, strings.Join(at, ", "))
 		if meter {
@@ -1288,7 +1291,7 @@ func serve(ctx context.Context, path string, check bool, stats time.Duration, me
 			Stamps: r.stamps, Device: r.dev, MTU: n.MTU, Address: n.Address, Listen: n.Link.Listen,
 			Plane: site.Plane{Topic: n.Plane.Topic, Submit: n.Plane.Submit, Deliver: n.Plane.Deliver, Copies: n.Plane.Copies,
 				MaxConnections: n.Plane.MaxConnections, Shared: c.Plane.Deliver != "" && (n.AllowClearTopic || n.fromRecords())},
-			ClearTopic: n.AllowClearTopic, Period: time.Duration(n.Link.Period), Retry: time.Duration(n.Link.Retry),
+			ClearTopic: n.AllowClearTopic, Period: time.Duration(n.Link.Period), Retry: time.Duration(n.Link.Retry), Probe: time.Duration(n.Link.Probe),
 			Batch: n.BatchPackets, BatchWait: time.Duration(n.BatchWait), SheetEvery: n.SheetEvery,
 			Routes: binding.Sync, Meter: tap,
 			Logf: func(format string, args ...any) { fmt.Fprintf(stderr, "bgw-site: "+name+": "+format+"\n", args...) },

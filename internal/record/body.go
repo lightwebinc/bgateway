@@ -128,3 +128,26 @@ func ParseOffer(b []byte) (Offer, error) {
 	o.NotAfter = binary.BigEndian.Uint32(b[67+OfferRefLen:])
 	return o, nil
 }
+
+// A probe: the body of payload type 4 before sealing. Its first byte says
+// which it is; a reader ignores the bytes after it, and skips a first byte
+// it does not know.
+const (
+	// ProbeAsk asks the peer for a sign of life.
+	ProbeAsk byte = 1
+	// ProbeAnswer is that sign. It is never answered.
+	ProbeAnswer byte = 2
+	// MaxProbe bounds a probe's body.
+	MaxProbe = 64
+)
+
+// Probe is the body of a probe that asks, or of its answer.
+func Probe(kind byte) []byte { return []byte{kind} }
+
+// ParseProbe reads a probe's body: which it is.
+func ParseProbe(b []byte) (byte, error) {
+	if len(b) < 1 || len(b) > MaxProbe {
+		return 0, fmt.Errorf("%w: a probe of %d bytes, 1 to %d", ErrBounds, len(b), MaxProbe)
+	}
+	return b[0], nil
+}

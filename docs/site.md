@@ -193,11 +193,11 @@ after the last, and up to a quarter more, at random.
 
 A stream that opened and brought no offer of the peer's back has cost its
 stamp, whether the peer closed it or said nothing for 10 s (the end that
-opens waits no longer for an answer, and starts its next try at the next
+opens waits no longer for an answer, and starts its next try at another
 locator). The first three such streams in a row are tried again after
 `link.retry`, so a stream lost to a flood costs no wait. From the fourth the
-wait doubles each time, up to 5 minutes, and an offer of the peer's taken
-sets it back. A peer that takes every stream and answers none, as one still
+wait doubles each time, up to 5 minutes, and a stream that is answered and
+does not end dead sets it back. A peer that takes every stream and answers none, as one still
 on an older static file does, costs about 300 stamps a day.
 
 The end that answers bounds what it does for streams it does not know yet:
@@ -207,6 +207,34 @@ The end that answers bounds what it does for streams it does not know yet:
 | 16 streams waited on at once for their opening frames, each for at most 10 s | one more ends one of them, chosen at random (`link_evicted`) |
 | 2 of those from one source: an IPv4 address, or an IPv6 /64 | one more from that source ends one of that source's own |
 | 4 openings verified at once, 64 more in line for at most 2 s | the stream is ended unchecked and its stamp is not used (`link_check_busy`); only a stream that names a gateway this one answers gets in line |
+
+### Several locators, and liveness
+
+A route record may name several locators for its gateway. The end that
+opens the link picks one for each new stream, and both ends watch the
+stream for signs of life.
+
+| Point | Rule |
+|---|---|
+| Priority | of the locators that are not in a wait, those with the lowest priority number are used |
+| Weight | among those, one is drawn at random, each with a chance in proportion to its weight. A link is one stream, so the share shows over many link starts, not within one link. A locator of weight 0 is drawn only when every locator of that priority has weight 0; they then share alike |
+| The draw | comes from a generator seeded from the system's random source when the gateway starts. Nothing a peer or anyone else sends enters it, so nobody can tell or steer which locator comes next. A gateway sets its own shares by the weights in its own signed route record, and by nothing else |
+| A locator that does not connect | is passed over and the next one tried in the same turn. It costs no stamp |
+| A sign of life | a checked record of the peer's that only the peer could have made for this gateway (an offer made out to it, or anything sealed that opens under one of its keys), made within the last probe interval and one minute. An older one counts `link_late` and is no sign: someone who held it back could show it now |
+| Liveness, from traffic | a link with a sign of life in the last two probe intervals is live. Batches that carry packets are signs of life, so a busy link needs nothing more |
+| Liveness, by probe | an end that has sent no batch for one `link.probe` sends a probe: a sealed batch of a payload type of its own (4), which costs a stamp like any batch. The other end answers when it has sent nothing for an interval either. When it has, its own batches are the sign of life and it sends no answer. An answer is never answered |
+| What a quiet link costs | each end spends at most one stamp an interval on probes and answers together: either needs an interval of silence first, and either ends that silence. A link with nothing else on it costs two stamps an interval, one at each end: at the default of 30 s, 2,880 stamps a day at each end. A link that is busy both ways costs none. However many probes a peer sends, it is answered once an interval |
+| A dead link | no sign of life for two probe intervals ends the stream at the end that opened it, and for three at the end that answers (`links_dead` at each), noticed within a second more. The end that answers waits longer so that the end that opens, which is the one that can move the link, sees a stream that died and not one its peer closed. One interval cannot tell a peer that is late from one that is gone, since a quiet peer speaks once an interval. At the default a cut path is noticed 60 to 61 s after the last sign of life |
+| The move | the end that opens tries another locator at once (`failovers`), though never sooner than `link.retry` after the dead stream opened. Only the first death since the link was last sound moves at once (sound: a stream that was answered and did not end dead, or one that lived 5 minutes). After a second death in a row the link waits as it does after a stream left unanswered. So a peer that goes silent again and again costs this gateway no more stamps than one that answers no stream |
+| The dead locator | is passed over for twice `link.retry`, and for twice as long again after each further stream there that ends dead or unanswered, up to 5 minutes. A stream there that ends well, or lives 5 minutes, starts the count again. When every locator is in its wait, the one whose wait ends first is tried |
+| The table's wait | is apart. A move is not a link the table ended: the wait of [the table swap](#the-table-swap) (`links_held`) does not hold a move back, and a move does not shorten that wait |
+
+A probe is held to what every batch on a link is held to. One signed by
+anyone but the peer is refused before it is opened (`link_not_allowed`);
+the same one shown twice is a duplicate (`link_duplicates`); one that no
+key of this gateway's opens counts `link_unopened`. A probe is never handed
+to the device, whatever it holds, and the topic takes no batch of its
+payload type.
 
 A gateway with several networks on one plane connection sets
 `plane.deliver` once, at the top of the configuration, in place of one in
@@ -281,6 +309,7 @@ Each network:
 | `attachments` | required | at least one; see [Attachments](#attachments) |
 | `link.listen` | none | where gateways with a lower identity key open their links. Of two gateways, the lower key dials |
 | `link.period`, `link.retry` | `1h`, `5s` | how often a new one-time key is offered (on records the network record's period is used); how long before a failed dial is tried again |
+| `link.probe` | `30s` | the probe interval, 5 s to 1 h, the same at every gateway of the network: how long an end may send nothing on a link before it sends a probe; two intervals of silence end a link ([Several locators, and liveness](#several-locators-and-liveness)). A link with no traffic costs each end one stamp an interval: 2,880 a day at 30 s, 17,280 at 5 s, 24 at 1 h. A shorter interval moves a link off a dead path sooner and costs more |
 | `allow_clear_topic` | `false` | carry packets on the topic, unsealed. On records the network record must allow it too |
 | `plane.topic` | none | the carry name: the name the plane carries the network under, 1 to 64 bytes, the same at every gateway of the network. Required with `allow_clear_topic` when `topic` is longer than 64 bytes, as a provable name is; a longer carry name is refused |
 | `plane.submit` | none | the plane's ingress: submission records are written here |
@@ -823,6 +852,13 @@ One JSON line per network. Each counter is one cause.
 | `records_host_errors`, `records_disk_errors` | a host that did not answer, or not to the end; a try to write a floor or a record that failed (each new try counts) |
 | `link_errors` | a link a new table named that could not be made |
 | `links_held` | a link a new table named that waits: the same gateway's last link ended less than `link.retry` ago |
+| `links_dead` | a stream ended because the peer gave no sign of life for two probe intervals (three at the end that answers), counted at each end |
+| `failovers` | a link opened again at once at another locator after such an end |
+| `link_late` | a checked record made too long ago, or ahead of the clock, to count as a sign of life. It is still acted on as what it is |
+
+`link_probes_sent` and `link_answers_sent` count the probes and answers a
+network's links sent, and `link_probes_taken` and `link_probes_answered`
+the probes and answers they took from their peers.
 
 `out_unicast`, `out_topic`, `in_packets`, `in_delivered`, `links`,
 `links_up` and `stamps_left` count what went well.
@@ -860,6 +896,10 @@ whose last write to disk failed; anything but 0 needs an operator).
 | A flood from a peer's own address, or IPv6 /64, shares its two places | gateways behind one address with a flooding host can lose tries to it |
 | The first stream after a peer could not be reached for 30 s is slower to speak | its offer is made after the connection opens, not before, so it is waited on for longer |
 | A stream cut on its way can be shown once | an offer made out to this gateway within the last 70 s that it never read takes the link's stream from the peer until the peer opens the next one (`link.retry`); it carries no traffic meanwhile, and costs this gateway one stamp |
+| The probe interval is set at each gateway | it is not in the network record. Where two ends differ, the one with the shorter interval ends a quiet link again and again (`links_dead`), since its peer speaks less often than it expects |
+| A path that fails one way only is left more slowly | when only the end that answers hears nothing, it ends the stream after three intervals and the end that opens sees a stream that closed: it tries the same locator after `link.retry`, and moves on when that stream goes unanswered |
+| A link does not move back by itself | a link that moved to a locator of a higher priority number stays there while its stream lives. The lower number is used again at the next link start after its wait |
+| A gateway is reached over one stream | several streams at once to one gateway, which would share load inside one link, are not built |
 | The end that opens pays for every stream | one stamp for each stream that connects and is not answered: three at `link.retry`, then at a wait that doubles up to 5 minutes, about 300 a day; two for a stream that is answered |
 | A silent `plane.deliver` connection is closed after 10 minutes | the sender opens a new one; this gateway's own `plane.copies` do so before they write |
 | A killed gateway leaves its VRF and, until it starts again, its VLAN sub-interface | the next start takes both over; the VRF then stays after a clean stop |
