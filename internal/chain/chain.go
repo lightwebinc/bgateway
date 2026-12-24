@@ -145,6 +145,9 @@ func Open(spec, network string) (*Source, error) {
 	if !loopback(c.Base) {
 		return nil, fmt.Errorf("%w: %q is not on this host. The gateway trusts its header source for every block it names, so the source must be this host's own header daemon, named by a loopback address (for example chaintracks:http://127.0.0.1:8090/chaintracks/v2). Run the header daemon on this host and let it follow the upstreams", ErrConfig, spec)
 	}
+	if c.Kind == headers.Wallet {
+		return nil, fmt.Errorf("%w: %q is a wallet, which follows an upstream of its own choosing: name this host's header daemon", ErrConfig, spec)
+	}
 	c.Network, c.HTTP = network, client()
 	return &Source{spec: spec, c: c, every: headers.DefaultFollowEvery, now: time.Now}, nil
 }
@@ -176,8 +179,10 @@ func (s *Source) Run(ctx context.Context) {
 			<-done
 			return
 		case <-t.C:
+			// A slow answer must not put back a tip that following has
+			// since passed: it only shows the source still answers.
 			if h, err := s.c.CurrentHeight(ctx); err == nil {
-				s.keep(h)
+				s.keep(max(h, s.tip.Load()))
 			}
 		}
 	}

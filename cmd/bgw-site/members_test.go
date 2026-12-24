@@ -57,6 +57,7 @@ func TestMembersConfig(t *testing.T) {
 		"a host that is no URL":       with(base(), m{"hosts": []string{"borg-a", two[1]}, "chain": node}),
 		"no chain view":               with(base(), m{"hosts": two}),
 		"one node":                    with(base(), m{"hosts": two, "chain": node[:1]}),
+		"one node named twice":        with(base(), m{"hosts": two, "chain": []string{node[0], node[0] + "/"}}),
 		"allow_one_chain and no host": with(base(), m{"allow_one_chain": true}),
 		"a chain view of no node":     with(base(), m{"hosts": two, "chain": []string{"woc:main", node[1]}}),
 		"two backends in one view":    with(base(), m{"hosts": two, "chain": []string{node[0] + ",woc:main", node[1]}}),

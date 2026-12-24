@@ -113,6 +113,7 @@ func TestOpen(t *testing.T) {
 		"bare routes on another host":  {"http://headers.example:8090", ""},
 		"a name for this host":         {"chaintracks:http://localhost:8090/v2", ""},
 		"the public API":               {"woc:main", ""},
+		"a wallet on this host":        {"wallet:http://127.0.0.1:3321", ""},
 		"two sources":                  {"chaintracks:http://127.0.0.1:8090/v2,chaintracks:http://127.0.0.1:8091/v2", ""},
 		"two sources, one on its host": {"chaintracks:http://127.0.0.1:8090/v2 chaintracks:https://headers.example/v2", ""},
 	} {

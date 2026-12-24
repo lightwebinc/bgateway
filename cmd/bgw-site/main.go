@@ -387,10 +387,15 @@ func loadConfig(path string) (*config, error) {
 			if _, err := borgHosts(n); err != nil {
 				return nil, fmt.Errorf(`%s: "members.hosts": %w`, who, err)
 			}
+			// Two nodes must agree that a state is unspent: one node named
+			// twice would be believed alone.
+			nodeOnce := map[string]bool{}
 			for _, spec := range n.Members.Chain {
-				if !strings.HasPrefix(spec, "asset:") || strings.Contains(spec, ",") {
-					return nil, fmt.Errorf(`%s: "members.chain": %q is not one node's asset API ("asset:http://node:8090")`, who, spec)
+				node := strings.ToLower(strings.TrimRight(spec, "/"))
+				if !strings.HasPrefix(spec, "asset:") || strings.Contains(spec, ",") || nodeOnce[node] {
+					return nil, fmt.Errorf(`%s: "members.chain": %q is not one node's asset API ("asset:http://node:8090"), or is named twice`, who, spec)
 				}
+				nodeOnce[node] = true
 			}
 		}
 		keys := []string{"name " + n.Name, "topic " + n.Topic, "home " + n.Home, "state " + n.State}
