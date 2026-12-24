@@ -1,17 +1,17 @@
 # Sealing to the topic: construction (suite 2)
 
 This note fixes how a site gateway seals a network's one-to-many traffic:
-the suite, the sender's chain, the period keys, the handover and the checks
-at the receiver. It is written before any code. Nothing here is built and
-nothing is frozen. The wire formats in section 12 freeze at first publish.
+the suite, the sender's period keys, the handover and the checks at the
+receiver. Nothing is frozen: the wire formats in section 12 freeze at first
+publish.
 
 All integers are big-endian. Keys are the 33-byte compressed form. HKDF is
-RFC 5869 with SHA-256. `|` joins bytes. Line numbers are those of this
-repository at the commit this note was added on.
+RFC 5869 with SHA-256. `|` joins bytes.
 
-## 1. As built
+## 1. As it was before
 
-Every row was read in the code named.
+Every row was read in the code named, at commit `a8ec59d`, the last one
+before this construction was built.
 
 | # | Fact | Where |
 |---|---|---|
@@ -48,6 +48,10 @@ Every row was read in the code named.
 | A31 | Topic batches are built with no padding | `internal/fabric/fabric.go:442` |
 | A32 | The suite 1 vector comes from a Python script that shares no code with the package | `internal/seal/testdata/vector.py:1-3`, `internal/seal/seal_test.go:20-27` |
 | A33 | The static file vector comes from a second CBOR encoder written by hand in the test | `internal/grants/grants_test.go:45` |
+| A34 | A stamp is recorded when it is taken and reaches the disk every 100 ms; packets are not held for it | `internal/link/link.go:57`, `internal/fabric/fabric.go:414-416` |
+| A35 | An offer's `not after` is 4 bytes of Unix seconds. The records of bvpc `vrec` hold their expiry as a CBOR unsigned integer of Unix seconds, with no fixed width | `internal/record/body.go:83`, `:110`; bvpc `vrec/vrec.go:214` |
+| A36 | bvpc `vrec` takes a network record's period from 1 to 4,294,967,295 seconds | bvpc `vrec/vrec.go:112`, `vrec/decode.go:406` |
+| A37 | A gateway's home is locked against a second process on the same host | `internal/realtree/lock_unix.go:20-23` |
 
 ## 2. The suite
 
@@ -55,8 +59,8 @@ Every row was read in the code named.
 |---|---|
 | Suite number | `2` |
 | Used on | the topic only, with payload type 1 (packets) only |
-| Key reference | 20 bytes: chain id (16), then period number (4) |
-| Chain id | 16 random bytes, drawn when the chain is made. It names one chain of one sender on one network |
+| Key reference | 20 bytes: run id (16), then period number (4) |
+| Run id | 16 random bytes, drawn when a sender starts to seal. It names one run of one sender on one network |
 | Period number | 1 to 4,294,967,295; 0 is refused |
 | Body | the packets body of payload type 1 (the array, then zero padding), sealed whole: its length plus 16 |
 
@@ -65,30 +69,26 @@ Rules the record's own check adds:
 | Record | Rule | Refused as |
 |---|---|---|
 | Suite 2 | the key reference is exactly 20 bytes, its last 4 are not zero, and the body is longer than 16 bytes | a bad field, at decode |
-| Payload type 3 | the suite is 1 | a bad field, at decode |
+| Payload type 3 | is never suite 0 | a bad field, at decode |
 
 Suite 2 with a payload type other than 1 decodes. The topic refuses it as
-`type` and a link skips it.
+`type` and a link skips it. A handover under a suite the link does not know
+(any but 1) is skipped and counted (`skipped`).
 
-## 3. The chain
+## 3. The sending keys
 
-One chain exists for one sender on one network in one run. It is a field of
-the same `Network` value that holds the `seq` count (A9, A10), is made with
-it and dies with it.
+There is no chain. A sender draws a fresh secret for every period.
 
-### 3.1 Derivations
+### 3.1 Derivation
 
 ```text
-ctx(p)  = 0x02 | publisher (33) | network (32) | chain id (16) | p (4)      86 bytes
-S(1)    = 32 bytes from the system's random source
-S(p+1)  = HKDF-Expand(PRK = S(p), info = "bgateway topic step v1" | ctx(p+1), 32)
-H(p)    = HKDF-Expand(PRK = S(p), info = "bgateway topic hand v1" | ctx(p),   32)
-K(p)    = HKDF-Expand(PRK = H(p), info = "bgateway topic seal v1" | ctx(p),   32)
+ctx(p)  = suite (1 byte, 0x02) | publisher (33) | network (32) | run id (16) | p (4)      86 bytes
+H(p)    = 32 bytes from the system's random source
+K(p)    = HKDF-Expand(PRK = H(p), info = "bgateway topic seal v1" | ctx(p), 32)
 ```
 
 | Name | What it is | Who ever holds it |
 |---|---|---|
-| `S(p)` | the chain secret of period `p` | the sender |
 | `H(p)` | the hand secret of period `p`: what a handover carries | the sender and each member handed it |
 | `K(p)` | the AES-256-GCM key of period `p` | the same |
 | `publisher` | the sender's identity key, as in the record | public |
@@ -96,61 +96,62 @@ K(p)    = HKDF-Expand(PRK = H(p), info = "bgateway topic seal v1" | ctx(p),   32
 
 | Point | Value |
 |---|---|
-| Labels | ASCII, 22 bytes each, no terminator: `bgateway topic step v1`, `bgateway topic hand v1`, `bgateway topic seal v1` |
-| `info` | always 108 bytes: label, then `ctx` |
-| Expand | one block: `HMAC-SHA-256(PRK, info | 0x01)`. No Extract step: each PRK is 32 uniform bytes (RFC 5869 section 3.3) |
-| Chain id | drawn apart from `S(1)`: 16 more random bytes. Nothing public is computed from a secret |
+| Label | ASCII, 22 bytes, no terminator: `bgateway topic seal v1` |
+| `info` | always 108 bytes: the label, then `ctx` |
+| Expand | one block: `HMAC-SHA-256(PRK, info | 0x01)`. No Extract step: the PRK is 32 uniform bytes (RFC 5869 section 3.3) |
+| Run id | drawn apart from every `H`: 16 more random bytes. Nothing public is computed from a secret |
 
 | Property | Why it holds |
 |---|---|
-| `K(p)` and `H(p)` give no `S` | HMAC is one-way in its key |
-| `K(p)` and `H(p)` give no other period's key | every other key needs an `S` |
-| `S(p+1)` gives no `S(p)`, so no `H(p)` or `K(p)` | the step is one-way |
-| No two chains share a key | `ctx` holds the sender, the network and the chain id, and `S(1)` is random |
+| No period's key gives another's | every `H` is drawn on its own |
+| No two runs, senders or networks share a key | each `H` is random, and `ctx` holds the sender, the network and the run id |
 | A hand secret shown under another sender's name gives another key | the receiver derives `K(p)` itself, with the publisher the carrier's signature proved |
 
 ### 3.2 What the sender holds, and destroys
 
-While period `p` runs the sender holds exactly `K(p)`, `H(p)`, `K(p+1)`,
-`H(p+1)` and `S(p+1)`.
+While period `p` runs the sender holds `H(p)` and `K(p)`. Inside the lead
+time of the next period (section 4) it also holds `H(p+1)` and `K(p+1)`.
+Nothing else, and nothing of a later period exists yet.
 
 | Moment | Done, in this order |
 |---|---|
-| The chain is made | draw the chain id and `S(1)`; derive `H(1)`, `K(1)`, `S(2)`, `H(2)`, `K(2)`; destroy `S(1)` |
-| Period `p+1` begins | derive `S(p+2)`, `H(p+2)`, `K(p+2)` from `S(p+1)`; destroy `S(p+1)`, `H(p)`, `K(p)` |
-| The network stops, or the process ends | destroy all five |
+| The sender starts to seal | draw the run id and `H(1)`; derive `K(1)` |
+| The lead time of period `p+1` is reached | draw `H(p+1)`; derive `K(p+1)` |
+| Period `p+1` begins | destroy `H(p)` and `K(p)` |
+| The network stops, or the process ends | destroy all it holds |
 
 | Point | Rule |
 |---|---|
-| Where secrets live | memory only. No `S`, `H` or `K` is written to a file, a log, a metric or an error text |
+| Where secrets live | memory only. No `H` or `K` is written to a file, a log, a metric or an error text |
 | Destroy | overwrite the bytes, drop the cipher. Go may have copied the bytes, and the cipher's own copy cannot be cleared (A5) |
-| A restart | a new chain: a new chain id and a new `S(1)`. Nothing of the old chain can be made again |
-| When a chain is made | when the network starts in sealed mode with somewhere to publish, or the moment it turns from clear to sealed (section 9) |
-| When a chain is replaced while running | `seq` would wrap (section 5), the period number would pass its maximum, or the sender's clock lost the schedule (section 4) |
+| A restart | a new run: a new run id and a new `H(1)` |
+| When a run starts | when the network runs in sealed mode with somewhere to publish, or the moment it turns from clear to sealed (section 9) |
+| When a run is replaced while running | `seq` would wrap or a key's block count is spent (section 5), the period number would pass its maximum, or the sender's clock lost the schedule (section 4) |
 
 ## 4. Periods
 
-A period number belongs to one chain. It is a count, not a time: a receiver
+A period number belongs to one run. It is a count, not a time: a receiver
 finds a key by its reference and never by its own clock.
 
 | Point | Rule |
 |---|---|
+| The network record's period | 2 minutes to 24 hours at a gateway (`Settings.Check`). One outside that cannot be run by. bvpc `vrec` takes more (A36) |
 | Clock | the sender's own wall clock, the one the link uses |
-| `L(p)`, the length of period `p` | the network record's period in force at the sender at `T(p) - Lead(p-1)`, the moment the handover of `p` falls due; for period 1, when the chain is made |
-| `T(1)` | when the chain is made |
+| `L(p)`, the length of period `p` | the network record's period in force at the sender when `H(p)` is drawn |
+| `T(1)` | when the run starts |
 | `T(p+1)` | `T(p) + L(p)`: the end of period `p` and the start of `p+1` |
 | Which key seals | `K(p)` for a batch built at `T(p)` or later and before `T(p+1)` |
-| `Lead(p)` | `min(120 s, L(p) / 2)`: how far ahead of `T(p+1)` the key of `p+1` is first handed |
+| `Lead(p)` | `min(120 s, L(p) / 2)`: how far ahead of `T(p+1)` the secret of `p+1` is drawn and first handed |
 | `not after` of period `p` | `T(p+1)` in Unix seconds, rounded up. It is fixed with `L(p)` and never changes |
 | Overlap | 120 s: a receiver destroys the key of period `p` when its own clock passes `not after + 120 s` |
 | A batch in flight across a change | sealed under `K(p)` before `T(p+1)`, it opens at any receiver for 120 s more by that receiver's clock |
 | Clock difference allowed for | 60 s, as on a link (A27). The other 60 s of the overlap is for the batch's travel and its repair |
-| The network record changes the period | the new length is `L` of the first period whose handover has not yet fallen due: it starts at most two periods later. Periods whose handover fell due keep their end. The chain goes on |
-| The sender's clock is at or past `T(p+2)` when it comes to step | the schedule is lost: the chain is destroyed and a new one made |
+| The network record changes the period | the new length is `L` of the first period whose secret is not yet drawn: it starts at most two periods later. Periods already drawn keep their end. The run goes on |
+| The sender's clock is at or past the end of the period after the current one when it comes to step | the schedule is lost: the run is destroyed and a new one started |
 | The sender's clock goes back by more than 60 s | the same |
 | A receiver whose clock is more than 60 s ahead | may destroy a key before its batches stop coming: they are then `no_key` |
 
-A receiver holds, for one chain, at most the keys of three periods: the one
+A receiver holds, for one run, at most the keys of three periods: the one
 before (for 120 s), the current and the next.
 
 ## 5. Cipher, nonce and associated data
@@ -162,6 +163,8 @@ before (for 120 s), the current and the next.
 | Nonce | 4 zero bytes, then the record's `seq` as 8 bytes: the bytes of suite 1 (A3) |
 | Associated data | `gwr` `0x02` (4), publisher (33), network (32), payload type (1 byte, `0x01`), suite (1 byte, `0x02`), key reference (20): 91 bytes, the layout of suite 1 (A4) |
 | Sealed | the whole body |
+| Most sealed under one `K(p)` | 2^48 blocks of 16 bytes, counted by the sealer over the bodies it seals. A body is at most 1 MiB, so that is at least 2^32 batches. When the next body would pass it, the run is replaced |
+| Longest life of one `K(p)` | 24 hours, the longest period (section 4) |
 
 | Record field | How it is bound |
 |---|---|
@@ -173,13 +176,14 @@ before (for 120 s), the current and the next.
 
 | Step | Fact or rule |
 |---|---|
-| 1 | One count numbers every batch of a gateway on a network, links and topic alike, by an atomic add (A9). Verified: no other count is used once `Seq` is set |
-| 2 | The topic's sealer takes the `seq` for a batch from that count, once, and uses that number both in the record and as the nonce. It must refuse to be made without the shared count |
-| 3 | `K(p)` belongs to one chain and one period. A chain lives in one `Network` value, with the count (section 3). Within that life the count only rises, so no `seq` comes twice under any `K(p)` |
-| 4 | After a restart the count starts again at 1 (A10). The chain is new, so every `K` is new: an old `seq` meets a new key |
-| 5 | Wrap: the count is 64 bits. If the add returns 0 the batch is not built, the chain is destroyed and a new one made before the next batch. At a million batches a second that is 584,000 years away; the rule costs one comparison |
-| 6 | Two processes run with one identity on one network (a fault): each has its own random chain, so their keys differ |
+| 1 | One count numbers every batch of a gateway on a network, links and topic alike, by an atomic add (A9) |
+| 2 | The topic's sealer holds that count. Sealing a body draws the `seq` from it, once, uses it as the nonce and returns it for the record: no caller passes a `seq` in. A sealer cannot be made without the count |
+| 3 | `K(p)` belongs to one run and one period. A run lives in one `Network` value, with the count. Within that life the count only rises, so no `seq` comes twice under any `K(p)` |
+| 4 | After a restart the count starts again at 1 (A10). The run is new, so every `K` is new: an old `seq` meets a new key |
+| 5 | Wrap: the count is 64 bits. If the add returns 0 nothing is sealed, the run is destroyed and a new one started before the next batch. At a million batches a second that is 584,000 years away; the rule costs one comparison |
+| 6 | Two processes run with one identity on one network (a fault, section 7): each has its own random secrets, so their keys differ |
 | 7 | Suite 1 keys draw from the same count. They are other keys, so a shared number is no repeat |
+| 8 | A member that is handed `H(p)` gets a key that only opens: the type it is given has no way to seal. It seals its own traffic under its own run |
 
 Every member holds `K(p)`, so the cipher's tag proves only that some holder
 sealed the body. Who sent it is proved by the carrier's signature, as for
@@ -195,10 +199,13 @@ sealing is exactly 57 bytes:
 | Offset | Bytes | Field | Rule |
 |---|---|---|---|
 | 0 | 1 | version | `0x01` |
-| 1 | 16 | chain id | |
+| 1 | 16 | run id | |
 | 17 | 4 | period | 1 or more |
 | 21 | 32 | hand secret | `H(period)` |
 | 53 | 4 | not after | Unix seconds: `T(period+1)`, rounded up |
+
+`not after` has the width and unit of the offer's `not after`, the other
+fixed-layout body of this record (A35).
 
 One body carries one period's secret. On the wire the body is 73 bytes (the
 tag), under a 49-byte suite 1 key reference. The body names no network and
@@ -208,20 +215,20 @@ payload type (A1, A4). A second copy inside the body could only disagree.
 
 ### 6.2 When, and to whom
 
-One rule, run at every housekeeping turn (1 s) and when a link is proven:
+One rule, run at every turn of one second:
 
 ```text
-if this gateway is a member, is in sealed mode and has a chain:
+if this gateway is a member, is in sealed mode and has a run:
   for each gateway the table links to (A19) whose link is proven (A20)
       and for which Member(key, now) is true (A17):
     hand H(p)    if not yet handed on this stream and T(p+1) - now > 60 s
-    hand H(p+1)  if not yet handed on this stream and now >= T(p+1) - Lead(p)
+    hand H(p+1)  if it is drawn (now >= T(p+1) - Lead(p)) and not yet handed on this stream
 ```
 
 | Event | What the rule does |
 |---|---|
-| The lead time of the next period is reached | `H(p+1)` goes to every member with a proven link |
-| A link comes up, or a new stream replaces one | the marks are per stream, so `H(p)` goes at once, and `H(p+1)` when its lead time has come. A receiver that restarted and lost its keys has them again |
+| The lead time of the next period is reached | `H(p+1)` is drawn and goes to every member with a proven link |
+| A link comes up, or a new stream replaces one | the marks are per stream, so `H(p)` goes within a second, and `H(p+1)` when it is drawn. A receiver that restarted and lost its keys has them again |
 | A key becomes a member | its link, if proven, is handed `H(p)` at the next turn |
 | A key stops being a member | it is handed nothing more |
 | No good offer of the peer's to seal to | nothing is spent; tried again at the next turn |
@@ -249,10 +256,16 @@ no at the sender, in period `p`.
 | `D` inside the lead time | `K(p+1)`, already handed | `T(p+2)`: the period after next |
 
 So a removed member reads on for less than `L + Lead` after `D`: one hour
-and two minutes at a one hour period. `D` itself follows the owner's
-action: a grant's withdrawal counts when its record arrives; a change of the
-group alone counts at the next read of the group, and while reads fail the
-old state is used for up to one period more (A18).
+and two minutes at a one hour period.
+
+| From the owner's action to `D` | Time |
+|---|---|
+| The grant is withdrawn | until the record arrives at the sender |
+| Only the group changes | until the sender's next read of the group: one read interval (`members.every` and the read's own time) |
+| Only the group changes, and the sender's reads fail | the old state is used for up to one period more (A18) |
+
+The full bound, from the owner's action to the cut-off, is under
+`2 L + Lead` and one group read interval.
 
 ### 6.4 The receiver of a handover
 
@@ -261,31 +274,33 @@ parsed, from the peer, stamped, for this network. Then:
 
 | Step | Check | Counted as |
 |---|---|---|
-| 1 | the suite is 1 and the body opens under one of this gateway's offers | `unopened` |
-| 2 | the body is 57 bytes, version 1, period 1 or more | `bad_handover` |
-| 3 | `not after` is later than now | `handover_late` |
-| 4 | derive `K` from the hand secret, with the peer as publisher; destroy the hand secret | |
-| 5 | a key is held for this sender, chain and period, and it is this `K` with this `not after` | `handover_kept`: nothing changes |
-| 6 | a key is held for this sender, chain and period, and either differs | `handover_conflict`: the key held stays, the new one is destroyed |
-| 7 | store `K` with its `not after` | `handovers` |
+| 1 | the suite is 1 | `skipped` |
+| 2 | the body opens under one of this gateway's offers | `unopened` |
+| 3 | the body is 57 bytes, version 1, period 1 or more | `bad_handover` |
+| 4 | `not after` is no more than 48 hours ahead of now: twice the longest period | `bad_handover` |
+| 5 | `not after` is later than now | `handover_late` |
+| 6 | derive `K` from the hand secret, with the peer as publisher; destroy the hand secret | |
+| 7 | a key is held for this sender, run and period, and it is this `K` with this `not after` | `handover_kept`: nothing changes |
+| 8 | a key is held for this sender, run and period, and either differs | `handover_conflict`: the key held stays, the new one is destroyed |
+| 9 | store `K` with its `not after`. What is stored opens and cannot seal | `handovers` |
 
 | Case | Outcome |
 |---|---|
 | From a gateway that is no link peer | cannot arrive: a link takes its peer's carriers only (A21) |
-| From a link peer that is not in the group | taken. The group is asked for every batch on the topic (A16), not here, so two gateways whose views of the group differ for a moment lose nothing |
+| From a link peer that is not in the group | taken. The group is asked for every batch on the topic (A16), not here, so two gateways whose views of the group differ for a moment lose nothing. Its batches are refused as `topic_not_member` |
 | For another network | refused before this table: screened, or `wrong_network`. The body names none |
-| For a past period | step 3 |
-| The same handover on a new stream | step 5 |
+| For a past period | step 5 |
+| The same handover on a new stream | step 7 |
 | The same carrier shown again | refused by its stamp (`duplicates`) before step 1 |
+| A member hands on another sender's secret as its own | the key it gives is another (section 3.1): the other sender's batches do not open under it, and the member's own would only open if it sealed with that same derived key |
 | A handover that opens is | a sign of life on the link (A26) |
 
 | Bound | Value |
 |---|---|
-| Keys held for one sender | 8. When a ninth comes, the key with the earliest `not after` goes (then the lowest chain id, then the lowest period) |
+| Keys held for one sender | 8. When a ninth comes, the key with the earliest `not after` goes (then the lowest run id, then the lowest period) |
 | Senders | the gateways the table links to: keys are held per link peer |
-| A key is destroyed | at `not after + 120 s`; when the table no longer names the sender; when the network stops |
+| A key is destroyed | at `not after + 120 s`; when the table no longer names the sender; when the network stops. Its bytes are overwritten |
 | A key is not destroyed | when a stream ends: the topic goes on while a link reconnects |
-| Upper limit on `not after` | none. A late end keeps only the sender's own traffic open for longer, and the count above bounds the memory |
 
 ### 6.5 Stamps
 
@@ -307,7 +322,7 @@ At the lab's mint fee of 49.2 sat a stamp (`docs/measurements.md` section
 | Against what a link costs today | the same again as its offers: each end of a link already spends one stamp a period on its offer |
 | On a quiet link | a handover is a write, so it puts off the next probe by one interval (A25): about no stamp more. To be measured |
 | A new stream | one handover more, two inside the lead time |
-| A sender that never uses the topic | pays all the same: the chain is made at start so the first datagram is not lost |
+| A sender that never uses the topic | pays all the same: the run starts with the network so the first datagram is not lost |
 
 **Two periods in one handover?** No.
 
@@ -325,24 +340,29 @@ another body.
 
 ## 7. What is claimed
 
-`L` is the period. "Captured" means the attacker recorded every batch, on
-the topic and on the links, at any time.
+"Captured" means the attacker recorded every batch, on the topic and on the
+links, at any time. `Lmax` is the longest period in force during the two
+periods before `T`.
+
+**The claim.** Memory taken at time `T` opens nothing of a period that
+ended more than `2 Lmax` before `T`: periods that ended more than two
+periods earlier stay closed.
 
 | An attacker takes | Learns |
 |---|---|
-| (a) A member's memory at time `T` | for each sender it links to: the keys it holds (the current period, the next once handed, the one before for 120 s). Also its own link offers that have not ended (two periods, A24): those open the handovers it was sent in that time. Together: nothing of a period that ended more than `2 L` before `T`, and nothing after the last period it was handed |
-| (b) A sender's memory at time `T`, in period `p` | `K(p)`, `K(p+1)` and `S(p+1)`: its own topic traffic from `T(p)` on, for as long as the chain lives. From the chain, nothing before `T(p)`. From the link keys it holds (A24), the handovers it sent within the last two periods. Together: nothing of a period that ended more than `2 L` before `T` |
+| (a) A member's memory at time `T` | for each sender it links to: the keys it holds (the current period, the next once handed, the one before for 120 s). Its own link offers that have not ended (two periods, A24): those open the handovers it was sent in that time, back to the bound of the claim. Its own sending keys, as in (b): a member is a sender too. And the identity key, if the process holds it: with it the attacker can pose as the member and be handed later keys for as long as the member stays one |
+| (b) A sender's memory at time `T`, in period `p` | `H(p)` and `K(p)`, and inside the lead time `H(p+1)` and `K(p+1)`: its topic traffic of those periods. Nothing of a later period: its secret is not yet drawn. From the link keys it holds (A24), the handovers it sent within the last two periods, back to the bound of the claim |
 | (c) A removed member's last keys | the periods up to the last one it was handed (section 6.3), which it could read anyway. Nothing later |
-| (d) The disk, at any time | nothing: no chain secret, hand secret, period key or one-time key is ever written. The identity key on disk signs; it opens nothing that was sent. It does let its holder pose as the gateway from then on |
+| (d) The disk, at any time | nothing that was sent: no hand secret, period key or one-time key is ever written. The identity key on disk signs; it opens nothing that was sent. It does let its holder pose as the gateway from then on |
 
 Not claimed:
 
 | Not claimed | Note |
 |---|---|
-| Recovery after a sender's memory leaks | whoever holds `S(p+1)` derives every later key of that chain. It ends when the sender restarts or the chain is replaced, and not before |
 | Secrecy toward a member | every member reads, and can pass on, what it is handed. The period bounds it |
-| Proof of the sender from the cipher | any member can seal under `K(p)`. The signature names the sender |
+| Proof of the sender from the cipher | any member holds `K(p)`. The signature names the sender |
 | Memory that reaches disk | swap, a core file or hibernation would write keys. Clearing is best effort (A5) |
+| Noticing a cloned home | two processes with one identity each seal under their own run, and receivers hold both: sealing shows nothing. What shows it: both spend the same sheet's stamps, so receivers count `double_use`; on one host the home's lock refuses the second process (A37) |
 | Hiding who sends, how much and when | below |
 
 Still shown by every sealed batch on the topic:
@@ -351,8 +371,8 @@ Still shown by every sealed batch on the topic:
 |---|---|
 | Publisher, network, sheet and stamp | who sent, on which network, and which batches are one sender's |
 | `seq` | the sender's count of all its batches. The gaps between topic batches are its batches on links |
-| Chain id | when the sender restarted |
-| Period number | how long the chain has run, and when its periods change |
+| Run id | when the sender restarted |
+| Period number | how long the run has gone, and when its periods change |
 | Size, `created`, arrival time | the size and timing of traffic. Padding inside the seal exists in the format and is not used (A31) |
 
 On a link, payload type 3 is in the clear part of the record: who is handed
@@ -380,20 +400,21 @@ The checker's order for a batch on the topic, with the new steps in bold:
 
 **The one rule.** What can be judged from the record's clear fields and
 from what this gateway holds is judged before the stamp, as the clear path
-does today (A13). A sealed body is opened only after the stamp, as on a
-link (A12). Whether a key is held is read from the key reference, a clear
-field, so `no_key` comes before the stamp and leaves it unused.
+does (A13). A sealed body is opened only after the stamp, as on a link
+(A12). Whether a key is held is read from the key reference, a clear field,
+so `no_key` comes before the stamp and leaves it unused.
 
 | Case | Outcome |
 |---|---|
 | A batch whose key is not held | `no_key`. No signature is checked and the stamp is not recorded. If the key arrives while the batch is shown again, it is delivered then, once |
 | A sealed batch shown again after it was delivered | `duplicate` at step 9 |
+| The exception to "once" | the one every batch has: a stamp reaches the disk within 100 ms (A34). A gateway that crashes inside that time has no record of the stamp when it starts again. If the same batch is shown again after its key was handed again, and before the key ends, it is delivered once more |
 | A sealed batch shown again after `unopened` | `duplicate`: its stamp was used |
 | A sealed batch for another network, under this carry name | `wrong_network` at step 4. Were its record signed again for this network, the key and the associated data both hold the network, and it would not open |
-| A member's batch under another sender's key reference | step 6 looks up by publisher: `no_key`. If that member was handed the same hand secret by mistake or malice, its `K` differs (section 3.1) |
+| A member's batch under another sender's key reference | step 6 looks up by publisher: `no_key` |
 | Repair brings a batch after its key was destroyed | `no_key`: it is lost |
-| A link batch (suite 1) shown on the topic | `sealed`, stamp untouched, as today |
-| A sealed topic batch shown on a link | must be screened, stamp untouched: the screen of A22 is widened to drop packets under any suite but 1. Without that the link would record the stamp and the topic's own copy would be a `duplicate` |
+| A link batch (suite 1) shown on the topic | `sealed`, stamp untouched |
+| A sealed topic batch shown on a link | screened, stamp untouched: the screen of A22 drops packets under any suite but 1. Without that the link would record the stamp and the topic's own copy would be a `duplicate` |
 | A handover shown on the topic | `type`, stamp untouched |
 | A suite 2 batch on a link past the screen (another payload type) | `skipped` (A23) |
 
@@ -401,25 +422,25 @@ field, so `no_key` comes before the stamp and leaves it unused.
 
 | Part | Rule |
 |---|---|
-| Sealed is the default | the topic's checker and publisher are made whenever a plane is configured, no longer only with `allow_clear_topic` (A15) |
+| Sealed is the default | the topic's checker and publisher are made whenever the plane is set and the carry name is known, no longer only with `allow_clear_topic` (A15) |
 | Clear mode | a network at a gateway is in clear mode only while the owner's network record and the operator's `allow_clear_topic` both allow it. Otherwise it is in sealed mode |
-| Sending | clear mode: suite 0, no chain, no handover, no stamp for either. Sealed mode: suite 2 |
+| Sending | clear mode: suite 0, no run, no handover, no stamp for either. Sealed mode: suite 2 |
 | Receiving | suite 2 is taken in either mode, and handovers too. Suite 0 is taken in clear mode only |
-| The owner closes the clear topic while running | holds from the next packet, as today. The chain is made at that moment and handed at the next turn; a batch sealed before a member holds the key is `no_key` there |
+| The owner closes the clear topic while running | holds from the next packet. The run starts at that moment and is handed at the next turn; a batch sealed before a member holds the key is `no_key` there |
 | Gateways that differ in `allow_clear_topic` | the one in clear mode sends suite 0, which the other refuses. Operators of one network set it alike |
-| This gateway is not a member | it sends nothing to the topic, as today, and hands nothing |
-| Gateways of the sender's own site | are handed no key. They have no link today (A19). When build item 8 gives them a link that carries no packets, no handover goes on it: a batch signed by a gateway of the receiver's own site is dropped, and that drop must come before step 6, so no key is needed |
+| This gateway is not a member | it sends nothing to the topic and hands nothing |
+| Gateways of the sender's own site | are handed no key. They have no link (A19). When build item 8 gives them a link that carries no packets, no handover goes on it: a batch signed by a gateway of the receiver's own site is dropped, and that drop must come before step 6, so no key is needed |
 | A gateway that is not its site's forwarder (item 8) | is a member of another site than the sender, so it holds the key like any member. What it does after step 9 is item 8's to say |
-| "Period" in the forwarder rule (item 8) | is not this note's period number, which each chain counts for itself. Item 8 needs a number every gateway agrees on |
+| "Period" in the forwarder rule (item 8) | is not this note's period number, which each run counts for itself. Item 8 needs a number every gateway agrees on |
 | The control topic | untouched: its records are taken before any of section 8 (A29) and stay readable. No key and no handover ever rides a topic |
 | The meter | a handover holds no packets and adds to no leaf (A30). It costs a stamp and shows in the counters below. Topic traffic is metered on no link, sealed or clear |
-| Counters, proposed | topic: `topic_refused_no_key`, `topic_refused_unopened`. Link: `link_handovers`, `link_handover_kept`, `link_handover_late`, `link_handover_conflict`, `link_bad_handover`. Network: `handovers_sent`, `topic_keys` (held now), `topic_keys_dropped`, `chains_made` |
+| Counters | topic: `topic_refused_no_key`, `topic_refused_unopened`. Link: `link_handovers`, `link_handover_kept`, `link_handover_late`, `link_handover_conflict`, `link_bad_handover`. Network: `handovers_sent`, `topic_keys` (held now), `topic_keys_dropped`, `runs_started` |
 
-Where the code goes:
+Where the code is:
 
 | Package | Holds |
 |---|---|
-| `internal/seal` | the chain, the three derivations, suite 2 seal and open |
+| `internal/seal` | the derivation, the sender's keys and its sealer, the open-only key |
 | `internal/record` | suite 2 and payload type 3: constants, the record's rules, the handover body |
 | `internal/link` | sending and taking payload type 3 |
 | `internal/fabric` | steps 5, 6, 10 and 11 |
@@ -427,46 +448,61 @@ Where the code goes:
 
 ## 10. Vectors
 
-The generator is `internal/seal/testdata/vector.py`, extended: Python 3
-with the `cryptography` library for AES-GCM and the standard `hmac` and
-`hashlib` for the rest, run as `python3 -I internal/seal/testdata/vector.py`.
-It shares no code with the package (A32). For the two whole records it
-writes CBOR by hand, as the static file's second encoder does (A33).
+The generator is `internal/seal/testdata/vector2.py`: Python 3 with the
+`cryptography` library for the key agreement and AES-GCM, the standard
+`hmac` and `hashlib` for the rest, and CBOR written by hand for the two
+whole records. It shares no code with the package (A32, A33). Run it as
+`python3 -I internal/seal/testdata/vector2.py`; its output is
+`internal/seal/testdata/suite2.txt`, which the package's test reads.
 
 Fixed inputs:
 
 | Input | Value |
 |---|---|
-| Publisher | the key of the private scalar `0x51` repeated 32 times: `03baf7689c0a3558fb604589036a8d1e4b685d909f6e0e2c6018a14049ae64ec26` |
-| Network | SHA-256 of `tm_lab_net`: `7e3167ad582c6e3d1d5379995311559ab2511a88f2104ac032d830b739b2ae23` |
-| Chain id | `c0c1c2c3c4c5c6c7c8c9cacbcccdcecf` |
-| `S(1)` | `a0a1a2 ... bf` (32 bytes counting up from `a0`) |
+| Sender identity `S` | the key of the private scalar `0x51` repeated 32 times: `03baf7689c0a3558fb604589036a8d1e4b685d909f6e0e2c6018a14049ae64ec26` |
+| Network `N` | SHA-256 of `tm_lab_net`: `7e3167ad582c6e3d1d5379995311559ab2511a88f2104ac032d830b739b2ae23` |
+| Run id | `c0c1c2c3c4c5c6c7c8c9cacbcccdcecf` |
+| `H(1)` | `71a438c248b47899979f707a93cb1da87382fa72556cc3c6b6b4ad6e63597ae1` |
+| `H(2)` | `b99f67e132f1eb4fc384af0a208719c3dbb713bf4e606e0fed14fb4c638b5b8d` |
 | Plain body | `8141450000` (one packet of one byte, two bytes of padding) |
-| Link keys, for V7 | those of the suite 1 vector: one-time scalars `0x11` and `0x22`, receiver identity `0x52` |
+| Sheet key, `created` (V8, V9) | 16 zero bytes; 1 |
+
+For V7 the handover is sealed on a link from `S` to a receiver `R`, under
+suite 1, built as follows:
+
+| Item | Value |
+|---|---|
+| Receiver identity `R` | scalar `0x52` repeated: `029c1f585aa80762f9f4458f6806978b7befb46c7b68af82d399630793ff1a2b50` |
+| The sender's one-time key `e` | scalar `0x11` repeated: `034f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa` |
+| The receiver's one-time key `r` (its offer) | scalar `0x22` repeated: `02466d7fcae563e5cb09a0d1870bb580344804617879a14949cf22285f1bae3f27` |
+| Shared point | ECDH on secp256k1 of `e` private and `r` public; `x` is its 32-byte x coordinate |
+| PRK | `HKDF-Extract(salt = "bgateway seal v1", input = x)`, which is `HMAC-SHA-256(key = salt, message = x)` |
+| `info` | `0x01 | e public | r public | S | R | N`, 165 bytes |
+| Suite 1 key | `HMAC-SHA-256(PRK, info | 0x01)`: `15c3a8766895154bfef8aab235ac0a8f37ed9496970e4ac1b4a6df7683a20cf1` |
+| Suite 1 key reference | `e public | first 16 bytes of SHA-256(r public)`: `034f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa4c98afd617dc61c12995e7cd96067f2c` |
+| Associated data | `67777202 | S | N | 03 | 01 | key reference`, 120 bytes |
+| Nonce | `seq` 8: `000000000000000000000008` |
 
 | # | Vector | Value |
 |---|---|---|
-| V1 | `S(2)` | `0f29eb2abbb1f17c1b34f0e440c06d180650fb9751802cc21594d8474cc26ced` |
-| V1 | `S(3)` | `495e78a6a8dd27f06de19f98c0a46fae7ec3188bf09c4631eeaf49a982e855a2` |
-| V2 | `H(1)` | `71a438c248b47899979f707a93cb1da87382fa72556cc3c6b6b4ad6e63597ae1` |
 | V2 | `K(1)` | `c795901a10708eabcdd328ddc665cd5a30a9cb048165c4f72c7b8037eb5986d2` |
-| V2 | `H(2)` | `b99f67e132f1eb4fc384af0a208719c3dbb713bf4e606e0fed14fb4c638b5b8d` |
 | V2 | `K(2)` | `771578a373d391cc1f32ea9dbeea39333697813379aadc543e3b60267bbabbcb` |
 | V3 | key reference, period 1 | `c0c1c2c3c4c5c6c7c8c9cacbcccdcecf00000001` |
 | V3 | nonce, `seq` 7 | `000000000000000000000007` |
 | V3 | nonce, `seq` `0x0102030405060708` | `000000000102030405060708` |
-| V4 | associated data, 91 bytes | `67777202` then the publisher, the network, `0102`, the key reference |
+| V4 | associated data, 91 bytes | `67777202 | S | N | 01 | 02 | c0c1c2c3c4c5c6c7c8c9cacbcccdcecf00000001` |
 | V5 | sealed body, `K(1)`, `seq` 7 | `72bc7c2f52b0c59133d1de016635a41de039f822c3` |
 | V5 | sealed body, `K(1)`, the long `seq` | `d035204b7289b4a44ce9f49f38df067f0d943feb59` |
 | V6 | handover body, period 2, `not after` 1798765432 | `01c0c1c2c3c4c5c6c7c8c9cacbcccdcecf00000002b99f67e132f1eb4fc384af0a208719c3dbb713bf4e606e0fed14fb4c638b5b8d6b36fb78` |
-| V7 | V6 sealed under the suite 1 vector's key, `seq` 8, payload type 3 | `d526457d262fab1ec8be8cc51a541962b8e25b4b785aed350af61c1161f5fbd4e850fa0b7ead68bf53ac9c3a05a2129b6ea9ef14e38654f605f9437e1879f025f981d49cee5b99b70b` |
-| V8 | the whole batch record of V5 (`seq` 7), CBOR | from the generator |
-| V9 | the whole batch record of V7, CBOR | from the generator |
+| V7 | V6 sealed as above | `d526457d262fab1ec8be8cc51a541962b8e25b4b785aed350af61c1161f5fbd4e850fa0b7ead68bf53ac9c3a05a2129b6ea9ef14e38654f605f9437e1879f025f981d49cee5b99b70b` |
+| V8 | the whole batch record of V5 (`seq` 7, payload type 1, suite 2), 149 bytes | `aa00446777720201582103baf7689c0a3558fb604589036a8d1e4b685d909f6e0e2c6018a14049ae64ec260258207e3167ad582c6e3d1d5379995311559ab2511a88f2104ac032d830b739b2ae230307045000000000000000000000000000000000050106020754c0c1c2c3c4c5c6c7c8c9cacbcccdcecf00000001085572bc7c2f52b0c59133d1de016635a41de039f822c30901` |
+| V9 | the whole batch record of V7 (`seq` 8, payload type 3, suite 1), 232 bytes | `aa00446777720201582103baf7689c0a3558fb604589036a8d1e4b685d909f6e0e2c6018a14049ae64ec260258207e3167ad582c6e3d1d5379995311559ab2511a88f2104ac032d830b739b2ae23030804500000000000000000000000000000000005030601075831034f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa4c98afd617dc61c12995e7cd96067f2c085849d526457d262fab1ec8be8cc51a541962b8e25b4b785aed350af61c1161f5fbd4e850fa0b7ead68bf53ac9c3a05a2129b6ea9ef14e38654f605f9437e1879f025f981d49cee5b99b70b0901` |
 
-V1 to V7 were computed from this note twice, with Python `cryptography`
-and with Go's standard library, and agree. The generator committed with the
-code must print the same values. V8 and V9 fix a sheet key of 16 zero bytes
-and `created` 1.
+There is no V1: it was the chain's step, and there is no chain. Every value
+was computed twice from this note, with Python (`cryptography`, and CBOR by
+hand) and with Go's standard library (and CBOR by hand), and the two agree.
+The suite 1 key was taken from the Python run and equals the one the
+suite 1 vector already fixes. The package's own encoder is a third.
 
 ## 11. Tests
 
@@ -474,17 +510,18 @@ Mapped to the acceptance lines of build item 7.
 
 | Acceptance line | Test | Mutations it must kill |
 |---|---|---|
-| A vector from an independent generator | package test against V1 to V9 | a label changed or shared between two derivations; a field of `ctx` dropped, reordered or of another width; period as 8 bytes or little-endian; `K` taken as `H`; the nonce's zero bytes moved; a field of the associated data dropped; suite byte 1 in place of 2 |
-| | package test: each of sender, network, chain id and period changes `S`, `H` and `K`; `K(p)` from a receiver that names another publisher differs | the receiver skipping its own derivation; `ctx` without the sender or the network |
-| | package test of the chain's state: after a step the old `S`, `H`, `K` are zero and unreachable from the chain; a chain cannot be made without the shared count; two chains never share an id or a key; the add returning 0 replaces the chain and builds no batch | the old secret kept; the step done without destroying; a chain reused by a new `Network`; a sealer with a count of its own |
-| | record tests: suite 2 with a 19 or 21 byte reference, period 0, a 16 byte body; payload type 3 under suite 0 and 2; the 57 byte body with 56, 58, version 0 and 2, period 0 | each bound off by one |
-| A group's datagrams cross sealed and are delivered once | namespace test and lab: three sites, sealed by default, a group sender at one; sent, received and distinct counts equal at each other site; the capture holds suite 2 only and no packet's bytes; the same object delivered twice gives one delivery and one `duplicate` | sending clear in sealed mode; opening before the stamp is recorded so a duplicate is delivered; `no_key` recording the stamp (the test shows a batch before its handover, then again after: it must be delivered) |
-| A host that elects the topic and is no member opens nothing | namespace test: one listener with no grant, one with a grant and a route outside the group. Neither is sent a handover (`handovers_sent` by peer); both count `no_key`; neither delivers a packet | the handover not asking `Member`; a handover sent on a link that is not proven |
-| A member removed opens nothing after the next period, tested with the last key it held | the removed gateway's last hand secret is read out by a test hook; batches captured after the cut-off of section 6.3 are tried with it and with the `K` it gives: none opens, and one from its last period does. Run twice: removed before the lead time, and inside it | the next key handed after removal; the hand secret being the chain secret; `K(p+1)` derivable from `H(p)`; a step that is not one-way (the test tries `H(p)` and `K(p)` as PRK of every label) |
-| After a stop nothing on disk opens a captured batch | lab: capture, stop the gateway (once by signal, once by kill), then search the home, the state directory and every file the process wrote for the chain's secrets (read out before the stop by the hook) and for any 32 bytes that open a captured batch as `H` or `K`; start again and check the chain id is new and `seq` 1 seals under another key | a secret in a log line, a metric or the state; a chain id kept across starts |
-| A sealed batch for another network is refused | fabric test: the object under another network's carry name is `wrong_network` with the stamp unused; a gateway on two networks has two chains with different keys; a body sealed for one network does not open with the other's associated data | the network left out of `ctx` or of the associated data |
-| Handover handling (section 6.4) | link test for each row: wrong length, late, kept, conflict, the ninth key, a handover from a peer outside the group, a sealed topic batch shown on a link (screened, stamp unused), a link batch shown on the topic | a conflict replacing the key held; no bound; the screen left as it is (A22) |
-| Period handling (section 4) | site test with a set clock: a batch sealed just before `T(p+1)` opens 119 s after `not after` and not at 121 s; a period change in the network record moves no end already handed; a clock jump past `T(p+2)` makes a new chain | overlap 0; the new length applied to a handed period |
+| A vector from an independent generator | package test against V2 to V9 | the label changed; a field of `ctx` dropped, reordered or of another width; period as 8 bytes or little-endian; `K` taken as `H`; the nonce's zero bytes moved; a field of the associated data dropped; suite byte 1 in place of 2 |
+| | package test: each of sender, network, run id and period changes `K`; `K(p)` from a receiver that names another publisher differs (M cannot hand as S) | the receiver skipping its own derivation; `ctx` without the sender or the network |
+| | package test of the sender: no sealer without the shared count; the sealer returns the `seq` it drew and the count moved by one; the add returning 0 seals nothing; the block count refuses the body that would pass it; a destroyed key's bytes are zero; two runs never share an id or a key | a sealer with a count of its own; the old secret kept |
+| | record tests and a fuzz target: suite 2 with a 19 or 21 byte reference, period 0, a 16 byte body; payload type 3 under suite 0; the 57 byte body with 56, 58, version 0 and 2, period 0 | each bound off by one |
+| A group's datagrams cross sealed and are delivered once | site test: three gateways, sealed by default, a group sender at one; sent, received and distinct counts equal at the others; every topic record is suite 2 and holds no packet's bytes; the same object delivered twice gives one delivery and one `duplicate` | sending clear in sealed mode; `no_key` recording the stamp (the test shows a batch before its handover, then again after: it must be delivered) |
+| Nonce uniqueness across link and topic | site test: one gateway sends on a link and on the sealed topic; every `seq` seen on either is distinct and none is above the network's count | a second source of `seq` for the topic |
+| A host that elects the topic and is no member opens nothing | site test: one listener with no grant, one with a grant and a route outside the group. Neither is sent a handover; both count `no_key`; neither delivers a packet | the handover not asking `Member` |
+| A member removed opens nothing after the next period, tested with the last key it held | site test with a set clock: the removed gateway's keys are kept by the test; batches sealed after the cut-off of section 6.3 are tried with each: none opens, and one from its last period does | the next key handed after removal; a period's key reused for the next |
+| After a stop nothing on disk opens a captured batch | site test: run sealed traffic with real state directories, stop, then search every file under them for each `H` and `K` the run used (read out by a test hook) | a secret written to the state or a log |
+| A sealed batch for another network is refused | fabric and site tests: the object under another network's carry name is `wrong_network` with the stamp unused; a gateway on two networks has two runs with different keys; a body sealed for one network does not open with the other's associated data | the network left out of `ctx` or of the associated data |
+| Handover handling (section 6.4) | link and site tests for each row: wrong length, too far ahead, late, kept, conflict, the ninth key, a handover from a peer outside the group, a replayed carrier, a sealed topic batch shown on a link (screened, stamp unused), a link batch shown on the topic | a conflict replacing the key held; no bound; the screen left as it was (A22) |
+| Period handling (section 4) | site test with a set clock: a key opens 119 s after `not after` and not at 121 s; a period change in the network record moves no end already drawn; a clock jump past the next period starts a new run; a period over 24 h is refused | overlap 0; the new length applied to a drawn period |
 | USE table against the clear topic run; the handover's cost at 4, 16 and 64 members | lab, on the run of `docs/measurements.md` section 18: CPU a batch at sender and receiver, sealed against clear, one change at a time; stamps a period counted at 4, 16 and 64 members against the table of section 6.5, on busy and on quiet links | none: a measurement |
 | TPNIL plan `BEEF-OVER-IP-VNET-SEALED` | the lab cases above, with evidence kept | |
 
@@ -492,22 +529,27 @@ Mapped to the acceptance lines of build item 7.
 
 | Freezes at first publish | Does not freeze |
 |---|---|
-| Suite number 2 and its 20-byte key reference | the step from `S(p)` to `S(p+1)` and the derivation of `H(p)`: only the sender ever computes them, so they can change without any receiver knowing |
-| `K(p)` from `H(p)`: the label and `ctx` | the lead time, the overlap, the bound of 8 keys, the counters' names |
-| The nonce and the associated data | when a chain is made or replaced |
+| Suite number 2 and its 20-byte key reference | how a sender makes `H(p)`: only the sender ever does, so no receiver can tell |
+| `K(p)` from `H(p)`: the label and `ctx` | the lead time, the overlap, the bound of 8 keys, the 48 hour limit, the counters' names |
+| The nonce and the associated data | when a run starts or is replaced |
 | Payload type 3 and its 57-byte version 1 body | |
+
+Dropping the chain changed no byte on the wire. A receiver never saw the
+chain: it is handed `H(p)` and derives `K(p)` from it exactly as before.
+V2 to V7 are the values they were with the chain; only `H(1)` and `H(2)`
+moved from results to inputs.
 
 ## 13. Decisions
 
 | # | Choice | Why |
 |---|---|---|
-| 1 | Suite 2; key reference of chain id (16) and period (4) | the next number of the reserved range; 20 bytes name a key in one lookup |
-| 2 | The period number is the chain's own count, not a time | a receiver needs no clock to find a key, and a change of the period length renumbers nothing |
-| 3 | Three derivations: step, hand, seal. The receiver derives `K` from `H` with the proven publisher | a hand secret passed on under another name must not give the same cipher key, where two senders' `seq` would then collide |
-| 4 | HKDF-Expand alone, one block, 22-byte labels, an 86-byte `ctx` of fixed widths | every input has one length, so no two inputs encode alike; each PRK is already uniform |
-| 5 | The chain is a pure chain: no fresh randomness after `S(1)` | it is what the design rules, and every later value has a vector. The step is private to the sender (section 12), so this can change later without a new format |
-| 6 | The chain id is random and drawn apart from `S(1)` | a restart can never land on an old key, and nothing public depends on a secret |
-| 7 | The chain shares the life of the `seq` count | it is the whole of the nonce argument (section 5) |
+| 1 | Suite 2; key reference of run id (16) and period (4) | the next number of the reserved range; 20 bytes name a key in one lookup |
+| 2 | The period number is the run's own count, not a time | a receiver needs no clock to find a key, and a change of the period length renumbers nothing |
+| 3 | The receiver derives `K` from `H` with the proven publisher | a hand secret passed on under another name must not give the same cipher key, where two senders' `seq` would then collide |
+| 4 | HKDF-Expand alone, one block, a 22-byte label, an 86-byte `ctx` of fixed widths that starts with the suite number | every input has one length, so no two inputs encode alike; the PRK is already uniform |
+| 5 | No chain: a fresh random `H(p)` for every period, drawn at its lead time | every period's secret is handed out pairwise anyway, so a chain saved nothing. Fresh secrets also close the future: a sender's memory holds no later period |
+| 6 | The run id is random and drawn apart from every `H` | a restart can never land on an old key reference, and nothing public depends on a secret |
+| 7 | The run shares the life of the `seq` count, and the sealer draws `seq` itself | it is the whole of the nonce argument (section 5); no caller can pass a number twice |
 | 8 | Nonce and associated data exactly as suite 1 | one construction to review; `seq` is bound as the nonce |
 | 9 | One period's secret in a handover; next period only | section 6.5: the cut-off promise |
 | 10 | Lead of `min(120 s, L / 2)` | long enough for a dead link to be found (two probe intervals) and opened again; short, because a removal inside it slips one period |
@@ -516,24 +558,65 @@ Mapped to the acceptance lines of build item 7.
 | 13 | A handover from a link peer is taken whatever the group says | membership of what arrives is judged in one place, for each batch; no loss while two views of the group differ |
 | 14 | `no_key` comes before the stamp and does not record it | section 8, the one rule; a batch that beats its handover can still be delivered |
 | 15 | The body is opened after the stamp | as on a link; cipher work is done only for a batch its sender paid for and signed |
-| 16 | No upper limit on `not after`; 8 keys a sender, earliest end first out | a limit tied to the receiver's period would refuse good keys while a period change spreads; the count bounds memory either way |
+| 16 | The period is at most 24 hours; `not after` at most 48 hours ahead; 2^48 blocks a key; 8 keys a sender, earliest end first out | a fixed limit holds while a period change spreads, where one tied to the receiver's period would refuse good keys; the counts bound a key's use and the memory |
 | 17 | A conflict keeps the key held | batches under the first key are already in flight |
-| 18 | The chain is made at start, not at the first topic packet | the first datagram is not lost; the cost is in section 6.5 |
-| 19 | A period keeps the length it had when its handover fell due | its `not after` is already at every member |
-| 20 | A lost schedule or a wrapped `seq` makes a new chain | one answer for every fault: new keys |
+| 18 | The run starts with the network, not at the first topic packet | the first datagram is not lost; the cost is in section 6.5 |
+| 19 | A period keeps the length it had when its secret was drawn | its `not after` is already at every member |
+| 20 | A lost schedule, a wrapped `seq` or a spent key starts a new run | one answer for every fault: new keys |
 | 21 | Suite 2 on the topic only, payload type 3 on a link only, enforced before the stamp or by the record | a copy shown on the other path must not use up a stamp |
+| 22 | A key made from a handover can open and cannot seal | a receiver has no code path that seals under another sender's key |
+| 23 | `not after` stays 4 bytes of Unix seconds | the width and unit of the offer's, the other fixed body of this record (A35) |
 
 ## 14. Open risks, ranked
 
 | # | Risk | Could not be closed because |
 |---|---|---|
-| 1 | Memory reaches back two periods, not one. A link offer's private key lives two periods (A24) and opens the handovers sealed to it, so claims (a) and (b) are bounded by `2 L`, not by the 120 s overlap | it is suite 1's offer life. Shorter needs a change to the link |
+| 1 | Memory reaches back two periods, not one. A link offer's private key lives two periods (A24) and opens the handovers sealed to it, so the claim is bounded by `2 Lmax`, not by the 120 s overlap | it is suite 1's offer life. Shorter needs a change to the link |
 | 2 | Keys cannot be cleared for certain in Go (A5), and memory can reach disk through swap or a core file | the runtime; an operator's host settings |
-| 3 | A sender's leaked chain secret opens all its later periods until it restarts. Since every period's secret is handed out pairwise anyway, a fresh random secret each period would close this at no cost in stamps | the design rules a chain (decision 5). It can change later without a new format |
+| 3 | An identity key taken from memory or disk lets its holder pose as the member and be handed every later key until the owner removes the member | sealing rests on the identity for who is handed a key |
 | 4 | A member whose link to a sender is down across a period change, or at a sender's restart, misses that sender's topic traffic until the link is proven again | keys travel only on the link, by design |
 | 5 | The cut-off slips: by one period for a removal inside the lead time, and by up to one more while the group cannot be read (A18) | the lead time is needed; the group's bound is build item 5's |
-| 6 | An unkeyed batch can be shown again and again at the cost of a decode and a lookup each, with no stamp recorded | the price of decision 14. Every refusal before the stamp is the same today |
-| 7 | Handovers grow with members times senders, and are paid by senders that never use the topic | the design accepts it to hundreds of members; making the chain on first use would trade it for a lost first datagram |
-| 8 | `seq`, the chain id and the period number show a sender's link volume, restarts and period changes to whoever elects the topic | `seq` is the nonce and is one count by design |
+| 6 | An unkeyed batch can be shown again and again at the cost of a decode and a lookup each, with no stamp recorded | the price of decision 14. Every refusal before the stamp is the same |
+| 7 | Handovers grow with members times senders, and are paid by senders that never use the topic | the design accepts it to hundreds of members; starting the run on first use would trade it for a lost first datagram |
+| 8 | `seq`, the run id and the period number show a sender's link volume, restarts and period changes to whoever elects the topic | `seq` is the nonce and is one count by design |
 | 9 | Gateways whose operators set `allow_clear_topic` differently hear each other one way only | an operator's choice is local by design |
-| 10 | The nonce argument rests on one code path: every sealed topic batch takes its `seq` from the shared count. A second publisher path with its own count would break it silently | it is a rule for the code and its tests, not something the format can enforce |
+| 10 | bvpc `vrec` takes a period up to 4,294,967,295 s (A36); a gateway refuses one over 24 hours and keeps its earlier period | the bound belongs in `vrec` too, which this work does not change |
+
+## 15. Lines of the design documents to change
+
+Replacement text for the design documents in 1bsv-ops, row for row.
+
+### `docs/design/service/bvpc.md`
+
+| Where | Now | Replace with |
+|---|---|---|
+| 6.2, row "A member removed" | ...Every sender stops handing it keys at its next period (section 6.4) | `\| A member removed \| the owner withdraws its grant, which takes effect at each gateway when the record arrives; the group's epoch change follows. Every sender hands it no further key from the moment it sees the removal. It reads on to the end of the last period it was handed: the current one, or the next when the removal falls inside that period's lead time (two minutes at most) \|` |
+| 6.4, row "Chain" | each sender holds, in memory only, a secret per network that it steps forward with a one-way function every period, destroying the old one | `\| Period secret \| each sender draws, in memory only, a fresh random secret per network for every period, shortly before the period begins, and destroys the old one when it ends. No secret is derived from another \|` |
+| 6.4, row "Period key" | what seals: derived from the chain secret for one period... | `\| Period key \| what seals: derived from the period's secret, the sender, the network and the period. It gives no other period's key, so a member that stops being handed keys stops reading (Q7) \|` |
+| 6.4, row "Who is handed a key" | every member (section 6.2) of another site that has a route record in force... | `\| Who is handed a key \| every member (section 6.2) of another site that has a route record in force with a locator a link can use: the gateways a sender links to. The link itself does not ask the group, so the handover does (Q9) \|` |
+| 6.4, row "Key reference" | names the sender's chain and the period... | `\| Key reference \| names the sender's run and the period, so a receiver finds the key with one lookup \|` |
+| 6.4, row "A receiver" | keeps a sender's current and next period keys, and drops a key a short overlap after its period | `\| A receiver \| keeps a sender's current and next period keys, and drops a key two minutes after its period. The pairwise link's own keys live two periods and open the handovers sent in that time \|` |
+| 6.4, row "A batch whose key is not held" | dropped and counted; repair may bring it again after the key is gone, and it is then lost | `\| A batch whose key is not held \| dropped and counted before its stamp is looked at, so the stamp stays unused; repair may bring it again after the key is gone, and it is then lost \|` |
+| 6.5, row "Rule" | for each network and period, the forwarder of a site is the gateway with the lowest hash of gateway key and period number... | `\| Rule \| for each network and period, the forwarder of a site is the gateway with the lowest hash of gateway key and period number among the site's live gateways (design section 10). The period number here is Unix time in seconds divided by the network record's period, rounded down. It is not the period number of a key reference, which each sender counts for itself \|` |
+| 6.5, row "A gateway that is not the forwarder" | checks topic batches as before, so the stamp is recorded, and delivers none of their packets to the site | `\| A gateway that is not the forwarder \| checks topic batches as before, so the stamp of every batch whose key it holds is recorded, and delivers none of their packets to the site \|` |
+| 8, row "A key taken later" | chain secrets and period keys are in memory only and destroyed behind; earlier periods stay closed | `\| A key taken later \| period secrets and keys are in memory only and destroyed behind. Memory taken at one moment opens nothing of a period that ended more than two periods earlier, and nothing of a period whose secret was not yet drawn \|` |
+| 9, Q7, answer | suite 2; the chain secret never leaves the sender; what is handed over is a key for one period derived from it; the handover is payload type 3, sealed under suite 1; ... | `suite 2; no chain: a fresh random secret for each period, handed over as payload type 3, sealed under suite 1; the receiver derives the period key from it with the sender's proven key; the code sits in bgateway \`internal/seal\` beside suite 1 and moves to bcommon with it by step S8` |
+| 9, Q9, answer | every member of another site that has a route record in force. A locator exists only in a route record... | `every member of another site that has a route record in force with a locator of the link transport. A locator exists only in a route record, and a route record names at least one prefix, so a member without one is linked to by nobody and receives no sealed topic traffic. A link is made on the grant and the route alone, so the sender asks the group before each handover` |
+| 11, row "The sealing suite, its derivation strings and key reference" | suite 2 (Q7) | `\| The sealing suite, its derivation string and key reference \| suite 2: \`bgateway topic seal v1\`; run id (16 bytes) and period (4 bytes) (Q7) \|` |
+
+### `docs/design/service/ip-over-beef.md` (document E)
+
+| Where | Now | Replace with |
+|---|---|---|
+| 3.3, after row 2 | 3 to 15 reserved | `\| 3 \| a handover of a topic's period secret, 57 bytes; never suite 0; sent on a link only \|` and `\| 5 to 15 \| reserved for this document \|` (4 is the probe) |
+| 3.4, after row 1 | 2 to 15 reserved | `\| 2 \| a period key handed out pairwise, HKDF-SHA-256, AES-256-GCM; the key reference is 20 bytes: run id, then a period number that is not zero; the body is longer than the 16-byte tag; on the topic only \|` and `\| 3 to 15 \| reserved for this document \|` |
+| 4.2, row "Sealing" | none. A sealed batch on the topic is refused. A gateway uses the topic only where its configuration allows clear traffic for that network (default off) | `\| Sealing \| suite 2 by default: each sender seals under a key for one period that it hands to every member over its link with that member. A batch under any other suite is refused. Clear batches are sent and taken only where the network's owner and the gateway's configuration both allow clear traffic (default off) \|` |
+| 6.2, step 6 | it is for this network, is packets, and is not sealed: `wrong_network`, `type`, `sealed` | `\| 6 \| it is for this network and is packets; a clear batch is allowed here; a sealed one is suite 2 and its key is held \| \`wrong_network\`, \`type\`, \`topic_closed\`, \`sealed\`, \`no_key\` \|` and, after step 9: `\| 9a \| a sealed body opens under the key found at step 6, and is 1 to 256 packets, then only zero padding \| \`unopened\`, \`bad_body\` \|` |
+| 10, row "Eavesdropping on the topic" | not answered: the topic is clear, and off by default | `\| Eavesdropping on the topic \| sealing to period keys handed out pairwise. A disk taken later opens nothing; memory taken while a gateway runs opens nothing of a period that ended more than two periods earlier. A member reads what it is handed. Clear traffic stays a network's choice, off by default \|` |
+
+### `docs/design/service/beef-over-ip.md`
+
+| Where | Now | Replace with |
+|---|---|---|
+| 11, row "To the topic (one-to-many)", keys | each sender has a sending key it steps forward by a one-way function every period and destroys behind it. What it hands to each member ... is a key for one period, derived from the stepped secret, which never leaves the sender; a period key does not give the next | `each sender draws a fresh random secret every period and destroys the old one. It hands each period's secret to each member over the pairwise sessions above; no secret gives another` |
+| 18, D14 | sending keys stepped each period and handed out pairwise (section 11); tree keys stay a seam | `a fresh sending key each period, handed out pairwise (section 11); tree keys stay a seam` |
