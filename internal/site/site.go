@@ -178,6 +178,13 @@ type Config struct {
 	// sealed. Without it a packet with no route is dropped and nothing is
 	// taken from the topic.
 	ClearTopic bool
+	// OwnerBarsClearTopic starts the network with the topic closed by its
+	// owner (Settings.ClearTopic false): ClearTopic is the operator's
+	// permission, and packets travel on the topic only with both.
+	OwnerBarsClearTopic bool
+	// MaxMTU, when set, is the largest inner size limit Apply takes: what
+	// the network's device carries.
+	MaxMTU int
 	// Period is how often link keys are offered; the same at every
 	// gateway of the network. Zero is link.DefaultPeriod.
 	Period time.Duration
@@ -264,6 +271,7 @@ type Counters struct {
 	TopicRecords  atomic.Uint64 // delivery records read
 	TopicFraming  atomic.Uint64 // delivery records that did not parse
 	TopicWrongNet atomic.Uint64 // delivery records under another topic
+	TopicClosed   atomic.Uint64 // batches on the topic while the network's owner does not allow it
 	RouteErrors   atomic.Uint64 // the routing table could not be set
 
 	// The table, when it comes from records.
@@ -338,6 +346,12 @@ type Network struct {
 	topicQ  chan []byte
 	outlets []*outlet
 	seq     atomic.Uint64
+	// What the network agrees on, which Apply changes while it runs: the
+	// inner size limit, the period (nanoseconds), and whether the network's
+	// owner lets packets travel on the topic.
+	mtu    atomic.Int64
+	period atomic.Int64
+	clear  atomic.Bool
 
 	Counters Counters
 
@@ -452,6 +466,9 @@ func New(cfg Config) (*Network, error) {
 		n.cfg.Plane.MaxConnections = DefaultDeliverConns
 	}
 	n.feeds = feeds{m: map[net.Conn]*feed{}, max: n.cfg.Plane.MaxConnections, evicted: &n.Counters.TopicEvicted}
+	n.mtu.Store(int64(cfg.MTU))
+	n.period.Store(int64(cfg.Period))
+	n.clear.Store(!cfg.OwnerBarsClearTopic)
 	v := &view{table: cfg.Table, peers: map[[33]byte]*peer{}}
 	for _, tp := range cfg.Table.Peers() {
 		p, err := n.newPeer(tp)
@@ -520,7 +537,7 @@ func (n *Network) newPeer(tp fwd.Peer) (*peer, error) {
 	}
 	g, err := link.New(link.Config{
 		Wallet: cfg.Wallet, Originator: cfg.Originator, Identity: cfg.Identity, Peer: tp.Key, Network: n.network,
-		Verifier: cfg.Verifier, Stamps: cfg.Stamps, Answer: p.answer, Period: cfg.Period, Seq: &n.seq, Now: cfg.Now,
+		Verifier: cfg.Verifier, Stamps: cfg.Stamps, Answer: p.answer, Period: time.Duration(n.period.Load()), Seq: &n.seq, Now: cfg.Now,
 		// The end that opens offers once more when the peer's offer is
 		// taken, so both ends hold proof; a write the peer does not
 		// take in time ends the stream, and the link is then down.
@@ -532,6 +549,54 @@ func (n *Network) newPeer(tp fwd.Peer) (*peer, error) {
 	}
 	p.g = g
 	return p, nil
+}
+
+// Settings is what every gateway of a network agrees on, as the network's
+// owner signed it.
+type Settings struct {
+	// SizeLimit is the inner size limit, in bytes.
+	SizeLimit int
+	// Period is how often link keys are offered.
+	Period time.Duration
+	// ClearTopic is the owner's permission for packets to travel on the
+	// topic, where nothing is sealed. The operator's is Config.ClearTopic,
+	// and nothing travels on the topic without both.
+	ClearTopic bool
+}
+
+// Check reports why a gateway cannot run by the settings, or nil. max is
+// the largest size limit its device carries, or zero.
+func (s Settings) Check(max int) error {
+	switch {
+	case s.SizeLimit < fwd.MinMTU || s.SizeLimit > record.MaxPacketSize:
+		return fmt.Errorf("%w: inner size limit %d, outside %d to %d", ErrConfig, s.SizeLimit, fwd.MinMTU, record.MaxPacketSize)
+	case max > 0 && s.SizeLimit > max:
+		return fmt.Errorf("%w: inner size limit %d is above the device's MTU %d", ErrConfig, s.SizeLimit, max)
+	case s.Period < 2*link.Skew:
+		return fmt.Errorf("%w: a period of %s, under %s", ErrConfig, s.Period, 2*link.Skew)
+	}
+	return nil
+}
+
+// Apply puts the network's settings in force while it runs, and ends no
+// link. The size limit and the topic's permission hold from the next
+// packet. The period holds on each link from that link's next offer: a key
+// already offered keeps its end, so no link is cut inside a period. Settings
+// the gateway cannot run by change nothing and are the error.
+func (n *Network) Apply(s Settings) error {
+	if err := s.Check(n.cfg.MaxMTU); err != nil {
+		return err
+	}
+	n.runMu.Lock()
+	defer n.runMu.Unlock()
+	n.mtu.Store(int64(s.SizeLimit))
+	n.clear.Store(s.ClearTopic)
+	if n.period.Swap(int64(s.Period)) != int64(s.Period) {
+		for _, p := range n.view.Load().peers {
+			p.g.SetPeriod(s.Period)
+		}
+	}
+	return nil
 }
 
 // table is the table the network forwards by now.
@@ -1287,6 +1352,11 @@ func (n *Network) topicLoop(ctx context.Context) {
 		}
 	}()
 	n.batches(ctx, n.topicQ, func(batch [][]byte) {
+		if !n.clear.Load() {
+			// Queued before the owner closed the topic: not sent.
+			n.Counters.OutNoRoute.Add(uint64(len(batch)))
+			return
+		}
 		s, err := n.pub.Build(ctx, &pubsink.Batch{Packets: batch})
 		if err != nil {
 			n.Counters.OutSendErrors.Add(uint64(len(batch)))
@@ -1410,6 +1480,11 @@ func (n *Network) Delivery(ctx context.Context, rec []byte) {
 		n.Counters.TopicWrongNet.Add(1)
 		return
 	}
+	if !n.clear.Load() {
+		// The operator allows the topic and the network's owner does not.
+		n.Counters.TopicClosed.Add(1)
+		return
+	}
 	// The plane's name only brings the object here: the checker holds the
 	// signed record to this network.
 	b, rf := n.chk.Check(ctx, obj, n.network)
@@ -1456,7 +1531,7 @@ func (n *Network) deliver(signer [33]byte, pkts [][]byte, from *flowtap.Link) {
 			c.InMalformed.Add(1)
 		case in.Version != 6:
 			c.InNotIPv6.Add(1)
-		case len(p) > n.cfg.MTU:
+		case len(p) > int(n.mtu.Load()):
 			c.InOversize.Add(1)
 		case in.SourceRouted:
 			c.InSourceRouted.Add(1)
@@ -1535,8 +1610,8 @@ func (n *Network) Out(pkt []byte) {
 	case in.SourceRouted:
 		c.OutSourceRouted.Add(1)
 		return
-	case len(pkt) > n.cfg.MTU:
-		ans, ok := fwd.TooBig(pkt, in, n.cfg.MTU, n.cfg.Address)
+	case len(pkt) > int(n.mtu.Load()):
+		ans, ok := fwd.TooBig(pkt, in, int(n.mtu.Load()), n.cfg.Address)
 		if ok && n.tooBigAllowed(now) && n.cfg.Device.Emit(ans) == nil {
 			c.OutTooBig.Add(1)
 		} else {
@@ -1553,7 +1628,7 @@ func (n *Network) Out(pkt []byte) {
 	case fwd.Unicast:
 		q = v.peers[gw].q
 	case fwd.Topic:
-		if q = n.topicQ; q == nil {
+		if q = n.topicQ; q == nil || !n.clear.Load() {
 			c.OutNoRoute.Add(1)
 			return
 		}

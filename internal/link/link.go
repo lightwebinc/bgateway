@@ -253,7 +253,11 @@ type reply struct {
 // Gateway is one end of a link.
 type Gateway struct {
 	cfg Config
-	p   postage.Profile
+	// period is the period in force, in nanoseconds: an offer is made
+	// due, made and checked by the one in force then. Keys already offered
+	// keep the end they were given.
+	period atomic.Int64
+	p      postage.Profile
 
 	Counters Counters
 
@@ -348,7 +352,7 @@ func New(cfg Config) (*Gateway, error) {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
-	return &Gateway{
+	g := &Gateway{
 		cfg:     cfg,
 		peerKey: peerKey,
 		certs:   map[netip.Addr]struct{}{},
@@ -359,7 +363,21 @@ func New(cfg Config) (*Gateway, error) {
 		held:    map[chainhash.Hash]*postage.Sheet{},
 		parked:  map[chainhash.Hash]*waiting{},
 		kick:    make(chan struct{}, 1),
-	}, nil
+	}
+	g.period.Store(int64(cfg.Period))
+	return g, nil
+}
+
+// every is the period in force.
+func (g *Gateway) every() time.Duration { return time.Duration(g.period.Load()) }
+
+// SetPeriod changes how often a key is offered, from the next offer on. It
+// touches no stream and no key already offered. Zero or less changes
+// nothing.
+func (g *Gateway) SetPeriod(d time.Duration) {
+	if d > 0 {
+		g.period.Store(int64(d))
+	}
 }
 
 // Run serves the link over rw until ctx ends or the stream fails: it offers
@@ -612,7 +630,7 @@ func (g *Gateway) keep(ctx context.Context) error {
 			delete(g.parked, id)
 		}
 	}
-	due := !now.Before(g.offered.Add(g.cfg.Period)) && (g.heard || !g.cfg.Answer)
+	due := !now.Before(g.offered.Add(g.every())) && (g.heard || !g.cfg.Answer)
 	// The peer passed over our certificates (its sheet check or its offer
 	// check ran late) and asks for them again: once a stream, and only
 	// after they were shown.
@@ -784,7 +802,7 @@ func (g *Gateway) Prepare(ctx context.Context) (*Opening, error) {
 		return nil, err
 	}
 	now := g.cfg.Now()
-	end := now.Add(2 * g.cfg.Period)
+	end := now.Add(2 * g.every())
 	ref := seal.OfferRef(pub)
 	g.mu.Lock()
 	if g.closed {
@@ -849,7 +867,7 @@ func (g *Gateway) Offer(ctx context.Context) error {
 		return err
 	}
 	now := g.cfg.Now()
-	end := now.Add(2 * g.cfg.Period)
+	end := now.Add(2 * g.every())
 	ref := seal.OfferRef(pub)
 	g.mu.Lock()
 	if g.closed {
@@ -1181,7 +1199,7 @@ func (g *Gateway) checkOffer(r *record.Batch, first bool, now time.Time) (record
 		return o, time.Time{}, false
 	}
 	end := time.Unix(int64(o.NotAfter), 0)
-	if !now.Before(end) || end.After(now.Add(2*g.cfg.Period+Skew)) {
+	if !now.Before(end) || end.After(now.Add(2*g.every()+Skew)) {
 		g.Counters.BadOffer.Add(1)
 		return o, end, false
 	}
