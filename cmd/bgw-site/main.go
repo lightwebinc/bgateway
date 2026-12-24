@@ -189,6 +189,22 @@ type network struct {
 	BatchPackets    int  `json:"batch_packets"`
 	BatchWait       dur  `json:"batch_wait"`
 	SheetEvery      int  `json:"sheet_every"`
+	// Bounds are what this network may use of a gateway it shares with
+	// others (site.Bounds). A zero, or nothing, is the default.
+	Bounds struct {
+		Queue           int     `json:"queue"`
+		Checks          int     `json:"checks"`
+		DeliverQueue    int     `json:"deliver_queue"`
+		StampsPerSecond float64 `json:"stamps_per_second"`
+		// StandbyBytes bounds the packets kept of batches left to the
+		// site's forwarder (site.Config.Standby).
+		StandbyBytes int `json:"standby_bytes"`
+	} `json:"bounds"`
+}
+
+// bounds is the network's bounds as the site package takes them.
+func (n *network) bounds() site.Bounds {
+	return site.Bounds{Queue: n.Bounds.Queue, Checks: n.Bounds.Checks, Inbox: n.Bounds.DeliverQueue, StampsPerSecond: n.Bounds.StampsPerSecond}
 }
 
 // provable reports whether the network's topic is a provable name, whole:
@@ -401,6 +417,9 @@ func loadConfig(path string) (*config, error) {
 			return nil, fmt.Errorf(`%s: "link.probe" must be %s to %s: a quiet link costs a stamp each interval`, who, link.MinProbe, link.MaxProbe)
 		case n.BatchPackets < 0 || n.BatchPackets > site.MaxBatch || n.SheetEvery < 0 || n.BatchWait < 0:
 			return nil, fmt.Errorf(`%s: "batch_packets" is 1 to %d; "sheet_every" and "batch_wait" are not negative`, who, site.MaxBatch)
+		case n.bounds().Check() != nil || n.Bounds.StandbyBytes < 0 || n.Bounds.StandbyBytes > site.MaxStandby:
+			return nil, fmt.Errorf(`%s: "bounds": "queue" is 1 to %d, "checks" 1 to %d, "deliver_queue" 1 to %d, "standby_bytes" 1 to %d, and "stamps_per_second" is not negative (0, or nothing, is the default)`,
+				who, site.MaxQueue, site.MaxBatchChecks, site.MaxInbox, site.MaxStandby)
 		case len(n.Plane.Copies) > 64:
 			return nil, fmt.Errorf(`%s: at most 64 "plane.copies"`, who)
 		case n.Plane.MaxConnections < 0 || n.Plane.MaxConnections > maxDeliverConns:
@@ -1337,7 +1356,7 @@ func serve(ctx context.Context, path string, check bool, stats time.Duration, me
 				MaxConnections: n.Plane.MaxConnections, Shared: c.Plane.Deliver != "" && (n.carry() != "" || n.fromRecords())},
 			ClearTopic: n.AllowClearTopic, Period: time.Duration(n.Link.Period), Retry: time.Duration(n.Link.Retry), Probe: time.Duration(n.Link.Probe),
 			Batch: n.BatchPackets, BatchWait: time.Duration(n.BatchWait), SheetEvery: n.SheetEvery,
-			Routes: binding.Sync, Meter: tap,
+			Routes: binding.Sync, Meter: tap, Bounds: n.bounds(), Standby: n.Bounds.StandbyBytes,
 			Logf: func(format string, args ...any) { fmt.Fprintf(stderr, "bgw-site: "+name+": "+format+"\n", args...) },
 		})
 		if err != nil {

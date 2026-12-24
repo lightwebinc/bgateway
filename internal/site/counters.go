@@ -76,6 +76,12 @@ func (n *Network) Snapshot() map[string]uint64 {
 	n.standby.mu.Lock()
 	out["standby_bytes"] = uint64(n.standby.bytes) //nolint:gosec // a count
 	n.standby.mu.Unlock()
+	// The bounds: what waits now, and what is being checked.
+	all, most := n.queuedNow()
+	out["out_queued"], out["out_queued_max"] = uint64(all), uint64(most)                   //nolint:gosec // counts
+	out["in_queued"] = uint64(len(n.inbox) + len(n.inboxCtl))                              //nolint:gosec // a count
+	out["topic_conns"] = uint64(n.feeds.len())                                             //nolint:gosec // a count
+	out["checks_busy"], out["openings_busy"] = uint64(len(n.slots)), uint64(len(n.checks)) //nolint:gosec // counts
 	t := n.table()
 	out["site_unbound"], out["routes_two_sites"] = uint64(len(t.Unbound())), uint64(t.TwoSites()) //nolint:gosec // counts
 	if n.chk != nil {

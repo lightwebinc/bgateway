@@ -66,8 +66,14 @@ const (
 	// MaxChecksWaiting those waiting for their turn.
 	MaxChecks        = 4
 	MaxChecksWaiting = 64
-	// queue bounds the packets waiting for one destination.
-	queue = 1024
+	// DefaultQueue bounds the packets waiting for one destination: each
+	// gateway the network has a link with, and the topic.
+	DefaultQueue = 1024
+	// MaxQueue, MaxBatchChecks and MaxInbox are the most a network's
+	// bounds may be set to.
+	MaxQueue       = 1 << 16
+	MaxBatchChecks = 1024
+	MaxInbox       = 4096
 	// tooBigPerSecond bounds the "packet too big" answers (RFC 4443
 	// section 2.4 (f)).
 	tooBigPerSecond = 100
@@ -142,6 +148,37 @@ type Plane struct {
 	// that short: a provable name is longer. The network a batch belongs
 	// to is the one its signed record names, never this name.
 	Topic string
+}
+
+// Bounds are what one network may use of a gateway that several share:
+// the packets it queues, the checks it has in flight, and the stamps it
+// spends a second. A zero is the default. What a bound refuses or delays
+// is counted in the network's own counters.
+type Bounds struct {
+	// Queue bounds the packets waiting for one destination: each gateway
+	// the network has a link with, and the topic. One more is dropped
+	// (out_queue_full). Zero is DefaultQueue.
+	Queue int
+	// Checks bounds the batches and records being checked at once: topic
+	// batches, control records, and the carriers that arrive on the
+	// network's links. One more waits its turn (check_waits). The openings
+	// of new streams are bounded apart, by MaxChecks and MaxChecksWaiting,
+	// so that a flood of batches cannot keep a link from opening. Zero is
+	// MaxChecks.
+	Checks int
+	// Inbox bounds the delivery records a shared listener (Lane) has
+	// handed the network and that wait to be checked: batches of the topic
+	// and records of the control topic each have that many places. One
+	// more is dropped (in_queue_full). Zero is MaxChecksWaiting.
+	Inbox int
+	// StampsPerSecond bounds the stamps the network spends, on batches,
+	// offers, probes and handovers together. A second's worth may be spent
+	// at once (at least one stamp). A batch waits for its stamp
+	// (stamp_waits) while packets queue behind it and are dropped at Queue.
+	// An offer, a probe or a handover never waits: it may spend up to a
+	// second's worth ahead, so the batches wait for it, and past that it
+	// is not sent (stamp_refused). Zero is no bound.
+	StampsPerSecond float64
 }
 
 // Config configures one network at a gateway.
@@ -237,6 +274,8 @@ type Config struct {
 	// grant. Nil is a network whose group is not read: every key with a
 	// live grant is then a member.
 	Group Group
+	// Bounds are what the network may use of the gateway.
+	Bounds Bounds
 	// Now is the clock; nil is time.Now.
 	Now func() time.Time
 	// Logf, when set, is told what an operator would want to read.
@@ -339,6 +378,15 @@ type Counters struct {
 
 	LinksDead atomic.Uint64 // streams ended: no sign of life from the peer for two probe intervals, three at the end that answers
 	Failovers atomic.Uint64 // links opened again at once at another locator, after such an end
+
+	// The network's bounds (Bounds).
+	StampsSpent     atomic.Uint64 // stamps taken from the home, for anything sent
+	StampWaits      atomic.Uint64 // batches that waited for a stamp: the network's stamps a second were spent
+	StampWaitMillis atomic.Uint64 // how long they waited, in all
+	StampRefused    atomic.Uint64 // offers, probes and handovers not sent: more than a second's worth of stamps was spent ahead
+	CheckWaits      atomic.Uint64 // batches and records that waited to be checked: the network's checks at once were all in use
+	CheckWaitMillis atomic.Uint64 // how long they waited, in all
+	InQueueFull     atomic.Uint64 // delivery records from the shared listener dropped: the network checks more slowly than they come
 }
 
 type peer struct {
@@ -457,7 +505,11 @@ type Network struct {
 	icmpTokens float64
 	icmpAt     time.Time
 
+	// fatal is why the network cannot go on, and halt ends Run when it is
+	// set: a network with no stamp to be had stops at once, whichever of
+	// its loops found out.
 	fatal atomic.Pointer[error]
+	halt  atomic.Pointer[context.CancelFunc]
 
 	// The streams at the link listener whose opening frames are still
 	// awaited. The delivery listener's connections are counted apart, so
@@ -476,6 +528,15 @@ type Network struct {
 
 	checks chan struct{} // one token for each opening being verified
 	queued atomic.Int64  // openings waiting for a token
+
+	// The network's bounds (bounds.go): what is spent goes through stamps,
+	// slots holds one token for each batch or record being checked, and
+	// inbox and inboxCtl hold what a shared listener handed over.
+	bounds          Bounds
+	stamps          link.Stamps
+	budget          *budget
+	slots           chan struct{}
+	inbox, inboxCtl chan []byte
 
 	// runMu orders Swap against Run's start and end. While Run runs, spawn
 	// starts a goroutine Run waits for and runCtx is Run's context.
@@ -573,13 +634,19 @@ func New(cfg Config) (*Network, error) {
 	if cfg.Logf == nil {
 		cfg.Logf = func(string, ...any) {}
 	}
+	b, err := cfg.Bounds.filled()
+	if err != nil {
+		return nil, err
+	}
 	now := cfg.Now()
 	if !cfg.Table.Granted(cfg.Identity, cfg.Address, now) {
 		return nil, fmt.Errorf("%w: the gateway's address %v is outside every prefix it holds a grant for", ErrConfig, cfg.Address)
 	}
 	n := &Network{cfg: cfg, network: objfmt.TopicID(cfg.Topic), profile: stamp.Profile(),
 		icmpTokens: tooBigPerSecond, icmpAt: now, checks: make(chan struct{}, MaxChecks),
-		retired: map[string]uint64{}, leaving: map[*peer]struct{}{}, endedAt: map[[33]byte]time.Time{}}
+		retired: map[string]uint64{}, leaving: map[*peer]struct{}{}, endedAt: map[[33]byte]time.Time{},
+		bounds: b, budget: newBudget(b.StampsPerSecond), slots: make(chan struct{}, b.Checks)}
+	n.stamps = spender{n: n, from: cfg.Stamps}
 	n.keys = keyStore{m: map[keyID]*heldKey{}, dropped: &n.Counters.TopicKeysDropped}
 	if n.standby.max = cfg.Standby; cfg.Standby == 0 {
 		n.standby.max = DefaultStandby
@@ -589,6 +656,7 @@ func New(cfg Config) (*Network, error) {
 			return nil, fmt.Errorf("%w: the control topic needs a name of 1 to %d bytes and a bound", ErrConfig, objfmt.BEEFMaxTopicLen)
 		}
 		n.control = objfmt.TopicID(cfg.Control.Carry)
+		n.inboxCtl = make(chan []byte, b.Inbox)
 	}
 	if n.cfg.Plane.MaxConnections <= 0 {
 		n.cfg.Plane.MaxConnections = DefaultDeliverConns
@@ -651,6 +719,7 @@ func New(cfg Config) (*Network, error) {
 			return nil, err
 		}
 		n.chk = chk
+		n.inbox = make(chan []byte, b.Inbox)
 	}
 	if cfg.Plane.Submit != "" {
 		n.outlets = append(n.outlets, &outlet{addr: cfg.Plane.Submit})
@@ -660,12 +729,12 @@ func New(cfg Config) (*Network, error) {
 	}
 	if len(n.outlets) > 0 {
 		pub, err := pubsink.NewPublisher(pubsink.PublisherConfig{Wallet: cfg.Wallet, Originator: cfg.Originator, Identity: cfg.Identity,
-			Topic: carry, Network: n.network, Stamps: cfg.Stamps, SheetEvery: cfg.SheetEvery, Seq: &n.seq, Now: cfg.Now})
+			Topic: carry, Network: n.network, Stamps: n.stamps, SheetEvery: cfg.SheetEvery, Seq: &n.seq, Now: cfg.Now})
 		if err != nil {
 			return nil, err
 		}
 		n.pub = pub
-		n.topicQ = make(chan []byte, queue)
+		n.topicQ = make(chan []byte, b.Queue)
 	}
 	return n, nil
 }
@@ -673,7 +742,7 @@ func New(cfg Config) (*Network, error) {
 // newPeer makes the link to a gateway a table names. It opens nothing.
 func (n *Network) newPeer(tp fwd.Peer) (*peer, error) {
 	cfg := &n.cfg
-	p := &peer{key: tp.Key, q: make(chan []byte, queue), control: tp.Control,
+	p := &peer{key: tp.Key, q: make(chan []byte, n.bounds.Queue), control: tp.Control,
 		// One end opens the link and the other answers: the lower key
 		// opens. Both ends compute it alone.
 		answer: bytes.Compare(cfg.Identity[:], tp.Key[:]) > 0}
@@ -714,7 +783,7 @@ func (n *Network) newPeer(tp fwd.Peer) (*peer, error) {
 	}
 	g, err := link.New(link.Config{
 		Wallet: cfg.Wallet, Originator: cfg.Originator, Identity: cfg.Identity, Peer: tp.Key, Network: n.network,
-		Verifier: cfg.Verifier, Stamps: cfg.Stamps, Answer: p.answer, Period: time.Duration(n.period.Load()), Seq: &n.seq, Now: cfg.Now,
+		Verifier: cfg.Verifier, Stamps: n.stamps, Turn: n.turn, Answer: p.answer, Period: time.Duration(n.period.Load()), Seq: &n.seq, Now: cfg.Now,
 		// The end that opens offers once more when the peer's offer is
 		// taken, so both ends hold proof; a write the peer does not
 		// take in time ends the stream, and the link is then down.
@@ -994,6 +1063,9 @@ func (n *Network) Close() {
 
 func (n *Network) fail(err error) {
 	n.fatal.CompareAndSwap(nil, &err)
+	if halt := n.halt.Load(); halt != nil {
+		(*halt)()
+	}
 }
 
 // Run carries the network's traffic until ctx ends or the gateway can no
@@ -1002,6 +1074,10 @@ func (n *Network) fail(err error) {
 func (n *Network) Run(ctx context.Context) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	n.halt.Store(&cancel)
+	if n.fatal.Load() != nil {
+		cancel()
+	}
 	var wg sync.WaitGroup
 	start := func(f func()) {
 		wg.Add(1)
@@ -1058,6 +1134,9 @@ func (n *Network) Run(ctx context.Context) error {
 		n.launch(p)
 	}
 	n.runMu.Unlock()
+	if n.inbox != nil || n.inboxCtl != nil {
+		start(func() { n.handed(ctx) })
+	}
 	if n.pub != nil {
 		start(func() { n.topicLoop(ctx) })
 	}
@@ -1758,7 +1837,12 @@ func (n *Network) sendLoop(ctx context.Context, p *peer) {
 				return
 			}
 		}
-		err := p.g.Send(ctx, batch, 0)
+		sctx, pd, ok := n.stampTurn(ctx)
+		if !ok {
+			return
+		}
+		err := p.g.Send(sctx, batch, 0)
+		n.stampBack(pd)
 		switch {
 		case err == nil:
 			n.Counters.OutUnicast.Add(uint64(len(batch)))
@@ -1793,13 +1877,18 @@ func (n *Network) topicLoop(ctx context.Context) {
 		// Sealed unless owner and operator both allow clear traffic: the
 		// mode is read for each batch, so the owner's closing of the clear
 		// topic holds from the next one.
+		sctx, pd, ok := n.stampTurn(ctx)
+		if !ok {
+			return
+		}
 		var s *pubsink.Sent
 		var err error
 		if n.clearMode() {
-			s, err = n.pub.Build(ctx, &pubsink.Batch{Packets: batch})
+			s, err = n.pub.Build(sctx, &pubsink.Batch{Packets: batch})
 		} else {
-			s, err = n.pub.BuildSealed(ctx, &pubsink.Batch{Packets: batch}, n.sealBody)
+			s, err = n.pub.BuildSealed(sctx, &pubsink.Batch{Packets: batch}, n.sealBody)
 		}
+		n.stampBack(pd)
 		if err != nil {
 			n.Counters.OutSendErrors.Add(uint64(len(batch)))
 			if errors.Is(err, link.ErrStamps) {
@@ -1915,7 +2004,9 @@ func (n *Network) Delivery(ctx context.Context, rec []byte) {
 			return
 		}
 		n.Counters.ControlRecords.Add(1)
+		done := n.turn(ctx)
 		n.cfg.Control.Take(ctx, obj)
+		done()
 		return
 	}
 	if n.chk == nil || id != n.carry {
@@ -1924,7 +2015,9 @@ func (n *Network) Delivery(ctx context.Context, rec []byte) {
 	}
 	// The plane's name only brings the object here: the checker holds the
 	// signed record to this network.
+	done := n.turn(ctx)
 	b, rf := n.chk.Check(ctx, obj, n.network)
+	done()
 	if rf != nil {
 		if rf.Reason == fabric.Closed {
 			// A batch in the clear while owner and operator do not both

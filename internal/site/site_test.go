@@ -121,8 +121,10 @@ type world struct {
 	now     func() time.Time // the clock; nil is the wall clock
 	period  time.Duration    // the period; zero is the default
 	logf    func(format string, args ...any)
-	carry   string // the carry name of the next gateway made; empty is none
-	standby int    // the bytes kept for a forwarder; zero is the default
+	carry   string                                // the carry name of the next gateway made; empty is none
+	standby int                                   // the bytes kept for a forwarder; zero is the default
+	bounds  Bounds                                // the bounds of the next gateway made; zero is the defaults
+	take    func(ctx context.Context, obj []byte) // takes the next gateway's control records, when set
 }
 
 type gw struct {
@@ -228,7 +230,11 @@ func (w *world) network(g *gw, t *grants.Table, clearTopic bool, copies ...strin
 	if g.disk != nil {
 		used = g.disk
 	}
-	n, err := New(Config{Topic: g.network, Wallet: g.w, Originator: orig, Identity: g.id, Table: tab, Now: w.now, Period: w.period, Logf: w.logf,
+	var control Control
+	if w.take != nil {
+		control = Control{Carry: "ctl_" + g.network, Take: w.take, MaxObject: 1 << 16}
+	}
+	n, err := New(Config{Bounds: w.bounds, Control: control, Topic: g.network, Wallet: g.w, Originator: orig, Identity: g.id, Table: tab, Now: w.now, Period: w.period, Logf: w.logf,
 		Verifier: &postage.Verifier{Headers: w.tr, MaxBytes: stamp.MaxProof, Policy: postage.Policy{MinValue: 1, MaxAge: 144, MinConf: 1, Seen: used}},
 		Stamps:   g.st, Device: g.dev, MTU: 1280, Address: addr, ClearTopic: clearTopic, OwnerBarsClearTopic: w.bars, Plane: Plane{Topic: w.carry, Copies: copies, MaxConnections: w.conns, Shared: w.shared},
 		Retry: retry, BatchWait: time.Millisecond, LinkListener: g.ll, DeliverListener: g.dl, Meter: g.tap, Group: w.group, Probe: w.probe, Draw: w.draw, Standby: w.standby})

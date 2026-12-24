@@ -199,6 +199,11 @@ type Config struct {
 	// type 5). Nil skips it, as on a link that is not between two gateways
 	// of one site.
 	State func(s *record.SiteState)
+	// Turn, when set, is called before the stamp of a carrier that arrived
+	// is checked, and returns what to call when the check has ended: whoever
+	// runs several links bounds the checks in flight with it. It may wait;
+	// the stream is not read meanwhile.
+	Turn func(ctx context.Context) (done func())
 	// Now is the clock; nil is time.Now.
 	Now func() time.Time
 }
@@ -1656,7 +1661,12 @@ func (g *Gateway) carrier(ctx context.Context, raw []byte) {
 	}
 	g.mu.Unlock()
 
+	done := func() {}
+	if g.cfg.Turn != nil {
+		done = g.cfg.Turn(ctx)
+	}
 	st, code, _ := g.cfg.Verifier.CheckOn(ctx, s, raw, g.p)
+	done()
 	if code != verify.Verified {
 		g.count(code)
 		return

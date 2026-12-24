@@ -96,6 +96,11 @@ type LaneCounters struct {
 // network the plane carries under the name the record bears, and is then
 // that network's alone: the network's own checker holds the signed record
 // to the network, so the name only chooses who looks.
+//
+// The lane checks nothing itself and waits for no network: a record is put
+// in its network's inbox (Bounds.Inbox) and the next one is read. A network
+// that checks more slowly than its records come loses records of its own
+// (in_queue_full), and holds up no other network's on the same connection.
 type Lane struct {
 	Counters LaneCounters
 	feeds    feeds
@@ -147,7 +152,7 @@ func (l *Lane) Serve(ctx context.Context, ln net.Listener) {
 }
 
 // take hands one whole record to its network.
-func (l *Lane) take(ctx context.Context, rec []byte) {
+func (l *Lane) take(_ context.Context, rec []byte) {
 	l.Counters.Records.Add(1)
 	var id [32]byte
 	copy(id[:], rec) // a record read whole begins with the name
@@ -163,12 +168,24 @@ func (l *Lane) take(ctx context.Context, rec []byte) {
 		return
 	}
 	n.Counters.TopicRecords.Add(1)
-	n.Delivery(ctx, rec)
+	// A record of the control topic waits in a line of its own, so that
+	// the network's batches cannot crowd its records out.
+	q := n.inbox
+	if n.inboxCtl != nil && id == n.control {
+		q = n.inboxCtl
+	}
+	select {
+	case q <- rec:
+	default:
+		n.Counters.InQueueFull.Add(1)
+	}
 }
 
-// Snapshot is the lane's counters by name.
+// Snapshot is the lane's counters by name, and the connections it holds
+// now (deliver_conns).
 func (l *Lane) Snapshot() map[string]uint64 {
 	out := map[string]uint64{}
 	add(out, "deliver_", &l.Counters)
+	out["deliver_conns"] = uint64(l.feeds.len()) //nolint:gosec // a count
 	return out
 }

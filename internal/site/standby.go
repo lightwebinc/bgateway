@@ -25,7 +25,13 @@ const StateLabel = "bgateway site state v1"
 
 // DefaultStandby is how many bytes of packets a network keeps of batches it
 // left to its site's forwarder: what three full queues hold.
-const DefaultStandby = 3 * queue * fwd.MinMTU
+const DefaultStandby = 3 * DefaultQueue * fwd.MinMTU
+
+// MaxStandby is the most a network's standby bound may be set to.
+const MaxStandby = 1 << 30
+
+// StandbyBound is the bytes the network keeps for a forwarder at most.
+func (n *Network) StandbyBound() int { return n.standby.max }
 
 // standbySlack is how much longer than three probe intervals a packet is
 // kept: the time to notice that the forwarder is gone.
