@@ -1449,3 +1449,38 @@ func TestHandover(t *testing.T) {
 		t.Fatalf("%d handovers reached the taker, want 6", len(got))
 	}
 }
+
+// TestHop: a hop carrier's body crosses sealed and is handed, whole, to the
+// end that runs a hop link; an end that runs none skips it, and neither
+// delivers it as packets.
+func TestHop(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	c := newChain()
+	a, b := newEnd(t, c, 0x61, 12), newEnd(t, c, 0x62, 12)
+	network := sha256.Sum256([]byte("tm_lab_transit"))
+	ck := &clock{t: time.Unix(1_800_000_000, 0)}
+	var mu sync.Mutex
+	var got [][]byte
+	b.tune = func(cfg *Config) {
+		cfg.Hop = func(body []byte) { mu.Lock(); got = append(got, bytes.Clone(body)); mu.Unlock() }
+	}
+	a.start(t, b.id, network, ck, false)
+	b.start(t, a.id, network, ck, false)
+	connect(t, ctx, a.g, b.g)
+	wait(t, "both offers", func() bool { return a.g.Counters.Offers.Load() == 1 && b.g.Counters.Offers.Load() == 1 })
+	body := bytes.Repeat([]byte{0x5a}, 300)
+	if err := a.g.SendHop(ctx, body); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.g.SendHop(ctx, body); err != nil {
+		t.Fatal(err)
+	}
+	wait(t, "the hop carrier", func() bool { mu.Lock(); defer mu.Unlock(); return len(got) == 1 })
+	wait(t, "the skipped one", func() bool { return a.g.Counters.Skipped.Load() == 1 })
+	mu.Lock()
+	defer mu.Unlock()
+	if !bytes.Equal(got[0], body) || b.g.Counters.Hops.Load() != 1 || a.g.Counters.Hops.Load() != 0 || a.delivered()+b.delivered() != 0 {
+		t.Fatalf("hops %d and %d, delivered %d", b.g.Counters.Hops.Load(), a.g.Counters.Hops.Load(), a.delivered()+b.delivered())
+	}
+}
