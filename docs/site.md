@@ -42,6 +42,170 @@ and number) or home named by two networks is refused before anything is
 opened. Two networks may therefore use the same inner prefix on one
 gateway; a packet never leaves the table of the network it arrived in.
 
+What the networks of one gateway share, and what each is held to, is in
+[A shared gateway](#a-shared-gateway).
+
+## A shared gateway
+
+One `bgw-site` process may serve networks that belong to different owners:
+tenants. Each tenant's owner grants the operator's gateway key in that
+tenant's network, and the operator owns none of them. What follows is what
+a network uses inside the process, what bounds it, and what one tenant can
+and cannot do to another.
+
+### What a network uses
+
+File and line are where the resource is made or bounded.
+
+What each network has for itself:
+
+| Resource | Bound today | Where |
+|---|---|---|
+| Home, wallet and stamps | one home a network, refused when two networks name one; stamps are handed out under the home's own lock, and a reservation of 32 is written ahead | `cmd/bgw-site/main.go:924`, `internal/realtree/stamps.go:156` |
+| Verifier and record of stamps used | one a network, with one lock a network; about 150 bytes a stamp taken in memory, forgotten at start by `max_age` | `cmd/bgw-site/main.go:1316`, `:1349`, `internal/fabric/fabric.go:203` |
+| Forwarding table and links | one table a network, swapped whole; read on the packet path with no lock | `internal/site/site.go:2139` |
+| Packets queued to send | `bounds.queue` (1,024) for each gateway the network has a link with, and as many for the topic; one more is dropped | `internal/site/site.go:719`, `:711`, `:2196` |
+| Send loops | one goroutine a link and one for the topic; each mints one stamp a batch, one batch at a time | `internal/site/site.go:1781`, `:1818` |
+| Stamps spent | `bounds.stamps_per_second`, on batches, offers, probes and handovers together; none by default | `internal/site/bounds.go:177`, `:132` |
+| Streams awaited at `link.listen` | 16, and 2 from one source | `internal/site/site.go:1268` |
+| Openings checked at once | 4, with 64 more waiting up to 2 s; the rest are ended unchecked | `internal/site/site.go:1481` |
+| Batches and records checked at once | `bounds.checks` (4), over the carriers that arrive on the network's links, its topic batches and its control records. Each is checked where it is read: on its link's one read loop, on its delivery connection's goroutine, or on the network's one worker for the shared listener | `internal/site/bounds.go:201`, `internal/link/link.go:1610`, `internal/site/site.go:1976` |
+| Connections at the network's own `plane.deliver` | `plane.max_connections` (256), a quarter from one source | `internal/site/lane.go:48` |
+| Delivery records handed over by the shared listener | `bounds.deliver_queue` (64) topic batches and as many control records wait to be checked; one more is dropped | `internal/site/lane.go:180`, `internal/site/bounds.go:225` |
+| Sheets held | 4,096 for the topic, the oldest out first, and 4,096 refused ones remembered; on each link 64 of the peer's, 64 of its own and 64 carriers parked for a sheet | `internal/fabric/fabric.go:122`, `:315`, `internal/link/link.go:50` |
+| Topic keys of other senders | 8 a sender | `internal/site/sealed.go:30` |
+| Records, their hosts, the group | 8,192 record names, 16 hosts; each has its own files under `state` | `internal/records/records.go:65` |
+| Links | one for each gateway the table names. No bound of its own: the table is as large as the tenant's records make it. A link is one connection, a queue, a send loop and a read loop | `internal/site/site.go:717` |
+| VRF, table, device, routes | one each a network; the routes are set again every 10 s | `internal/attach` |
+| Counters and usage leaves | the counters are the network's own; a leaf is named by the network, the sender and the receiver | `internal/site/counters.go:39`, `internal/flowtap/flowtap.go:100` |
+
+What the networks of a gateway share:
+
+| Resource | Bound today | Between tenants | Where |
+|---|---|---|---|
+| The shared `plane.deliver` | `plane.max_connections` (256) connections, a quarter from one source; one read loop a connection | the read loop hands a record to its network's line and reads on: it checks nothing and waits for no network. Making room closes the connection that has been silent longest, whoever it serves | `internal/site/lane.go:155`, `:48` |
+| Headers | a file read at start, or one header daemon on this host asked over loopback: 5 s a question, and the roots of 10,000 heights kept for 10 minutes | asked once a sheet, never for a packet. When the kept roots are full they are all dropped: a tenant that shows sheets at 10,000 heights makes the next sheet of every tenant cost one more question | `internal/chain/chain.go:91`, bcommon `headers/chaintracker.go` (`rootCacheMax`) |
+| Link meter | 2,048 directed links for all networks together; one lock | the lock is taken once a batch, each way, by every network: the one lock on the packet path that networks share. The 2,048 places are first come, first served | `internal/flowtap/flowtap.go:78`, `:334` |
+| Interest | one announcer, two topics a network | none | `internal/announce` |
+| Log and metrics | one stderr, one metrics listener | a line is written when a link or a record changes, never for a packet | `cmd/bgw-site/metrics.go` |
+| CPU, memory, disk, descriptors | the process's and the host's | no share is set per network; see the table below | |
+
+There is no sheet cache that networks share. Sheets are held by each
+network's own checker and each link, so one tenant's sheets never push out
+another's. The one cache they share is the header roots above.
+
+What a network can take of the shared host at its bounds:
+
+| Of | At the bounds | Held down by |
+|---|---|---|
+| CPU to send | one send loop a link; a stamp costs about 1.1 ms of one core to mint (0.87 to 0.99 of a core at 800 to 880 batches a second, [measurements.md](measurements.md) section 20.5) | `bounds.stamps_per_second`: 1,000 stamps a second is about one core |
+| CPU to check | `bounds.checks` cores, and 4 more for openings; a check costs about 0.7 ms (0.57 to 0.61 of a core at the same rate, section 20.5) | `bounds.checks` |
+| Memory, queued packets | `bounds.queue` times the size limit for each link and the topic: 1.25 MiB each at 1,280 bytes, 8.8 MiB at 9,000 | `bounds.queue`, and the number of links |
+| Memory, delivery records waiting | twice `bounds.deliver_queue` records; a record of 8 packets of 1,280 bytes is a little over 10 KiB, and the largest a plane may bring is about 1.1 MiB | `bounds.deliver_queue` |
+| Memory, sheets | a parsed sheet of 1,023 stamps is about 80 KB (section 22.1): 4,096 of them are about 330 MB for a topic that shows that many | the 4,096 |
+| Memory, stamps used | about 150 bytes a stamp taken, for `max_age` blocks | `max_age`, and the peers' own stamps |
+| Descriptors | one a link, one a stream awaited (16), one a delivery connection (`plane.max_connections`), one a `plane.copies` address and one for `plane.submit`, the device, two listeners | those bounds; the process's limit is not shared out, and a gateway out of descriptors waits and tries again for every network |
+| Disk | the record of stamps used and the stamp reservations, each network in its own files on one disk (up to 27 % busy for one stream, section 20.4) | `bounds.stamps_per_second` for what is sent; nothing for what arrives |
+
+### The bounds
+
+Set per network, under `bounds`. What a bound refuses or delays is counted
+in that network's own counters, so a USE table can be made for each tenant.
+
+| Bound | Default | At the bound | Counted |
+|---|---|---|---|
+| `bounds.queue`: packets waiting for one destination | 1,024 | one more packet is dropped | `out_queue_full`; now: `out_queued`, `out_queued_max` |
+| `bounds.checks`: batches and records checked at once | 4 | one more waits its turn; the link or the delivery connection it came on is not read meanwhile | `check_waits`, `check_wait_millis`; now: `checks_busy` |
+| openings checked at once (not set here) | 4, and 64 waiting | one more is ended unchecked | `link_check_busy`; now: `openings_busy` |
+| `bounds.deliver_queue`: records from the shared `plane.deliver` waiting to be checked | 64 batches and 64 control records | one more is dropped | `in_queue_full`; now: `in_queued` |
+| `bounds.stamps_per_second`: stamps spent, on anything | none | a batch waits for its stamp, the packets behind it wait in the queue, and what does not fit is dropped there. An offer, a probe or a handover does not wait: it may spend up to a second's worth ahead, and past that it is not sent and is tried again an interval later | `stamp_waits`, `stamp_wait_millis`, `out_queue_full`, `stamp_refused`; spent: `stamps_spent` |
+
+The stamp bound is a bucket that fills at the rate set and holds a
+second's worth, at least one stamp. Batches take only what it holds.
+Offers, probes and handovers may also take what it does not hold yet, up to
+a second's worth, and the batches then wait until that is paid back: a
+flood of packets from a tenant's site cannot keep that tenant's own links
+from being kept up. Over any time the network spends no more than the rate
+times that time, and two seconds' worth.
+
+Where each default comes from:
+
+| Default | From |
+|---|---|
+| `bounds.queue` 1,024 | the queue length of each link and of the topic in every measured run. The steady runs of [measurements.md](measurements.md) section 20 are with it: a full queue is about 130 ms of packets at 8,000 a second |
+| `bounds.checks` 4 | the number openings are held to (`MaxChecks`). No measured run comes near it: a link has one check in flight (0.75 to 0.79 of a core for the whole read loop at 62 to 69 Mbit/s, section 20.5), the lab's networks have two links, and the shared listener has one connection (section 20.6) |
+| `bounds.deliver_queue` 64 | the number of openings that may wait for a check (`MaxChecksWaiting`). At 0.7 ms a check a full line is checked in about 45 ms; section 20.6 brought 200 records a second for each network |
+| `bounds.stamps_per_second` none | no figure is known. A steady stream on one link spends 799 to 881 stamps a second (section 20.3), so any figure under that lowers a measured rate, and no run says what a tenant should be held to. The operator sets it from what the tenant pays for |
+
+None of these figures was tuned. The run that sets them, with one tenant
+past its bounds beside another's steady stream, is still to be made.
+
+### Between tenants
+
+What one tenant can do to another through what they share:
+
+| Point | State | Where |
+|---|---|---|
+| A network that checks slowly on the shared `plane.deliver` (a new sheet may wait up to 5 s for the header source) | holds up no other network: the read loop hands a record to its network's line and reads on, and each network has one worker that checks its own records in order | `internal/site/lane.go:155`, `internal/site/bounds.go:225` |
+| A network with no stamp to be had | stops at once, whichever of its loops found out, and alone | `internal/site/site.go:1024` |
+| One tenant's sheets | never push out another's: no sheet is held for more than one network | `internal/fabric/fabric.go:307` |
+| Making room at the shared `plane.deliver` | open. The connection that has been silent longest is closed, and a source holds a quarter of the places: one tenant's senders, from enough addresses, can have another tenant's quiet connection closed. The sender opens a new one; a record written into the closed one is lost. A connection belongs to no tenant until its records are read | `internal/site/lane.go:58` |
+| The link meter's 2,048 directed links | open. They are for all networks together, with no share a network: a tenant whose records name many gateways can take them all, and another tenant's next new link is then not made (`link_errors`) | `internal/flowtap/flowtap.go:299` |
+| The link meter's lock | open. It is taken once a batch by every network. No profile shows a wait on it ([measurements.md](measurements.md) section 20.5, one network sending); it is to be read again with several tenants under load | `internal/flowtap/flowtap.go:334` |
+| A network's links | open. A network has as many as its table names, each with a queue, a send loop and a connection: `bounds.queue` is for each link, so a tenant's queued packets grow with its links, and nothing bounds the links but the 8,192 record names | `internal/site/site.go:717` |
+| The header roots kept | open, and small. They are dropped whole when 10,000 heights are held, which costs every tenant one more question to this host's header daemon for each sheet height | bcommon `headers/chaintracker.go` (`rootCacheMax`) |
+| A sheet's own check on a link (its Merkle proof and one question to the headers) | open. It is not held to `bounds.checks`: a link has one in flight, and a sheet is checked once | `internal/link/link.go:1530` |
+| CPU, memory, descriptors and disk | open. No share is set a network: each is held down only through the bounds above | |
+
+### One tenant fails alone
+
+A network that cannot go on stops by itself: its links and listeners
+close, its routes, attachments and device are removed, its topic keys are
+destroyed, and the shared `plane.deliver` counts what still comes for it
+(`deliver_stopped`) and shows it to no one. The others run on, and the
+gateway ends when none is left.
+
+| What fails | That network | The others |
+|---|---|---|
+| Its static file, or its own grant in it, ends | stops (`ErrExpired`) | run on |
+| Its home has no stamp left, or can no longer be written | stops at once, on the first stamp it cannot have | run on |
+| Its device fails | stops | run on |
+| Its records expire | runs on with a table that names no one: packets from its site are counted (`out_source`) and not sent, until newer records come | run on |
+| Its group cannot be read | no key is a member once the last proven state of the group is a period old: nothing goes to or comes from its topic (`out_not_member`, `topic_not_member`); its links carry on | run on |
+| It is sent more than it can check, or its site sends more than its bounds | loses packets of its own, counted under its name | lose nothing to that bound |
+
+### A USE table for each tenant
+
+Read every row before, during and after a run, for each network. Every
+metric is `bgw_site_<name>{network="<name>"}`; a counter ends in `_total`
+and is read as a rate over the window.
+
+| Resource | Utilization | Saturation | Errors | Before | During | After |
+|---|---|---|---|---|---|---|
+| Packets queued | `out_queued_max` / `bound_queue`; `out_queued` | `out_queue_full_total` | `out_send_errors_total`, `out_no_offer_total`, `topic_write_errs_total` | | | |
+| Stamps | `stamps_spent_total` a second / `bound_stamps_per_second`; `stamps_left` | `stamp_waits_total`, `stamp_wait_millis_total` | `stamp_refused_total` | | | |
+| Checks at once | `checks_busy` / `bound_checks` | `check_waits_total`, `check_wait_millis_total` | `topic_refused_unavailable_total`, `link_refused_total` | | | |
+| Openings | `openings_busy` / `bound_openings` | `link_check_busy_total`, `link_evicted_total` | `link_strangers_total` | | | |
+| Records from the shared listener | `in_queued` / (2 x `bound_deliver_queue`) | `in_queue_full_total` | `topic_framing_total`, `topic_refused_malformed_total` | | | |
+| Its own delivery connections | `topic_conns` / `plane.max_connections` | `topic_evicted_total` | `topic_framing_total` | | | |
+| Links | `links_up` / `links` | `links_held_total` | `links_dead_total`, `link_errors_total` | | | |
+| Usage leaves | sum of the network's leaves against `out_unicast_total` (and what arrived on links) | | `meter_records_dropped_total` (the gateway's) | | | |
+
+And once for the gateway, the same for every tenant:
+
+| Resource | Utilization | Saturation | Errors | Before | During | After |
+|---|---|---|---|---|---|---|
+| Shared `plane.deliver` | `bgw_site_deliver_conns` / `plane.max_connections`; `bgw_site_deliver_records_total` | `bgw_site_deliver_evicted_total` | `bgw_site_deliver_framing_total`, `bgw_site_deliver_unknown_topic_total`, `bgw_site_deliver_stopped_total` | | | |
+| Link meter | `bgw_site_meter_links` / 2,048; `bgw_site_meter_ring_records` | | `bgw_site_meter_records_dropped_total` | | | |
+| CPU | the process and each core, each second (`pidstat -u -t`, `mpstat -P ALL`) | run queue, PSI CPU | | | | |
+| Memory | resident memory, live heap (`-pprof`) | PSI memory | | | | |
+| Descriptors | `/proc/<pid>/fd` against the limit | | | | | |
+| Disk | busy %, writes a second (`iostat -x`) | PSI I/O, queue | | | | |
+| Header source | questions a second at the daemon | the daemon's own latency | `topic_refused_unavailable_total` in every network at once | | | |
+
+One tenant has starved another when the second's saturation or error
+columns move while only the first's load changed.
+
 ## Attachments
 
 The kind is a field of the configuration, not a different gateway.
@@ -401,6 +565,13 @@ was run in the lab with both networks' topics arriving at once: each
 network received only its own, and refusals were counted only in the
 network named ([measurements.md](measurements.md), section 20.6).
 
+The shared listener checks nothing itself. It puts each record in its
+network's line (`bounds.deliver_queue`) and reads the next; each network
+checks its own line, one record at a time and in order, control records
+first. A network that checks more slowly than its records come loses
+records of its own (`in_queue_full`) and delays no other network's
+([A shared gateway](#a-shared-gateway)).
+
 `plane.deliver` is counted apart from `link.listen`: nothing that connects
 to one closes or refuses a connection to the other. It holds at most
 `plane.max_connections`, and of those at most a quarter (and at least 4)
@@ -470,6 +641,10 @@ Each network:
 | `plane.copies` | none | other gateways' `plane.deliver` addresses: each topic batch is also written to each (a lab without a plane) |
 | `batch_packets`, `batch_wait` | `8`, `5ms` | packets in a batch (1 to 64), and the longest one waits. A batch takes one stamp, so 64 cuts stamps and the record of stamps used by 8 and raised the rate 6.5 times on loopback ([measurements.md](measurements.md) section 22). The setting serves links and the topic alike, and on the topic a larger batch is lost whole more often under loss (sections 11 and 11.4), so 64 suits a site whose traffic is mostly to known gateways |
 | `sheet_every` | `16` | every this many topic batches carry the sheet's proof |
+| `bounds.queue` | `1024` | packets that wait for one destination (each gateway the network has a link with, and the topic), 1 to 65,536; one more is dropped (`out_queue_full`) ([A shared gateway](#the-bounds)) |
+| `bounds.checks` | `4` | batches and records of this network checked at once, 1 to 1,024; one more waits (`check_waits`) |
+| `bounds.deliver_queue` | `64` | delivery records the gateway's shared `plane.deliver` has read for this network and that wait to be checked, 1 to 4,096, counted apart for topic batches and control records; one more is dropped (`in_queue_full`) |
+| `bounds.stamps_per_second` | none | stamps this network spends a second, on batches, offers, probes and handovers together; a fraction is taken (`0.5` is one every 2 s). Batches wait for a stamp (`stamp_waits`) and packets are dropped at `bounds.queue`; an offer, a probe or a handover is sent ahead of the batches, up to a second's worth, and then not at all (`stamp_refused`). 0, or nothing, is no bound |
 
 `-check` reads and checks everything and opens nothing. For a network on
 records it asks the hosts, as a start does, and writes nothing. `-stats 10s` writes
@@ -479,7 +654,13 @@ the counters to stderr that often; they are always written once at the end.
 A bare port is that port on 127.0.0.1; it is off by default. Every counter
 of [the table below](#what-is-refused-and-the-counters) is
 `bgw_site_<name>_total{network="<name>"}`; the gauges are `bgw_site_links`,
-`bgw_site_links_up`, `bgw_site_stamps_left`, `bgw_site_table_sequence` (a
+`bgw_site_links_up`, `bgw_site_stamps_left`, what a network's
+[bounds](#the-bounds) hold now (`bgw_site_out_queued`,
+`bgw_site_out_queued_max`, `bgw_site_in_queued`, `bgw_site_checks_busy`,
+`bgw_site_openings_busy`, `bgw_site_topic_conns`) and the bounds themselves
+(`bgw_site_bound_queue`, `bgw_site_bound_checks`, `bgw_site_bound_openings`,
+`bgw_site_bound_deliver_queue`, `bgw_site_bound_stamps_per_second`, 0 for
+none), `bgw_site_table_sequence` (a
 static file's), `bgw_site_table_expiry_seconds` (seconds until this
 gateway's own grant ends) and `bgw_site_network_up` (1 for a network that
 runs, 0 for one that was skipped at start or has stopped). A network on
@@ -1028,6 +1209,11 @@ One JSON line per network. Each counter is one cause.
 | `links_dead` | a stream ended because the peer gave no sign of life for two probe intervals (three at the end that answers), counted at each end |
 | `failovers` | a link opened again at once at another locator after such an end |
 | `link_late` | a checked record made too long ago, or ahead of the clock, to count as a sign of life. It is still acted on as what it is |
+| `stamps_spent` | a stamp taken from the home, for a batch, an offer, a probe or a handover: what `stamps_left` fell by |
+| `stamp_waits`, `stamp_wait_millis` | a batch that waited for a stamp because the network's `bounds.stamps_per_second` were spent, and how long such batches waited in all. The packets behind it wait in the queue and are counted in `out_queue_full` when it is full |
+| `stamp_refused` | an offer, a probe or a handover not sent: the network had spent a second's worth of stamps ahead of its bound. No stamp was taken, and it is tried again one probe interval later |
+| `check_waits`, `check_wait_millis` | a batch or a record that waited to be checked because `bounds.checks` of this network's were being checked, and how long they waited in all |
+| `in_queue_full` | a delivery record the shared `plane.deliver` read for this network and dropped: `bounds.deliver_queue` of its records were waiting to be checked |
 
 `link_no_probe` counts the streams on which the peer's offer stated no
 probe interval this gateway takes, and `link_probe_bad` the offers that
@@ -1038,6 +1224,13 @@ at `-metrics`.
 `link_probes_sent` and `link_answers_sent` count the probes and answers a
 network's links sent, and `link_probes_taken` and `link_probes_answered`
 the probes and answers they took from their peers.
+
+`out_queued` and `out_queued_max` are the packets waiting to be sent now,
+in all and in the fullest queue; `in_queued` the delivery records of the
+shared `plane.deliver` waiting to be checked; `checks_busy` and
+`openings_busy` the checks in flight; `topic_conns` the connections at the
+network's own `plane.deliver`. `deliver_conns` is the same for the shared
+one, in its line.
 
 `out_unicast`, `out_topic`, `in_packets`, `in_delivered`, `links`,
 `links_up` and `stamps_left` count what went well. `links` and `links_up`
@@ -1077,6 +1270,10 @@ whose last write to disk failed; anything but 0 needs an operator).
 | A link past the meter's bound is not made | with `meter.listen`, a gateway a new table names gets no link when the meter already holds its most (`link_errors`) |
 | A network that cannot be attached at start ends the gateway | only files that do not check are skipped; a device, VRF or listener that cannot be opened is an error for the whole start |
 | A network that stopped alone stays down | it starts again only with the gateway, on a restart |
+| The bounds of a shared gateway are not measured yet | `bounds.checks` and `bounds.deliver_queue` take the numbers openings are held to, and `bounds.stamps_per_second` is off until set: the run with one tenant past its bounds beside another's steady stream is still to be made ([A shared gateway](#the-bounds)) |
+| A network's links are not bounded | a tenant's table has as many gateways as its records name, and each link has its own queue, send loop and connection; the meter's 2,048 directed links are shared by all networks, first come, first served ([A shared gateway](#between-tenants)) |
+| The shared `plane.deliver` makes room without regard to tenant | the connection that has been silent longest is closed, whoever's records it brought |
+| CPU, memory, descriptors and disk are not shared out by network | a network is held down only by its bounds |
 | The line of openings to verify is not shared out by source | one source that knows the name of a gateway this one answers can fill the 64 places, and others are then ended unchecked until it empties (`link_check_busy`) |
 | A plane that delivers from one address is held to a quarter of `plane.max_connections` | raise `plane.max_connections` for a plane that opens more |
 | A flood from many addresses can cost a peer a try | a peer's opening leaves with its connection, so it is seldom still waited on when a stream is chosen to make room; when it is, the peer tries again after `link.retry`, at one stamp |
@@ -1109,4 +1306,4 @@ whose last write to disk failed; anything but 0 needs an operator).
 | A stranger can hold a place at `link.listen` for 10 s | as on the link: nothing is spent on a stream until its first offer verifies |
 | A headers file is read once at start | as on the link; `header_source` follows the chain |
 | The gateway runs `ip` | it needs the rights to make devices, VRFs and routes |
-| One send loop a peer link | a link carries 62 to 69 Mbit/s of TCP on the lab hosts, in 8-packet batches; the loop mints a stamp for each batch and writes a reservation of stamps to disk every 16, and a stream past that rate fills the link's queue of 1,024 packets and loses what does not fit (`out_queue_full`). More streams to the same peer carry no more ([measurements.md](measurements.md), section 20) |
+| One send loop a peer link | a link carries 62 to 69 Mbit/s of TCP on the lab hosts, in 8-packet batches; the loop mints a stamp for each batch and writes a reservation of stamps to disk every 16, and a stream past that rate fills the link's queue (`bounds.queue`, 1,024 packets) and loses what does not fit (`out_queue_full`). More streams to the same peer carry no more ([measurements.md](measurements.md), section 20) |

@@ -538,6 +538,22 @@ A network on records reads the borg group its network record names when
 grant and a place in the group. Without it every key with a live grant is
 a member: [site.md](site.md#members).
 
+Each network of a gateway that several tenants share is held to bounds of
+its own (`bounds.queue`, `bounds.checks`, `bounds.deliver_queue`,
+`bounds.stamps_per_second`), and what a bound refuses or delays is counted
+under that network's name:
+
+| Field | Default | Bounds | At the bound |
+|---|---|---|---|
+| `bounds.queue` | `1024` | packets waiting for one destination, 1 to 65,536 | dropped (`out_queue_full`) |
+| `bounds.checks` | `4` | batches and records checked at once, 1 to 1,024 | waits (`check_waits`) |
+| `bounds.deliver_queue` | `64` | records from the shared `plane.deliver` waiting to be checked, 1 to 4,096 | dropped (`in_queue_full`) |
+| `bounds.stamps_per_second` | none | stamps spent a second, on anything | a batch waits (`stamp_waits`); an offer, a probe or a handover past a second's worth ahead is not sent (`stamp_refused`) |
+
+A value outside its range is refused, at `-check` too. Where each default
+comes from, what the networks share, and a USE table to fill for each
+tenant: [site.md](site.md#a-shared-gateway).
+
 ## Environment
 
 The commands read no environment variables (a node's RPC credentials come
