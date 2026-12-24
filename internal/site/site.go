@@ -485,6 +485,10 @@ func New(cfg Config) (*Network, error) {
 		v.peers[tp.Key] = p
 	}
 	n.view.Store(v)
+	// A link made later, for a gateway a new table names, must not write
+	// to the verifier while the network runs: its record is guarded here,
+	// after everything that wraps it.
+	defer link.Guard(cfg.Verifier)
 	if !cfg.ClearTopic {
 		return n, nil
 	}

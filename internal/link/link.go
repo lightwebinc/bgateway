@@ -214,6 +214,18 @@ type guarded struct {
 	s  postage.Seen
 }
 
+// Guard makes a verifier's record of stamps used safe for several
+// goroutines, when it is not yet. New does this for the verifier it is
+// given. Whoever makes links on a verifier that is already in use (a table
+// swapped in while others run) calls Guard once before anything runs, last
+// of all that wraps the record: a later New then finds it guarded and
+// writes nothing to a verifier others are reading.
+func Guard(v *postage.Verifier) {
+	if _, ok := v.Policy.Seen.(*guarded); !ok {
+		v.Policy.Seen = &guarded{s: v.Policy.Seen}
+	}
+}
+
 func (g *guarded) Lookup(o postage.Outpoint) ([32]byte, bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -346,9 +358,7 @@ func New(cfg Config) (*Gateway, error) {
 	// The record is synced from a goroutine of its own while the verifier
 	// reads and writes it, and a record (postage.Log) need not be safe for
 	// two: guard it.
-	if _, ok := cfg.Verifier.Policy.Seen.(*guarded); !ok {
-		cfg.Verifier.Policy.Seen = &guarded{s: cfg.Verifier.Policy.Seen}
-	}
+	Guard(cfg.Verifier)
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
