@@ -350,8 +350,16 @@ own `state`, `payer` and `schema`, never the payer's aggregate in `payers`
 (which an open second channel would lift over a closed one). The schema
 must be `bgw-v1`, the router's leaves: a channel of another schema pays for
 something else and admits nothing here. The answer stands for
-the credit window from the feed's `generated_at` (plus one second of
-rounding), and the door refuses an answer past it.
+the credit window times the entry's `stale_windows` (the contract's term, 1
+to 4; an entry that names none, or a whole number outside that range, holds one
+window; an entry whose `stale_windows` is not a whole number of 0 or more
+is left out, so its channel reads as not listed), from the feed's `generated_at` plus one second of rounding, and
+the door refuses an answer past it. A publisher the rule registers no
+channel for holds one credit window. While a channel is held past the
+first window the router's feed status reads stale, and a lapsed channel is
+slowed under the stale bucket (the larger of the rule's and the feed's).
+Channels kept from an earlier feed, when a later one lists too many to
+read, age under the credit window of the feed they came from.
 
 | Feed: `channels.<registered id>` | Door | Router |
 | --- | --- | --- |
@@ -359,7 +367,7 @@ rounding), and the door refuses an answer past it.
 | `throttled` (bflow: a lapsed channel) | admitted, slow | slows: the feed's token bucket, reason `unfunded_throttle` |
 | `dropped` (bflow: delinquent or closed) | refused | stops: reason `unfunded` |
 | absent, another payer's, or another schema | refused | stops: reason `unfunded` |
-| no feed, or none within the credit window | refused for now (stale) | slows a sender the last fresh feed showed funded or lapsed; a sender it stopped (or did not list) stays stopped; before any feed, slows |
+| no feed, or none within the channel's hold | refused for now (stale) | slows a sender the last fresh feed showed funded or lapsed; a sender it stopped (or did not list) stays stopped; before any feed, slows |
 
 So an unpaid sender is slowed, then stopped, as bflow's gate moves its
 channel from lapsed to delinquent, and is forwarded again on its first
@@ -388,7 +396,8 @@ one per batch of a registered publisher.
 
 `cmd/bgw-router/channel_test.go` runs it over TCP with a fake feed: funded,
 lapsed (slowed), delinquent (stopped), paid again (resumed), and an outage
-held for the credit window and then slowed.
+held for the credit window and then slowed, and a hold of several windows
+(`TestChannelJudgeStaleWindows`).
 
 ## Running it over loopback
 

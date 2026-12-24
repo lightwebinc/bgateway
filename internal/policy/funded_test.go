@@ -451,8 +451,8 @@ func TestParseFeedChannels(t *testing.T) {
 	lapsed, _ := parseFeedKey("02a18943a025bdb7368315b16536c42b36681f8b9899475e30ff2726398e27c596")
 	ab, _ := ParseChannelID(strings.Repeat("ab", 32))
 	cd, _ := ParseChannelID(strings.Repeat("cd", 32))
-	if len(f.Channels) != 2 || f.Channels[ab] != (FeedChannel{Payer: funded, Schema: "usage-v1", State: FeedFunded}) ||
-		f.Channels[cd] != (FeedChannel{Payer: lapsed, Schema: ChannelSchema, State: FeedThrottled}) {
+	if len(f.Channels) != 2 || f.Channels[ab] != (FeedChannel{Payer: funded, Schema: "usage-v1", State: FeedFunded, StaleWindows: 1}) ||
+		f.Channels[cd] != (FeedChannel{Payer: lapsed, Schema: ChannelSchema, State: FeedThrottled, StaleWindows: 1}) {
 		t.Fatalf("channels %+v", f.Channels)
 	}
 }
@@ -556,5 +556,46 @@ func TestFundedChannels(t *testing.T) {
 	}
 	if a := (&Funded{}).Payer(pubA, id); a.Have {
 		t.Fatal("an answer with no feed")
+	}
+}
+
+// Channels kept from an earlier feed (the later one lists too many to
+// read) age under the earlier feed's credit window, not the later one's.
+func TestFundedKeptChannelsWindow(t *testing.T) {
+	ch := strings.Repeat("ab", 32)
+	f, err := newFunded(FundedRule{Channels: map[string]string{hexKey(pubA): ch}}, 1280)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t0 := time.Date(2026, 9, 28, 0, 0, 0, 0, time.UTC)
+	first := strings.Replace(feedDocFor(t0, 10_000, 1, 1, nil), `"payers":{}`,
+		fmt.Sprintf(`"channels":{%q:{"payer":%q,"schema":"bgw-v1","stale_windows":4,"state":"funded"}},"payers":{}`, ch, hexKey(pubA)), 1)
+	fa, err := ParseFeed([]byte(first))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Apply(fa, t0); err != nil {
+		t.Fatal(err)
+	}
+	var b strings.Builder
+	for i := 0; i <= MaxFeedChannels; i++ {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		fmt.Fprintf(&b, `"%064x":{"payer":%q,"schema":"bgw-v1","state":"funded"}`, i, hexKey(pubA))
+	}
+	t1 := t0.Add(time.Second)
+	over := strings.Replace(feedDocFor(t1, 86_400_000, 1, 1, nil), `"payers":{}`, `"channels":{`+b.String()+`},"payers":{}`, 1)
+	fb, err := ParseFeed([]byte(over))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Apply(fb, t1); err != nil {
+		t.Fatal(err)
+	}
+	id, _ := ParseChannelID(ch)
+	a := f.Payer(pubA, id)
+	if !a.Listed || !a.GeneratedAt.Equal(t0) || a.Window != 4*10*time.Second+feedRounding {
+		t.Fatalf("kept channels: %+v", a)
 	}
 }
