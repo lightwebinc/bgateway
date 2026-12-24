@@ -39,7 +39,7 @@ func TestRecordsMembers(t *testing.T) {
 		return pa.Carry(t, rectest.Network(id, 1280, period, true, seq, later))
 	}
 	tooShort, hour, shorter := record(120, 1), record(3600, 2), record(120, 3)
-	base := [][]byte{tooShort, pa.Carry(t, rectest.Grant(id, pa.ID, "2001:db8:a::/48", 64, 1, later)),
+	base := [][]byte{tooShort, pa.Carry(t, rectest.Grant(id, pa.ID, "a", "2001:db8:a::/48", 64, 1, later)),
 		pa.Carry(t, rectest.Route(id, pa.ID, "a", "2001:db8:a::/64", la, 1, later))}
 	doneA()
 	hs := x.hosts(2, topic, proof, headers)

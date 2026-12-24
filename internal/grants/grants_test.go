@@ -119,9 +119,9 @@ func vectorBody() []byte {
 	_, a := keyOf(0x21)
 	_, b1 := keyOf(0x22)
 	_, b2 := keyOf(0x23)
-	grant := func(member [33]byte, seq uint64, as int64, prefixes ...[]byte) []byte {
+	grant := func(member [33]byte, site string, seq uint64, as int64, prefixes ...[]byte) []byte {
 		m := map[uint64][]byte{0: bs([]byte("gwg\x01")), 1: bs(vecNetwork[:]), 2: bs(member[:]), 3: set(prefixes...),
-			4: u(1), 5: u(1), 6: bs(nil), 8: u(vecExpiry), 9: u(seq)}
+			4: u(1), 5: u(1), 6: bs(nil), 8: u(vecExpiry), 9: u(seq), 10: bs([]byte(site))}
 		if as >= 0 {
 			m[7] = u(uint64(as))
 		}
@@ -136,9 +136,9 @@ func vectorBody() []byte {
 		return mp(m)
 	}
 	grants := set(
-		grant(a, 1, 64512, pfx("2001:db8:a::/48", 64), pfx("192.0.2.0/25", 28)),
-		grant(b1, 1, -1, pfx("2001:db8:b::/64", 64)),
-		grant(b2, 2, -1, pfx("2001:db8:b::/64", 64)),
+		grant(a, "a", 1, 64512, pfx("2001:db8:a::/48", 64), pfx("192.0.2.0/25", 28)),
+		grant(b1, "b", 1, -1, pfx("2001:db8:b::/64", 64)),
+		grant(b2, "b", 2, -1, pfx("2001:db8:b::/64", 64)),
 	)
 	routes := set(
 		route(a, "a", 100, [][]byte{pfx("2001:db8:a:1::/64", -1), pfx("192.0.2.0/26", -1)},
@@ -163,13 +163,13 @@ func vectorTable() *Table {
 	_, b1 := keyOf(0x22)
 	_, b2 := keyOf(0x23)
 	own := []Authority{{Kind: EvidenceGrant}}
-	g := func(m [33]byte, seq uint64, ps ...Prefix) Grant {
-		return Grant{Network: vecNetwork, Member: m, Prefixes: ps, Role: RoleGateway, Evidence: EvidenceGrant, Expiry: vecExpiry, Sequence: seq}
+	g := func(m [33]byte, site string, seq uint64, ps ...Prefix) Grant {
+		return Grant{Network: vecNetwork, Member: m, Prefixes: ps, Role: RoleGateway, Evidence: EvidenceGrant, Site: []byte(site), Expiry: vecExpiry, Sequence: seq}
 	}
-	ga := g(a, 1, gp("192.0.2.0/25", 28), gp("2001:db8:a::/48", 64))
+	ga := g(a, "a", 1, gp("192.0.2.0/25", 28), gp("2001:db8:a::/48", 64))
 	ga.AS, ga.HasAS = 64512, true
 	return &Table{Network: vecNetwork, Sequence: 7, Issued: vecIssued, Expiry: vecExpiry,
-		Grants: []Grant{g(b2, 2, gp("2001:db8:b::/64", 64)), ga, g(b1, 1, gp("2001:db8:b::/64", 64))},
+		Grants: []Grant{g(b2, "b", 2, gp("2001:db8:b::/64", 64)), ga, g(b1, "b", 1, gp("2001:db8:b::/64", 64))},
 		Routes: []Route{
 			{Network: vecNetwork, Gateway: b2, Prefixes: []Prefix{rp("2001:db8:b::/64")}, Locators: []Locator{lo("[2001:db8:ffff::b2]:8750", 1, 1)},
 				Site: []byte("b"), Preference: 100, Authority: own, Expiry: vecExpiry, Sequence: 1},
@@ -362,6 +362,11 @@ func TestVerifyRefuses(t *testing.T) {
 		{"a grant of a role not known", sign(func(t *Table) { t.Grants[0].Role = 9 }), owner, vecNetwork, at, 0, ErrAuthority},
 		{"a grant by evidence not read", sign(func(t *Table) { t.Grants[0].Evidence = EvidenceAttestation }), owner, vecNetwork, at, 0, ErrAuthority},
 		{"evidence bytes with kind 1", sign(func(t *Table) { t.Routes[0].Authority = []Authority{{Kind: 1, Evidence: []byte{1}}} }), owner, vecNetwork, at, 0, ErrField},
+		{"a route in a site its grant does not name", sign(func(t *Table) { t.Routes[0].Site = []byte("a") }), owner, vecNetwork, at, 0, ErrSite},
+		{"a route in a site under a grant that names none", sign(func(t *Table) { t.Grants[0].Site = nil }), owner, vecNetwork, at, 0, ErrSite},
+		{"a route that names no site under a grant that names one", sign(func(t *Table) { t.Routes[0].Site = nil }), owner, vecNetwork, at, 0, ErrSite},
+		{"a grant's site past 32 bytes", raw(with(5, arr(mp(map[uint64][]byte{0: bs([]byte("gwg\x01")), 1: bs(vecNetwork[:]), 2: bs(a[:]),
+			3: arr(pfx("2001:db8:a::/48", 64)), 4: u(1), 5: u(1), 6: bs(nil), 8: u(vecExpiry), 9: u(1), 10: bs(make([]byte, 33))})))), owner, vecNetwork, at, 0, nil},
 		{"a key that must be understood", raw(with(64, u(1))), owner, vecNetwork, at, 0, ErrCritical},
 		{"grants out of order", raw(with(5, arr(g2, g1))), owner, vecNetwork, at, 0, record.ErrList},
 		{"a grant twice", raw(with(5, arr(g1, g1))), owner, vecNetwork, at, 0, record.ErrList},

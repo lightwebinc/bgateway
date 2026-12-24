@@ -27,6 +27,9 @@ func agreement(p *vrec.Peering) *fwd.Peering {
 	for _, ip := range p.Import {
 		a.Import = append(a.Import, ip.Prefix)
 	}
+	for _, ep := range p.Export {
+		a.Export = append(a.Export, ep.Prefix)
+	}
 	return a
 }
 
@@ -143,6 +146,9 @@ func (s *Source) pairs(st *vrec.State, now time.Time) (out []fwd.Peering, usable
 		}
 		for _, ip := range ours.Import {
 			pair.Import = append(pair.Import, ip.Prefix)
+		}
+		for _, ep := range ours.Export {
+			pair.Export = append(pair.Export, ep.Prefix)
 		}
 		if why := s.clash(ours, theirs, now); why != "" {
 			// The table holds it too, marked: a border counts what it

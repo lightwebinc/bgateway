@@ -58,15 +58,15 @@ const (
 )
 
 func (p *peered) ours(seq uint64, exp time.Time, imports ...string) []byte {
-	return p.owner.Carry(p.t, rectest.Peering(p.net.ID, p.y.ID, imports, [][33]byte{p.b.ID}, seq, exp))
+	return p.owner.Carry(p.t, rectest.Peering(p.net.ID, p.y.ID, imports, []string{p.pa, p.pb}, [][33]byte{p.b.ID}, seq, exp))
 }
 
 func (p *peered) yours(imports ...string) *vrec.Peering {
-	return rectest.Peering(p.y.ID, p.net.ID, imports, [][33]byte{p.b.ID}, 1, p.later)
+	return rectest.Peering(p.y.ID, p.net.ID, imports, []string{impY}, [][33]byte{p.b.ID}, 1, p.later)
 }
 
 func (p *peered) border(seq uint64, role uint8) []byte {
-	g := rectest.Grant(p.net.ID, p.b.ID, p.pb, 64, seq, p.later)
+	g := rectest.Grant(p.net.ID, p.b.ID, "b", p.pb, 64, seq, p.later)
 	g.Role = role
 	return p.owner.Carry(p.t, g)
 }
@@ -93,7 +93,7 @@ func TestPeeringInForce(t *testing.T) {
 
 	// This network's record alone: the route waits, nothing is in force.
 	s.Take(ctx, p.ours(1, p.later, impY))
-	s.Take(ctx, p.b.Carry(t, rectest.RouteBy(p.net.ID, p.y.ID, p.b.ID, viaB, p.locB, 1, p.later)))
+	s.Take(ctx, p.b.Carry(t, rectest.RouteBy(p.net.ID, p.y.ID, p.b.ID, "b", viaB, p.locB, 1, p.later)))
 	want(t, s, "records_peerings", 1)
 	want(t, s, "records_peerings_in_force", 0)
 	want(t, s, "records_routes_waiting", 1)
@@ -118,16 +118,29 @@ func TestPeeringInForce(t *testing.T) {
 		t.Fatalf("the route by peering is not used: %v", s.Table().Prefixes(time.Now()))
 	}
 
+	// The peer opens only what its export list holds: a route outside it,
+	// or under a record with no export list, is refused, not_exported.
+	p.set(rectest.Peering(p.y.ID, p.net.ID, []string{p.pa}, []string{"2001:db8:c0:1::/64"}, [][33]byte{p.b.ID}, 1, p.later))
+	again()
+	s.Take(ctx, p.b.Carry(t, rectest.RouteBy(p.net.ID, p.y.ID, p.b.ID, "b", viaB, p.locB, 2, p.later)))
+	want(t, s, "records_refused_topic_not_exported", 1)
+	p.set(rectest.Peering(p.y.ID, p.net.ID, []string{p.pa}, nil, [][33]byte{p.b.ID}, 1, p.later))
+	again()
+	s.Take(ctx, p.b.Carry(t, rectest.RouteBy(p.net.ID, p.y.ID, p.b.ID, "b", viaB, p.locB, 3, p.later)))
+	want(t, s, "records_refused_topic_not_exported", 2)
+	p.set(p.yours(p.pa))
+	again()
+
 	// A record of the peer's that names another network gives nothing.
 	var third [32]byte
 	third[0] = 0x99
-	p.set(rectest.Peering(p.y.ID, third, []string{p.pa}, [][33]byte{p.b.ID}, 1, p.later))
+	p.set(rectest.Peering(p.y.ID, third, []string{p.pa}, []string{impY}, [][33]byte{p.b.ID}, 1, p.later))
 	again()
 	if used() {
 		t.Fatal("a record about another network was taken for the peer's record about this one")
 	}
 	// Nor one that names no common border.
-	p.set(rectest.Peering(p.y.ID, p.net.ID, []string{p.pa}, [][33]byte{p.c.ID}, 1, p.later))
+	p.set(rectest.Peering(p.y.ID, p.net.ID, []string{p.pa}, []string{impY}, [][33]byte{p.c.ID}, 1, p.later))
 	again()
 	want(t, s, "records_peerings_in_force", 0)
 	if used() {
@@ -153,12 +166,12 @@ func TestPeeringInForce(t *testing.T) {
 	again()
 	want(t, s, "records_peerings_clash", 0)
 	// And: the import list overlaps a prefix this network has granted.
-	s.Take(ctx, p.owner.Carry(t, rectest.Grant(p.net.ID, p.c.ID, "2001:db8:c0:7::/64", 64, 1, p.later)))
+	s.Take(ctx, p.owner.Carry(t, rectest.Grant(p.net.ID, p.c.ID, "c", "2001:db8:c0:7::/64", 64, 1, p.later)))
 	want(t, s, "records_peerings_clash", 1)
 	if used() {
 		t.Fatal("an import list that overlaps a grant is acted on")
 	}
-	s.Take(ctx, p.owner.Carry(t, rectest.Grant(p.net.ID, p.c.ID, "2001:db8:c0:7::/64", 64, 2, time.Now().Add(-time.Minute))))
+	s.Take(ctx, p.owner.Carry(t, rectest.Grant(p.net.ID, p.c.ID, "c", "2001:db8:c0:7::/64", 64, 2, time.Now().Add(-time.Minute))))
 	want(t, s, "records_peerings_clash", 0)
 	if !used() {
 		t.Fatal("the peering did not come back when the clash ended")
@@ -166,12 +179,12 @@ func TestPeeringInForce(t *testing.T) {
 
 	// And: the import list overlaps what this network imports from another
 	// peer.
-	s.Take(ctx, p.owner.Carry(t, rectest.Peering(p.net.ID, third, []string{"2001:db8:c0:9::/64"}, [][33]byte{p.b.ID}, 1, p.later)))
+	s.Take(ctx, p.owner.Carry(t, rectest.Peering(p.net.ID, third, []string{"2001:db8:c0:9::/64"}, []string{p.pa}, [][33]byte{p.b.ID}, 1, p.later)))
 	want(t, s, "records_peerings_clash", 1)
 	if used() {
 		t.Fatal("an import list that overlaps another peer's is acted on")
 	}
-	s.Take(ctx, p.owner.Carry(t, rectest.Peering(p.net.ID, third, []string{"2001:db8:c0:9::/64"}, [][33]byte{p.b.ID}, 2, time.Now().Add(-time.Minute))))
+	s.Take(ctx, p.owner.Carry(t, rectest.Peering(p.net.ID, third, []string{"2001:db8:c0:9::/64"}, []string{p.pa}, [][33]byte{p.b.ID}, 2, time.Now().Add(-time.Minute))))
 	want(t, s, "records_peerings_clash", 0)
 	if !used() {
 		t.Fatal("the peering did not come back when the other peer's record went")
@@ -205,7 +218,7 @@ func TestPeeringKick(t *testing.T) {
 	p := newPeered(t)
 	h := p.host()
 	h.Must(append(p.base(), p.border(2, vrec.RoleBorder), p.ours(1, p.later, impY),
-		p.b.Carry(t, rectest.RouteBy(p.net.ID, p.y.ID, p.b.ID, viaB, p.locB, 1, p.later)))...)
+		p.b.Carry(t, rectest.RouteBy(p.net.ID, p.y.ID, p.b.ID, "b", viaB, p.locB, 1, p.later)))...)
 	s := p.source(h.URL)
 	if err := s.Start(context.Background()); err != nil {
 		t.Fatal(err)
@@ -253,10 +266,10 @@ func TestPeerWatch(t *testing.T) {
 	hy := rectest.NewHost(t, p.y.Topic, p.y.Proof, p.tr, nil)
 	var third [32]byte
 	third[0] = 0x99
-	about := p.oy.Carry(t, rectest.Peering(p.y.ID, p.net.ID, []string{p.pa}, [][33]byte{p.b.ID}, 1, p.later))
+	about := p.oy.Carry(t, rectest.Peering(p.y.ID, p.net.ID, []string{p.pa}, []string{impY}, [][33]byte{p.b.ID}, 1, p.later))
 	hy.Must(p.oy.Carry(t, rectest.Network(p.y.ID, 1400, 3600, false, 1, p.later)),
-		p.oy.Carry(t, rectest.Grant(p.y.ID, p.c.ID, "2001:db8:c0::/48", 64, 1, p.later)),
-		p.oy.Carry(t, rectest.Peering(p.y.ID, third, []string{p.pa}, [][33]byte{p.b.ID}, 1, p.later)),
+		p.oy.Carry(t, rectest.Grant(p.y.ID, p.c.ID, "", "2001:db8:c0::/48", 64, 1, p.later)),
+		p.oy.Carry(t, rectest.Peering(p.y.ID, third, []string{p.pa}, []string{impY}, [][33]byte{p.b.ID}, 1, p.later)),
 		about)
 	x := p.net.ID
 	watch := func(dir string, owner []byte) *Source {
@@ -304,7 +317,7 @@ func TestPeerWatch(t *testing.T) {
 	}
 
 	// The peer's owner withdraws it.
-	s.Take(ctx, p.oy.Carry(t, rectest.Peering(p.y.ID, x, []string{p.pa}, [][33]byte{p.b.ID}, 2, time.Now().Add(-time.Minute))))
+	s.Take(ctx, p.oy.Carry(t, rectest.Peering(p.y.ID, x, []string{p.pa}, []string{impY}, [][33]byte{p.b.ID}, 2, time.Now().Add(-time.Minute))))
 	if s.Peering(x) != nil || told != 2 {
 		t.Fatalf("the record outlived its withdrawal (told %d times)", told)
 	}

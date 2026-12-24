@@ -456,7 +456,7 @@ func netnsInner(t *testing.T) {
 				if route == "" {
 					route = "2001:db8:" + g.site + "::/64"
 				}
-				out = append(out, owner.Carry(t, rectest.Grant(network, g.p.ID, "2001:db8:"+g.site+"::/48", 64, 1, later)),
+				out = append(out, owner.Carry(t, rectest.Grant(network, g.p.ID, g.site, "2001:db8:"+g.site+"::/48", 64, 1, later)),
 					g.p.Carry(t, rectest.Route(network, g.p.ID, g.site, route, "[2001:db8:ffff::"+g.locator+"]:"+port, 1, later)))
 			}
 			return out

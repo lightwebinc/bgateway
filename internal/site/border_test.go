@@ -39,14 +39,16 @@ type borders struct {
 
 // bstate is what the records say.
 type bstate struct {
-	yz        bool  // Y and Z peer
-	xImportsE bool  // X's owner also lists Z's prefix as one of Y's
-	bxRole    uint8 // bx's role in X; zero is border
-	clash     bool  // X's table holds the peering with Y as one that clashes
-	zImportsA bool  // Z's owner also lists X's prefix as one of Y's
-	byRole    uint8 // by's role in Y; zero is border
-	nMate     bool  // n's routes name by's site
-	yzClash   bool  // Y's table holds the peering with Z as one that clashes
+	yz        bool     // Y and Z peer
+	xImportsE bool     // X's owner also lists Z's prefix as one of Y's
+	bxRole    uint8    // bx's role in X; zero is border
+	clash     bool     // X's table holds the peering with Y as one that clashes
+	zImportsA bool     // Z's owner also lists X's prefix as one of Y's
+	byRole    uint8    // by's role in Y; zero is border
+	nMate     bool     // n's routes name by's site
+	yzClash   bool     // Y's table holds the peering with Z as one that clashes
+	yExport   []string // when set, Y's record about X exports only these
+	yClosed   bool     // Y's record about X has no export list
 }
 
 const (
@@ -87,8 +89,8 @@ func pfx(ss ...string) (out []netip.Prefix) {
 }
 
 // record is one owner's peering record.
-func (f *borders) record(peer [32]byte, imports []string, a, b *gw) *fwd.Peering {
-	return &fwd.Peering{Peer: peer, Import: pfx(imports...), Borders: [][33]byte{a.id, b.id}, Expiry: farAway}
+func (f *borders) record(peer [32]byte, imports, exports []string, a, b *gw) *fwd.Peering {
+	return &fwd.Peering{Peer: peer, Import: pfx(imports...), Export: pfx(exports...), Borders: [][33]byte{a.id, b.id}, Expiry: farAway}
 }
 
 // records are every owner's peering records under a state.
@@ -97,17 +99,25 @@ func (f *borders) records(st bstate) map[[2][32]byte]*fwd.Peering {
 	if st.xImportsE {
 		fromY = append(fromY, "2001:db8:e::/48")
 	}
+	// Each owner exports its own prefixes to the peer.
+	yToX := []string{"2001:db8:b1::/48", "2001:db8:c::/48", "2001:db8:c1::/48", "2001:db8:d0::/48"}
+	switch {
+	case st.yClosed:
+		yToX = nil
+	case st.yExport != nil:
+		yToX = st.yExport
+	}
 	out := map[[2][32]byte]*fwd.Peering{
-		{f.x, f.y}: f.record(f.y, fromY, f.bx, f.by),
-		{f.y, f.x}: f.record(f.x, []string{"2001:db8:a::/48", "2001:db8:b0::/48"}, f.bx, f.by),
+		{f.x, f.y}: f.record(f.y, fromY, []string{"2001:db8:a::/48", "2001:db8:b0::/48"}, f.bx, f.by),
+		{f.y, f.x}: f.record(f.x, []string{"2001:db8:a::/48", "2001:db8:b0::/48"}, yToX, f.bx, f.by),
 	}
 	if st.yz {
-		out[[2][32]byte{f.y, f.z}] = f.record(f.z, []string{"2001:db8:e::/48"}, f.cy, f.cz)
+		out[[2][32]byte{f.y, f.z}] = f.record(f.z, []string{"2001:db8:e::/48"}, []string{"2001:db8:b1::/48", "2001:db8:c::/48", "2001:db8:c1::/48", "2001:db8:d0::/48"}, f.cy, f.cz)
 		fromYtoZ := []string{"2001:db8:c::/48"}
 		if st.zImportsA {
 			fromYtoZ = append(fromYtoZ, "2001:db8:a::/48")
 		}
-		out[[2][32]byte{f.z, f.y}] = f.record(f.y, fromYtoZ, f.cy, f.cz)
+		out[[2][32]byte{f.z, f.y}] = f.record(f.y, fromYtoZ, []string{"2001:db8:d1::/48", "2001:db8:e::/48"}, f.cy, f.cz)
 	}
 	return out
 }
@@ -664,4 +674,27 @@ func TestPeeringRefusals(t *testing.T) {
 		t.Fatalf("Y's queue bound: out_queue_full %d in Y, %d in X; cross_out %d, cross_in %d",
 			cnt(&y.OutQueueFull), cnt(&x.OutQueueFull), cnt(&x.CrossOut), cnt(&y.CrossIn))
 	}
+}
+
+// Y's owner opens to X only its export list: a destination outside it does
+// not cross, and a record with no export list lets nothing cross.
+func TestPeeringExport(t *testing.T) {
+	f := peering(t, bstate{}, nil)
+	x := &f.bx.n.Counters
+	f.m.n.Out(udp(mA, nC, 1, 100))
+	one(t, "the packet in Y", f.n.dev)
+
+	for i, st := range []bstate{{yExport: []string{"2001:db8:c1::/48"}}, {yClosed: true}} {
+		f.held(f.y, f.x, f.records(st)[[2][32]byte{f.y, f.x}])
+		f.m.n.Out(udp(mA, nC, uint16(10+i), 100)) //nolint:gosec // a small count
+		wait(t, "the packet refused", func() bool { return cnt(&x.CrossNotExported) == uint64(i+1) })
+		quiet(t, "a destination Y does not export", f.n.dev)
+	}
+	if cnt(&x.CrossOut) != 1 {
+		t.Fatalf("cross_out %d", cnt(&x.CrossOut))
+	}
+	// Opened again: it crosses.
+	f.held(f.y, f.x, f.records(bstate{})[[2][32]byte{f.y, f.x}])
+	f.m.n.Out(udp(mA, nC, 20, 100))
+	one(t, "the packet in Y once exported", f.n.dev)
 }

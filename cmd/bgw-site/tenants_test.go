@@ -95,7 +95,7 @@ func TestTenantsFailAlone(t *testing.T) {
 	rid := objfmt.TopicID(topics["red"])
 	soon := time.Now().Add(12 * time.Second)
 	base := [][]byte{pr.Carry(t, rectest.Network(rid, 1280, 3600, true, 1, time.Now().Add(time.Hour))),
-		pr.Carry(t, rectest.Grant(rid, pr.ID, prefix, 64, 1, soon)),
+		pr.Carry(t, rectest.Grant(rid, pr.ID, "a", prefix, 64, 1, soon)),
 		pr.Carry(t, rectest.Route(rid, pr.ID, "a", route, listen["red"], 1, soon))}
 	doneR()
 	hs := x.hosts(2, topics["red"], proofs["red"], headers)

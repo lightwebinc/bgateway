@@ -64,31 +64,31 @@ func TestPeeringGateways(t *testing.T) {
 	lm, ln, lbx, lby := freePort(t), freePort(t), freePort(t), freePort(t)
 	later, past := time.Now().Add(time.Hour), time.Now().Add(-time.Minute)
 	idX, idY := objfmt.TopicID(tx), objfmt.TopicID(ty)
-	border := func(owner *rectest.Party, net [32]byte, p *rectest.Party, prefix string) []byte {
-		g := rectest.Grant(net, p.ID, prefix, 64, 1, later)
+	border := func(owner *rectest.Party, net [32]byte, p *rectest.Party, site, prefix string) []byte {
+		g := rectest.Grant(net, p.ID, site, prefix, 64, 1, later)
 		g.Role = vrec.RoleBorder
 		return owner.Carry(t, g)
 	}
 	borders := [][33]byte{pbx.ID, pby.ID}
 	recsX := [][]byte{
 		pm.Carry(t, rectest.Network(idX, 1280, 3600, false, 1, later)),
-		pm.Carry(t, rectest.Grant(idX, pm.ID, "2001:db8:a::/48", 64, 1, later)),
-		border(pm, idX, pbx, "2001:db8:b0::/48"),
-		pm.Carry(t, rectest.Peering(idX, idY, []string{"2001:db8:c::/48"}, borders, 1, later)),
+		pm.Carry(t, rectest.Grant(idX, pm.ID, "xm", "2001:db8:a::/48", 64, 1, later)),
+		border(pm, idX, pbx, "xb", "2001:db8:b0::/48"),
+		pm.Carry(t, rectest.Peering(idX, idY, []string{"2001:db8:c::/48"}, []string{"2001:db8:a::/48", "2001:db8:b0::/48"}, borders, 1, later)),
 		pm.Carry(t, rectest.Route(idX, pm.ID, "xm", "2001:db8:a::/64", lm, 1, later)),
 		pbx.Carry(t, rectest.Route(idX, pbx.ID, "xb", "2001:db8:b0::/64", lbx, 1, later)),
-		pbx.Carry(t, rectest.RouteBy(idX, idY, pbx.ID, "2001:db8:c::/64", lbx, 1, later)),
+		pbx.Carry(t, rectest.RouteBy(idX, idY, pbx.ID, "xb", "2001:db8:c::/64", lbx, 1, later)),
 	}
 	recsY := [][]byte{
 		pn.Carry(t, rectest.Network(idY, 1280, 3600, false, 1, later)),
-		pn.Carry(t, rectest.Grant(idY, pn.ID, "2001:db8:c::/48", 64, 1, later)),
-		border(pn, idY, pby, "2001:db8:b1::/48"),
-		pn.Carry(t, rectest.Peering(idY, idX, []string{"2001:db8:a::/48"}, borders, 1, later)),
+		pn.Carry(t, rectest.Grant(idY, pn.ID, "yn", "2001:db8:c::/48", 64, 1, later)),
+		border(pn, idY, pby, "yb", "2001:db8:b1::/48"),
+		pn.Carry(t, rectest.Peering(idY, idX, []string{"2001:db8:a::/48"}, []string{"2001:db8:b1::/48", "2001:db8:c::/48"}, borders, 1, later)),
 		pn.Carry(t, rectest.Route(idY, pn.ID, "yn", "2001:db8:c::/64", ln, 1, later)),
 		pby.Carry(t, rectest.Route(idY, pby.ID, "yb", "2001:db8:b1::/64", lby, 1, later)),
-		pby.Carry(t, rectest.RouteBy(idY, idX, pby.ID, "2001:db8:a::/64", lby, 1, later)),
+		pby.Carry(t, rectest.RouteBy(idY, idX, pby.ID, "yb", "2001:db8:a::/64", lby, 1, later)),
 	}
-	withdrawY := pn.Carry(t, rectest.Peering(idY, idX, []string{"2001:db8:a::/48"}, borders, 2, past))
+	withdrawY := pn.Carry(t, rectest.Peering(idY, idX, []string{"2001:db8:a::/48"}, []string{"2001:db8:b1::/48", "2001:db8:c::/48"}, borders, 2, past))
 	doneM()
 	doneN()
 	doneBX()

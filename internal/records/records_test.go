@@ -47,8 +47,21 @@ func newRig(t *testing.T) *rig {
 
 func (r *rig) host() *rectest.Host { return rectest.NewHost(r.t, r.net.Topic, r.net.Proof, r.tr, nil) }
 
+// grant names the site each party's routes name: a, b or c.
 func (r *rig) grant(p *rectest.Party, prefix string, seq uint64, exp time.Time) []byte {
-	return r.owner.Carry(r.t, rectest.Grant(r.net.ID, p.ID, prefix, 64, seq, exp))
+	return r.owner.Carry(r.t, rectest.Grant(r.net.ID, p.ID, r.siteOf(p), prefix, 64, seq, exp))
+}
+
+func (r *rig) siteOf(p *rectest.Party) string {
+	switch p {
+	case r.a:
+		return "a"
+	case r.b:
+		return "b"
+	case r.c:
+		return "c"
+	}
+	return ""
 }
 
 func (r *rig) route(p *rectest.Party, site, prefix, loc string, seq uint64, exp time.Time) []byte {
@@ -423,6 +436,9 @@ func TestTopicAndMend(t *testing.T) {
 		t.Fatal("a table from a refused record")
 	}
 	s.Take(ctx, grantC)
+	// A route that names a site other than its grant's: refused, wrong_site.
+	s.Take(ctx, r.route(r.c, "b", r.prefC.String(), r.locC, 1, r.later))
+	want(t, s, "records_refused_topic_wrong_site", 1)
 	if len(got) != 1 || !got[0].Member(r.c.ID, time.Now()) || peer(got[0], r.c.ID) != nil {
 		t.Fatalf("after c's grant: %d tables", len(got))
 	}

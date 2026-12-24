@@ -24,12 +24,3 @@ jobs:
       gofmt: true
       tidy-check: true
       licences-check: true
-      # bvpc is a private module of this organization: the job mints a
-      # read-only token for that one repository, and GOPRIVATE names only
-      # it, so every public module still comes through the proxy and the
-      # checksum database.
-      private-modules: bvpc
-    secrets:
-      # A GitHub App installed on lightwebinc/bvpc with Contents read.
-      private-modules-app-id: ${{ secrets.PRIVATE_MODULES_APP_ID }}
-      private-modules-app-key: ${{ secrets.PRIVATE_MODULES_APP_KEY }}

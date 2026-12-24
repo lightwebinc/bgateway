@@ -28,6 +28,9 @@ import (
 //   - the destination is inside a prefix X imports from Y;
 //   - the source is its signer's own in X (inside a grant of X, never a
 //     prefix X itself imports), and inside a prefix Y imports from X;
+//   - the destination is inside a prefix Y exports to X: Y's peering
+//     record has an export list, and one without lets nothing cross
+//     (bvpc vrec.Crosses);
 //   - the destination is Y's own: Y's table reaches it by a grant, not by a
 //     prefix Y imports from a third network.
 //
@@ -136,6 +139,12 @@ func (n *Network) cross(o *Network, signer [33]byte, pkt []byte, in packet.Info,
 		// a third network's. Every route by peering lies inside such a
 		// prefix, so this one test covers them all.
 		c.CrossTransit.Add(1)
+		return false
+	}
+	if !ay.Exports(in.Dst) {
+		// The far owner opens only its export list to this network: with
+		// none, nothing crosses (vrec.Crosses, ErrExport).
+		c.CrossNotExported.Add(1)
 		return false
 	}
 	out := bytes.Clone(pkt)

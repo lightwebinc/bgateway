@@ -157,7 +157,7 @@ func TestRecordsGateways(t *testing.T) {
 	later, past := time.Now().Add(time.Hour), time.Now().Add(-time.Minute)
 	id := objfmt.TopicID(topic)
 	grant := func(p *rectest.Party, site string, seq uint64, exp time.Time) []byte {
-		return pa.Carry(t, rectest.Grant(id, p.ID, "2001:db8:"+site+"::/48", 64, seq, exp))
+		return pa.Carry(t, rectest.Grant(id, p.ID, site, "2001:db8:"+site+"::/48", 64, seq, exp))
 	}
 	route := func(p *rectest.Party, site, loc string, seq uint64, exp time.Time) []byte {
 		return p.Carry(t, rectest.Route(id, p.ID, site, "2001:db8:"+site+"::/64", loc, seq, exp))
@@ -395,7 +395,7 @@ func TestRecordsOwnerBarsTopic(t *testing.T) {
 		return pa.Carry(t, rectest.Network(id, size, 3600, clearTopic, seq, later))
 	}
 	closed, opened, tooBigClosed, tooBigOpen := record(1280, false, 1), record(1280, true, 2), record(1400, false, 3), record(1400, true, 4)
-	base := [][]byte{closed, pa.Carry(t, rectest.Grant(id, pa.ID, "2001:db8:a::/48", 64, 1, later)),
+	base := [][]byte{closed, pa.Carry(t, rectest.Grant(id, pa.ID, "a", "2001:db8:a::/48", 64, 1, later)),
 		pa.Carry(t, rectest.Route(id, pa.ID, "a", "2001:db8:a::/64", la, 1, later))}
 	// Signed now, while the home is free: it ends half a minute from here.
 	brief := pa.Carry(t, rectest.Network(id, 1280, 3600, true, 5, time.Now().Add(30*time.Second)))

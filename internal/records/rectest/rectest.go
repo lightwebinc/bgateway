@@ -174,9 +174,14 @@ func Network(network [32]byte, size uint16, period uint32, clearTopic bool, seq 
 		SizeLimit: size, Period: period, ClearTopic: clearTopic, Expiry: uint64(expiry.Unix()), Sequence: seq} //nolint:gosec // a test's time
 }
 
-// Grant is the owner's grant of one prefix to a gateway.
-func Grant(network [32]byte, member [33]byte, prefix string, maxLen int, seq uint64, expiry time.Time) *vrec.Grant {
-	return &vrec.Grant{Network: network, Member: member, Prefixes: []vrec.Prefix{{Prefix: netip.MustParsePrefix(prefix), MaxLen: maxLen}},
+// Grant is the owner's grant of one prefix to a gateway, in a site; ""
+// names none.
+func Grant(network [32]byte, member [33]byte, site, prefix string, maxLen int, seq uint64, expiry time.Time) *vrec.Grant {
+	var s []byte
+	if site != "" {
+		s = []byte(site)
+	}
+	return &vrec.Grant{Network: network, Member: member, Site: s, Prefixes: []vrec.Prefix{{Prefix: netip.MustParsePrefix(prefix), MaxLen: maxLen}},
 		Role: vrec.RoleGateway, Evidence: vrec.EvidenceGrant, Expiry: uint64(expiry.Unix()), Sequence: seq} //nolint:gosec // a test's time
 }
 
@@ -316,11 +321,15 @@ func (h *Host) Must(proofs ...[]byte) {
 }
 
 // Peering is the owner's peering record about another network: the
-// prefixes of the peer it accepts and the border gateways it names.
-func Peering(network, peer [32]byte, imports []string, borders [][33]byte, seq uint64, expiry time.Time) *vrec.Peering {
+// prefixes of the peer it accepts, its own prefixes it opens to the peer
+// (none is closed) and the border gateways it names.
+func Peering(network, peer [32]byte, imports, exports []string, borders [][33]byte, seq uint64, expiry time.Time) *vrec.Peering {
 	p := &vrec.Peering{Network: network, Peer: peer, Borders: slices.Clone(borders), Expiry: uint64(expiry.Unix()), Sequence: seq} //nolint:gosec // a test's time
 	for _, s := range imports {
 		p.Import = append(p.Import, vrec.Prefix{Prefix: netip.MustParsePrefix(s), MaxLen: 64})
+	}
+	for _, s := range exports {
+		p.Export = append(p.Export, vrec.Prefix{Prefix: netip.MustParsePrefix(s), MaxLen: 64})
 	}
 	// Lists travel in ascending order.
 	slices.SortFunc(p.Borders, func(a, b [33]byte) int { return bytes.Compare(a[:], b[:]) })
@@ -328,9 +337,9 @@ func Peering(network, peer [32]byte, imports []string, borders [][33]byte, seq u
 }
 
 // RouteBy is a border gateway's route record for one prefix of a peer
-// network, by peering, at one locator.
-func RouteBy(network, peer [32]byte, gateway [33]byte, prefix, locator string, seq uint64, expiry time.Time) *vrec.Route {
-	r := Route(network, gateway, "", prefix, locator, seq, expiry)
+// network, by peering, at one locator, in the site of its grant.
+func RouteBy(network, peer [32]byte, gateway [33]byte, site, prefix, locator string, seq uint64, expiry time.Time) *vrec.Route {
+	r := Route(network, gateway, site, prefix, locator, seq, expiry)
 	r.Authority = []vrec.Authority{{Kind: vrec.EvidencePeering, Evidence: peer[:]}}
 	return r
 }

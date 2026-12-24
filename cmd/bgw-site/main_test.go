@@ -151,7 +151,7 @@ func table(seq uint64, members ...member) m {
 	exp := time.Now().Add(24 * time.Hour).UTC().Format(time.RFC3339)
 	var gs, rs []m
 	for _, mb := range members {
-		gs = append(gs, m{"member": mb.id, "prefixes": []m{{"prefix": mb.grant, "max_length": 64}}, "role": 1, "evidence": 1, "expiry": exp, "sequence": 1})
+		gs = append(gs, m{"member": mb.id, "site": mb.site, "prefixes": []m{{"prefix": mb.grant, "max_length": 64}}, "role": 1, "evidence": 1, "expiry": exp, "sequence": 1})
 		rs = append(rs, m{"gateway": mb.id, "site": mb.site, "prefixes": []string{mb.route}, "expiry": exp, "sequence": 1,
 			"locators": []m{{"address": mb.locator, "priority": 1, "weight": 1, "transport": 1}}})
 	}

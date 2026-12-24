@@ -129,6 +129,8 @@ var (
 	ErrSequence = errors.New("grants: a lower sequence than the last one taken")
 	// ErrAuthority is a route with a prefix no grant of the file covers.
 	ErrAuthority = errors.New("grants: a route without prefix authority")
+	// ErrSite: a route names a site its grant does not (bvpc vrec.ErrSite).
+	ErrSite = errors.New("grants: a route in a site its grant does not name")
 )
 
 // Prefix is one prefix of either family. MaxLen is read in a grant only:
@@ -154,7 +156,10 @@ type Grant struct {
 	HasAS    bool
 	Expiry   uint64 // unix seconds
 	Sequence uint64
-	Extra    cbor.Map
+	// Site is the site the member's gateway belongs to: a route of its may
+	// name only this site, and with none, no site. Empty is none.
+	Site  []byte
+	Extra cbor.Map
 }
 
 // Locator is one outer address a gateway is reached at.
@@ -333,6 +338,8 @@ func (g *Grant) value() (cbor.Value, error) {
 		return nil, fmt.Errorf("%w: a grant needs an expiry and a sequence", ErrField)
 	case !g.HasAS && g.AS != 0:
 		return nil, fmt.Errorf("%w: an AS number that is not marked as given", ErrField)
+	case len(g.Site) > MaxSite:
+		return nil, fmt.Errorf("%w: a site of %d bytes", ErrField, len(g.Site))
 	}
 	m := cbor.Map{kv(0, []byte(MagicGrant)), kv(1, g.Network[:]), kv(2, g.Member[:]), kv(3, ps),
 		kv(4, uint64(g.Role)), kv(5, uint64(g.Evidence)), kv(6, bytes.Clone(nonNil(g.EvidenceData))),
@@ -340,7 +347,10 @@ func (g *Grant) value() (cbor.Value, error) {
 	if g.HasAS {
 		m = append(m, kv(7, uint64(g.AS)))
 	}
-	return withExtra(m, g.Extra, 9)
+	if len(g.Site) > 0 {
+		m = append(m, kv(10, bytes.Clone(g.Site)))
+	}
+	return withExtra(m, g.Extra, 10)
 }
 
 func nonNil(b []byte) []byte {
@@ -569,7 +579,8 @@ func Open(file []byte) (*Envelope, error) {
 // evidence bytes; its sequence is at least minSequence; every prefix of every
 // route lies inside a prefix an owner's grant (evidence kind 1, role
 // gateway) of the file gives that route's gateway, no longer than the
-// grant's maximum length, and the route shows evidence kind 1.
+// grant's maximum length, and the route shows evidence kind 1; and the
+// route names the site of that grant, or neither names one (ErrSite).
 //
 // Expired grants and routes do not refuse the file: they grant and reach
 // nothing (Grant.Expiry, Route.Expiry), which the caller holds them to.
@@ -656,14 +667,24 @@ func (t *Table) covered(r *Route) error {
 		return fmt.Errorf("%w: gateway %x shows no evidence of kind 1", ErrAuthority, r.Gateway[:8])
 	}
 	for _, p := range r.Prefixes {
+		var other *Grant
 		ok := false
 		for i := range t.Grants {
 			if g := &t.Grants[i]; g.Member == r.Gateway && g.Covers(p.Prefix) {
-				ok = true
-				break
+				if bytes.Equal(g.Site, r.Site) {
+					ok = true
+					break
+				}
+				other = g
 			}
 		}
-		if !ok {
+		switch {
+		case ok:
+		case other != nil:
+			// The same rule as bvpc's: the route's site is its grant's, or
+			// neither names one.
+			return fmt.Errorf("%w: the route of %x names the site %q and its grant names %q", ErrSite, r.Gateway[:8], r.Site, other.Site)
+		default:
 			return fmt.Errorf("%w: no grant gives %x the prefix %v", ErrAuthority, r.Gateway[:8], p.Prefix)
 		}
 	}

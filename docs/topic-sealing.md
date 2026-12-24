@@ -16,41 +16,41 @@ before this construction was built.
 | # | Fact | Where |
 |---|---|---|
 | A1 | Suite 1 is the only suite. Its salt is `bgateway seal v1`; the key is one HKDF-Expand block over suite, both one-time keys, both identities and the network | `internal/seal/seal.go:25`, `:28`, `:143`, `:148-155` |
-| A2 | The cipher is AES-256-GCM with the standard 12-byte nonce and 16-byte tag | `internal/seal/seal.go:161-166`, `internal/record/batch.go:60` |
+| A2 | The cipher is AES-256-GCM with the standard 12-byte nonce and 16-byte tag | `internal/seal/seal.go:161-166`, `internal/record/batch.go:65` |
 | A3 | The nonce is 4 zero bytes, then `seq` as 8 bytes | `internal/seal/seal.go:187-191` |
 | A4 | The associated data is magic, publisher, network, payload type, suite, key reference. `seq` is not in it: it is the nonce | `internal/seal/seal.go:178-185` |
 | A5 | A key cannot be cleared: `Forget` drops the cipher and leaves its copy of the key to the collector. `Zero` on a scalar is best effort | `internal/seal/seal.go:66-73`, `:172-174` |
-| A6 | The batch record has suite (0 to 255), key reference (0 to 64 bytes) and `seq` (1 or more; 0 is refused) | `internal/record/batch.go:19-25`, `:55`, `:111` |
-| A7 | A record of a suite the reader does not know still decodes: the suite switch has no default | `internal/record/batch.go:123-138` |
-| A8 | Payload type 3 is kept for the handover and has no code. Type 4 is the probe. An offer is never sealed, a probe always | `internal/record/batch.go:68-70`, `:139-144` |
-| A9 | A site gateway has one `seq` count for a network. Every link and the topic's publisher draw from it with an atomic add | `internal/site/site.go:384`, `:571`, `:601`; `internal/link/link.go:1019-1022`; `internal/pubsink/publisher.go:207-209` |
-| A10 | The count lives in memory in the `Network` value and starts at 0 with it. It is never written to disk, so `seq` starts again at 1 after every start | `internal/site/site.go:384`, `:513` |
-| A11 | The publisher is used from one goroutine (`topicLoop`); it takes one `seq` for one batch | `internal/pubsink/publisher.go:109`, `internal/site/site.go:1616-1636` |
-| A12 | On a link the stamp is recorded as used first; the body is opened after. A body that does not open is `unopened`, and its stamp is used | `internal/link/link.go:1325-1332`, `:1336-1355`, `:1493-1497` |
-| A13 | On the topic the record is judged before the stamp: network, payload type, suite and, for a clear body, the packets. Each of those refusals leaves the stamp unused | `internal/fabric/fabric.go:345-360`, stamp at `:395` |
-| A14 | On the topic any suite but 0 is refused as `sealed`, and any payload type but 1 as `type`, both before the stamp | `internal/fabric/fabric.go:352-355` |
-| A15 | The topic's checker and publisher are made only when the operator allows clear traffic | `internal/site/site.go:542-544` |
-| A16 | A topic batch is admitted on the grant first (claimed key, before any signature), then stamped, then judged by the group (`topic_not_member`) | `internal/site/site.go:557`, `:1767-1774` |
-| A17 | `Member` is a live grant and, when the group is read, the group. `Members` lists them | `internal/site/site.go:677-691` |
-| A18 | A group state is used for at most one period after the read that proved it began | `internal/members/members.go:221-228`, `cmd/bgw-site/main.go:848` |
-| A19 | A link is made to a gateway of another site that has a route with a locator of transport `link`, and only while this gateway holds a grant. Gateways of this gateway's own site get no link. The group is not asked | `internal/fwd/fwd.go:220`, `:232-243`, `:276-280`; `docs/site.md:582` |
-| A20 | A link carries a batch only when it is proven on the running stream | `internal/site/site.go:359-361`, `internal/link/link.go:668-672` |
-| A21 | A link takes carriers from its peer only | `internal/link/link.go:1288-1291` |
-| A22 | Before a link's verifier sees a carrier, the site screens it: another network's, or packets in the clear, are dropped with the stamp untouched. Packets under any other suite pass | `internal/site/site.go:1129-1142` |
-| A23 | On a link a payload type that is not known is `skipped`, after its stamp was recorded | `internal/link/link.go:1346-1355` |
-| A24 | An offer lasts two periods; its private key is held until it ends. The sender's own one-time key for a peer's offer is held until a later offer is taken or the offer ends | `internal/link/link.go:1035`, `:869-879`, `:233`, `:1454-1455` |
-| A25 | Every batch written to a link moves the time of the last write. A probe is sent only when nothing was written for one probe interval (30 s by default) | `internal/link/link.go:940`, `:731`, `:68` |
-| A26 | A sealed batch that opens under a key of this gateway's is a sign of life | `internal/link/link.go:1543-1549` |
-| A27 | The link's clock allowance is one minute; its housekeeping runs every second; a period under two minutes is refused | `internal/link/link.go:36`, `:61`; `internal/site/site.go:636` |
-| A28 | A new period from the network record holds on a link from that link's next offer | `internal/link/link.go:424-428`, `internal/site/site.go:651-668` |
-| A29 | The control topic's records are handed to their taker before any check of the data topic | `internal/site/site.go:1746-1754` |
-| A30 | The meter counts the inner packets of link batches. Topic deliveries are counted on no link | `internal/site/site.go:1604`, `:1775`, `:1833` |
-| A31 | Topic batches are built with no padding | `internal/fabric/fabric.go:442` |
+| A6 | The batch record has suite (0 to 255), key reference (0 to 64 bytes) and `seq` (1 or more; 0 is refused) | `internal/record/batch.go:19-23`, `:55`, `:121` |
+| A7 | A record of a suite the reader does not know still decodes: the suite switch has no default | `internal/record/batch.go:133-157` |
+| A8 | Payload type 3 is kept for the handover and has no code. Type 4 is the probe. An offer is never sealed, a probe always | `internal/record/batch.go:73-78`, `:159-167` |
+| A9 | A site gateway has one `seq` count for a network. Every link and the topic's publisher draw from it with an atomic add | `internal/site/site.go:473`, `:721`, `:763`; `internal/link/link.go:1205-1208`; `internal/pubsink/publisher.go:246-248` |
+| A10 | The count lives in memory in the `Network` value and starts at 0 with it. It is never written to disk, so `seq` starts again at 1 after every start | `internal/site/site.go:473`, `:637` |
+| A11 | The publisher is used from one goroutine (`topicLoop`); it takes one `seq` for one batch | `internal/pubsink/publisher.go:108-109`, `internal/site/site.go:1894-1921` |
+| A12 | On a link the stamp is recorded as used first; the body is opened after. A body that does not open is `unopened`, and its stamp is used | `internal/link/link.go:1620-1629`, `:1782-1797`, `:1845-1852` |
+| A13 | On the topic the record is judged before the stamp: network, payload type, suite and, for a clear body, the packets. Each of those refusals leaves the stamp unused | `internal/fabric/fabric.go:371-406`, stamp at `:465` |
+| A14 | On the topic any suite but 0 is refused as `sealed`, and any payload type but 1 as `type`, both before the stamp | `internal/fabric/fabric.go:380-406` |
+| A15 | The topic's checker and publisher are made only when the operator allows clear traffic | `internal/site/site.go:684-708` |
+| A16 | A topic batch is admitted on the grant first (claimed key, before any signature), then stamped, then judged by the group (`topic_not_member`) | `internal/site/site.go:692-698`, `:2061-2065` |
+| A17 | `Member` is a live grant and, when the group is read, the group. `Members` lists them | `internal/site/site.go:842-857` |
+| A18 | A group state is used for at most one period after the read that proved it began | `internal/members/members.go:218-228`, `cmd/bgw-site/main.go:1048` |
+| A19 | A link is made to a gateway of another site that has a route with a locator of transport `link`, and only while this gateway holds a grant. Gateways of this gateway's own site get no link. The group is not asked | `internal/fwd/fwd.go:325-328`, `:330-337`, `:375-379`; `docs/site.md:371-373` |
+| A20 | A link carries a batch only when it is proven on the running stream | `internal/site/site.go:448-450`, `internal/link/link.go:763-767` |
+| A21 | A link takes carriers from its peer only | `internal/link/link.go:1580-1583` |
+| A22 | Before a link's verifier sees a carrier, the site screens it: another network's, or packets in the clear, are dropped with the stamp untouched. Packets under any other suite pass | `internal/site/site.go:1389-1411` |
+| A23 | On a link a payload type that is not known is `skipped`, after its stamp was recorded | `internal/link/link.go:1642-1654` |
+| A24 | An offer lasts two periods; its private key is held until it ends. The sender's own one-time key for a peer's offer is held until a later offer is taken or the offer ends | `internal/link/link.go:1155`, `:1037-1043`, `:1755`, `:1045-1051` |
+| A25 | Every batch written to a link moves the time of the last write. A probe is sent only when nothing was written for one probe interval (30 s by default) | `internal/link/link.go:1125`, `:836`, `:69` |
+| A26 | A sealed batch that opens under a key of this gateway's is a sign of life | `internal/link/link.go:1845-1851` |
+| A27 | The link's clock allowance is one minute; its housekeeping runs every second; a period under two minutes is refused | `internal/link/link.go:37`, `:62`; `internal/site/site.go:802-803` |
+| A28 | A new period from the network record holds on a link from that link's next offer | `internal/link/link.go:507-514`, `internal/site/site.go:818-836` |
+| A29 | The control topic's records are handed to their taker before any check of the data topic | `internal/site/site.go:2033-2045` |
+| A30 | The meter counts the inner packets of link batches. Topic deliveries are counted on no link | `internal/site/site.go:1882`, `:2067`, `:760` |
+| A31 | Topic batches are built with no padding | `internal/fabric/fabric.go:526` |
 | A32 | The suite 1 vector comes from a Python script that shares no code with the package | `internal/seal/testdata/vector.py:1-3`, `internal/seal/seal_test.go:20-27` |
 | A33 | The static file vector comes from a second CBOR encoder written by hand in the test | `internal/grants/grants_test.go:45` |
-| A34 | A stamp is recorded when it is taken and reaches the disk every 100 ms; packets are not held for it | `internal/link/link.go:57`, `internal/fabric/fabric.go:414-416` |
-| A35 | An offer's `not after` is 4 bytes of Unix seconds. The records of bvpc `vrec` hold their expiry as a CBOR unsigned integer of Unix seconds, with no fixed width | `internal/record/body.go:83`, `:110`; bvpc `vrec/vrec.go:214` |
-| A36 | bvpc `vrec` takes a network record's period from 1 to 4,294,967,295 seconds | bvpc `vrec/vrec.go:112`, `vrec/decode.go:406` |
+| A34 | A stamp is recorded when it is taken and reaches the disk every 100 ms; packets are not held for it | `internal/link/link.go:60`, `internal/fabric/fabric.go:483-485` |
+| A35 | An offer's `not after` is 4 bytes of Unix seconds. The records of bvpc `vrec` hold their expiry as a CBOR unsigned integer of Unix seconds, with no fixed width | `internal/record/body.go:101`, `:112`; bvpc `vrec/vrec.go:226` |
+| A36 | bvpc `vrec` takes a network record's period from 1 to 86,400 seconds | bvpc `vrec/vrec.go:115`, `vrec/decode.go:411` |
 | A37 | A gateway's home is locked against a second process on the same host | `internal/realtree/lock_unix.go:20-23` |
 
 ## 2. The suite

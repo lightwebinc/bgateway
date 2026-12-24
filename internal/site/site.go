@@ -394,16 +394,17 @@ type Counters struct {
 
 	// Peering (border.go). Each is counted in the network the packet came
 	// from, but for CrossIn and CrossDelivered.
-	CrossOut       atomic.Uint64 // packets handed to a peer network's table at this gateway
-	CrossIn        atomic.Uint64 // packets taken from a peer network's table: queued for a gateway of this network, or written to its device
-	CrossDelivered atomic.Uint64 // those of CrossIn written to this network's device
-	CrossNoPeering atomic.Uint64 // not crossed: the two peering records are not both in force naming this gateway, or it holds no live grant as a border in both networks
-	CrossClash     atomic.Uint64 // not crossed: the peering's prefixes clash
-	CrossSource    atomic.Uint64 // not crossed: the source is not its signer's own in this network, or is outside what the peer imports
-	CrossTransit   atomic.Uint64 // not crossed: the destination is not the peer's own, but a prefix the peer imports from a third network
-	CrossNoPath    atomic.Uint64 // not crossed: the peer network has no gateway that is up for the destination
-	CrossHopLimit  atomic.Uint64 // not crossed: the hop limit ran out here
-	CrossTooBig    atomic.Uint64 // not crossed: larger than the peer network's inner size limit
+	CrossOut         atomic.Uint64 // packets handed to a peer network's table at this gateway
+	CrossIn          atomic.Uint64 // packets taken from a peer network's table: queued for a gateway of this network, or written to its device
+	CrossDelivered   atomic.Uint64 // those of CrossIn written to this network's device
+	CrossNoPeering   atomic.Uint64 // not crossed: the two peering records are not both in force naming this gateway, or it holds no live grant as a border in both networks
+	CrossClash       atomic.Uint64 // not crossed: the peering's prefixes clash
+	CrossSource      atomic.Uint64 // not crossed: the source is not its signer's own in this network, or is outside what the peer imports
+	CrossNotExported atomic.Uint64 // not crossed: the destination is not in the export list of the peer's record about this network
+	CrossTransit     atomic.Uint64 // not crossed: the destination is not the peer's own, but a prefix the peer imports from a third network
+	CrossNoPath      atomic.Uint64 // not crossed: the peer network has no gateway that is up for the destination
+	CrossHopLimit    atomic.Uint64 // not crossed: the hop limit ran out here
+	CrossTooBig      atomic.Uint64 // not crossed: larger than the peer network's inner size limit
 }
 
 type peer struct {

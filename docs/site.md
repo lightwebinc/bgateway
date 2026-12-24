@@ -62,21 +62,21 @@ What each network has for itself:
 
 | Resource | Bound today | Where |
 |---|---|---|
-| Home, wallet and stamps | one home a network, refused when two networks name one; stamps are handed out under the home's own lock, and a reservation of 32 is written ahead | `cmd/bgw-site/main.go:927`, `internal/realtree/stamps.go:156` |
-| Verifier and record of stamps used | one a network, with one lock a network; about 150 bytes a stamp taken in memory, forgotten at start by `max_age` | `cmd/bgw-site/main.go:1319`, `:1352`, `internal/fabric/fabric.go:205` |
-| Forwarding table and links | one table a network, swapped whole; read on the packet path with no lock | `internal/site/site.go:2172` |
-| Packets queued to send | `bounds.queue` (1,024) for each gateway the network has a link with, and as many for the topic; one more is dropped | `internal/site/site.go:745`, `:737`, `:2229` |
-| Send loops | one goroutine a link and one for the topic; each mints one stamp a batch, one batch at a time | `internal/site/site.go:1824`, `:1861` |
-| Stamps spent | `bounds.stamps_per_second`, on batches, offers, probes, and handovers together; none by default | `internal/site/bounds.go:177`, `:132` |
-| Streams awaited at `link.listen` | 16, and 2 from one source | `internal/site/site.go:1308` |
-| Openings checked at once | 4, with 64 more waiting up to 2 s; the rest are ended unchecked | `internal/site/site.go:1524` |
-| Batches and records checked at once | `bounds.checks` (4), over the carriers that arrive on the network's links, its topic batches and its control records. Each is checked where it is read: on its link's one read loop, on its delivery connection's goroutine, or on the network's one worker for the shared listener | `internal/site/bounds.go:201`, `internal/link/link.go:1666`, `internal/site/site.go:2019` |
+| Home, wallet and stamps | one home a network, refused when two networks name one; stamps are handed out under the home's own lock, and a reservation of 32 is written ahead | `cmd/bgw-site/main.go:558`, `internal/realtree/stamps.go:156` |
+| Verifier and record of stamps used | one a network, with one lock a network; about 150 bytes a stamp taken in memory, forgotten at start by `max_age` | `cmd/bgw-site/main.go:1515-1516`, `:1478-1481`, `internal/fabric/fabric.go:201-205` |
+| Forwarding table and links | one table a network, swapped whole; read on the packet path with no lock | `internal/site/site.go:2209` |
+| Packets queued to send | `bounds.queue` (1,024) for each gateway the network has a link with, and as many for the topic; one more is dropped | `internal/site/site.go:734`, `:726`, `:2274-2278` |
+| Send loops | one goroutine a link and one for the topic; each mints one stamp a batch, one batch at a time | `internal/site/site.go:1857`, `:1894` |
+| Stamps spent | `bounds.stamps_per_second`, on batches, offers, probes, and handovers together; none by default | `internal/site/bounds.go:183`, `:138` |
+| Streams awaited at `link.listen` | 16, and 2 from one source | `internal/site/site.go:1353-1355` |
+| Openings checked at once | 4, with 64 more waiting up to 2 s; the rest are ended unchecked | `internal/site/site.go:1554-1560` |
+| Batches and records checked at once | `bounds.checks` (4), over the carriers that arrive on the network's links, its topic batches and its control records. Each is checked where it is read: on its link's one read loop, on its delivery connection's goroutine, or on the network's one worker for the shared listener | `internal/site/bounds.go:207`, `internal/link/link.go:1616-1620`, `internal/site/site.go:2051` |
 | Connections at the network's own `plane.deliver` | `plane.max_connections` (256), a quarter from one source | `internal/site/lane.go:48` |
-| Delivery records handed over by the shared listener | `bounds.deliver_queue` (64) topic batches and as many control records wait to be checked; one more is dropped | `internal/site/lane.go:180`, `internal/site/bounds.go:225` |
-| Sheets held | 4,096 for the topic, the oldest out first, and 4,096 refused ones remembered; on each link 64 of the peer's, 64 of its own and 64 carriers parked for a sheet | `internal/fabric/fabric.go:124`, `:317`, `internal/link/link.go:50` |
+| Delivery records handed over by the shared listener | `bounds.deliver_queue` (64) topic batches and as many control records wait to be checked; one more is dropped | `internal/site/lane.go:194-198`, `internal/site/bounds.go:229` |
+| Sheets held | 4,096 for the topic, the oldest out first, and 4,096 refused ones remembered; on each link 64 of the peer's, 64 of its own and 64 carriers parked for a sheet | `internal/fabric/fabric.go:122`, `:334`, `internal/link/link.go:39-50` |
 | Topic keys of other senders | 8 a sender | `internal/site/sealed.go:30` |
-| Records, their hosts, the group | 8,192 record names, 16 hosts; each has its own files under `state` | `internal/records/records.go:65` |
-| Links | one for each gateway the table names. No bound of its own: the table is as large as the tenant's records make it. A link is one connection, a queue, a send loop and a read loop | `internal/site/site.go:743` |
+| Records, their hosts, the group | 8,192 record names, 16 hosts; each has its own files under `state` | `internal/records/records.go:67-71` |
+| Links | one for each gateway the table names. No bound of its own: the table is as large as the tenant's records make it. A link is one connection, a queue, a send loop and a read loop | `internal/site/site.go:734` |
 | VRF, table, device, routes | one each a network; the routes are set again every 10 s | `internal/attach` |
 | Counters and usage leaves | the counters are the network's own; a leaf is named by the network, the sender and the receiver | `internal/site/counters.go:39`, `internal/flowtap/flowtap.go:100` |
 
@@ -84,7 +84,7 @@ What the networks of a gateway share:
 
 | Resource | Bound today | Between tenants | Where |
 |---|---|---|---|
-| The shared `plane.deliver` | `plane.max_connections` (256) connections, a quarter from one source; one read loop a connection | the read loop hands a record to its network's line and reads on: it checks nothing and waits for no network. Making room closes the connection that has been silent longest, whoever it serves | `internal/site/lane.go:155`, `:48` |
+| The shared `plane.deliver` | `plane.max_connections` (256) connections, a quarter from one source; one read loop a connection | the read loop hands a record to its network's line and reads on: it checks nothing and waits for no network. Making room closes the connection that has been silent longest, whoever it serves | `internal/site/lane.go:154-160`, `:48` |
 | Headers | a file read at start, or one header daemon on this host asked over loopback: 5 s a question, and the roots of 10,000 heights kept for 10 minutes | asked once a sheet, never for a packet. When the kept roots are full they are all dropped: a tenant that shows sheets at 10,000 heights makes the next sheet of every tenant cost one more question | `internal/chain/chain.go:91`, bcommon `headers/chaintracker.go` (`rootCacheMax`) |
 | Link meter | 2,048 directed links for all networks together; one lock | the lock is taken once a batch, each way, by every network: the one lock on the packet path that networks share. The 2,048 places are first come, first served | `internal/flowtap/flowtap.go:78`, `:334` |
 | Interest | one announcer, two topics a network | none | `internal/announce` |
@@ -147,15 +147,15 @@ What one tenant can do to another through what they share:
 
 | Point | State | Where |
 |---|---|---|
-| A network that checks slowly on the shared `plane.deliver` (a new sheet may wait up to 5 s for the header source) | holds up no other network: the read loop hands a record to its network's line and reads on, and each network has one worker that checks its own records in order | `internal/site/lane.go:155`, `internal/site/bounds.go:225` |
-| A network with no stamp to be had | stops at once, whichever of its loops found out, and alone | `internal/site/site.go:1064` |
-| One tenant's sheets | never push out another's: no sheet is held for more than one network | `internal/fabric/fabric.go:309` |
-| Making room at the shared `plane.deliver` | open. The connection that has been silent longest is closed, and a source holds a quarter of the places: one tenant's senders, from enough addresses, can have another tenant's quiet connection closed. The sender opens a new one; a record written into the closed one is lost. A connection belongs to no tenant until its records are read | `internal/site/lane.go:58` |
+| A network that checks slowly on the shared `plane.deliver` (a new sheet may wait up to 5 s for the header source) | holds up no other network: the read loop hands a record to its network's line and reads on, and each network has one worker that checks its own records in order | `internal/site/lane.go:154-160`, `internal/site/bounds.go:229` |
+| A network with no stamp to be had | stops at once, whichever of its loops found out, and alone | `internal/site/site.go:1071-1076` |
+| One tenant's sheets | never push out another's: no sheet is held for more than one network | `internal/fabric/fabric.go:307-321` |
+| Making room at the shared `plane.deliver` | open. The connection that has been silent longest is closed, and a source holds a quarter of the places: one tenant's senders, from enough addresses, can have another tenant's quiet connection closed. The sender opens a new one; a record written into the closed one is lost. A connection belongs to no tenant until its records are read | `internal/site/lane.go:56-72` |
 | The link meter's 2,048 directed links | open. They are for all networks together, with no share a network: a tenant whose records name many gateways can take them all, and another tenant's next new link is then not made (`link_errors`) | `internal/flowtap/flowtap.go:299` |
 | The link meter's lock | open. It is taken once a batch by every network. No profile shows a wait on it ([measurements.md](measurements.md) section 20.5, one network sending); it is to be read again with several tenants under load | `internal/flowtap/flowtap.go:334` |
-| A network's links | open. A network has as many as its table names, each with a queue, a send loop and a connection: `bounds.queue` is for each link, so a tenant's queued packets grow with its links, and nothing bounds the links but the 8,192 record names | `internal/site/site.go:743` |
+| A network's links | open. A network has as many as its table names, each with a queue, a send loop and a connection: `bounds.queue` is for each link, so a tenant's queued packets grow with its links, and nothing bounds the links but the 8,192 record names | `internal/site/site.go:734` |
 | The header roots kept | open, and small. They are dropped whole when 10,000 heights are held, which costs every tenant one more question to this host's header daemon for each sheet height | bcommon `headers/chaintracker.go` (`rootCacheMax`) |
-| A sheet's own check on a link (its Merkle proof and one question to the headers) | open. It is not held to `bounds.checks`: a link has one in flight, and a sheet is checked once | `internal/link/link.go:1586` |
+| A sheet's own check on a link (its Merkle proof and one question to the headers) | open. It is not held to `bounds.checks`: a link has one in flight, and a sheet is checked once | `internal/link/link.go:1539` |
 | CPU, memory, descriptors and disk | open. No share is set a network: each is held down only through the bounds above | |
 
 ### One tenant fails alone
@@ -317,13 +317,11 @@ Which site a gateway is of:
 | A gateway's site | the one `site` value its route records give. A route that names none is at the site its gateway's other routes name |
 | A gateway whose routes name no site | has no site, and says so in its log. It takes the topic batches of every other member, and is a next hop like any other gateway |
 | A gateway whose routes name two sites | every route of its is left out of the table, at every gateway alike, so nothing is sent to it and it is of no site. It is counted (`routes_two_sites`) and logged until its operator publishes routes that agree |
-| Who names a site | the gateway itself: `site` is a field of the route record, which the gateway signs. The owner's grant does not say which site a key serves |
+| Who names a site | the owner: the grant names the site its member's gateway belongs to (grant key 10), and a route record that names another site, or names one when its grant names none, is refused (`records_refused_*_wrong_site`; in a static file the whole file, `grants.ErrSite`). Both absent is a gateway of no site |
 | A gateway that names this site and holds no grant for a prefix that overlaps a prefix this gateway is granted | is named to the operator (`site_unbound`, and a line in the log): the owner gave it no share of the site's addresses. Like every gateway that names the site it gets no link here and is never a next hop, and its own topic batches are dropped here as `topic_own_site` |
 
-A member that names another site as its own gets no link with that site's
-gateways and has its own topic batches dropped there. Binding a site's
-name to the owner's word needs the site in the owner's grant
-([Limits today](#limits-today)).
+A member cannot name itself into another site: its route records must
+carry the site its grant names.
 
 ## Forwarding
 
@@ -948,8 +946,11 @@ needs an operator.
 ## Peering
 
 Two networks peer when each owner signs a peering record that names the
-other network, the prefixes of the other it accepts (its import list), and
-the border gateways. Only a network on [records](#records) peers: a static
+other network, the prefixes of the other it accepts (its import list), the
+prefixes of its own the other may reach (its export list), and the border
+gateways. The export list is closed by default: a record with none lets
+nothing cross toward this network and authorizes no route by peering into
+it (bvpc `vrec.ErrExport`, counted `records_refused_*_not_exported`). Only a network on [records](#records) peers: a static
 file has no peering record, and its reader gives a grant with the role
 border nothing.
 
@@ -983,7 +984,8 @@ source: it can reach its own network and nothing else.
 
 A route by peering is used only under a peering in force, when both
 records name its gateway, the gateway holds a live grant with the role
-border, and the prefix lies inside this network's import list. It ends
+border, the prefix lies inside this network's import list and inside the
+export list of the peer's record about this network. It ends
 with the first of the route, the two peering records and that grant.
 Until then it is kept and counted as waiting (`records_routes_waiting`).
 
@@ -1021,7 +1023,8 @@ for each packet whose destination is not its own site's:
 | 5 | the hop limit is above 1. The crossing is a routed hop and takes one | `cross_hop_limit`, answered with ICMPv6 "hop limit exceeded" |
 | 6 | the packet is within Y's inner size limit | `cross_too_big`, answered with ICMPv6 "packet too big" naming Y's limit |
 | 7 | the destination is not inside a prefix Y imports under any peering record of its own, in force or not, clashing or not: it is Y's own, not a third network's | `cross_transit` |
-| 8 | a gateway of Y for the destination is up, or the destination is this gateway's own site in Y | `cross_no_path`. Nothing that crossed goes to a topic |
+| 8 | the destination is inside the export list of Y's peering record about X (bvpc `vrec.Crosses`); a record with no export list lets nothing cross | `cross_not_exported` |
+| 9 | a gateway of Y for the destination is up, or the destination is this gateway's own site in Y | `cross_no_path`. Nothing that crossed goes to a topic |
 
 A packet that passes waits in Y's queue for its gateway and leaves in a
 new batch that the border signs with its own stamp in Y. The first
@@ -1071,8 +1074,7 @@ imported range is refused like any source outside the gateway's grant
 
 | Point | What follows |
 |---|---|
-| There is no export list | a peering record says which of the peer's prefixes this network accepts as sources and routes toward. It never says which of this network's own destinations the peer may reach. Every source the far side imports can reach every host in a prefix the far network has granted and the near network imports. An owner who wants less grants less, imports less, or filters at the site |
-| The import list is read as held, the clash check as built | steps 1, 2 and 4 read the peering records as they are held when the packet arrives. The clash check (step 3) and the far network's routes follow the table, which is built again when a record changes. Between a record's arrival and the table built from it, the import list is the new one and the clash verdict the old |
+| The import list is read as held, the clash check as built | steps 1, 2, 4 and 8 read the peering records as they are held when the packet arrives. The clash check (step 3) and the far network's routes follow the table, which is built again when a record changes. Between a record's arrival and the table built from it, the import list is the new one and the clash verdict the old |
 | A border's route can attract what the border then refuses | a gateway in one network uses a border's route by peering on what its own network's records say. It cannot see the far network's grants, its table, or whether the border holds its role there. So a member can send toward a border that drops the packet, and no ICMP answer says so: `cross_no_peering`, `cross_clash`, `cross_source`, `cross_transit` and `cross_no_path` are silent. Watch those five at every border gateway; a count that rises while members still send is traffic lost at the border |
 | A gateway in one network hears of a withdrawal late | it learns the peer's record from the hosts, every `records.every` (30 s by default), and its own network's record from its control topic at once. For up to that long after the peer's owner withdraws, it still routes toward the border, which already refuses (`cross_no_peering`) |
 
@@ -1182,6 +1184,7 @@ Grant:
 | 7 | AS number | optional |
 | 8 | expiry | Unix seconds, 1 or more |
 | 9 | sequence | 1 or more |
+| 10 | site | optional, 1 to 32 bytes: the site the member's gateway belongs to. A route of the member names this site, and with none, no site |
 
 Route:
 
@@ -1193,7 +1196,7 @@ Route:
 | 3 | prefixes | list of 1 to 64, each a map: 1 family, 2 address bytes, 3 length |
 | 4 | locators | list of 1 to 16, each a map: 1 family, 2 address, 3 port, 4 priority (lower first), 5 weight, 6 transport (1 the link over TCP) |
 | 5 | origin AS | optional |
-| 6 | site | optional, 1 to 32 bytes: gateways with the same value serve one site. A gateway's routes name one site ([A site with several gateways](#a-site-with-several-gateways)) |
+| 6 | site | optional, 1 to 32 bytes: gateways with the same value serve one site. It must be the site of the gateway's grant (key 10 there). A gateway's routes name one site ([A site with several gateways](#a-site-with-several-gateways)) |
 | 7 | preference | required, 0 to 2^32 - 1, higher wins. `grants sign` writes 100 when the JSON gives none |
 | 8 | tags | list of at most 32, each 1 to 32 bytes |
 | 9 | authority | list of 1 to 8, each a map: 1 evidence kind, 2 evidence bytes |
@@ -1208,7 +1211,8 @@ minutes ahead of the clock and has not expired (the expiry has no slack);
 the sequence is not below the floor; no grant of evidence kind 1 carries
 evidence bytes; and every prefix of every route lies inside a grant of the
 owner's (evidence kind 1, role gateway, no longer than its max length) to
-that route's gateway. Anything else refuses the whole file.
+that route's gateway, and the route names the site of that grant or
+neither names one. Anything else refuses the whole file.
 
 ### Making one
 
@@ -1247,6 +1251,7 @@ One JSON line per network. Each counter is one cause.
 | `cross_clash` | would cross under a peering whose prefixes clash |
 | `cross_source` | would cross with a source that is not its signer's own in this network, or that the peer does not import |
 | `cross_transit` | would cross to a destination the peer network itself reaches by peering: a third network's |
+| `cross_not_exported` | would cross to a destination outside the export list of the peer's record about this network, or that record has no export list |
 | `cross_no_path` | would cross and the peer network has no gateway up for it |
 | `cross_hop_limit`, `cross_too_big` | would cross with its hop limit run out, or over the peer network's size limit: answered |
 | `in_oversize`, `in_source_routed`, `in_malformed`, `in_not_ipv6` | arrived over the limit, source routed, or not IPv6 |
@@ -1370,7 +1375,6 @@ whose last write to disk failed; anything but 0 needs an operator).
 | A sealed topic hides packets from the fabric, not who sends | the publisher, the network, the sizes and the times of topic batches are in the clear; a member can read every other member's topic traffic, and a removed member reads on for up to two periods ([topic-sealing.md](topic-sealing.md)) |
 | A gateway that restarts cannot open topic batches until its links are up | keys are held in memory only, and each sender hands them again when its link comes up |
 | A topic batch whose sheet is not held is dropped | it is not parked; `sheet_every` bounds the wait |
-| The owner's grant does not name a site | a site's name is the word of each gateway's own route record. A member that names a site it is not of gets no link with that site's gateways and has its own topic batches dropped there, and a member whose grant does not overlap the site's is named to the operator (`site_unbound`). To bind the name, the grant would carry the site (the same 1 to 32 bytes as the route record's `site`), and a route record would be refused when its `site` differs from its grant's |
 | A stranger can hold a place at `link.listen` for 10 s | as on the link: nothing is spent on a stream until its first offer verifies |
 | A headers file is read once at start | as on the link; `header_source` follows the chain |
 | The gateway runs `ip` | it needs the rights to make devices, VRFs and routes |

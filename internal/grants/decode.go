@@ -163,7 +163,7 @@ func optional(f *record.Fields, k, hi uint64) (uint64, bool, error) {
 
 func decodeGrant(v cbor.Value) (Grant, error) {
 	var g Grant
-	f, err := sub(v, 9)
+	f, err := sub(v, 10)
 	if err != nil {
 		return g, err
 	}
@@ -199,6 +199,11 @@ func decodeGrant(v cbor.Value) (Grant, error) {
 	}
 	if g.Sequence, err = f.Uint(9, 1, math.MaxUint64); err != nil {
 		return g, err
+	}
+	if f.Has(10) {
+		if g.Site, err = f.BytesRange(10, 1, MaxSite); err != nil {
+			return g, err
+		}
 	}
 	g.Role, g.Evidence, g.AS, g.HasAS, g.Extra = uint8(role), uint8(ev), uint32(as), has, f.Extra //nolint:gosec // bounded above
 	return g, nil

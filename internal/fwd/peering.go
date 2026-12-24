@@ -13,6 +13,9 @@ type Peering struct {
 	Peer [32]byte
 	// Import lists the peer's prefixes this network accepts.
 	Import []netip.Prefix
+	// Export lists this network's prefixes the peer may reach. Empty opens
+	// nothing. In a table it is this network's record's list.
+	Export []netip.Prefix
 	// Borders are the gateway keys that may carry between the two. In a
 	// table they are the keys both records name.
 	Borders [][33]byte
@@ -50,6 +53,19 @@ func (p *Peering) Names(key [33]byte) bool {
 func (p *Peering) Accepts(a netip.Addr) bool {
 	for _, ip := range p.Import {
 		if ip.Contains(a) {
+			return true
+		}
+	}
+	return false
+}
+
+// Exports reports whether a destination address is inside the export
+// list: the peer may send to it. An empty list opens nothing. It is
+// bvpc's Peering.ExportsAddr on the list as the forwarding path holds it.
+func (p *Peering) Exports(a netip.Addr) bool {
+	a = a.Unmap()
+	for _, ep := range p.Export {
+		if ep.Contains(a) {
 			return true
 		}
 	}
