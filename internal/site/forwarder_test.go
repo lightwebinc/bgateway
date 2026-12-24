@@ -75,6 +75,43 @@ func (g *gw) mate(t *testing.T, of *gw) *peer {
 	return p
 }
 
+// says reports whether g holds a statement of what of can open that names
+// at least one batch.
+func (g *gw) says(of *gw) bool {
+	p := g.n.view.Load().peers[of.id]
+	if p == nil {
+		return false
+	}
+	st := p.state.Load()
+	return st != nil && len(st.tags) > 0
+}
+
+// warm sends datagrams for a group from a until the two gateways of site b
+// have told each other that they can open a's batches and one datagram is
+// delivered to the site once. It then sets their counters to zero.
+func warm(t *testing.T, a, x, y *gw) {
+	t.Helper()
+	in := func() uint64 { return x.n.Counters.InDelivered.Load() + y.n.Counters.InDelivered.Load() }
+	for try := range 500 {
+		before, all := in(), took(x)+took(y)
+		a.n.Out(udp("2001:db8:a::10", "ff15::97", uint16(60000+try), 10)) //nolint:gosec // a small count
+		wait(t, "a datagram at both gateways", func() bool { return took(x)+took(y) == all+2 })
+		if in() == before+1 && x.says(y) && y.says(x) {
+			for _, g := range []*gw{x, y} {
+				c := &g.n.Counters
+				c.InDelivered.Store(0)
+				c.TopicNotForwarder.Store(0)
+				c.InPackets.Store(0)
+				g.n.standby.drop()
+				drain(g.dev)
+			}
+			return
+		}
+		time.Sleep(sealEvery)
+	}
+	t.Fatal("the gateways of a site never left a batch to one of them")
+}
+
 // forwarderOf names, of two gateways of a site, the one that forwards a
 // batch made now, and the other.
 func forwarderOf(t *testing.T, now time.Time, x, y *gw) (f, other *gw) {
@@ -108,6 +145,7 @@ func TestOneForwarder(t *testing.T) {
 	b1.mate(t, b2)
 	b2.mate(t, b1)
 	f, other := forwarderOf(t, clk.now(), b1, b2)
+	warm(t, a, b1, b2)
 
 	sendGroup(a, "2001:db8:a::10", 0, 800, 0)
 	wait(t, "800 datagrams at both gateways", func() bool { return took(b1) == 800 && took(b2) == 800 })
@@ -151,6 +189,7 @@ func TestForwarderDies(t *testing.T) {
 	w.start(b2, tab, true)
 	linked(t, a, b1, b2)
 	f, other := forwarderOf(t, clk.now(), b1, b2)
+	warm(t, a, b1, b2)
 	seen := map[uint16]int{}
 
 	sendGroup(a, "2001:db8:a::10", 0, 300, 0)
@@ -168,17 +207,15 @@ func TestForwarderDies(t *testing.T) {
 	wg.Wait()
 	// Every datagram reaches the gateway left, delivered there or not.
 	wait(t, "the run at the other gateway", func() bool {
-		return other.n.Counters.InDelivered.Load()+other.n.Counters.TopicNotForwarder.Load() == 500
+		c := &other.n.Counters
+		return c.InDelivered.Load()-c.StandbyDelivered.Load()+c.TopicNotForwarder.Load() == 500 && other.n.Snapshot()["standby_bytes"] == 0
 	})
 	total := received(t, seen, b1, b2)
 	gap, dups := 500-len(seen), total-len(seen)
 	t.Logf("the forwarder stopped during 200 datagrams at 5,000 a second: gap %d, duplicates %d; the other gateway saw the link down within %s", gap, dups, saw.Round(time.Millisecond))
-	for i := range 300 {
-		if seen[uint16(i+1)] != 1 { //nolint:gosec // a small count
-			t.Fatalf("datagram %d, sent before the stop, was delivered %d times", i, seen[uint16(i+1)]) //nolint:gosec // a small count
-		}
-	}
-	if gap < 0 || gap > 200 || dups > 200 {
+	// The other gateway delivers what it left to the forwarder in its last
+	// two seconds, so nothing is lost and all of that is seen twice.
+	if gap != 0 || dups > 500 || other.n.Counters.StandbyDelivered.Load() == 0 {
 		t.Fatalf("gap %d, duplicates %d", gap, dups)
 	}
 	// From the moment the link is down the other forwards everything: the
@@ -364,6 +401,7 @@ func TestForwarderTurn(t *testing.T) {
 	linked(t, a, b1, b2)
 	before := clk.now()
 	first, _ := forwarderOf(t, before, b1, b2)
+	warm(t, a, b1, b2)
 	sendGroup(a, "2001:db8:a::10", 0, 400, 0)
 	wait(t, "the first 400", func() bool { return took(b1) == 400 && took(b2) == 400 })
 	clk.add(2 * time.Second)
@@ -405,7 +443,7 @@ func TestForwarderCounts(t *testing.T) {
 	tab.Grants = append(tab.Grants, other)
 	tab.Routes = append(tab.Routes, routeOf(network, b2, "b", "2001:db8:d::/64"))
 	w.now, w.probe = clk.now, link.MaxProbe
-	w.start(a, tab, true, b1.dl.Addr().String())
+	w.start(a, tab, true, b1.dl.Addr().String(), b2.dl.Addr().String())
 	grp := &group{in: map[[33]byte]bool{a.id: true, b1.id: true}}
 	w.group = grp
 	w.start(b1, tab, true)
@@ -429,6 +467,7 @@ func TestForwarderCounts(t *testing.T) {
 	if d, l := send(); d != 1 || l != 0 {
 		t.Fatalf("the other gateway is no member: delivered %d, left %d", d, l)
 	}
+	wait(t, "b2 to say it can open a's batches", func() bool { return b1.says(b2) })
 	grp.set(b2.id, true)
 	if d, l := send(); d != 0 || l != 1 {
 		t.Fatalf("the other gateway is a member and ranks lower: delivered %d, left %d", d, l)

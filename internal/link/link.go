@@ -194,6 +194,11 @@ type Config struct {
 	// (docs/topic-sealing.md). It says what became of it. The secret is
 	// cleared when it returns. Nil skips payload type 3.
 	Handover func(h *record.Handover) Verdict
+	// State, when set, is handed each site state of the peer's that opened,
+	// parsed and was made within the last probe interval and Skew (payload
+	// type 5). Nil skips it, as on a link that is not between two gateways
+	// of one site.
+	State func(s *record.SiteState)
 	// Now is the clock; nil is time.Now.
 	Now func() time.Time
 }
@@ -264,6 +269,8 @@ type Counters struct {
 	HandoverLate     atomic.Uint64 // handovers of a period that has ended
 	HandoverConflict atomic.Uint64 // handovers of another key under a name held: the key held stays
 	BadHandover      atomic.Uint64 // handovers that do not parse, or end too far ahead
+	SiteStates       atomic.Uint64 // site states of the peer's taken
+	BadSiteState     atomic.Uint64 // site states that do not parse
 }
 
 // own is one of this gateway's offers: the one-time key and the keys agreed
@@ -1445,6 +1452,55 @@ func (g *Gateway) Hand(ctx context.Context, h *record.Handover) (bool, error) {
 	return true, nil
 }
 
+// Tell sends the peer a site state, sealed like any batch of the link, on a
+// stream that is proven: it reports whether it was sent. Nothing is sent,
+// and no stamp spent, on any other stream.
+func (g *Gateway) Tell(ctx context.Context, s *record.SiteState) (bool, error) {
+	body, err := s.Bytes()
+	if err != nil {
+		return false, err
+	}
+	r, gen, err := g.sealIf(record.TypeSiteState, body, func(time.Time) bool { return g.running && g.proven })
+	switch {
+	case errors.Is(err, errNotNow), errors.Is(err, ErrNotRunning), errors.Is(err, ErrNoOffer):
+		return false, nil
+	case err != nil:
+		return false, err
+	}
+	if err := g.mint(ctx, r, gen); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// siteState takes a site state of the peer's: sealed under suite 1, opened
+// and parsed. One made too long ago says nothing of now: whoever held it
+// back could show it late.
+func (g *Gateway) siteState(r *record.Batch) {
+	if g.cfg.State == nil || r.Suite != record.SuiteOneTime {
+		g.Counters.Skipped.Add(1)
+		return
+	}
+	plain, ok := g.open(r)
+	if !ok {
+		g.Counters.Unopened.Add(1)
+		return
+	}
+	s, err := record.ParseSiteState(plain)
+	if err != nil {
+		g.Counters.BadSiteState.Add(1)
+		return
+	}
+	g.mu.Lock()
+	late := g.interval() > 0 && !g.fresh(r.Created, g.cfg.Now())
+	g.mu.Unlock()
+	if late {
+		return // counted as late when it was opened
+	}
+	g.Counters.SiteStates.Add(1)
+	g.cfg.State(&s)
+}
+
 // retryWait is how long a send that failed after its stamp was taken waits
 // before it is tried again: one probe interval. The caller holds mu.
 func (g *Gateway) retryWait() time.Duration {
@@ -1630,6 +1686,8 @@ func (g *Gateway) act(payload []byte) {
 		g.probed(r)
 	case record.TypeHandover:
 		g.handover(r)
+	case record.TypeSiteState:
+		g.siteState(r)
 	default:
 		g.Counters.Skipped.Add(1)
 	}

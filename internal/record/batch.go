@@ -75,6 +75,9 @@ const (
 	TypeHandover uint8 = 3
 	// TypeProbe is a probe of a quiet link or its answer: always sealed.
 	TypeProbe uint8 = 4
+	// TypeSiteState tells a gateway of the sender's own site which topic
+	// batches the sender can open now (docs/site.md): always sealed.
+	TypeSiteState uint8 = 5
 )
 
 // Sealing suites.
@@ -160,6 +163,9 @@ func (r *Batch) validateRest() error {
 	}
 	if r.Type == TypeOffer && r.Suite != SuiteNone {
 		return fmt.Errorf("%w: an offer is never sealed", ErrField)
+	}
+	if r.Type == TypeSiteState && r.Suite == SuiteNone {
+		return fmt.Errorf("%w: a site state is always sealed", ErrField)
 	}
 	if r.Type == TypeProbe && r.Suite == SuiteNone {
 		return fmt.Errorf("%w: a probe is always sealed", ErrField)

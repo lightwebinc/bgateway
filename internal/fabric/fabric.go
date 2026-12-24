@@ -114,8 +114,10 @@ type Batch struct {
 	// Carrier is the carrier's txid.
 	Carrier chainhash.Hash
 	Packets [][]byte
-	// Sealed says the batch came sealed under a period key.
+	// Sealed says the batch came sealed under a period key, and KeyRef is
+	// then its key reference.
 	Sealed bool
+	KeyRef [record.KeyRefSuite2]byte
 }
 
 // DefaultMaxSheets bounds the sheets a Checker holds.
@@ -500,7 +502,11 @@ func (c *Checker) Check(ctx context.Context, obj []byte, network [32]byte) (*Bat
 	}
 	c.Counters.Accepted.Add(1)
 	c.Counters.Packets.Add(uint64(len(pkts)))
-	return &Batch{Publisher: rec.Publisher, Network: rec.Network, Seq: rec.Seq, Created: rec.Created,
+	var ref [record.KeyRefSuite2]byte
+	if key != nil {
+		copy(ref[:], rec.KeyRef)
+	}
+	return &Batch{KeyRef: ref, Publisher: rec.Publisher, Network: rec.Network, Seq: rec.Seq, Created: rec.Created,
 		Sheet: pk.Sheet, Vout: pk.Vout, Carrier: st.Carrier, Packets: pkts, Sealed: key != nil}, nil
 }
 

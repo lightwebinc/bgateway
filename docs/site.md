@@ -139,24 +139,26 @@ in the site (`out_local`).
 
 Every gateway of a site hears the network's topic. One of them, the
 forwarder, delivers a topic batch's packets to the site; the others check
-the batch and deliver nothing, so a group's receiver behind two gateways
-sees each datagram once. Known unicast is not part of this: the sender
-chose one gateway.
+the batch and keep its packets for a while in place of delivering them, so
+a group's receiver behind two gateways sees each datagram once. A gateway
+stands back only for one that has told it, on the link between them, that
+it can open that sender's batches now. Known unicast is not part of this:
+the sender chose one gateway.
 
 | Point | Rule |
 |---|---|
-| The forwarder | for each topic batch, of the site's live gateways the one with the lowest rank for the batch's period. Each gateway works it out alone and always counts itself |
+| The forwarder | for each topic batch, the gateway with the lowest rank for the batch's period among this gateway itself and the site's live gateways that have said they can open the batch ([What a gateway can open](#what-a-gateway-can-open)). Each gateway works it out alone and always counts itself. A gateway that has said nothing, or nothing fresh, is not stood back for: when in doubt a gateway delivers |
 | The period number | the time the batch was made (the `created` field of its signed record, in whole Unix seconds) divided by the network's period in seconds, rounded down. It is not the period number of a sealing key, which each sender counts for itself |
 | The rank | SHA-256 over 99 bytes: the 26 ASCII bytes `bgateway site forwarder v1`, the network's 32-byte id, the gateway's 33-byte key, and the period number as 8 bytes, big-endian. Ranks are compared byte by byte, lowest first |
-| Why the batch's own time | every gateway of the site gives one batch the same period whatever its own clock reads and whenever the batch arrives. A period's turn therefore loses nothing and doubles nothing, and clocks that differ between the site's gateways do not matter. A sender chooses that time, so it can choose which of a site's gateways forwards its own batch; either would do |
+| Why the batch's own time | every gateway of the site gives one batch the same period whatever its own clock reads and whenever the batch arrives. A period's turn therefore loses nothing and doubles nothing, and clocks that differ between the site's gateways do not matter. A sender chooses that time, and no bound is put on it here: a sender can so choose which of a site's gateways forwards its own batch, and nothing else. Every gateway of the site reads the same time from the batch, so they still agree, and no gap or duplicate follows |
 | Live | another gateway of the site is live while all of these hold: the table counts it for the site (below), the link with it is proven up, and it is a [member](#members) |
-| The link between a site's gateways | a link like any other ([Links](#links)), made the same way from the locators in the route records, that carries nothing: no packet is ever queued for it, no topic key is handed on it, and it is not metered. Packets that arrive on it are dropped (`site_link_packets`), and a key handed on it is not held (`link_skipped`). It shows in `site_links` and `site_links_up`, apart from `links` |
-| What the link costs | at each end its offers (one stamp a period, and the stream's opening) and, since it is always quiet, one probe or answer every probe interval: 2,880 stamps a day at the default `link.probe` of 30 s ([What probes cost](#what-probes-cost)) |
-| A gateway that is not the forwarder | checks every topic batch as before, so the stamp is recorded and the batch is a duplicate if shown again, and delivers none of its packets (`topic_not_forwarder`, in packets). It is handed the keys of other sites' senders like any member, so it can take over at once |
-| The forwarder stops | the others see the link go down and the next lowest forwards from the next batch, without waiting for the period. A gateway that stops, or whose host closes the connection, is seen at once; a path that goes silent is seen after two probe intervals, three at the end that answers ([Several locators, and liveness](#several-locators-and-liveness)). Topic batches that arrive in between are not delivered to the site |
+| The link between a site's gateways | a link like any other ([Links](#links)), made the same way from the locators in the route records, that carries no packets: no packet is ever queued for it, no topic key is handed on it, and it is not metered. It carries what each end can open (payload type 5), and nothing else. Packets that arrive on it are dropped (`site_link_packets`), and a key handed on it is not held (`link_skipped`). It shows in `site_links` and `site_links_up`, apart from `links` |
+| What the link costs | at each end its offers (one stamp a period, and the stream's opening) and, since it is always quiet, one statement of what it can open a little before every probe interval, which stands in for the probe: about 3,090 stamps a day at the default `link.probe` of 30 s, and one more each time what it can open changes, never more than one a second ([What a gateway can open](#what-a-gateway-can-open)) |
+| A gateway that is not the forwarder | checks every topic batch as before, so the stamp is recorded and the batch is a duplicate if shown again, and delivers none of its packets (`topic_not_forwarder`, in packets): it keeps them ([What is kept for the forwarder](#what-is-kept-for-the-forwarder)). It is handed the keys of other sites' senders like any member, so it can take over at once |
+| The forwarder stops | the others see the link go down and the next lowest forwards from the next batch, without waiting for the period. A gateway that stops, or whose host closes the connection, is seen at once; a path that goes silent is seen after two probe intervals, when the forwarder's last statement is that old. What the others left to it meanwhile they kept, and they deliver it then: nothing is lost, and what the forwarder did deliver before it went is seen twice ([What is kept for the forwarder](#what-is-kept-for-the-forwarder)) |
 | Two gateways that cannot reach each other | both forward: a receiver behind both sees duplicates and misses nothing |
 | A site with one gateway | it is the forwarder. It has no such link and pays nothing for one |
-| A batch signed by a gateway of this gateway's own site | dropped and counted (`topic_own_site`): a site carries its own traffic. It is dropped on the signer the batch names, before the signature and the stamp are looked at, so it costs one lookup. The stamp is not recorded: that would need the signature checked, and the batch is never delivered here by any path while its signer is of this site, so a record would protect nothing. The count is of batches that name such a signer, proven or not, and is also part of `topic_refused_not_allowed` |
+| A batch signed by a gateway of this gateway's own site | dropped and counted (`topic_own_site`): a site carries its own traffic. It is dropped on the signer the batch names, before the signature and the stamp are looked at, so it costs one lookup. The stamp is not recorded: that would need the signature checked, and the batch is never delivered here by any path while its signer is of this site. What follows: once the signer is no longer of this site (its route ended, or names another site), a batch of its that was dropped here can be shown again and is then checked as new, and delivered if its stamp, its key and its sheet are still good. It is a batch the signer really made, delivered late, once. The count is of batches that name such a signer, proven or not, and is also part of `topic_refused_not_allowed` |
 
 A test vector. The network id is the SHA-256 of `tm_site_forwarder`,
 `b9031d4c3b4e74b92087385f7ce02c15a0a9b0eaf89f1602da905e4979fb2c84`. Key 1
@@ -172,6 +174,64 @@ is `02` followed by 32 bytes `11`; key 2 is `03` followed by 32 bytes
 With a period of 3,600 s, Unix second 1769472000 is in period 491520, and
 so is 1769475599; 1769475600 is in period 491521.
 
+#### What a gateway can open
+
+A forwarder that could not open a sender's batches would drop them while
+the others left them to it. So each gateway of a site tells the others
+what it can open, and a gateway stands back for a batch only in favor of
+one that has said it can open that batch.
+
+| Point | Rule |
+|---|---|
+| The statement | a batch record of payload type 5, always sealed (suite 1), sent only on the link between two gateways of one site and heard only there. On any other link it is skipped (`link_skipped`), and on the topic it is refused like every type the topic does not take |
+| Its body | version `01`; the period length the gateway runs the network under, in seconds, 4 bytes, big-endian, not 0; then tags of 16 bytes each, in strictly rising order, at most 2,048. There is no count: the tags run to the end of the body. A body of another version, with a period of 0, with part of a tag, with too many tags, or with tags out of order is refused (`link_bad_site_state`) |
+| A tag | the first 16 bytes of SHA-256 over 139 bytes: the 22 ASCII bytes `bgateway site state v1`, the network's 32-byte id, the sender's 33-byte key, the 32-byte id of the sender's stamp sheet as the batch record carries it, and the batch's 20-byte key reference (20 zero bytes for a batch in the clear). It names one sender, one sheet and one key, and no period |
+| When a gateway says a tag | when all of these hold: it has checked a topic batch of that sender on that sheet (signature and stamp) within the last two periods; the sender is a [member](#members); it holds the sheet; and it holds the sender's period key under that reference and the key has not ended (or the network runs in the clear, for the zero reference). Nothing is said of a sender on the word of a batch that did not check, and a batch refused for want of a key (`topic_refused_no_key`) teaches nothing |
+| When it is sent | when the set of tags or the period length changes, at most once a second; on a new stream; and otherwise a little before each probe interval the link agreed, so the link is never quiet long enough to probe. It is a sign of life like any sealed batch |
+| What it costs | one stamp each. A link whose ends have nothing new to say costs each end one stamp per probe interval, as probes did; each change costs one more |
+| Fresh | a statement is believed from when it arrives until two agreed probe intervals later, and each new one replaces the last. It is dropped when the stream ends. A statement made too long ago to count as a sign of life is not taken (`link_late`), so an old one cannot be shown again; the same one twice is a duplicate (`link_duplicates`) |
+| Another period length | a statement that gives another period length than this gateway runs is kept and not believed for any batch: two gateways that would count periods differently do not stand back for each other, and both deliver until they agree |
+| The first batch of a sender | is delivered by every gateway of the site that can open it, since none has yet said so. So are the batches after a sender's new key or new sheet, until the statements that follow are in: one second or so. Duplicates, and nothing missed |
+| More than 2,048 tags | the lowest 2,048 are said and the rest are not (`site_state_over`, once each second while it is so): for those every gateway that can open them delivers |
+
+Why 16 bytes and not 8. A wrong match makes a gateway stand back for a
+batch the forwarder cannot open, which loses it. By chance that needs a
+batch's tag to equal one of at most 2,048 tags said: 2,048 in 2^64 with
+8-byte tags, about 1 in 10^16 for each sender, sheet and key, and with
+8,192 members under three keys each about 3 in 10^12 over the whole
+network; with 16-byte tags, 2,048 in 2^128. Chance alone would allow 8.
+But a sender picks its own run id, which is in the key reference, so a
+member could search for a tag of its own that equals a tag of another
+member the forwarder cannot open, and have that member's traffic dropped
+at the site. At 8 bytes that search is about 2^64 hashes, less with many
+targets; at 16 bytes it is out of reach. The cost is 16 KiB more in the
+largest statement.
+
+A test vector, with the network id above. The sender's key is `02`
+followed by 32 bytes `11`, the sheet id is 32 bytes `33`.
+
+| Key reference | Tag |
+|---|---|
+| 16 bytes `44`, then `00000007` | `4835d4530f84f04648d2de1588687857` |
+| 20 zero bytes (in the clear) | `a81db9491a3d18a156a756c1a9d72524` |
+
+A statement of period length 3,600 s with those two tags, in rising
+order, is the 37 bytes
+`0100000e104835d4530f84f04648d2de1588687857a81db9491a3d18a156a756c1a9d72524`.
+
+#### What is kept for the forwarder
+
+A gateway that stands back keeps the packets it did not deliver, in
+memory only, in case the forwarder is gone without a word.
+
+| Point | Rule |
+|---|---|
+| How long | three agreed probe intervals and 2 s. A silent forwarder is found after two intervals; the third covers what it took in before it went |
+| How much | 3,932,160 bytes for each network: three times what a link's queue holds (1,024 packets of 1,280 bytes). When more arrives the oldest goes and the newest stays (`standby_dropped`, in packets). A batch larger than the bound alone is not kept. `standby_bytes` shows what is held now |
+| Delivered | when the forwarder's stream is ended for silence, or its last statement is two probe intervals old: everything kept for it. When its stream ends any other way (it stopped, or the connection closed): what was kept in the last 2 s. Counted in `standby_delivered`, and in `in_delivered` with everything else delivered |
+| Duplicates | whatever the forwarder did deliver of that is seen twice by the site. After a silent end that is up to three probe intervals of the site's topic traffic, in one burst and after newer traffic; after a stop, up to 2 s of it. A receiver that cannot take duplicates must drop them itself |
+| Destroyed | when its time is up, when it is pushed out, when the gateway it was kept for is no longer of the site, and when the network's keys are destroyed. The bytes are overwritten with zeros |
+
 Which site a gateway is of, and who counts for its forwarder:
 
 | Case | Rule |
@@ -180,18 +240,20 @@ Which site a gateway is of, and who counts for its forwarder:
 | A gateway whose routes name no site | has no site. It has no link of a site, forwards everything the topic brings, as before, and says so in its log. Two such gateways behind one receiver deliver a datagram twice |
 | A gateway whose routes name two sites | every route of its is left out of the table, at every gateway alike, so nothing is sent to it and it is of no site. It is counted (`routes_two_sites`) and logged until its operator publishes routes that agree |
 | Who names a site | the gateway itself: `site` is a field of the route record, which the gateway signs. The owner's grant does not say which site a key serves |
-| Who counts for the forwarder | a gateway that names this gateway's site in a live route and holds a live grant for a prefix that overlaps a prefix this gateway is granted (one is inside the other). The grant is the owner's word, so a site's forwarder is chosen only among keys the owner gave a share of the same addresses |
+| Who counts for the forwarder | a gateway that names this gateway's site in a live route and holds a live grant for a prefix that overlaps a prefix this gateway is granted: one is inside the other, either way round. The grant is the owner's word, so a site's forwarder is chosen only among keys the owner gave a share of the same addresses |
 | A gateway that names this site and holds no such grant | gets no link here, is never a next hop, does not count for the forwarder (`site_unbound`, and a line in the log), and its own topic batches are dropped here as `topic_own_site`. Naming a site costs the gateway that does it and nobody else |
 | Gateways of one site with grants that do not overlap | do not count each other, so each forwards: duplicates, and nothing missed. An owner who wants one forwarder grants the site's gateways a common prefix |
 
 A member that names another site as its own could otherwise join that
 site's choice of forwarder, win it for about half the periods, and drop
 what it should deliver. The overlap rule closes that for every member the
-owner has not granted the site's own addresses. It does not close it for a
-member that holds a grant covering another site's prefix, such as one
-granted a whole network's range: that member can name the site and be
-counted. Closing it fully needs the site in the owner's grant ([Limits
-today](#limits-today)).
+owner has not granted any of the site's own addresses. It does not close
+it for a member whose grant overlaps the site's from either side: one that
+holds a grant covering the site's prefix, such as a whole network's range,
+and equally one that was granted a smaller prefix inside the site's, such
+as a customer given a /56 out of the site's /48. Either can name the site
+and be counted. Closing it fully needs the site in the owner's grant
+([Limits today](#limits-today)).
 
 ## Forwarding
 
@@ -681,7 +743,8 @@ refused there, under the checker's own count (`topic_refused_*`). Then,
 for a sealed batch, whether its key is held (`topic_refused_no_key`). Then
 the signature and the stamp, and the sealed body is opened
 (`topic_refused_unopened`). Then the group, and last whether this gateway
-is its site's forwarder for the batch (`topic_not_forwarder`). The stamp is checked before the
+is its site's forwarder for the batch (`topic_not_forwarder`). Nothing about who forwards is
+decided from a batch before its signature and stamp have checked. The stamp is checked before the
 group on purpose: `topic_not_member` then counts only batches a granted key
 really signed, so nobody can raise it by naming someone else's key, and the
 stamp is recorded as used, so the same batch cannot be shown again once the
@@ -951,6 +1014,11 @@ One JSON line per network. Each counter is one cause.
 | `topic_own_site` | a batch on the topic that names a gateway of this gateway's own site as its signer: dropped before anything is checked, its stamp not recorded. Also part of `topic_refused_not_allowed` |
 | `topic_not_forwarder` | packets of checked topic batches that were not delivered because another gateway of the site is the forwarder for them |
 | `site_link_packets` | packets that arrived on the link with a gateway of this gateway's own site: dropped |
+| `site_states_sent`, `link_site_states` | statements of what this gateway can open sent to gateways of its site; statements taken from them |
+| `site_state_errors` | a statement that could not be signed or written: that gateway is tried again one probe interval later |
+| `site_state_over` | this gateway had more than 2,048 tags to say, counted once a second while it is so: the rest are left out |
+| `link_bad_site_state` | a statement whose body does not parse |
+| `standby_dropped`, `standby_delivered` | packets kept for a forwarder and pushed out by the byte bound, or too large to keep; packets kept and then delivered because the forwarder went |
 | `route_errors` | the table could not be set |
 | `records_refused_host_<reason>`, `records_refused_topic_<reason>`, `records_refused_disk_<reason>` | a record refused, by where it came from and why. The reasons are the check's own: `lower_sequence`, `different_record`, `bad_signature`, `wrong_signer`, `not_owner`, `no_authority`, `no_peering`, `other_network`, `signer_mismatch`, `unknown_kind`, `form`, `invalid_field`, `unavailable`, and `stamp_<reason>` for a stamp the verifier refuses. A host that is behind another shows as `records_refused_host_lower_sequence` |
 | `records_conflicts` | two different records under one name and one sequence |
@@ -975,8 +1043,9 @@ the probes and answers they took from their peers.
 `links_up` and `stamps_left` count what went well. `links` and `links_up`
 are the links that carry packets. The links with gateways of this
 gateway's own site are `site_links` and `site_links_up`; `forwarder` is 1
-while this gateway is its site's forwarder for a batch made now, and 0
-while another is. `site_unbound` is how many gateways name this site and
+while this gateway has the lowest rank of its site's live gateways for a
+batch made now, and 0 while another has (it says nothing of what each can
+open). `standby_bytes` is what is kept for a forwarder now. `site_unbound` is how many gateways name this site and
 hold no grant that overlaps this gateway's, and `routes_two_sites` how
 many gateways had their routes left out for naming two sites. The `link_`
 counters are summed over both kinds of link.
@@ -1029,11 +1098,14 @@ whose last write to disk failed; anything but 0 needs an operator).
 | A sealed topic hides packets from the fabric, not who sends | the publisher, the network, the sizes and the times of topic batches are in the clear; a member can read every other member's topic traffic, and a removed member reads on for up to two periods ([topic-sealing.md](topic-sealing.md)) |
 | A gateway that restarts cannot open topic batches until its links are up | keys are held in memory only, and each sender hands them again when its link comes up |
 | A topic batch whose sheet is not held is dropped | it is not parked; `sheet_every` bounds the wait |
-| The owner's grant does not name a site | a site's name is the word of each gateway's own route record. The forwarder is therefore chosen only among gateways whose grants overlap, which leaves one case open: a member granted a prefix that covers another site's can name that site, be counted for its forwarder, and drop the topic traffic it then should deliver. To close it the grant would carry the site (the same 1 to 32 bytes as the route record's `site`), a route record would be refused when its `site` differs from its grant's, and only gateways whose grants name this site would count |
-| A forwarder on a path that goes silent is replaced after two probe intervals | 60 s at the default `link.probe`, 90 s at the end that answers. Topic traffic for the site is not delivered meanwhile. A forwarder that stops is replaced at once |
-| A forwarder that cannot open a sender's batches is not replaced | the site's gateways do not tell each other which keys they hold. A forwarder that restarted, or that a sender does not hold to be a member, drops that sender's batches (`topic_refused_no_key`) until it is handed the key, and the others leave them to it |
+| The owner's grant does not name a site | a site's name is the word of each gateway's own route record. The forwarder is therefore chosen only among gateways whose grants overlap, which leaves one case open: a member whose grant overlaps a site's, by covering the site's prefix or by lying inside it, can name that site, say it can open what it is asked to, be counted for its forwarder, and drop the topic traffic it then should deliver. To close it the grant would carry the site (the same 1 to 32 bytes as the route record's `site`), a route record would be refused when its `site` differs from its grant's, and only gateways whose grants name this site would count |
+| A forwarder on a path that goes silent is replaced after two probe intervals | 60 s at the default `link.probe`. What the others kept for it is delivered then, late and after newer traffic, and what it had delivered is seen twice. Traffic past the byte bound in that time is lost (`standby_dropped`) |
+| A forwarder that is stopped | the others deliver what they kept in the last 2 s, so a little is seen twice. Nothing asks a stopping gateway to say what it delivered |
+| A sender's first batch is delivered by every gateway of the site | and so are the batches after its new key or sheet, until the statements are in. A site's receivers must take duplicates there |
+| A forwarder that says it can open a batch and then cannot | a key pushed out, or a sheet lost, between two statements: the others leave that sender's batches to it for up to a second, and keep them. They are delivered only if the forwarder then goes |
+| What is kept for a forwarder has one bound for the network | `standby` is not in the configuration file; the default holds |
 | A site's gateways that read the group differently may both forward | each counts another only while it holds it a member, and always counts itself: while they differ, a receiver behind both can see duplicates, and misses nothing for that reason |
-| The link between a site's gateways costs a stamp a probe interval at each end | it is always quiet. `link.probe` sets it for every link of the network at once; a longer interval costs less and replaces a silent forwarder later |
+| The link between a site's gateways costs a stamp a probe interval at each end, and one for each change | it carries only statements. `link.probe` sets it for every link of the network at once; a longer interval costs less, replaces a silent forwarder later and keeps more for it |
 | A stranger can hold a place at `link.listen` for 10 s | as on the link: nothing is spent on a stream until its first offer verifies |
 | A headers file is read once at start | as on the link; `header_source` follows the chain |
 | The gateway runs `ip` | it needs the rights to make devices, VRFs and routes |

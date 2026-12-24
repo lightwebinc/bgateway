@@ -100,6 +100,7 @@ The payload types of the batch record:
 | 2 | a key offer | never |
 | 3 | the handover of a topic's period secret, 57 bytes: version `01`, the run id (16), the period (4), the secret (32), the period's end in Unix seconds (4). The site gateway sends and takes them ([site.md](site.md#the-topic-is-sealed)); `bgw-link` skips them | always, under suite 1: one in the clear is refused as a record, and one under another suite is skipped |
 | 4 | a probe of a quiet link, or its answer: 1 to 64 bytes, the first `01` for a probe and `02` for its answer. A reader ignores the bytes after the first and skips a first byte it does not know. The site gateway sends and answers probes ([site.md](site.md#several-locators-and-liveness)); `bgw-link` does neither | always: one in the clear is refused |
+| 5 | what a site gateway can open, said to the other gateways of its site: version `01`, the period length in seconds (4, not 0), then tags of 16 bytes in strictly rising order, at most 2,048 ([site.md](site.md#what-a-gateway-can-open)). Only the site gateway sends and takes them, and only on the link between two gateways of one site; `bgw-link` skips them | always, under suite 1: one in the clear is refused as a record, and one under another suite is skipped |
 
 A type a reader does not know is skipped and counted (`skipped`).
 

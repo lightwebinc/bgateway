@@ -73,6 +73,9 @@ func (n *Network) Snapshot() map[string]uint64 {
 	} else {
 		out["forwarder"] = 0
 	}
+	n.standby.mu.Lock()
+	out["standby_bytes"] = uint64(n.standby.bytes) //nolint:gosec // a count
+	n.standby.mu.Unlock()
 	t := n.table()
 	out["site_unbound"], out["routes_two_sites"] = uint64(len(t.Unbound())), uint64(t.TwoSites()) //nolint:gosec // counts
 	if n.chk != nil {

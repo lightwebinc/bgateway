@@ -126,6 +126,15 @@ func TestSiteMates(t *testing.T) {
 	if at := t0.Add(600 * time.Second); ts.SameSite(gwB2, at) || ts.Mate(gwB2, at) || !ts.Mate(gwB2, t0) {
 		t.Fatal("a gateway whose route ended counts for the site")
 	}
+	// This gateway's own grant for the site's prefix ends early while
+	// another grant of its lives: b2 no longer counts.
+	own := table()
+	own.Grants[1].Expiry = end - 500
+	own.Grants = append(own.Grants, grant(gwB1, end, gp("2001:db8:d::/48", 64)))
+	to, _ := New(own, gwB1, 7, t0)
+	if !to.Mate(gwB2, t0.Add(499*time.Second)) || to.Mate(gwB2, t0.Add(500*time.Second)) || !to.SameSite(gwB2, t0.Add(500*time.Second)) {
+		t.Fatal("a grant of this gateway's that ended still binds it to the site")
+	}
 	// A gateway with no grant has no link of any kind.
 	none := table()
 	none.Grants = append(none.Grants[:1:1], none.Grants[2:]...)

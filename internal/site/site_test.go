@@ -108,20 +108,21 @@ func (d *device) Emit(p []byte) error { d.out <- bytes.Clone(p); return nil }
 func (d *device) Close() error        { d.once.Do(func() { close(d.closed) }); return nil }
 
 type world struct {
-	t      *testing.T
-	tr     *goldentest.Tracker
-	height uint32
-	retry  time.Duration // between tries of a link; zero is a second
-	conns  int           // delivery connections; zero is the default
-	shared bool          // a shared listener brings the delivery records
-	bars   bool          // the network's owner does not allow packets on the topic
-	group  Group         // the network's group as the next gateway made reads it; nil reads none
-	probe  time.Duration // the probe interval; zero is the default
-	draw   func(n uint64) uint64
-	now    func() time.Time // the clock; nil is the wall clock
-	period time.Duration    // the period; zero is the default
-	logf   func(format string, args ...any)
-	carry  string // the carry name of the next gateway made; empty is none
+	t       *testing.T
+	tr      *goldentest.Tracker
+	height  uint32
+	retry   time.Duration // between tries of a link; zero is a second
+	conns   int           // delivery connections; zero is the default
+	shared  bool          // a shared listener brings the delivery records
+	bars    bool          // the network's owner does not allow packets on the topic
+	group   Group         // the network's group as the next gateway made reads it; nil reads none
+	probe   time.Duration // the probe interval; zero is the default
+	draw    func(n uint64) uint64
+	now     func() time.Time // the clock; nil is the wall clock
+	period  time.Duration    // the period; zero is the default
+	logf    func(format string, args ...any)
+	carry   string // the carry name of the next gateway made; empty is none
+	standby int    // the bytes kept for a forwarder; zero is the default
 }
 
 type gw struct {
@@ -230,7 +231,7 @@ func (w *world) network(g *gw, t *grants.Table, clearTopic bool, copies ...strin
 	n, err := New(Config{Topic: g.network, Wallet: g.w, Originator: orig, Identity: g.id, Table: tab, Now: w.now, Period: w.period, Logf: w.logf,
 		Verifier: &postage.Verifier{Headers: w.tr, MaxBytes: stamp.MaxProof, Policy: postage.Policy{MinValue: 1, MaxAge: 144, MinConf: 1, Seen: used}},
 		Stamps:   g.st, Device: g.dev, MTU: 1280, Address: addr, ClearTopic: clearTopic, OwnerBarsClearTopic: w.bars, Plane: Plane{Topic: w.carry, Copies: copies, MaxConnections: w.conns, Shared: w.shared},
-		Retry: retry, BatchWait: time.Millisecond, LinkListener: g.ll, DeliverListener: g.dl, Meter: g.tap, Group: w.group, Probe: w.probe, Draw: w.draw})
+		Retry: retry, BatchWait: time.Millisecond, LinkListener: g.ll, DeliverListener: g.dl, Meter: g.tap, Group: w.group, Probe: w.probe, Draw: w.draw, Standby: w.standby})
 	if err != nil {
 		w.t.Fatal(err)
 	}
@@ -501,22 +502,24 @@ func TestTopic(t *testing.T) {
 	w.start(b2, tab, true)
 	linked(t, a, b1, b2)
 	a.n.Out(udp("2001:db8:a::10", "ff15::97", 1, 10))
-	// One gateway of site b delivers the group to the site, and one only.
 	wait(t, "the group", func() bool { return took(b1) == 1 && took(b2) == 1 })
-	if got := b1.n.Counters.InDelivered.Load() + b2.n.Counters.InDelivered.Load(); got != 1 {
-		t.Fatalf("site b was delivered the group %d times", got)
-	}
 	a.n.Out(udp("2001:db8:a::10", "2001:db8:d::1", 1, 10)) // no route: every member sees it, none delivers it
 	wait(t, "the unknown destination", func() bool {
-		return b1.n.Counters.InNotOurs.Load()+b2.n.Counters.InNotOurs.Load() == 1 && took(b1)+took(b2) == 3
+		for _, g := range []*gw{b1, b2} {
+			if g.n.Counters.InNotOurs.Load()+g.n.Counters.TopicNotForwarder.Load() != 1 {
+				return false
+			}
+		}
+		return true
 	})
+	groups := b1.n.Counters.InDelivered.Load() + b2.n.Counters.InDelivered.Load()
 	if a.n.Counters.OutTopic.Load() != 2 || a.n.Counters.OutUnicast.Load() != 0 {
 		t.Fatal("not on the topic")
 	}
 	// Known destinations still go direct while the topic is in use.
 	a.n.Out(udp("2001:db8:a::10", "2001:db8:b::10", 1, 10))
 	wait(t, "the known destination", func() bool { return a.n.Counters.OutUnicast.Load() == 1 })
-	wait(t, "its delivery", func() bool { return b1.n.Counters.InDelivered.Load()+b2.n.Counters.InDelivered.Load() == 2 })
+	wait(t, "its delivery", func() bool { return b1.n.Counters.InDelivered.Load()+b2.n.Counters.InDelivered.Load() == groups+1 })
 	delivered := b1.n.Counters.InDelivered.Load()
 
 	// The same record again: a duplicate, dropped quietly.

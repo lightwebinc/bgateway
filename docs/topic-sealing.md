@@ -396,7 +396,7 @@ The checker's order for a batch on the topic, with the new steps in bold:
 | **10** | suite 2: the body opens under the key found at step 6 | `unopened` | used |
 | **11** | suite 2: the opened body is packets | `bad_body` | used |
 | 12 | the signer is a member | `topic_not_member` | used |
-| 13 | this gateway is its site's forwarder for the batch ([site.md](site.md#one-forwarder-for-topic-traffic)) | `topic_not_forwarder`, in packets | used |
+| 13 | no gateway of the site that ranks lower for the batch has said it can open it ([site.md](site.md#what-a-gateway-can-open)) | `topic_not_forwarder`, in packets, which are kept for a while | used |
 | 14 | each packet's own checks | per packet | used |
 
 **The one rule.** What can be judged from the record's clear fields and
@@ -438,8 +438,8 @@ so `no_key` comes before the stamp and leaves it unused.
 | A handover that cannot be signed or written | is counted (`handover_errors`), and that peer is not tried again for one probe interval (30 s where the link has none): the same wait a failed offer has. A stream that is not proven, or has no offer of the peer's to seal to, costs nothing and is asked again at the next turn |
 | Proof and the stream | the link checks that the stream is proven under the lock that reads the stream it seals for, so a stream that replaced a proven one is never handed on the old one's proof |
 | Copies of secrets in memory | a member's key holds the cipher and the SHA-256 of `K`, which is all that telling two keys apart needs. A sender's `H` is copied once for a handover, into bytes that are cleared when the turn ends. The cipher's own copy of `K` cannot be cleared in Go and is left to the collector |
-| Gateways of the sender's own site | are handed no key. Those that count for the site's forwarder have a link that carries no packets ([site.md](site.md#one-forwarder-for-topic-traffic)), and no handover goes on it; one that comes on it all the same is not held (`link_skipped`). A batch signed by a gateway of the receiver's own site is dropped (`topic_own_site`) at step 3, on the signer it names, before step 6: no key is needed, and the stamp is not recorded |
-| A gateway that is not its site's forwarder | is a member of another site than the sender, so it holds the key like any member. It runs every step to step 12, so the stamp is recorded, and at step 13 it delivers nothing (`topic_not_forwarder`) |
+| Gateways of the sender's own site | are handed no key. Those that count for the site's forwarder have a link that carries no packets, only what each can open (payload type 5) ([site.md](site.md#one-forwarder-for-topic-traffic)), and no handover goes on it; one that comes on it all the same is not held (`link_skipped`). A batch signed by a gateway of the receiver's own site is dropped (`topic_own_site`) at step 3, on the signer it names, before step 6: no key is needed, and the stamp is not recorded |
+| A gateway that is not its site's forwarder | is a member of another site than the sender, so it holds the key like any member. It runs every step to step 12, so the stamp is recorded, and at step 13 it delivers nothing (`topic_not_forwarder`) and keeps the packets in case the forwarder is gone. It stands back only for a gateway that has said, on the link between them, that it holds this sender's key and sheet |
 | "Period" in the forwarder rule | is not this note's period number, which each run counts for itself. It is the time the batch was made, in Unix seconds, divided by the network's period in seconds, rounded down: a number every gateway of a site gets from the batch alone |
 | The control topic | untouched: its records are taken before any of section 8 (A29) and stay readable. No key and no handover ever rides a topic |
 | The meter | a handover holds no packets and adds to no leaf (A30). It costs a stamp and shows in the counters below. Topic traffic is metered on no link, sealed or clear |

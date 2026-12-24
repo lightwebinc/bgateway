@@ -79,6 +79,20 @@ func (s *keyStore) find(pub [33]byte, ref [record.KeyRefSuite2]byte, now time.Ti
 	return h
 }
 
+// refs lists the key references of the keys held for one sender that have
+// not ended.
+func (s *keyStore) refs(pub [33]byte, now time.Time) [][record.KeyRefSuite2]byte {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var out [][record.KeyRefSuite2]byte
+	for id, h := range s.m {
+		if [33]byte(id[:33]) == pub && !now.After(h.notAfter.Add(KeyOverlap)) {
+			out = append(out, [record.KeyRefSuite2]byte(id[33:]))
+		}
+	}
+	return out
+}
+
 // drop destroys one key. The caller holds mu.
 func (s *keyStore) drop(id keyID) {
 	s.m[id].key.Forget()
@@ -284,6 +298,7 @@ func unixCeil(t time.Time) uint32 {
 func (n *Network) sealTurn(ctx context.Context) {
 	now := n.cfg.Now()
 	n.keys.sweep(now)
+	n.stateTurn(ctx, now)
 	if n.pub == nil {
 		return
 	}
@@ -367,4 +382,5 @@ func (n *Network) forgetKeys() {
 	n.endRun()
 	n.send.mu.Unlock()
 	n.keys.clear()
+	n.standby.drop()
 }
