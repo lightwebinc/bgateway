@@ -37,15 +37,15 @@ func newPath(t *testing.T, to string) *path {
 	var mu sync.Mutex
 	var open []net.Conn
 	t.Cleanup(func() {
-		ln.Close()
+		_ = ln.Close()
 		mu.Lock()
 		defer mu.Unlock()
 		for _, c := range open {
-			c.Close()
+			_ = c.Close()
 		}
 	})
 	pass := func(dst, src net.Conn) {
-		defer dst.Close()
+		defer func() { _ = dst.Close() }()
 		buf := make([]byte, 64<<10)
 		for {
 			n, err := src.Read(buf)
@@ -77,7 +77,7 @@ func newPath(t *testing.T, to string) *path {
 			}
 			far, err := net.Dial("tcp", to)
 			if err != nil {
-				c.Close()
+				_ = c.Close()
 				continue
 			}
 			mu.Lock()
@@ -124,6 +124,11 @@ func (g *gw) peer(t *testing.T) *peer {
 // deviations either way.
 func TestLocatorWeights(t *testing.T) {
 	const starts = 200
+	// Each stream is ended as soon as it is up: here that is not held
+	// against its locator.
+	was := soundIntervals
+	soundIntervals = 0
+	t.Cleanup(func() { soundIntervals = was })
 	r := rand.New(rand.NewChaCha8([32]byte{6}))
 	var mu sync.Mutex
 	w := &world{t: t, tr: &goldentest.Tracker{Roots: map[uint32]string{}, Tip: 1000}, height: 900,
@@ -180,7 +185,7 @@ func lowProbe(t *testing.T) {
 // the quiet link meanwhile and none reaches the device.
 func TestLocatorFailover(t *testing.T) {
 	lowProbe(t)
-	const probe = 600 * time.Millisecond
+	const probe = 1500 * time.Millisecond
 	w := &world{t: t, tr: &goldentest.Tracker{Roots: map[uint32]string{}, Tip: 1000}, height: 900, retry: 2 * time.Second, probe: probe}
 	var first, second, third *path
 	dial, ans, tab := reached(t, "tm_site_failover", 0x30, w, func(to string) []grants.Locator {
@@ -239,17 +244,18 @@ func TestLocatorFailover(t *testing.T) {
 // cannot make this gateway spend them faster than its retry allows.
 func TestLocatorFailoverFloor(t *testing.T) {
 	lowProbe(t)
-	const probe = 600 * time.Millisecond
-	w := &world{t: t, tr: &goldentest.Tracker{Roots: map[uint32]string{}, Tip: 1000}, height: 900, retry: 2 * time.Second, probe: probe}
+	const probe = 1500 * time.Millisecond
+	w := &world{t: t, tr: &goldentest.Tracker{Roots: map[uint32]string{}, Tip: 1000}, height: 900, retry: 5 * time.Second, probe: probe}
 	var first, second *path
 	dial, ans, tab := reached(t, "tm_site_floor", 0x40, w, func(to string) []grants.Locator {
 		first, second = newPath(t, to), newPath(t, to)
 		return []grants.Locator{first.locator(1, 1), second.locator(2, 1)}
 	})
 	w.start(ans, tab, false)
-	first.cut.Store(true) // the stream opens, and nothing comes back
 	began := time.Now()
 	w.start(dial, tab, false)
+	linked(t, dial, ans)
+	first.cut.Store(true) // dead two intervals later, well inside the retry
 	wait(t, "the link at the second locator", func() bool { return second.accepts.Load() == 1 && dial.peer(t).up() })
 	took := time.Unix(0, second.last.Load()).Sub(began)
 	if took < w.retry || took > w.retry+1500*time.Millisecond {
@@ -271,7 +277,7 @@ func TestLocatorWaitDoubles(t *testing.T) {
 	for name, answered := range map[string]bool{"dead": true, "unanswered": false} {
 		tr := &tries{retry: retry, at: map[netip.AddrPort]*tried{}}
 		for i, want := range []time.Duration{10 * time.Second, 20 * time.Second, 40 * time.Second, 80 * time.Second, 160 * time.Second, 5 * time.Minute, 5 * time.Minute} {
-			tr.ended(a, now, answered, answered, time.Minute)
+			tr.ended(a, now, answered, answered, time.Minute, time.Minute)
 			if got := tr.at[a].until.Sub(now); got != want {
 				t.Fatalf("%s: wait %d of the locator is %s, want %s", name, i+1, got, want)
 			}
@@ -288,14 +294,83 @@ func TestLocatorWaitDoubles(t *testing.T) {
 		}
 		// A stream that lived five minutes and then died: the count starts
 		// again, at one.
-		tr.ended(a, now, true, true, unansweredWait)
+		tr.ended(a, now, true, true, unansweredWait, time.Minute)
 		if got := tr.at[a].until.Sub(now); got != 2*retry || tr.failed != 1 {
 			t.Fatalf("%s: after a stream that lived: wait %s, %d failed", name, got, tr.failed)
 		}
 		// A stream that was answered and ended for another reason.
-		tr.ended(a, now, true, false, time.Second)
+		tr.ended(a, now, true, false, time.Minute, time.Minute)
 		if tr.failed != 0 || tr.at[a].fails != 0 {
 			t.Fatalf("%s: a stream that ended well left %d and %d", name, tr.failed, tr.at[a].fails)
 		}
+		// Streams that are answered and closed before they lived two probe
+		// intervals count like unanswered ones: the wait doubles.
+		for i, want := range []time.Duration{10 * time.Second, 20 * time.Second, 40 * time.Second} {
+			tr.ended(a, now, true, false, time.Minute-1, time.Minute)
+			if got := tr.at[a].until.Sub(now); got != want || tr.failed != i+1 {
+				t.Fatalf("%s: answered and closed early, time %d: wait %s and %d failed, want %s and %d", name, i+1, got, tr.failed, want, i+1)
+			}
+		}
+	}
+}
+
+// A move goes to a locator that is not waiting, or to none: when the only
+// other locator does not connect, the dead one is not opened again at once,
+// which would cost a stamp at the locator that has just failed.
+func TestLocatorMoveNotBackAtOnce(t *testing.T) {
+	lowProbe(t)
+	const probe = 1500 * time.Millisecond
+	w := &world{t: t, tr: &goldentest.Tracker{Roots: map[uint32]string{}, Tip: 1000}, height: 900, retry: 2 * time.Second, probe: probe}
+	gone, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	away := netip.MustParseAddrPort(gone.Addr().String())
+	_ = gone.Close() // nothing answers there
+	var first *path
+	dial, ans, tab := reached(t, "tm_site_noback", 0x50, w, func(to string) []grants.Locator {
+		first = newPath(t, to)
+		return []grants.Locator{first.locator(1, 1), {Addr: away, Priority: 2, Weight: 1, Transport: grants.TransportLink}}
+	})
+	w.start(ans, tab, false)
+	w.start(dial, tab, false)
+	linked(t, dial, ans)
+	time.Sleep(w.retry) // past the retry, so a move would wait for nothing
+	dead, had := dial.n.Counters.LinksDead.Load(), first.accepts.Load()
+	first.cut.Store(true)
+	wait(t, "the death", func() bool { return dial.n.Counters.LinksDead.Load() > dead })
+	time.Sleep(w.retry - 500*time.Millisecond)
+	if n := first.accepts.Load(); n != had {
+		t.Fatalf("the dead locator was opened again %d times inside the retry", n-had)
+	}
+	wait(t, "the next try, at the retry", func() bool { return first.accepts.Load() > had })
+}
+
+// A stream that is answered and then closed before it lived two probe
+// intervals counts against the link like one left unanswered: three are
+// tried again after the retry, and from the fourth the wait doubles. Each
+// costs the end that opens two stamps.
+func TestLocatorClosedEarly(t *testing.T) {
+	w := &world{t: t, tr: &goldentest.Tracker{Roots: map[uint32]string{}, Tip: 1000}, height: 900}
+	var only *path
+	dial, ans, tab := reached(t, "tm_site_early", 0x60, w, func(to string) []grants.Locator {
+		only = newPath(t, to)
+		return []grants.Locator{only.locator(1, 1)}
+	})
+	w.start(ans, tab, false)
+	w.start(dial, tab, false)
+	p := dial.peer(t)
+	var at [5]time.Time
+	for i := range at {
+		var s *session
+		wait(t, "the link", func() bool {
+			s = p.cur.Load()
+			return s != nil && p.up() && only.accepts.Load() == int64(i+1)
+		})
+		at[i] = time.Unix(0, only.last.Load())
+		_ = s.conn.Close()
+	}
+	if gap := at[4].Sub(at[3]); gap < 2*time.Second {
+		t.Fatalf("the fifth stream opened %s after the fourth, each closed at once: want twice the retry of 1s at the least", gap)
 	}
 }

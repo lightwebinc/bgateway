@@ -416,10 +416,22 @@ func TestChoose(t *testing.T) {
 	if _, ok := Choose(ls, only(0, 1, 2, 3), draw); ok {
 		t.Fatal("chose a locator when none is usable")
 	}
-	// The order of the list does not decide the priority.
-	back := []Locator{ls[3], ls[1]}
-	if i, ok := Choose(back, all, draw); !ok || i != 1 {
-		t.Fatalf("the lowest priority, named last: chose %d", i)
+	// The order of the list decides nothing: with the locators in any
+	// order the lowest priority is used and its weights share as before.
+	mixed := []Locator{ls[3], ls[1], ls[2], ls[0]}
+	got = [4]int{}
+	for range 200 {
+		i, ok := Choose(mixed, all, draw)
+		if !ok {
+			t.Fatal("no locator")
+		}
+		got[i]++
+	}
+	if got[3] < 132 || got[3] > 168 || got[1]+got[3] != 200 {
+		t.Fatalf("starts by locator, out of order: %v, want 132 to 168 on the last and the rest on the second", got)
+	}
+	if i, ok := Choose(mixed, func(a netip.AddrPort) bool { return a != ls[0].Addr && a != ls[1].Addr }, draw); !ok || i != 2 {
+		t.Fatalf("weight 0 alone in the lowest priority, out of order: chose %d", i)
 	}
 	// Locators of weight 0 alone share alike.
 	zero := []Locator{{Addr: ap("192.0.2.1:1"), Priority: 1}, {Addr: ap("192.0.2.2:1"), Priority: 1}}

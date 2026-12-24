@@ -196,8 +196,8 @@ stamp, whether the peer closed it or said nothing for 10 s (the end that
 opens waits no longer for an answer, and starts its next try at another
 locator). The first three such streams in a row are tried again after
 `link.retry`, so a stream lost to a flood costs no wait. From the fourth the
-wait doubles each time, up to 5 minutes, and a stream that is answered and
-does not end dead sets it back. A peer that takes every stream and answers none, as one still
+wait doubles each time, up to 5 minutes, and a stream that is answered,
+lives two probe intervals and does not end dead sets it back. A peer that takes every stream and answers none, as one still
 on an older static file does, costs about 300 stamps a day.
 
 The end that answers bounds what it does for streams it does not know yet:
@@ -222,12 +222,31 @@ stream for signs of life.
 | A locator that does not connect | is passed over and the next one tried in the same turn. It costs no stamp |
 | A sign of life | a checked record of the peer's that only the peer could have made for this gateway (an offer made out to it, or anything sealed that opens under one of its keys), made within the last probe interval and one minute. An older one counts `link_late` and is no sign: someone who held it back could show it now |
 | Liveness, from traffic | a link with a sign of life in the last two probe intervals is live. Batches that carry packets are signs of life, so a busy link needs nothing more |
-| Liveness, by probe | an end that has sent no batch for one `link.probe` sends a probe: a sealed batch of a payload type of its own (4), which costs a stamp like any batch. The other end answers when it has sent nothing for an interval either. When it has, its own batches are the sign of life and it sends no answer. An answer is never answered |
-| What a quiet link costs | each end spends at most one stamp an interval on probes and answers together: either needs an interval of silence first, and either ends that silence. A link with nothing else on it costs two stamps an interval, one at each end: at the default of 30 s, 2,880 stamps a day at each end. A link that is busy both ways costs none. However many probes a peer sends, it is answered once an interval |
+| The interval in force | each end states its `link.probe` in every offer it makes, and both ends go by the longer of the two, for sending and for judging. So two gateways set differently agree without being told, and the gateway that wants the lower cost decides. A peer whose offers state no interval (a gateway without probes, or [`bgw-link`](link.md)) gets no probe, and silence never ends the link with it: this is logged once for the link and counted (`link_no_probe`). An interval outside 5 s to 1 h is taken as none stated (`link_probe_bad`) |
+| Liveness, by probe | an end that has sent no batch for one interval sends a probe: a sealed batch of a payload type of its own (4), which costs a stamp like any batch. The other end answers when it has sent nothing for an interval either. When it has, its own batches are the sign of life and it sends no answer. An answer is never answered, and an answer that was not sent because this end was busy is not sent later. A probe whose stamp was taken and that could not be sent is tried again an interval later, not sooner |
+| What a quiet link costs | each end spends at most one stamp an interval on probes and answers together: either needs an interval of silence first, and either ends that silence. A link with nothing else on it costs two stamps an interval, one at each end ([the table below](#what-probes-cost)). A link that is busy both ways costs none. However many probes a peer sends, it is answered once an interval |
 | A dead link | no sign of life for two probe intervals ends the stream at the end that opened it, and for three at the end that answers (`links_dead` at each), noticed within a second more. The end that answers waits longer so that the end that opens, which is the one that can move the link, sees a stream that died and not one its peer closed. One interval cannot tell a peer that is late from one that is gone, since a quiet peer speaks once an interval. At the default a cut path is noticed 60 to 61 s after the last sign of life |
 | The move | the end that opens tries another locator at once (`failovers`), though never sooner than `link.retry` after the dead stream opened. Only the first death since the link was last sound moves at once (sound: a stream that was answered and did not end dead, or one that lived 5 minutes). After a second death in a row the link waits as it does after a stream left unanswered. So a peer that goes silent again and again costs this gateway no more stamps than one that answers no stream |
-| The dead locator | is passed over for twice `link.retry`, and for twice as long again after each further stream there that ends dead or unanswered, up to 5 minutes. A stream there that ends well, or lives 5 minutes, starts the count again. When every locator is in its wait, the one whose wait ends first is tried |
+| The dead locator | is passed over for twice `link.retry`, and for twice as long again after each further stream there that fails, up to 5 minutes. A stream fails when it ends dead, is left unanswered, or is answered and then ends before it has lived two probe intervals: such a stream costs the end that opens two stamps, so a peer that answers and closes, or someone who can reset the connection, is waited on like a peer that does not answer. A stream that lived two intervals and did not end dead, or one that lived 5 minutes, starts the count again. When every locator is in its wait, the one whose wait ends first is tried |
 | The table's wait | is apart. A move is not a link the table ended: the wait of [the table swap](#the-table-swap) (`links_held`) does not hold a move back, and a move does not shorten that wait |
+
+#### What probes cost
+
+A link with no other traffic, by the interval in force. A link busy both
+ways costs nothing; a link busy one way costs the quiet end its column and
+the busy end nothing.
+
+| Interval | Stamps a day at each end | Stamps a day for the link | A dead path is left after |
+|---|---|---|---|
+| 5 s | 17,280 | 34,560 | 10 to 11 s |
+| 30 s (default) | 2,880 | 5,760 | 60 to 61 s |
+| 1 min | 1,440 | 2,880 | 2 min |
+| 5 min | 288 | 576 | 10 min |
+| 1 h | 24 | 48 | 2 h |
+
+A sign of life counts only when the peer made it on this stream: an offer
+that answers one this gateway made on the stream, or a batch sealed to
+one.
 
 A probe is held to what every batch on a link is held to. One signed by
 anyone but the peer is refused before it is opened (`link_not_allowed`);
@@ -309,7 +328,7 @@ Each network:
 | `attachments` | required | at least one; see [Attachments](#attachments) |
 | `link.listen` | none | where gateways with a lower identity key open their links. Of two gateways, the lower key dials |
 | `link.period`, `link.retry` | `1h`, `5s` | how often a new one-time key is offered (on records the network record's period is used); how long before a failed dial is tried again |
-| `link.probe` | `30s` | the probe interval, 5 s to 1 h, the same at every gateway of the network: how long an end may send nothing on a link before it sends a probe; two intervals of silence end a link ([Several locators, and liveness](#several-locators-and-liveness)). A link with no traffic costs each end one stamp an interval: 2,880 a day at 30 s, 17,280 at 5 s, 24 at 1 h. A shorter interval moves a link off a dead path sooner and costs more |
+| `link.probe` | `30s` | this gateway's probe interval, 5 s to 1 h. A link runs on the longer of its two ends' intervals: how long an end may send nothing before it sends a probe, and two of them with no sign of life end the link ([Several locators, and liveness](#several-locators-and-liveness)). A shorter interval moves a link off a dead path sooner and costs more ([What probes cost](#what-probes-cost)) |
 | `allow_clear_topic` | `false` | carry packets on the topic, unsealed. On records the network record must allow it too |
 | `plane.topic` | none | the carry name: the name the plane carries the network under, 1 to 64 bytes, the same at every gateway of the network. Required with `allow_clear_topic` when `topic` is longer than 64 bytes, as a provable name is; a longer carry name is refused |
 | `plane.submit` | none | the plane's ingress: submission records are written here |
@@ -856,6 +875,10 @@ One JSON line per network. Each counter is one cause.
 | `failovers` | a link opened again at once at another locator after such an end |
 | `link_late` | a checked record made too long ago, or ahead of the clock, to count as a sign of life. It is still acted on as what it is |
 
+`link_no_probe` counts the streams on which the peer's offer stated no
+probe interval this gateway takes, and `link_probe_bad` the offers that
+stated one outside 5 s to 1 h.
+
 `link_probes_sent` and `link_answers_sent` count the probes and answers a
 network's links sent, and `link_probes_taken` and `link_probes_answered`
 the probes and answers they took from their peers.
@@ -896,7 +919,8 @@ whose last write to disk failed; anything but 0 needs an operator).
 | A flood from a peer's own address, or IPv6 /64, shares its two places | gateways behind one address with a flooding host can lose tries to it |
 | The first stream after a peer could not be reached for 30 s is slower to speak | its offer is made after the connection opens, not before, so it is waited on for longer |
 | A stream cut on its way can be shown once | an offer made out to this gateway within the last 70 s that it never read takes the link's stream from the peer until the peer opens the next one (`link.retry`); it carries no traffic meanwhile, and costs this gateway one stamp |
-| The probe interval is set at each gateway | it is not in the network record. Where two ends differ, the one with the shorter interval ends a quiet link again and again (`links_dead`), since its peer speaks less often than it expects |
+| The probe interval is not in the network record | each gateway sets its own and a link runs on the longer of its two ends', so one gateway set to 1 h makes every link with it slow to leave a dead path |
+| A link with a gateway that states no probe interval is never judged dead | it is not probed either; it ends as it did before probes, when the stream fails or a batch cannot be written |
 | A path that fails one way only is left more slowly | when only the end that answers hears nothing, it ends the stream after three intervals and the end that opens sees a stream that closed: it tries the same locator after `link.retry`, and moves on when that stream goes unanswered |
 | A link does not move back by itself | a link that moved to a locator of a higher priority number stays there while its stream lives. The lower number is used again at the next link start after its wait |
 | A gateway is reached over one stream | several streams at once to one gateway, which would share load inside one link, are not built |

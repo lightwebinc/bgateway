@@ -103,6 +103,14 @@ The payload types of the batch record:
 
 A type a reader does not know is skipped and counted (`skipped`).
 
+The record of an offer may state its sender's probe interval under key 10
+of the batch record: an unsigned integer, in milliseconds. Keys 10 to 63
+are ones a reader may ignore, so a gateway that does not know key 10 takes
+the offer as it always did. The site gateway states its interval in every
+offer and goes by the longer of the two ends'; a peer that states none, or
+one outside 5 s to 1 h, gets no probe and is not judged by its silence.
+`bgw-link` states none.
+
 The offer is the body of payload type 2, 87 bytes:
 
 | Offset | Bytes | Field |

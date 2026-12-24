@@ -93,9 +93,13 @@ var (
 	checkWait     = 2 * time.Second
 )
 
-// probeFloor is the least probe interval a network takes. A variable for
-// the tests.
-var probeFloor = link.MinProbe
+// probeFloor is the least probe interval a network takes, and
+// soundIntervals how many probe intervals a stream must live for its end
+// not to count against its locator. Variables for the tests.
+var (
+	probeFloor     = link.MinProbe
+	soundIntervals = time.Duration(2)
+)
 
 // ErrExpired is a network at a gateway whose part in it has ended: the
 // static file has, or the gateway's own grant in it. The network stops,
@@ -202,9 +206,9 @@ type Config struct {
 	// Retry is the least wait between two tries to open a link; every
 	// stream costs a stamp.
 	Retry time.Duration
-	// Probe is the network's probe interval, the same at every gateway of
-	// the network: link.MinProbe to link.MaxProbe, and zero is
-	// link.DefaultProbe. A link that is quiet one way costs the quiet end
+	// Probe is this gateway's probe interval for the network:
+	// link.MinProbe to link.MaxProbe, and zero is link.DefaultProbe. Each
+	// link runs on the longer of its two ends' intervals. A link that is quiet one way costs the quiet end
 	// one stamp an interval, and a link with nothing from the peer for two
 	// intervals is ended and opened again at another locator.
 	Probe time.Duration
@@ -602,7 +606,10 @@ func (n *Network) newPeer(tp fwd.Peer) (*peer, error) {
 		// The end that opens offers once more when the peer's offer is
 		// taken, so both ends hold proof; a write the peer does not
 		// take in time ends the stream, and the link is then down.
-		Confirm: !p.answer, WriteTimeout: writeTimeout, Probe: cfg.Probe,
+		Confirm: !p.answer, WriteTimeout: writeTimeout, Probe: cfg.Probe, ProbeFloor: probeFloor,
+		NoProbe: func() {
+			cfg.Logf("the link with %x has no probes: its offer states no probe interval this gateway takes, so a quiet link is not probed and silence does not end it", tp.Key[:8])
+		},
 		Deliver: func(pkts [][]byte) { n.deliver(tp.Key, pkts, p.in) },
 	})
 	if err != nil {
@@ -1379,21 +1386,25 @@ func (t *tries) usable(loc netip.AddrPort, now time.Time) bool {
 
 // ended takes in how a stream at loc ended: whether an offer of the peer's
 // was taken on it, whether it ended dead (link.ErrDead), and how long it
-// lived. A stream that was answered and did not end dead, or that lived
-// unansweredWait, sets the counts back. One that was not answered, or
-// ended dead, puts its locator in a wait that doubles each time, from
-// twice the retry up to unansweredWait: longer than the wait before the
-// next try, so that the next try goes to another locator.
-func (t *tries) ended(loc netip.AddrPort, now time.Time, answered, dead bool, lived time.Duration) {
+// lived. A stream that was answered, did not end dead and lived sound (two
+// probe intervals), or one that lived unansweredWait, sets the counts back.
+// One that was not answered, ended dead, or ended sooner than sound puts
+// its locator in a wait that doubles each time, from twice the retry up to
+// unansweredWait: longer than the wait before the next try, so that the
+// next try goes to another locator. A stream that is answered and then
+// closed costs two stamps, so a peer, or whoever can reset the connection,
+// must not be able to have one every retry for ever.
+func (t *tries) ended(loc netip.AddrPort, now time.Time, answered, dead bool, lived, sound time.Duration) {
 	st := t.at[loc]
 	if st == nil {
 		st = &tried{}
 		t.at[loc] = st
 	}
-	if answered && (!dead || lived >= unansweredWait) {
+	failed := !answered || dead || lived < sound
+	if answered && (!failed || lived >= unansweredWait) {
 		t.failed, st.fails = 0, 0
 	}
-	if !answered || dead {
+	if failed {
 		t.failed++
 		st.fails++
 		st.until = now.Add(retryWait(t.retry, flatTries+st.fails))
@@ -1501,7 +1512,8 @@ func (n *Network) dial(ctx context.Context, p *peer) {
 				n.cfg.Logf("link to %x at %v ended: %v", p.key[:8], loc, err)
 			}
 			now, dead := n.cfg.Now(), errors.Is(err, link.ErrDead)
-			t.ended(loc, now, p.g.Counters.Offers.Load() != taken, dead, now.Sub(began))
+			t.ended(loc, now, p.g.Counters.Offers.Load() != taken, dead, now.Sub(began),
+				soundIntervals*max(p.g.Interval(), n.cfg.Probe))
 			if dead && t.failed == 1 {
 				// The move to another locator, if one is not waiting.
 				if _, other := fwd.Choose(locators, usable, func(uint64) uint64 { return 0 }); other {

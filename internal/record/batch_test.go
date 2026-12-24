@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/lightwebinc/bcommon/cbor"
 )
@@ -134,6 +135,32 @@ func TestProbeBody(t *testing.T) {
 	}
 	if back, err := DecodeBatch(b); err != nil || back.Type != 4 {
 		t.Fatalf("a sealed probe: %v", err)
+	}
+}
+
+// TestOfferProbe: an offer's record states a probe interval under a key a
+// reader may ignore, and one that states none, or something else there,
+// states none.
+func TestOfferProbe(t *testing.T) {
+	r := sampleBatch(t)
+	if _, ok := OfferedProbe(r); ok {
+		t.Fatal("a record with no key 10 states an interval")
+	}
+	r.Unknown = OfferProbe(1500 * time.Millisecond)
+	b, err := r.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	back, err := DecodeBatch(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d, ok := OfferedProbe(back); !ok || d != 1500*time.Millisecond || KOfferProbe != 10 {
+		t.Fatalf("the interval read back: %s, %v", d, ok)
+	}
+	back.Unknown[KOfferProbe] = RawMessage{0x41, 0x01} // a byte string
+	if _, ok := OfferedProbe(back); ok {
+		t.Fatal("a byte string read as an interval")
 	}
 }
 

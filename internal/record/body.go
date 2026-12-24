@@ -3,6 +3,8 @@ package record
 import (
 	"encoding/binary"
 	"fmt"
+	"math"
+	"time"
 
 	"github.com/lightwebinc/bcommon/cbor"
 	bguard "github.com/lightwebinc/bcommon/guard"
@@ -140,6 +142,33 @@ const (
 	// MaxProbe bounds a probe's body.
 	MaxProbe = 64
 )
+
+// KOfferProbe is the key of the batch record under which the record of an
+// offer states its sender's probe interval, in milliseconds, as an unsigned
+// integer. It is one of the keys a reader may ignore: an offer without it
+// comes from a gateway that sends and answers no probe.
+const KOfferProbe = 10
+
+// OfferProbe is what an offer's record holds under KOfferProbe for the
+// interval d.
+func OfferProbe(d time.Duration) map[uint64]RawMessage {
+	raw, _ := cbor.Encode(uint64(d.Milliseconds())) //nolint:gosec // an interval is not negative
+	return map[uint64]RawMessage{KOfferProbe: raw}
+}
+
+// OfferedProbe is the probe interval the record of an offer states, and
+// whether it states one.
+func OfferedProbe(r *Batch) (time.Duration, bool) {
+	v, err := unknownValue(r.Unknown[KOfferProbe])
+	if err != nil {
+		return 0, false
+	}
+	ms, ok := v.(uint64)
+	if !ok || ms > uint64(math.MaxInt64/int64(time.Millisecond)) {
+		return 0, false
+	}
+	return time.Duration(ms) * time.Millisecond, true //nolint:gosec // bounded above
+}
 
 // Probe is the body of a probe that asks, or of its answer.
 func Probe(kind byte) []byte { return []byte{kind} }
