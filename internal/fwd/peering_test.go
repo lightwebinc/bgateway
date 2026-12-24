@@ -1,6 +1,7 @@
 package fwd
 
 import (
+	"github.com/lightwebinc/bgateway/internal/grants"
 	"net/netip"
 	"testing"
 	"time"
@@ -146,5 +147,60 @@ func TestHopLimit(t *testing.T) {
 	// An error is not answered with an error.
 	if _, ok := HopLimit(ans, ai, netip.MustParseAddr("2001:db8:b::2")); ok {
 		t.Fatal("an error was answered")
+	}
+}
+
+// TestVia: a via locator keeps its station on both paths into a table (a
+// static file and records), is a place of its own beside a direct locator
+// at the same address, and names its station, this gateway's own routes'
+// stations included.
+func TestVia(t *testing.T) {
+	var net [32]byte
+	net[0] = 1
+	me, far, station := key(1), key(2), key(9)
+	const exp = 1 << 40
+	at := netip.MustParseAddrPort("[2001:db8:ffff::7]:1")
+	viaRoute := func(gw [33]byte, prefix string) *vrec.Route {
+		r := vroute(net, gw, prefix, at.String(), nil, exp)
+		r.Locators[0].Via = station
+		return r
+	}
+	direct := vroute(net, far, "2001:db8:b:1::/64", at.String(), nil, exp)
+	tab := FromRecords([]*vrec.Grant{vgrant(net, me, "2001:db8:a::/48", vrec.RoleGateway, exp), vgrant(net, far, "2001:db8:b::/48", vrec.RoleGateway, exp)},
+		[]*vrec.Route{viaRoute(me, "2001:db8:a::/64"), viaRoute(far, "2001:db8:b::/64"), direct}, nil, me, 7)
+	ps := tab.Peers()
+	if len(ps) != 1 || ps[0].Key != far || len(ps[0].Locators) != 2 {
+		t.Fatalf("peers: %+v", ps)
+	}
+	var via, plain int
+	for _, l := range ps[0].Locators {
+		switch {
+		case l.HasVia() && l.Via == station && l.Addr == at:
+			via++
+		case !l.HasVia() && l.Addr == at:
+			plain++
+		}
+	}
+	if via != 1 || plain != 1 {
+		t.Fatalf("a via locator and a direct one at one address: %+v", ps[0].Locators)
+	}
+	st := tab.Stations()
+	if len(st) != 1 || len(st[station]) != 1 || st[station][0].Addr != at || st[station][0].HasVia() {
+		t.Fatalf("stations: %+v", st)
+	}
+	// The static file's reader keeps the station too.
+	tb := table()
+	tb.Routes[3].Locators = []grants.Locator{{Addr: at, Priority: 1, Weight: 1, Transport: grants.TransportLink, Via: station}}
+	stab, err := New(tb, gwA, 1, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range stab.Peers() {
+		if p.Key == gwC && (len(p.Locators) != 1 || p.Locators[0].Via != station) {
+			t.Fatalf("static: %+v", p.Locators)
+		}
+	}
+	if len(stab.Stations()[station]) != 1 {
+		t.Fatalf("static stations: %+v", stab.Stations())
 	}
 }

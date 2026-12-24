@@ -784,9 +784,11 @@ func TestProbeNotDelivered(t *testing.T) {
 	}
 }
 
-// Payload type 5 is unassigned: a record that bears it, sealed to the link
+// Payload type 6 is unassigned: a record that bears it, sealed to the link
 // like any batch, is skipped and counted, and nothing of it is handed on.
-func TestTypeFiveSkipped(t *testing.T) {
+// (Type 5, the hop carrier, is skipped too by an end that runs no hop link:
+// TestHop.)
+func TestTypeSixSkipped(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	c := newChain()
@@ -799,7 +801,7 @@ func TestTypeFiveSkipped(t *testing.T) {
 	b.start(t, a.id, network, ckb, false)
 	connect(t, ctx, a.g, b.g)
 	wait(t, "the link proven", func() bool { return a.g.Proven() && b.g.Proven() })
-	r, gen, err := a.g.seal(5, []byte{1, 0, 0, 14, 16})
+	r, gen, err := a.g.seal(6, []byte{1, 0, 0, 14, 16})
 	if err != nil {
 		t.Fatal(err)
 	}

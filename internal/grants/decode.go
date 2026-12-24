@@ -209,9 +209,10 @@ func decodeGrant(v cbor.Value) (Grant, error) {
 	return g, nil
 }
 
-func decodeLocator(v cbor.Value) (Locator, error) {
+// decodeLocator reads a locator of the route of gateway self.
+func decodeLocator(v cbor.Value, self [33]byte) (Locator, error) {
 	var l Locator
-	f, err := plain(v, 6)
+	f, err := plain(v, 7)
 	if err != nil {
 		return l, err
 	}
@@ -247,8 +248,17 @@ func decodeLocator(v cbor.Value) (Locator, error) {
 	if err != nil {
 		return l, err
 	}
-	return Locator{Addr: netip.AddrPortFrom(a, uint16(port)), Priority: uint8(pri), Weight: uint8(w), //nolint:gosec // bounded above
-		Transport: uint8(tr), Extra: f.Extra}, nil //nolint:gosec // bounded above
+	l = Locator{Addr: netip.AddrPortFrom(a, uint16(port)), Priority: uint8(pri), Weight: uint8(w), //nolint:gosec // bounded above
+		Transport: uint8(tr), Extra: f.Extra} //nolint:gosec // bounded above
+	if f.Has(7) {
+		if l.Via, err = key33(f, 7, "via"); err != nil {
+			return l, err
+		}
+		if err := checkVia(l.Via, self); err != nil {
+			return l, err
+		}
+	}
+	return l, nil
 }
 
 func decodeRoute(v cbor.Value) (Route, error) {
@@ -275,7 +285,7 @@ func decodeRoute(v cbor.Value) (Route, error) {
 	}
 	r.Locators = make([]Locator, len(ls))
 	for i, v := range ls {
-		if r.Locators[i], err = decodeLocator(v); err != nil {
+		if r.Locators[i], err = decodeLocator(v, r.Gateway); err != nil {
 			return r, err
 		}
 	}

@@ -210,6 +210,10 @@ func helper(a []string) error {
 		}
 		fmt.Printf("got %s from %s\n", b[:n], from.(*net.UDPAddr).IP)
 		return nil
+	case "sniff": // sniff DEV PATTERN SPAN: count bytes, and frames with PATTERN (TestNetnsTransit)
+		return sniffHelper(a[1], a[2], a[3])
+	case "forge": // forge HOME HEADERS T-ADDR T-KEY LISTEN B-KEY A-KEY TOPIC TRANSIT-TOPIC (TestNetnsTransit)
+		return forgeHelper(a)
 	case "get": // get URL FILE: fetch a URL into a file (TestPerf)
 		return perfGet(a[1], a[2])
 	case "connect": // connect ADDR: say whether a TCP connection opens

@@ -545,6 +545,14 @@ A network on records reads the borg group its network record names when
 grant and a place in the group. Without it every key with a live grant is
 a member: [site.md](site.md#members).
 
+A network reaches gateways whose routes name via locators through the
+transit stations its `transit` list names, with the hop limit `hop_limit`
+(default 4). A host with a top-level `transit` block and no `networks` runs
+as a transit station instead: it takes hop carriers from its neighbors,
+checks them and the origin's carrier inside, and sends them on. `-stats`
+writes its counters as one JSON line:
+[site.md](site.md#transit).
+
 Each network of a gateway that several tenants share is held to bounds of
 its own (`bounds.queue`, `bounds.checks`, `bounds.deliver_queue`,
 `bounds.stamps_per_second`), and what a bound refuses or delays is counted

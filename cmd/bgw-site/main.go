@@ -191,9 +191,13 @@ type network struct {
 		MaxConnections int      `json:"max_connections"`
 	} `json:"plane"`
 	AllowClearTopic bool `json:"allow_clear_topic"`
-	BatchPackets    int  `json:"batch_packets"`
-	BatchWait       dur  `json:"batch_wait"`
-	SheetEvery      int  `json:"sheet_every"`
+	// Transit names the transit stations the network may reach gateways
+	// through, and HopLimit the hop limit of its hop carriers (0 is 4).
+	Transit      []transitUse `json:"transit"`
+	HopLimit     uint8        `json:"hop_limit"`
+	BatchPackets int          `json:"batch_packets"`
+	BatchWait    dur          `json:"batch_wait"`
+	SheetEvery   int          `json:"sheet_every"`
 	// Bounds are what this network may use of a gateway it shares with
 	// others (site.Bounds). A zero, or nothing, is the default.
 	Bounds struct {
@@ -326,6 +330,9 @@ type config struct {
 	MinValue      *uint64   `json:"min_value"`
 	MaxAge        *uint32   `json:"max_age"`
 	Networks      []network `json:"networks"`
+	// Transit, when set, runs this host as a transit station, and no
+	// network.
+	Transit *stationConfig `json:"transit"`
 	// Plane is what the gateway's networks share: one delivery listener
 	// for every network that takes batches from its topic.
 	Plane struct {
@@ -416,7 +423,9 @@ func loadConfig(path string) (*config, error) {
 		return nil, errors.New(`one of "headers" (a headers file, read once) and "header_source" (the header daemon on this host, which follows the chain) is required, and not both`)
 	case c.HeaderSource == "" && c.HeaderNetwork != "":
 		return nil, errors.New(`"header_network" is set without "header_source"`)
-	case len(c.Networks) == 0 || len(c.Networks) > maxNetworks:
+	case c.Transit != nil && len(c.Networks) > 0:
+		return nil, errors.New(`"transit" runs this host as a transit station: a host runs a station or "networks", not both`)
+	case c.Transit == nil && (len(c.Networks) == 0 || len(c.Networks) > maxNetworks):
 		return nil, fmt.Errorf("%d networks: 1 to %d", len(c.Networks), maxNetworks)
 	case c.MaxAge != nil && *c.MaxAge > 1<<31:
 		return nil, errors.New(`"max_age" is out of range`)
@@ -506,6 +515,9 @@ func loadConfig(path string) (*config, error) {
 		case n.carry() == "" && (n.AllowClearTopic || n.Plane.Submit != "" || len(n.Plane.Copies) > 0 || (n.Plane.Deliver != "" && !n.fromRecords())):
 			return nil, fmt.Errorf(`%s: "plane.topic" is required: the plane names a topic in at most 64 bytes, and the network's provable name is longer (a network on records may set "plane.deliver" alone, for its control topic)`, who)
 		}
+		if err := checkTransitUse(n, who); err != nil {
+			return nil, err
+		}
 		if len(n.Records.Peers) > maxPeers {
 			return nil, fmt.Errorf(`%s: at most %d "records.peers"`, who, maxPeers)
 		}
@@ -581,6 +593,15 @@ func loadConfig(path string) (*config, error) {
 				return nil, fmt.Errorf(`network %q: "records.peers" names %q, which is %s of this gateway: its peering records are read from that network's own records`, c.Networks[i].Name, pn.Topic, was)
 			}
 		}
+	}
+	if c.Transit != nil {
+		if err := c.Transit.check(abs); err != nil {
+			return nil, err
+		}
+		if c.Plane.Deliver != "" || c.Meter.Listen != "" || len(c.Interest.Upstreams) > 0 {
+			return nil, errors.New(`"transit": a station has no "plane", "meter" or "interest"`)
+		}
+		return &c, nil
 	}
 	if c.Plane.Deliver != "" && shared == 0 {
 		return nil, errors.New(`"plane.deliver" is set and no network has a carry name ("plane.topic") or "records": nothing would take what it brings`)
@@ -1207,6 +1228,9 @@ func describe(w io.Writer, r *ready, now time.Time, meter bool) {
 		at := make([]string, len(p.Locators))
 		for i, l := range p.Locators {
 			at[i] = l.Addr.String()
+			if l.HasVia() {
+				at[i] = fmt.Sprintf("%s through transit station %x", l.Addr, l.Via)
+			}
 		}
 		fmt.Fprintf(w, "  link with %x at %s\n", p.Key, strings.Join(at, ", "))
 		if meter {
@@ -1381,6 +1405,9 @@ func serve(ctx context.Context, path string, check bool, stats time.Duration, me
 	if err != nil {
 		return err
 	}
+	if c.Transit != nil {
+		return serveStation(ctx, c, check, stats, stdout, stderr)
+	}
 	for _, w := range topicWarnings(c) {
 		_, _ = fmt.Fprintln(stderr, "bgw-site:", w)
 	}
@@ -1520,6 +1547,7 @@ func serve(ctx context.Context, path string, check bool, stats time.Duration, me
 				ClearTopic: n.AllowClearTopic, Period: time.Duration(n.Link.Period), Retry: time.Duration(n.Link.Retry), Probe: time.Duration(n.Link.Probe),
 				Batch: n.BatchPackets, BatchWait: time.Duration(n.BatchWait), SheetEvery: n.SheetEvery,
 				Routes: binding.Sync, Meter: tap, Bounds: n.bounds(),
+				Transit: transitOf(n), HopLimit: n.HopLimit,
 				Logf: func(format string, args ...any) {
 					_, _ = fmt.Fprintf(stderr, "bgw-site: "+name+": "+format+"\n", args...)
 				},

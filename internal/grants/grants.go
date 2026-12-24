@@ -170,8 +170,15 @@ type Locator struct {
 	Priority  uint8
 	Weight    uint8
 	Transport uint8
-	Extra     cbor.Map
+	// Via, when not zero, makes this a via locator (key 7): the gateway is
+	// reached through the transit station with this key, at Addr, which is
+	// the station's address and never the gateway's own.
+	Via   [33]byte
+	Extra cbor.Map
 }
+
+// HasVia reports whether the locator is a via locator.
+func (l Locator) HasVia() bool { return l.Via != [33]byte{} }
 
 // Authority is one piece of evidence a route shows for its prefixes.
 type Authority struct {
@@ -360,7 +367,8 @@ func nonNil(b []byte) []byte {
 	return b
 }
 
-func (l Locator) value() (cbor.Value, error) {
+// value encodes a locator of the route of gateway self.
+func (l Locator) value(self [33]byte) (cbor.Value, error) {
 	a := l.Addr.Addr()
 	switch {
 	case !l.Addr.IsValid() || a.Is4In6() || a.Zone() != "" || l.Addr.Port() == 0:
@@ -368,8 +376,26 @@ func (l Locator) value() (cbor.Value, error) {
 	case l.Transport == 0 || l.Transport == 255:
 		return nil, fmt.Errorf("%w: a reserved transport", ErrField)
 	}
-	return withExtra(cbor.Map{kv(1, uint64(famOf(a))), kv(2, a.AsSlice()), kv(3, uint64(l.Addr.Port())),
-		kv(4, uint64(l.Priority)), kv(5, uint64(l.Weight)), kv(6, uint64(l.Transport))}, l.Extra, 6)
+	m := cbor.Map{kv(1, uint64(famOf(a))), kv(2, a.AsSlice()), kv(3, uint64(l.Addr.Port())),
+		kv(4, uint64(l.Priority)), kv(5, uint64(l.Weight)), kv(6, uint64(l.Transport))}
+	if l.HasVia() {
+		if err := checkVia(l.Via, self); err != nil {
+			return nil, err
+		}
+		m = append(m, kv(7, bytes.Clone(l.Via[:])))
+	}
+	return withExtra(m, l.Extra, 7)
+}
+
+// checkVia holds a via key: a valid key, and not the route's own gateway.
+func checkVia(via, self [33]byte) error {
+	if err := checkKey(via, "via"); err != nil {
+		return err
+	}
+	if via == self {
+		return fmt.Errorf("%w: a via key that is the route's own gateway", ErrField)
+	}
+	return nil
 }
 
 func (r *Route) value() (cbor.Value, error) {
@@ -383,7 +409,7 @@ func (r *Route) value() (cbor.Value, error) {
 	if len(r.Locators) == 0 || len(r.Authority) == 0 {
 		return nil, fmt.Errorf("%w: a route needs a locator and an authority", ErrField)
 	}
-	ls, err := list(len(r.Locators), MaxLocators, "locators", func(i int) (cbor.Value, error) { return r.Locators[i].value() })
+	ls, err := list(len(r.Locators), MaxLocators, "locators", func(i int) (cbor.Value, error) { return r.Locators[i].value(r.Gateway) })
 	if err != nil {
 		return nil, err
 	}

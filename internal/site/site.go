@@ -43,6 +43,7 @@ import (
 	"github.com/lightwebinc/bgateway/internal/pubsink"
 	"github.com/lightwebinc/bgateway/internal/record"
 	"github.com/lightwebinc/bgateway/internal/stamp"
+	"github.com/lightwebinc/bgateway/internal/transit"
 )
 
 // Defaults and bounds.
@@ -292,6 +293,14 @@ type Config struct {
 	// Logf, when set, is told what an operator would want to read.
 	Logf func(format string, args ...any)
 
+	// Transit are the transit stations the network may reach gateways
+	// through (transit.go): a route's via locator naming one of them is
+	// used, through a hop link to it; one naming any other station is not.
+	Transit []TransitStation
+	// HopLimit is the hop limit of this gateway's hop carriers: the links
+	// a frame may cross, the first included. Zero is DefaultHopLimit.
+	HopLimit uint8
+
 	// LinkListener and DeliverListener, when set, are used in place of
 	// listening on Listen and Plane.Deliver.
 	LinkListener, DeliverListener net.Listener
@@ -409,6 +418,20 @@ type Counters struct {
 	CrossNoPath      atomic.Uint64 // not crossed: the peer network has no gateway that is up for the destination
 	CrossHopLimit    atomic.Uint64 // not crossed: the hop limit ran out here
 	CrossTooBig      atomic.Uint64 // not crossed: larger than the peer network's inner size limit
+
+	// Transit (transit.go): hop carriers a station brought this gateway,
+	// and the end-to-end streams they carry.
+	TransitHops       atomic.Uint64 // hop carriers taken from a station that passed the hop link's checks
+	TransitMalformed  atomic.Uint64 // their body does not parse
+	TransitNotOurs    atomic.Uint64 // for another gateway: a gateway is never a transit station
+	TransitLoop       atomic.Uint64 // this gateway's own, or one it passed on (transit_loop)
+	TransitOrigin     atomic.Uint64 // a carrier inside that is not the origin's (transit_origin)
+	TransitStranger   atomic.Uint64 // from an origin the table names no route of
+	TransitStream     atomic.Uint64 // for a stream this gateway does not hold and does not take: one it would open itself, past MaxStreamsVia or MaxPendingVia, or not an opening
+	TransitUnverified atomic.Uint64 // a stream through transit whose opening did not verify: it held no slot of the origin's
+	TransitQueueFull  atomic.Uint64 // frames dropped: the stream reads more slowly than they come
+	TransitKind       atomic.Uint64 // frames of the link's that do not cross transit (certificates): not sent
+	TransitStreams    atomic.Uint64 // end-to-end streams through transit, opened here or taken
 }
 
 type peer struct {
@@ -553,6 +576,16 @@ type Network struct {
 	statMu  sync.Mutex
 	retired map[string]uint64
 	leaving map[*peer]struct{}
+
+	// Transit (transit.go): the hop links, the stations' transit topics,
+	// and the end-to-end streams through them; hopRun, under vmu, is set
+	// while Run runs.
+	hops     *transit.Links
+	stations map[[33]byte][32]byte
+	vmu      sync.Mutex
+	vconns   map[streamKey]*vconn
+	vpend    map[streamKey]*waiting
+	hopRun   *hopRun
 }
 
 // waiter is one stream still awaited, and where it came from.
@@ -667,6 +700,9 @@ func New(cfg Config) (*Network, error) {
 		v.peers[p.key] = p
 	}
 	n.view.Store(v)
+	if err := n.newHops(); err != nil {
+		return nil, err
+	}
 	n.saySite(cfg.Table)
 	// A link made later, for a gateway a new table names, must not write
 	// to the verifier while the network runs: its record is guarded here,
@@ -993,6 +1029,9 @@ func (n *Network) swap(t *fwd.Table, first bool) {
 		added = append(added, p)
 	}
 	n.view.Store(nv)
+	if err := n.setStations(t); err != nil {
+		n.cfg.Logf("hop links: %v", err)
+	}
 	if first {
 		n.saySite(t)
 	}
@@ -1041,6 +1080,9 @@ func (n *Network) Close() {
 func (n *Network) closeNow() {
 	for _, p := range n.view.Load().peers {
 		p.g.Close()
+	}
+	if n.hops != nil {
+		n.hops.Close()
 	}
 	n.forgetKeys()
 }
@@ -1167,6 +1209,12 @@ func (n *Network) Run(ctx context.Context) error {
 		start(func() { n.sealLoop(ctx) })
 	}
 	start(func() { n.egress(ctx) })
+	if n.hops != nil {
+		n.vmu.Lock()
+		n.hopRun = &hopRun{ctx: ctx, spawn: start}
+		n.vmu.Unlock()
+		start(func() { n.hops.Run(ctx, nil) })
+	}
 	<-ctx.Done()
 	ended := make(chan struct{})
 	go func() {
@@ -1178,6 +1226,9 @@ func (n *Network) Run(ctx context.Context) error {
 		n.life.Unlock()
 		// No link is made from here on: a table swapped in now changes the
 		// view and starts nothing.
+		n.vmu.Lock()
+		n.hopRun = nil
+		n.vmu.Unlock()
 		n.runMu.Lock()
 		n.spawn = nil
 		if n.again != nil {
@@ -1640,7 +1691,7 @@ type tries struct {
 	// failed counts the streams in a row that ended unanswered or dead: it
 	// sets the wait before the next try, whatever the locator.
 	failed int
-	at     map[netip.AddrPort]*tried
+	at     map[fwd.Place]*tried
 }
 
 // tried is one locator's part: its own failed streams in a row, and until
@@ -1651,7 +1702,7 @@ type tried struct {
 }
 
 // usable reports whether loc is not in its wait.
-func (t *tries) usable(loc netip.AddrPort, now time.Time) bool {
+func (t *tries) usable(loc fwd.Place, now time.Time) bool {
 	st := t.at[loc]
 	return st == nil || !now.Before(st.until)
 }
@@ -1666,7 +1717,7 @@ func (t *tries) usable(loc netip.AddrPort, now time.Time) bool {
 // next try goes to another locator. A stream that is answered and then
 // closed costs two stamps, so a peer, or whoever can reset the connection,
 // must not be able to have one every retry for ever.
-func (t *tries) ended(loc netip.AddrPort, now time.Time, answered, dead bool, lived, sound time.Duration) {
+func (t *tries) ended(loc fwd.Place, now time.Time, answered, dead bool, lived, sound time.Duration) {
 	st := t.at[loc]
 	if st == nil {
 		st = &tried{}
@@ -1684,13 +1735,13 @@ func (t *tries) ended(loc netip.AddrPort, now time.Time, answered, dead bool, li
 }
 
 // soonest is the locator whose wait ends first, of those not in skip.
-func (t *tries) soonest(ls []fwd.Locator, skip map[netip.AddrPort]bool) (int, bool) {
+func (t *tries) soonest(ls []fwd.Locator, skip map[fwd.Place]bool) (int, bool) {
 	best, found := 0, false
 	for i, l := range ls {
-		if skip[l.Addr] {
+		if skip[l.Place()] {
 			continue
 		}
-		if !found || t.at[l.Addr].until.Before(t.at[ls[best].Addr].until) {
+		if !found || t.at[l.Place()].until.Before(t.at[ls[best].Place()].until) {
 			best, found = i, true
 		}
 	}
@@ -1726,7 +1777,7 @@ func (n *Network) dial(ctx context.Context, p *peer) {
 	var op *link.Opening
 	defer func() { p.g.Discard(op) }()
 	reached, fast := true, false
-	t := &tries{retry: n.cfg.Retry, at: map[netip.AddrPort]*tried{}}
+	t := &tries{retry: n.cfg.Retry, at: map[fwd.Place]*tried{}}
 	for ctx.Err() == nil {
 		if op != nil && n.cfg.Now().Sub(op.Made()) > openingLife {
 			p.g.Discard(op)
@@ -1745,12 +1796,12 @@ func (n *Network) dial(ctx context.Context, p *peer) {
 		reached = false
 		locators := *p.locs.Load()
 		for a := range t.at {
-			if !slices.ContainsFunc(locators, func(l fwd.Locator) bool { return l.Addr == a }) {
+			if !slices.ContainsFunc(locators, func(l fwd.Locator) bool { return l.Place() == a }) {
 				delete(t.at, a) // the table no longer names it
 			}
 		}
-		skip := map[netip.AddrPort]bool{}
-		usable := func(a netip.AddrPort) bool { return !skip[a] && t.usable(a, n.cfg.Now()) }
+		skip := map[fwd.Place]bool{}
+		usable := func(a fwd.Place) bool { return !skip[a] && t.usable(a, n.cfg.Now()) }
 		again := false
 		for range locators {
 			i, ok := fwd.Choose(locators, usable, n.cfg.Draw)
@@ -1760,8 +1811,8 @@ func (n *Network) dial(ctx context.Context, p *peer) {
 			if !ok {
 				break
 			}
-			loc := locators[i].Addr
-			conn, err := (&net.Dialer{Timeout: 10 * time.Second}).DialContext(ctx, "tcp", loc.String())
+			loc := locators[i].Place()
+			conn, err := n.connect(ctx, p, locators[i])
 			if err != nil {
 				skip[loc] = true
 				continue // the next locator
@@ -1782,7 +1833,7 @@ func (n *Network) dial(ctx context.Context, p *peer) {
 			p.g.Discard(op) // if the stream ended before it was written
 			op = nil
 			if ctx.Err() == nil {
-				n.cfg.Logf("link to %x at %v ended: %v", p.key[:8], loc, err)
+				n.cfg.Logf("link to %x at %v ended: %v", p.key[:8], locators[i].Addr, err)
 			}
 			now, dead := n.cfg.Now(), errors.Is(err, link.ErrDead)
 			t.ended(loc, now, p.g.Counters.Offers.Load() != taken, dead, now.Sub(began),
@@ -1818,6 +1869,18 @@ func (n *Network) dial(ctx context.Context, p *peer) {
 		}
 	}
 }
+
+// connect opens a stream to one of p's locators. A via locator is never
+// dialed as if it were the gateway: its address is a transit station's.
+func (n *Network) connect(ctx context.Context, p *peer, l fwd.Locator) (net.Conn, error) {
+	if l.HasVia() {
+		return n.openVia(p, l.Via)
+	}
+	return (&net.Dialer{Timeout: 10 * time.Second}).DialContext(ctx, "tcp", l.Addr.String())
+}
+
+// errNoTransit is a via locator with no hop link to its station.
+var errNoTransit = errors.New("site: no hop link to the transit station")
 
 // batches gathers packets into batches of up to cfg.Batch, none waiting
 // longer than cfg.BatchWait.

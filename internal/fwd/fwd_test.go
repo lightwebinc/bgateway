@@ -372,7 +372,7 @@ func TestChoose(t *testing.T) {
 	r := rand.New(rand.NewChaCha8([32]byte{1}))
 	draws := 0
 	draw := func(n uint64) uint64 { draws++; return r.Uint64N(n) }
-	all := func(netip.AddrPort) bool { return true }
+	all := func(Place) bool { return true }
 	var got [4]int
 	for range 200 {
 		i, ok := Choose(ls, all, draw)
@@ -397,10 +397,10 @@ func TestChoose(t *testing.T) {
 		}
 	}
 	// With the weighted ones out, weight 0 is used before a higher priority.
-	only := func(out ...int) func(netip.AddrPort) bool {
-		return func(a netip.AddrPort) bool {
+	only := func(out ...int) func(Place) bool {
+		return func(a Place) bool {
 			for _, i := range out {
-				if ls[i].Addr == a {
+				if ls[i].Addr == a.Addr {
 					return false
 				}
 			}
@@ -430,7 +430,7 @@ func TestChoose(t *testing.T) {
 	if got[3] < 132 || got[3] > 168 || got[1]+got[3] != 200 {
 		t.Fatalf("starts by locator, out of order: %v, want 132 to 168 on the last and the rest on the second", got)
 	}
-	if i, ok := Choose(mixed, func(a netip.AddrPort) bool { return a != ls[0].Addr && a != ls[1].Addr }, draw); !ok || i != 2 {
+	if i, ok := Choose(mixed, func(a Place) bool { return a.Addr != ls[0].Addr && a.Addr != ls[1].Addr }, draw); !ok || i != 2 {
 		t.Fatalf("weight 0 alone in the lowest priority, out of order: chose %d", i)
 	}
 	// Locators of weight 0 alone share alike.

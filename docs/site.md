@@ -311,7 +311,7 @@ in the site (`out_local`).
 | What a receiver sees | a receiver behind several gateways may see a datagram more than once, and never a gap for that reason: receivers drop duplicates |
 | Between the gateways of a site | no link, no message and no stamp: each checks every topic batch itself, so its stamp is recorded and the batch is a duplicate if shown again |
 | A batch signed by a gateway of this gateway's own site | dropped and counted (`topic_own_site`): a site carries its own traffic. It is dropped on the signer the batch names, before the signature and the stamp are looked at, and the stamp is not recorded |
-| Payload type 5 | unassigned: a record that bears it is skipped (`link_skipped`) |
+| Payload type 5 | a hop carrier ([Transit](#transit)): on the links of a network it is skipped (`link_skipped`) |
 
 Which site a gateway is of:
 
@@ -485,6 +485,82 @@ from one source, an IPv4 address or an IPv6 /64. One more closes the
 connection that has been silent longest, of that source's own when it is
 the source that is full (`topic_evicted`).
 
+## Transit
+
+A gateway may reach another through a transit station, a host that runs
+`bgw-site` with a `transit` block and no network. The route names the
+station in a via locator (key 7 of a locator): the address is the
+station's, and the gateway is never dialed there as if it were the
+gateway. A network uses a station only when its `transit` list names it,
+with the station's transit topic; a via locator naming any other station
+gives no path (`out_no_path`).
+
+The two gateways' link is the link of [Links](#links): the same opening,
+offers, keys and checks, sealed end to end. Only its stream is carried
+another way. Each frame (sheet, carrier, sheet request) rides one hop
+carrier, payload type 5, on a hop link: a link of the gateway's to the
+station on the station's transit topic, sealed under suite 1 with keys of
+its own. Certificate frames do not cross (`transit_kind`). A gateway always
+opens its hop links; the station answers.
+
+A hop carrier's body (byte offsets):
+
+| Bytes | Field | Rule |
+|---|---|---|
+| 0 | version | `01` |
+| 1 | hop limit | 1 to 255; the gateway's own carriers start at `hop_limit` (4) |
+| 2 to 34 | origin | the gateway whose end-to-end link this is |
+| 35 to 67 | destination | the gateway it is for; not the origin |
+| 68 to 100 | previous | whoever sent the frame to the station now sending it: the origin on the first two links, then the station before the last |
+| 101 to 108 | stream | big endian, not zero: one end-to-end stream |
+| 109 | kind | 1 a sheet, 2 a carrier, 3 a sheet request |
+| 110 on | object | the frame's object; exactly 32 bytes for a sheet request |
+
+What the batch carries is two proofs: the origin's carrier inside, signed
+and stamped by the origin, and the hop link's carrier around it, of the
+last hop. There is no chain of every station.
+
+At the station, in this order:
+
+| Check | Refused as |
+|---|---|
+| the hop link's carrier: the neighbor's signature and stamp, as any link batch | the link's own counters (`hop_link_*`) |
+| the body parses | `transit_refused_malformed` |
+| the station is not the origin, the destination or the previous key | `transit_refused_loop` |
+| a frame from the origin itself names the origin as previous | `transit_refused_malformed` |
+| the hop limit is above 1 | `transit_refused_hops` |
+| a sheet checks from headers: it is held once, by its txid, under the neighbor that brought it, and not sent on yet. The same bytes again are not checked again | `transit_refused_origin` |
+| a carrier's publisher is the origin, and its signature and stamp verify on a sheet that neighbor showed as the origin's, against a record of stamps used apart from the hop links' | `transit_refused_origin`, `transit_refused_sheet`, `transit_refused_duplicate`, `transit_refused_double_use` |
+| a neighbor is up toward the destination: the destination itself, or the first of those whose `reach` names it | `transit_refused_no_path` |
+| that neighbor is not the one it came from, the previous key, or the origin | `transit_refused_loop` |
+
+The station then sends it on in a hop carrier of its own, the hop limit
+one less and the neighbor it came from as previous. A held sheet goes on
+just before the first carrier on it that verifies, once for each stream it
+came on, and never alone: the carrier is what ties a sheet to its origin
+(a sheet's stamps are locked to keys only its issuer can derive, so the
+sheet alone does not name its issuer). Each neighbor's hop carriers wait
+in a queue of 256 of their own to be checked, and toward each next hop in
+a queue of 256 of their own to be sent, the queues taken in turn, so a
+slow or busy neighbor or next hop holds up no other; past either a carrier
+is dropped (`transit_queue_full`). It checks stamps and
+signatures only, never grants: the destination does that. It holds no key
+of the end-to-end link, so it reads offers and carriers but no packet.
+
+At the destination, the hop link's carrier is checked first, then:
+
+| Check | Refused as |
+|---|---|
+| the body parses | `transit_malformed` |
+| the destination is this gateway | `transit_not_ours` |
+| the origin and the station before are not this gateway | `transit_loop` |
+| a carrier's publisher is the origin | `transit_origin` |
+| the origin has a route here | `transit_stranger` |
+| the stream is held, or is a new one the origin opens (this gateway answers it): its sheets wait, at most 3 a stream, for 10 s, and at most 16 streams shared among the stations the network uses (16 divided by their number, at least 2, through each), and its first carrier starts the opening's check. Only a stream whose opening verifies holds one of the origin's 2 | `transit_stream`; an opening that does not verify, `transit_unverified` |
+
+What passes is a frame of the end-to-end stream, which the link checks in
+full: the origin's signature, stamp, grant and offer.
+
 ## The configuration file
 
 `bgw-site -config FILE`. JSON; an unknown field is refused. Paths are taken
@@ -497,7 +573,8 @@ from the file's own directory.
 | `header_network` | `main` | the network whose floor a served header's target is checked against: `main`, `test` or `regtest`. Only with `header_source` |
 | `min_value` | `1` | least face value of a stamp, in satoshis |
 | `max_age` | `144` | how many blocks below the tip a sheet may lie; 0 is any. At start the record of stamps used forgets stamps older than this, so it stays bounded; with 0 it is never pruned |
-| `networks` | required | 1 to 64 networks |
+| `networks` | required | 1 to 64 networks; none with `transit` |
+| `transit` | none | runs this host as a transit station and no network: `topic` and `topic_proof` (the transit topic, owned by the home's identity), `home`, `state`, `listen` (where neighbors open hop links), `neighbors` (1 to 64: `key`; `address` where the station opens the link itself, to another station; `reach`, the gateways beyond that neighbor), and `period`, `retry`, `probe` as under `link`. Not with `plane`, `meter` or `interest` ([Transit](#transit)) |
 | `plane.deliver` | none | one delivery listener for the whole gateway: each record goes to the network whose `plane.topic` (or `topic`) it names, or whose control topic it names. For a plane that brings every topic down one connection |
 | `plane.max_connections` | `256` | connections held at the gateway's `plane.deliver`, 1 to 4096, with the same share for one source as a network's own |
 | `meter.listen` | none | the link meter's loopback address (an IP literal and a port): what each link carried, both ways, per network, as bflow `flow5-v1` leaves ([bflow-seam.md](bflow-seam.md#the-link-meter-flow5-v1)) |
@@ -540,6 +617,8 @@ Each network:
 | `link.listen` | none | where gateways with a lower identity key open their links. Of two gateways, the lower key dials |
 | `link.period`, `link.retry` | `1h`, `5s` | the period, 2 minutes to 24 h (a value outside is refused, at `-check` too): how often a new one-time key is offered and how long one topic key is sealed under (on records the network record's period is used); how long before a failed dial is tried again |
 | `link.probe` | `30s` | this gateway's probe interval, 5 s to 1 h. A link runs on the longer of its two ends' intervals: how long an end may send nothing before it sends a probe, and two of them with no sign of life end the link ([Several locators, and liveness](#several-locators-and-liveness)). A shorter interval moves a link off a dead path sooner and costs more ([What probes cost](#what-probes-cost)) |
+| `transit` | none | the transit stations the network may reach gateways through: each a `station` key in hex and its transit `topic`, at most 16 ([Transit](#transit)) |
+| `hop_limit` | `4` | the hop limit of this gateway's hop carriers, 1 to 255; only with `transit` |
 | `allow_clear_topic` | `false` | send and take packets on the topic in the clear, where the default is sealed ([The topic is sealed](#the-topic-is-sealed)). On records the network record must allow it too |
 | `plane.topic` | none | the carry name: the name the plane carries the network under, 1 to 64 bytes, the same at every gateway of the network. Required to use the topic when `topic` is longer than 64 bytes, as a provable name is; a longer carry name is refused. A network with no carry name does not use its topic |
 | `plane.submit` | none | the plane's ingress: submission records are written here |
@@ -1208,7 +1287,7 @@ Route:
 | 1 | network | 32 bytes |
 | 2 | gateway | 33-byte key |
 | 3 | prefixes | list of 1 to 64, each a map: 1 family, 2 address bytes, 3 length |
-| 4 | locators | list of 1 to 16, each a map: 1 family, 2 address, 3 port, 4 priority (lower first), 5 weight, 6 transport (1 the link over TCP) |
+| 4 | locators | list of 1 to 16, each a map: 1 family, 2 address, 3 port, 4 priority (lower first), 5 weight, 6 transport (1 the link over TCP), 7 via (optional: the 33-byte key of the transit station the gateway is reached through; the address is the station's. Not the route's own gateway) |
 | 5 | origin AS | optional |
 | 6 | site | optional, 1 to 32 bytes: gateways with the same value serve one site. It must be the site of the gateway's grant (key 10 there). A gateway's routes name one site ([A site with several gateways](#a-site-with-several-gateways)) |
 | 7 | preference | required, 0 to 2^32 - 1, higher wins. `grants sign` writes 100 when the JSON gives none |
@@ -1304,6 +1383,10 @@ One JSON line per network. Each counter is one cause.
 | `stamp_waits`, `stamp_wait_millis` | a batch that waited for a stamp because the network's `bounds.stamps_per_second` were spent, and how long such batches waited in all. The packets behind it wait in the queue and are counted in `out_queue_full` when it is full |
 | `stamp_refused` | an offer, a probe or a handover not sent: the network had spent a second's worth of stamps ahead of its bound. No stamp was taken, and it is tried again one probe interval later |
 | `check_waits`, `check_wait_millis` | a batch or a record that waited to be checked because `bounds.checks` of this network's were being checked, and how long they waited in all |
+| `transit_hops`, `transit_streams` | hop carriers a station brought; end-to-end streams through transit, opened here or taken ([Transit](#transit)) |
+| `transit_malformed`, `transit_not_ours`, `transit_loop`, `transit_origin`, `transit_stranger`, `transit_stream`, `transit_unverified` | a hop carrier refused at the destination ([Transit](#transit)) |
+| `transit_queue_full`, `transit_kind` | a frame dropped: its stream reads more slowly than frames come; a certificate frame, which does not cross transit |
+| `hop_*`, `hop_link_*` | the hop links': streams, strangers, carriers sent, and the link's own refusals summed over them |
 | `in_queue_full` | a delivery record the shared `plane.deliver` read for this network and dropped: `bounds.deliver_queue` of its records were waiting to be checked |
 
 `link_no_probe` counts the streams on which the peer's offer stated no
@@ -1357,6 +1440,8 @@ whose last write to disk failed; anything but 0 needs an operator).
 | A network that reads its group needs `header_source` | on a headers file the group stops reading when the chain moves past the file and, one period later, nobody is a member ([Members](#members)) |
 | A network on records holds at most 8,192 record names, and never forgets one | no rule makes a floor safe to forget ([What is kept on disk](#what-is-kept-on-disk)); past the bound a new name is refused |
 | A host that never answers delays each round of asking by up to 30 s | every host is asked at once, but the answers are taken in the order the hosts are named, so the hosts after a stalled one wait for its time to run out. Nothing is lost, and expiry does not wait |
+| A station holds 1,024 sheets, and at most 64 MiB of them, of each neighbor's bringing | a neighbor pushes out only its own. A station's neighbors are fixed at start, so its shelves and queues are bounded by their number; an origin whose sheet was pushed out sends it again on its next stream; a carrier before its sheet is refused (`transit_refused_sheet`) |
+| A transit station has no network and no meter | its counters are one JSON line, `transit_*` and `hop_*`; settlement between neighbors is not built |
 | A link past the meter's bound is not made | with `meter.listen`, a gateway a new table names gets no link when the meter already holds its most (`link_errors`) |
 | A network that cannot be attached at start ends the gateway | only files that do not check are skipped; a device, VRF or listener that cannot be opened is an error for the whole start |
 | Topic traffic does not cross a border | only unicast crosses between peered networks; a group stays in its network |

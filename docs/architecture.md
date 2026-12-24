@@ -397,6 +397,13 @@ but trust is not anchored, which is what a measurement against a lab chain
 needs and nothing else does. The two are exclusive, and `-cert` requires
 `-headers` with whole headers.
 
+A site gateway that reaches another through a transit station trusts the
+station with nothing it could read or forge: the end-to-end link is sealed
+between the two gateways, and a batch carries the origin's carrier and the
+last hop's, each checked against the headers. The station checks both
+before it sends a batch on; the destination checks both again, and the
+grant ([site.md](site.md#transit)).
+
 ## What comes from bcommon
 
 bgateway builds on bcommon v0.68.0 (`github.com/lightwebinc/bcommon`, the
@@ -445,6 +452,7 @@ go-sdk is pinned at exactly v1.7.11, the version bcommon v0.68.0 requires.
 | `internal/realtree` | The home on a regtest chain you run: wallet, pool, sheets, registration, lock, funding, minting through `producer.Payer`, the stamp source that never hands a stamp out twice, and the headers export |
 | `internal/link`, `internal/seal` | The unicast link and its sealing ([link.md](link.md)) |
 | `internal/grants`, `internal/fwd`, `internal/attach`, `internal/site` | The site gateway: the signed static file, the forwarding table, the VRF and its attachments, one network at a gateway ([site.md](site.md)) |
+| `internal/transit` | Hop links and the transit station: frames of an end-to-end link carried in hop carriers, checked and sent on ([site.md](site.md#transit)) |
 | `internal/lab` | A synthetic chain for tests and `bgw-bench`: header store, Merkle proofs, keys |
 | `internal/fakenode` | Tests only: a node and an arcade in process, mining real headers over real Merkle trees |
 | `internal/docscheck` | Tests only: every `bench/` file the documents cite exists and is not gitignored |
