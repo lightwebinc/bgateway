@@ -50,7 +50,7 @@ func label(s string) string {
 // writeMetrics writes the networks' counters, one family at a time.
 // bgw_site_network_up is 1 for a network that runs and 0 for one that was
 // skipped at the start or has stopped since.
-func writeMetrics(w io.Writer, up []*running, skipped []string, lane *site.Lane, tap *flowtap.Tap, now time.Time) {
+func writeMetrics(w io.Writer, up []*running, skipped []string, lane *site.Lane, tap *flowtap.Tap, hdr map[string]uint64, now time.Time) {
 	type sample struct {
 		network string
 		value   float64
@@ -108,6 +108,10 @@ func writeMetrics(w io.Writer, up []*running, skipped []string, lane *site.Lane,
 			add("bgw_site_"+k+"_total", "counter", "", float64(v))
 		}
 	}
+	// Nor do the header sources.
+	for k, v := range hdr {
+		add("bgw_site_"+k+"_total", "counter", "", float64(v))
+	}
 	// So do the link meter's.
 	if tap != nil {
 		st := tap.Stats()
@@ -134,11 +138,15 @@ func writeMetrics(w io.Writer, up []*running, skipped []string, lane *site.Lane,
 }
 
 // metricsServer serves the counters at /metrics.
-func metricsServer(up []*running, skipped []string, lane *site.Lane, tap *flowtap.Tap) *http.Server {
+func metricsServer(up []*running, skipped []string, lane *site.Lane, tap *flowtap.Tap, hdr func() map[string]uint64) *http.Server {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/metrics", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
-		writeMetrics(w, up, skipped, lane, tap, time.Now())
+		var h map[string]uint64
+		if hdr != nil {
+			h = hdr()
+		}
+		writeMetrics(w, up, skipped, lane, tap, h, time.Now())
 	})
 	return &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 }

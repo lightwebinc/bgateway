@@ -279,7 +279,7 @@ func loadConfig(path string) (*config, error) {
 		return nil, errors.New(`"interest" is set without "interest.upstreams"`)
 	}
 	if len(c.HeaderSources) > 0 {
-		if _, err := chain.Open(c.HeaderSources, c.HeaderNetwork); err != nil {
+		if _, err := chain.Open(c.HeaderSources, c.HeaderNetwork, nil); err != nil {
 			return nil, fmt.Errorf(`"header_sources": %w`, err)
 		}
 	}
@@ -571,6 +571,9 @@ func openGroup(n *network, tracker chain.Headers, check bool, logf func(string, 
 
 // openGroupWith is openGroup with the time one node has for one question.
 func openGroupWith(n *network, tracker chain.Headers, check bool, logf func(string, ...any), limit time.Duration) (*members.Group, error) {
+	if h, ok := tracker.(*chain.Sources); ok && !h.Hashes() {
+		return nil, errors.New(`"members" is set and too few header sources serve header fields: a group is read against block hashes, which a header daemon's bare routes do not give (name chaintracks:, bhs: or arcade: sources)`)
+	}
 	clients, err := borgHosts(n)
 	if err != nil {
 		return nil, err
@@ -761,9 +764,6 @@ func prepare(ctx context.Context, c *config, n *network, tracker chain.Headers, 
 		}
 		n.MTU, n.Link.Period = r.settings.SizeLimit, dur(r.settings.Period)
 		if n.readsGroup() {
-			if h, ok := tracker.(*chain.Sources); ok && !h.Hashes() {
-				return nil, errors.New(`"members" is set and no header source serves header fields: a group is read against block hashes, which a header daemon's bare routes do not give (name a chaintracks:, bhs: or arcade: source)`)
-			}
 			if r.grp, err = openGroup(n, tracker, check, logf); err != nil {
 				return nil, err
 			}
@@ -841,7 +841,7 @@ func sourceLine(r *ready) string {
 // follow the chain, with what follows them while the gateway runs. Sources
 // must answer now: a source that is down or misnamed fails the start, not
 // the first proof.
-func openHeaders(ctx context.Context, c *config) (chain.Headers, func(context.Context), error) {
+func openHeaders(ctx context.Context, c *config, stderr io.Writer) (chain.Headers, func(context.Context), error) {
 	if len(c.HeaderSources) == 0 {
 		store, err := lab.LoadHeaders(c.Headers)
 		if err != nil {
@@ -849,7 +849,9 @@ func openHeaders(ctx context.Context, c *config) (chain.Headers, func(context.Co
 		}
 		return chain.File(store), nil, nil
 	}
-	s, err := chain.Open(c.HeaderSources, c.HeaderNetwork)
+	s, err := chain.Open(c.HeaderSources, c.HeaderNetwork, func(format string, args ...any) {
+		fmt.Fprintf(stderr, "bgw-site: headers: "+format+"\n", args...)
+	})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -858,7 +860,7 @@ func openHeaders(ctx context.Context, c *config) (chain.Headers, func(context.Co
 	tip, err := s.CurrentHeight(actx)
 	switch {
 	case err != nil:
-		return nil, nil, fmt.Errorf("no header source answers: %w", err)
+		return nil, nil, fmt.Errorf("the header sources give no tip: %w", err)
 	case tip == 0:
 		return nil, nil, errors.New("the header sources report height 0: they have not started")
 	}
@@ -870,6 +872,10 @@ func openHeaders(ctx context.Context, c *config) (chain.Headers, func(context.Co
 // its record is no longer needed, and the record's floor refuses it should
 // a later tip be lower. Age 0 (any age) keeps every record. It is done once,
 // at start.
+//
+// What is dropped does not come back, so the tip is the lowest the header
+// sources hold (chain.Sources): one source that names a tip far above the
+// others drops nothing.
 func forget(ctx context.Context, l *postage.Log, headers interface {
 	CurrentHeight(context.Context) (uint32, error)
 }, age uint32) (int, error) {
@@ -1092,7 +1098,7 @@ func serve(ctx context.Context, path string, check bool, stats time.Duration, me
 	if err != nil {
 		return err
 	}
-	tracker, follow, err := openHeaders(ctx, c)
+	tracker, follow, err := openHeaders(ctx, c, stderr)
 	if err != nil {
 		return fmt.Errorf("headers: %w", err)
 	}
@@ -1316,7 +1322,11 @@ func serve(ctx context.Context, path string, check bool, stats time.Duration, me
 		if err != nil {
 			return fmt.Errorf("metrics: %w", err)
 		}
-		srv := metricsServer(up, skipped, lane, tap)
+		var hdr func() map[string]uint64
+		if h, ok := tracker.(*chain.Sources); ok {
+			hdr = h.Snapshot
+		}
+		srv := metricsServer(up, skipped, lane, tap, hdr)
 		go func() { _ = srv.Serve(ln) }()
 		defer srv.Close()
 		fmt.Fprintf(stderr, "bgw-site: metrics at http://%s/metrics\n", ln.Addr())

@@ -236,8 +236,8 @@ from the file's own directory.
 | Field | Default | Meaning |
 |---|---|---|
 | `headers` | one of the two | the blocks this gateway trusts, as a headers file read once at start ([configuration.md](configuration.md#the-headers-file)). One of `headers` and `header_sources` is required, and not both |
-| `header_sources` | one of the two | header sources that follow the chain, 1 to 8, for example `["chaintracks:http://127.0.0.1:8090/chaintracks/v2", "chaintracks:https://headers.example/v2"]` ([The gateway's headers](#the-gateways-headers)). Name more than one, from operators that are independent where there are any |
-| `header_network` | `main` | the network whose work floor the sources' headers are held to: `main`, `test` or `regtest`. Only with `header_sources` |
+| `header_sources` | one of the two | header sources that follow the chain, 2 to 8, or 1 on this host, for example `["chaintracks:http://127.0.0.1:8090/chaintracks/v2", "chaintracks:https://headers.example/v2"]` ([The gateway's headers](#the-gateways-headers)). Two must agree on every block, so name them from operators that are independent where there are any |
+| `header_network` | `main` | the network whose floor a served header's target is checked against: `main`, `test` or `regtest`. Only with `header_sources` |
 | `min_value` | `1` | least face value of a stamp, in satoshis |
 | `max_age` | `144` | how many blocks below the tip a sheet may lie; 0 is any. At start the record of stamps used forgets stamps older than this, so it stays bounded; with 0 it is never pruned |
 | `networks` | required | 1 to 64 networks |
@@ -332,23 +332,42 @@ come from one of two places.
 
 A source is named as bcommon's `headers` package names one:
 `chaintracks:URL`, `bhs:URL`, `arcade:URL`, `woc:main`, or a bare URL for a
-header daemon's own routes. Every header a source serves is checked: its
-fields must hash to its hash and the hash must carry the work its bits
-claim, at or above the floor of `header_network`. A bare URL serves no
-header fields, so nothing it says can be checked: it is taken only on this
-host (a loopback IP literal), and it cannot serve a network that reads its
-group.
+header daemon's own routes.
 
-With several sources:
+**What a source is trusted for.** A source is trusted to say which block is
+at a height. The check made on a header it serves (its fields hash to its
+hash, under its own target and at or above the floor of `header_network`)
+catches a mangled answer. It does not show that the header is on the chain,
+or at the height asked for: a real header served at another height passes
+it. So one source alone could make a false proof pass, and the rule is:
+
+| Sources | Rule |
+|---|---|
+| One, on this host (a loopback IP literal) | taken at its word. It is the host's own header daemon, and whoever runs it runs the gateway |
+| One, on another host | refused at start and at `-check` |
+| Two or more | a block is accepted only when at least two sources that answered name the same block at the height, and no source names another. It is never a vote: with five sources, four that agree and one that differs is a refusal |
+
+A bare URL serves no header fields. It is taken only on this host, and it
+answers no block hash, so a network that reads its group needs two sources
+of another kind (or one, where one is allowed).
 
 | Question | Answer |
 |---|---|
-| Is this the root of that block? | the sources are asked in the order they are named. A yes from any is taken, since its header carried its work. A source that fails or does not hold the block yet is passed over |
-| What is the tip? | the highest any source reports. A source that is behind does not hold the gateway back |
-| No source answers | the question fails, and what asked it fails closed: a stamp or a record is not taken, a group is not read |
+| Is this the root of that block? | yes when two sources say yes and none says no. A source that fails, or whose own tip is below the height, has not answered. Fewer than two answers: the question fails |
+| What is the hash of that block? | the hash two sources give, when none gives another |
+| The sources differ | refused. `bgw_site_headers_disagreements_total` counts it and the log names the height, at most once a minute |
+| What is the tip? | the lowest tip among the sources that answered, and at least two must answer. A source more than 3 blocks above the next one is left out and counted (`bgw_site_headers_sources_ahead_total`): sources on one chain learn a block within seconds of each other, and nothing here is fresh for longer than 3 blocks |
+| No answer | what asked fails closed: a stamp or a record is not taken, a group is not read |
 
-At start at least one source must answer with a height above 0, or the
-gateway does not start.
+The lowest tip is used because the tip decides what is thrown away: at
+start the record of stamps used drops every stamp older than `max_age`
+below the tip, and a group's "unspent" must be no later than the tip. A
+source that names a tip far ahead therefore moves nothing. A source that
+names a tip too low holds the gateway back (newer stamps and group changes
+wait), which is a fault that shows and loses nothing.
+
+At start the sources must give a tip above 0, or the gateway does not
+start.
 
 ## The gateway's interest
 

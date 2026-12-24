@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -85,6 +86,23 @@ func TestOpenGroup(t *testing.T) {
 	if _, err := openGroup(n, tracker, true, t.Logf); err == nil {
 		t.Fatal("a chain view that does not parse opened")
 	}
+	// A group is read against block hashes, which bare routes do not
+	// give.
+	n.Members.Chain = []string{"asset:http://node.example:8090"}
+	bare, err := chain.Open([]string{"http://127.0.0.1:8090"}, "regtest", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := openGroup(n, bare, true, t.Logf); err == nil || !strings.Contains(err.Error(), "block hashes") {
+		t.Fatalf("a group opened on bare header routes: %v", err)
+	}
+	own, err := chain.Open([]string{"chaintracks:http://127.0.0.1:8090/v2"}, "regtest", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := openGroup(n, own, true, t.Logf); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // The headers come from a file or from sources that follow, never both.
@@ -111,7 +129,8 @@ func TestHeadersConfig(t *testing.T) {
 		"a network and a file":        {"headers": "h.txt", "header_network": "regtest"},
 		"a source that is none":       {"header_sources": []string{"ftp://x"}},
 		"a network that is none":      {"header_sources": two, "header_network": "dev"},
-		"bare routes on another host": {"header_sources": []string{"http://headers.example:8090"}},
+		"bare routes on another host": {"header_sources": []string{"http://headers.example:8090", two[1]}},
+		"one source on another host":  {"header_sources": two[1:]},
 	} {
 		if _, err := load(top); err == nil {
 			t.Errorf("%s: loaded", name)
@@ -119,8 +138,11 @@ func TestHeadersConfig(t *testing.T) {
 	}
 	// Sources that do not answer fail the start.
 	c := &config{HeaderSources: []string{"chaintracks:http://127.0.0.1:1/v2"}, HeaderNetwork: "regtest"}
-	if _, _, err := openHeaders(context.Background(), c); err == nil {
+	if _, _, err := openHeaders(context.Background(), c, io.Discard); err == nil {
 		t.Fatal("headers opened with no source answering")
+	}
+	if _, err := load(m{"header_sources": two[:1], "header_network": "regtest"}); err != nil {
+		t.Fatalf("this host's own daemon alone: %v", err)
 	}
 }
 
