@@ -21,8 +21,18 @@ import (
 	"github.com/lightwebinc/bgateway/internal/stamp"
 )
 
-// MaxSheets bounds the origins' sheets a station holds, oldest first out.
-const MaxSheets = 4096
+// Bounds of a station.
+const (
+	// MaxSheetsPerNeighbor bounds the origins' sheets a station holds of
+	// what one neighbor brought, oldest first out: a neighbor pushes out
+	// only sheets it brought itself.
+	MaxSheetsPerNeighbor = 1024
+	// MaxSheetStreams bounds the streams one sheet held waits to go on with.
+	MaxSheetStreams = 8
+	// QueueLen bounds the hop carriers waiting, from one neighbor to be
+	// checked, and to one neighbor to be sent: past it they are dropped.
+	QueueLen = 256
+)
 
 // sendWait bounds how long a station waits to hand a hop carrier on.
 const sendWait = 5 * time.Second
@@ -62,6 +72,7 @@ type StationCounters struct {
 	RefusedDoubleUse atomic.Uint64 // another carrier of the origin's on a stamp used here
 	RefusedSheet     atomic.Uint64 // the origin's carrier came before its sheet
 	RefusedNoPath    atomic.Uint64 // no neighbor up toward the destination
+	QueueFull        atomic.Uint64 // dropped: the queue from that neighbor, or to the next, was full
 	SendErrors       atomic.Uint64 // not sent for another cause
 }
 
@@ -74,9 +85,33 @@ type Station struct {
 
 	Counters StationCounters
 
-	smu    sync.Mutex
-	sheets map[chainhash.Hash]*postage.Sheet
-	order  []chainhash.Hash
+	smu     sync.Mutex
+	shelves map[[33]byte]*shelf // by the neighbor that brought them
+
+	qmu  sync.Mutex
+	inq  map[[33]byte]chan []byte // bodies from a neighbor, to be checked
+	outq map[[33]byte]chan []byte // bodies to a neighbor, to be sent
+}
+
+// sheetKey names a sheet held: whose it was shown as, and its txid.
+type sheetKey struct {
+	origin [33]byte
+	id     chainhash.Hash
+}
+
+// heldSheet is an origin's sheet that checked, and the streams it came on
+// that have not had it sent on: it goes on just before the first carrier
+// on it that verifies, never alone.
+type heldSheet struct {
+	sh      *postage.Sheet
+	raw     []byte
+	streams map[uint64]struct{}
+}
+
+// shelf is the sheets of one neighbor's bringing.
+type shelf struct {
+	m     map[sheetKey]*heldSheet
+	order []sheetKey
 }
 
 // NewStation makes a transit station. It opens nothing.
@@ -88,7 +123,8 @@ func NewStation(cfg StationConfig) (*Station, error) {
 		return nil, fmt.Errorf("%w: the origin's verifier and the hop links' are one", link.ErrConfig)
 	}
 	link.Guard(cfg.Origin)
-	s := &Station{cfg: cfg, reach: map[[33]byte][][33]byte{}, sheets: map[chainhash.Hash]*postage.Sheet{}}
+	s := &Station{cfg: cfg, reach: map[[33]byte][][33]byte{}, shelves: map[[33]byte]*shelf{},
+		inq: map[[33]byte]chan []byte{}, outq: map[[33]byte]chan []byte{}}
 	ns := make([]Neighbor, 0, len(cfg.Neighbors))
 	for _, n := range cfg.Neighbors {
 		ns = append(ns, n.Neighbor)
@@ -132,13 +168,52 @@ func (s *Station) Snapshot() map[string]uint64 {
 	return out
 }
 
-// hop checks one hop carrier's body a neighbor sent and sends it on: the
+// hop takes one hop carrier's body a neighbor sent, on that link's
+// goroutine: it waits, copied, in the neighbor's own queue, checked in
+// turn by a worker of that neighbor's. A neighbor that is slow to check,
+// or a next hop that is slow to take, holds up no other.
+func (s *Station) hop(from [33]byte, body []byte) {
+	s.Counters.Taken.Add(1)
+	s.qmu.Lock()
+	q := s.inq[from]
+	if q == nil {
+		q = make(chan []byte, QueueLen)
+		s.inq[from] = q
+		go s.work(from, q)
+	}
+	s.qmu.Unlock()
+	select {
+	case q <- append([]byte(nil), body...):
+	default:
+		s.Counters.QueueFull.Add(1)
+	}
+}
+
+func (s *Station) runCtx() context.Context {
+	if c := s.ctx.Load(); c != nil {
+		return *c
+	}
+	return context.Background()
+}
+
+func (s *Station) work(from [33]byte, q chan []byte) {
+	ctx := s.runCtx()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case b := <-q:
+			s.check(ctx, from, b)
+		}
+	}
+}
+
+// check checks one hop carrier's body a neighbor sent and sends it on: the
 // hop below was checked by the link (the neighbor's carrier, its stamp from
 // headers, once, the seal); here the hop limit, loops, and the origin's
 // stamp and signature. A station never opens what the origin sealed and
 // reads no network's grants.
-func (s *Station) hop(from [33]byte, body []byte) {
-	s.Counters.Taken.Add(1)
+func (s *Station) check(ctx context.Context, from [33]byte, body []byte) {
 	h, err := record.ParseHop(body)
 	if err != nil {
 		s.Counters.RefusedMalformed.Add(1)
@@ -164,13 +239,6 @@ func (s *Station) hop(from [33]byte, body []byte) {
 		s.Counters.RefusedHops.Add(1)
 		return
 	}
-	ctx := context.Background()
-	if c := s.ctx.Load(); c != nil {
-		ctx = *c
-	}
-	if !s.origin(ctx, &h) {
-		return
-	}
 	next, ok := s.next(h.Destination)
 	switch {
 	case !ok:
@@ -181,6 +249,125 @@ func (s *Station) hop(from [33]byte, body []byte) {
 		s.Counters.RefusedLoop.Add(1)
 		return
 	}
+	switch h.Kind {
+	case record.HopSheet:
+		// Held, not sent: a sheet goes on only with a carrier of the
+		// origin's on it that verifies, which is what ties it to the
+		// origin.
+		s.holdSheet(ctx, from, &h)
+		return
+	case record.HopCarrier:
+		sheet, ok := s.carrier(ctx, from, &h)
+		if !ok {
+			return
+		}
+		if sheet != nil {
+			sh := h
+			sh.Kind, sh.Object = record.HopSheet, sheet
+			s.send(from, next, sh)
+		}
+	}
+	s.send(from, next, h)
+}
+
+// holdSheet checks an origin's sheet from headers and holds it in the
+// neighbor's shelf, under the origin it was shown as.
+func (s *Station) holdSheet(ctx context.Context, from [33]byte, h *record.Hop) {
+	sh, code, _ := s.cfg.Origin.AddSheet(ctx, h.Object, stamp.Profile())
+	if code != verify.Verified {
+		s.Counters.RefusedOrigin.Add(1)
+		return
+	}
+	s.Counters.Sheets.Add(1)
+	k := sheetKey{origin: h.Origin, id: sh.ID()}
+	s.smu.Lock()
+	defer s.smu.Unlock()
+	e := s.shelve(from, k, func() *heldSheet {
+		return &heldSheet{sh: sh, raw: append([]byte(nil), h.Object...), streams: map[uint64]struct{}{}}
+	})
+	if len(e.streams) >= MaxSheetStreams {
+		for id := range e.streams {
+			delete(e.streams, id)
+			break
+		}
+	}
+	e.streams[h.Stream] = struct{}{}
+}
+
+// shelve is the sheet held under k of from's bringing, made by mk when it
+// is not held; past MaxSheetsPerNeighbor that neighbor's oldest goes. The
+// caller holds smu.
+func (s *Station) shelve(from [33]byte, k sheetKey, mk func() *heldSheet) *heldSheet {
+	sf := s.shelves[from]
+	if sf == nil {
+		sf = &shelf{m: map[sheetKey]*heldSheet{}}
+		s.shelves[from] = sf
+	}
+	e := sf.m[k]
+	if e == nil {
+		e = mk()
+		sf.m[k] = e
+		sf.order = append(sf.order, k)
+		if len(sf.order) > MaxSheetsPerNeighbor {
+			delete(sf.m, sf.order[0])
+			sf.order = sf.order[1:]
+		}
+	}
+	return e
+}
+
+// carrier checks an origin's carrier: its record is a batch record of the
+// origin's, and its stamp and signature verify on a sheet this neighbor
+// showed as the origin's. It returns the sheet to send on first, when the
+// stream has not had it.
+func (s *Station) carrier(ctx context.Context, from [33]byte, h *record.Hop) ([]byte, bool) {
+	p := stamp.Profile()
+	pk, err := postage.PeekCarrier(h.Object, stamp.MaxProof, p)
+	if err != nil {
+		s.Counters.RefusedOrigin.Add(1)
+		return nil, false
+	}
+	pub, _, err := record.Peek(pk.Payload)
+	if err != nil || pub != h.Origin {
+		s.Counters.RefusedOrigin.Add(1)
+		return nil, false
+	}
+	k := sheetKey{origin: h.Origin, id: pk.Sheet}
+	s.smu.Lock()
+	var e *heldSheet
+	if sf := s.shelves[from]; sf != nil {
+		e = sf.m[k]
+	}
+	s.smu.Unlock()
+	if e == nil {
+		s.Counters.RefusedSheet.Add(1)
+		return nil, false
+	}
+	_, code, _ := s.cfg.Origin.CheckOn(ctx, e.sh, h.Object, p)
+	switch code {
+	case verify.Verified:
+	case verify.RefusedReplay:
+		s.Counters.RefusedDuplicate.Add(1)
+		return nil, false
+	case verify.RefusedFork:
+		s.Counters.RefusedDoubleUse.Add(1)
+		return nil, false
+	default:
+		s.Counters.RefusedOrigin.Add(1)
+		return nil, false
+	}
+	s.smu.Lock()
+	defer s.smu.Unlock()
+	if _, ok := e.streams[h.Stream]; ok {
+		delete(e.streams, h.Stream)
+		return e.raw, true
+	}
+	return nil, true
+}
+
+// send queues h for next, in a hop carrier of the station's own: the hop
+// limit one less, and the neighbor it came from as the one before.
+func (s *Station) send(from, next [33]byte, h record.Hop) {
 	h.Limit--
 	h.Previous = from
 	out, err := h.Bytes()
@@ -188,81 +375,43 @@ func (s *Station) hop(from [33]byte, body []byte) {
 		s.Counters.RefusedMalformed.Add(1)
 		return
 	}
-	sctx, cancel := context.WithTimeout(ctx, sendWait)
-	defer cancel()
-	switch err := s.links.Send(sctx, next, out); {
-	case err == nil:
-		s.Counters.Forwarded.Add(1)
-		s.Counters.ForwardedBytes.Add(uint64(len(h.Object)))
-	case errors.Is(err, ErrNoPath):
-		s.Counters.RefusedNoPath.Add(1)
+	s.qmu.Lock()
+	q := s.outq[next]
+	if q == nil {
+		q = make(chan []byte, QueueLen)
+		s.outq[next] = q
+		go s.sender(next, q)
+	}
+	s.qmu.Unlock()
+	select {
+	case q <- out:
 	default:
-		s.Counters.SendErrors.Add(1)
+		s.Counters.QueueFull.Add(1)
 	}
 }
 
-// origin checks what the hop carrier holds of the origin's: a sheet from
-// headers, a carrier's stamp and signature on a sheet held, its record a
-// batch record of the origin's. Nothing in it is opened.
-func (s *Station) origin(ctx context.Context, h *record.Hop) bool {
-	p := stamp.Profile()
-	switch h.Kind {
-	case record.HopSheet:
-		sh, code, _ := s.cfg.Origin.AddSheet(ctx, h.Object, p)
-		if code != verify.Verified {
-			s.Counters.RefusedOrigin.Add(1)
-			return false
+func (s *Station) sender(next [33]byte, q chan []byte) {
+	ctx := s.runCtx()
+	for {
+		var out []byte
+		select {
+		case <-ctx.Done():
+			return
+		case out = <-q:
 		}
-		s.hold(sh)
-		s.Counters.Sheets.Add(1)
-		return true
-	case record.HopCarrier:
-		pk, err := postage.PeekCarrier(h.Object, stamp.MaxProof, p)
-		if err != nil {
-			s.Counters.RefusedOrigin.Add(1)
-			return false
-		}
-		pub, _, err := record.Peek(pk.Payload)
-		if err != nil || pub != h.Origin {
-			s.Counters.RefusedOrigin.Add(1)
-			return false
-		}
-		s.smu.Lock()
-		sh := s.sheets[pk.Sheet]
-		s.smu.Unlock()
-		if sh == nil {
-			s.Counters.RefusedSheet.Add(1)
-			return false
-		}
-		_, code, _ := s.cfg.Origin.CheckOn(ctx, sh, h.Object, p)
-		switch code {
-		case verify.Verified:
-			return true
-		case verify.RefusedReplay:
-			s.Counters.RefusedDuplicate.Add(1)
-		case verify.RefusedFork:
-			s.Counters.RefusedDoubleUse.Add(1)
+		sctx, cancel := context.WithTimeout(ctx, sendWait)
+		err := s.links.Send(sctx, next, out)
+		cancel()
+		switch {
+		case err == nil:
+			s.Counters.Forwarded.Add(1)
+			s.Counters.ForwardedBytes.Add(uint64(len(out) - record.HopHeader)) //nolint:gosec // a parsed body
+		case errors.Is(err, ErrNoPath):
+			s.Counters.RefusedNoPath.Add(1)
 		default:
-			s.Counters.RefusedOrigin.Add(1)
-		}
-		return false
-	}
-	return true // a request for a sheet: 32 bytes, answered for by the hop below
-}
-
-// hold keeps a sheet, the oldest going first past MaxSheets.
-func (s *Station) hold(sh *postage.Sheet) {
-	s.smu.Lock()
-	defer s.smu.Unlock()
-	id := sh.ID()
-	if _, ok := s.sheets[id]; !ok {
-		s.order = append(s.order, id)
-		if len(s.order) > MaxSheets {
-			delete(s.sheets, s.order[0])
-			s.order = s.order[1:]
+			s.Counters.SendErrors.Add(1)
 		}
 	}
-	s.sheets[id] = sh
 }
 
 // next is the neighbor a batch for dest goes to: dest itself when it is a

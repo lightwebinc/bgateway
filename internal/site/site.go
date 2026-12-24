@@ -421,16 +421,17 @@ type Counters struct {
 
 	// Transit (transit.go): hop carriers a station brought this gateway,
 	// and the end-to-end streams they carry.
-	TransitHops      atomic.Uint64 // hop carriers taken from a station that passed the hop link's checks
-	TransitMalformed atomic.Uint64 // their body does not parse
-	TransitNotOurs   atomic.Uint64 // for another gateway: a gateway is never a transit station
-	TransitLoop      atomic.Uint64 // this gateway's own, or one it passed on (transit_loop)
-	TransitOrigin    atomic.Uint64 // a carrier inside that is not the origin's (transit_origin)
-	TransitStranger  atomic.Uint64 // from an origin the table names no route of
-	TransitStream    atomic.Uint64 // for a stream this gateway does not hold and does not take: one it would open itself, past MaxStreamsVia, or not an opening
-	TransitQueueFull atomic.Uint64 // frames dropped: the stream reads more slowly than they come
-	TransitKind      atomic.Uint64 // frames of the link's that do not cross transit (certificates): not sent
-	TransitStreams   atomic.Uint64 // end-to-end streams through transit, opened here or taken
+	TransitHops       atomic.Uint64 // hop carriers taken from a station that passed the hop link's checks
+	TransitMalformed  atomic.Uint64 // their body does not parse
+	TransitNotOurs    atomic.Uint64 // for another gateway: a gateway is never a transit station
+	TransitLoop       atomic.Uint64 // this gateway's own, or one it passed on (transit_loop)
+	TransitOrigin     atomic.Uint64 // a carrier inside that is not the origin's (transit_origin)
+	TransitStranger   atomic.Uint64 // from an origin the table names no route of
+	TransitStream     atomic.Uint64 // for a stream this gateway does not hold and does not take: one it would open itself, past MaxStreamsVia or MaxPendingVia, or not an opening
+	TransitUnverified atomic.Uint64 // a stream through transit whose opening did not verify: it held no slot of the origin's
+	TransitQueueFull  atomic.Uint64 // frames dropped: the stream reads more slowly than they come
+	TransitKind       atomic.Uint64 // frames of the link's that do not cross transit (certificates): not sent
+	TransitStreams    atomic.Uint64 // end-to-end streams through transit, opened here or taken
 }
 
 type peer struct {
@@ -583,6 +584,7 @@ type Network struct {
 	stations map[[33]byte][32]byte
 	vmu      sync.Mutex
 	vconns   map[streamKey]*vconn
+	vpend    map[streamKey]*waiting
 	hopRun   *hopRun
 }
 

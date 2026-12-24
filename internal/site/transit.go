@@ -43,6 +43,20 @@ type TransitStation struct {
 // through transit at this gateway, its own included.
 const MaxStreamsVia = 2
 
+// MaxPendingVia bounds the streams through transit not yet verified: those
+// whose sheets wait for their carrier, and those being checked.
+const MaxPendingVia = 16
+
+// maxOpeningSheets bounds the sheets a stream through transit opens with.
+const maxOpeningSheets = 3
+
+// waiting is the sheets of a stream through transit that wait for its
+// first carrier.
+type waiting struct {
+	at     time.Time
+	sheets [][2][]byte
+}
+
 // viaQueue bounds the frames waiting on one stream through transit.
 const viaQueue = 64
 
@@ -70,6 +84,7 @@ func (n *Network) newHops() error {
 		n.cfg.HopLimit = DefaultHopLimit
 	}
 	n.vconns = map[streamKey]*vconn{}
+	n.vpend = map[streamKey]*waiting{}
 	n.stations = map[[33]byte][32]byte{}
 	for _, s := range n.cfg.Transit {
 		if s.Key == n.cfg.Identity {
@@ -117,6 +132,7 @@ func (n *Network) openVia(p *peer, via [33]byte) (net.Conn, error) {
 	}
 	k := streamKey{station: via, peer: p.key, id: id}
 	vc := n.newVconn(k)
+	vc.verified = true
 	n.vmu.Lock()
 	n.vconns[k] = vc
 	n.vmu.Unlock()
@@ -167,33 +183,106 @@ func (n *Network) hopIn(station [33]byte, body []byte) {
 	n.vmu.Lock()
 	vc := n.vconns[k]
 	if vc == nil {
-		run := n.hopRun
-		open := 0
-		for o := range n.vconns {
-			if o.peer == h.Origin {
-				open++
-			}
-		}
-		if !p.answer || run == nil || open >= MaxStreamsVia || h.Kind != record.HopSheet && h.Kind != record.HopCarrier {
-			// A stream this gateway opens is never one the peer starts,
-			// and one the peer opens starts with its opening frames.
-			n.vmu.Unlock()
-			n.Counters.TransitStream.Add(1)
-			return
-		}
-		vc = n.newVconn(k)
-		n.vconns[k] = vc
-		n.Counters.TransitStreams.Add(1)
-		run.spawn(func() {
-			defer n.guard()
-			defer func() { _ = vc.Close() }()
-			n.answer(run.ctx, vc, func() {})
-		})
+		vc = n.newStream(k, p, &h)
 	}
 	n.vmu.Unlock()
-	if !vc.put(h.Kind, h.Object) {
+	if vc != nil && !vc.put(h.Kind, h.Object) {
 		n.Counters.TransitQueueFull.Add(1)
 	}
+}
+
+// newStream takes the frame of a stream this gateway does not hold, under
+// vmu. A sheet waits, bounded, for its carrier; a carrier opens a stream
+// that holds one of the origin's MaxStreamsVia only once its opening has
+// verified, as a stream at the link listener does; anything else is
+// refused. A stream this gateway would open itself is never one the peer
+// starts. It returns the stream the frame goes to, or nil.
+func (n *Network) newStream(k streamKey, p *peer, h *record.Hop) *vconn {
+	run := n.hopRun
+	now := time.Now()
+	for pk, w := range n.vpend {
+		if now.Sub(w.at) > link.DefaultFirstFrame {
+			delete(n.vpend, pk)
+		}
+	}
+	if !p.answer || run == nil || (h.Kind != record.HopSheet && h.Kind != record.HopCarrier) {
+		n.Counters.TransitStream.Add(1)
+		return nil
+	}
+	if h.Kind == record.HopSheet {
+		w := n.vpend[k]
+		if w == nil {
+			if len(n.vpend) >= MaxPendingVia {
+				n.Counters.TransitStream.Add(1)
+				return nil
+			}
+			w = &waiting{at: now}
+			n.vpend[k] = w
+		}
+		if len(w.sheets) >= maxOpeningSheets {
+			n.Counters.TransitStream.Add(1)
+			return nil
+		}
+		w.sheets = append(w.sheets, [2][]byte{{link.KindSheet}, append([]byte(nil), h.Object...)})
+		return nil
+	}
+	open, checking := 0, 0
+	for o, vc := range n.vconns {
+		switch {
+		case !vc.verified:
+			checking++
+		case o.peer == h.Origin:
+			open++
+		}
+	}
+	if open >= MaxStreamsVia || checking >= MaxPendingVia {
+		n.Counters.TransitStream.Add(1)
+		return nil
+	}
+	var held [][2][]byte
+	if w := n.vpend[k]; w != nil {
+		held = w.sheets
+		delete(n.vpend, k)
+	}
+	car := append([]byte(nil), h.Object...)
+	vc := n.newVconn(k)
+	n.vconns[k] = vc
+	run.spawn(func() {
+		defer n.guard()
+		defer func() { _ = vc.Close() }()
+		got, first := n.opening(run.ctx, held, car)
+		n.vmu.Lock()
+		ok := got == p && n.vconns[k] == vc
+		if ok {
+			ok = n.verifiedVia(k.peer) < MaxStreamsVia
+		}
+		if ok {
+			vc.verified = true
+		}
+		n.vmu.Unlock()
+		if !ok {
+			n.Counters.TransitUnverified.Add(1)
+			return
+		}
+		n.Counters.TransitStreams.Add(1)
+		if err := n.serve(run.ctx, p, vc, held, first, nil); err != nil && run.ctx.Err() == nil {
+			n.cfg.Logf("link from %x through %x ended: %v", p.key[:8], k.station[:8], err)
+		}
+	})
+	// The carrier is the opening's, not a frame to read again.
+	return nil
+}
+
+// verifiedVia is how many verified streams through transit peer has, under
+// vmu.
+func (n *Network) verifiedVia(peer [33]byte) int {
+	c := 0
+	for o, vc := range n.vconns {
+		if o.peer == peer && vc.verified {
+			c++
+		}
+	}
+	return c
 }
 
 // hopDown ends every end-to-end stream through a station whose hop link's
@@ -222,6 +311,9 @@ type vconn struct {
 	kick chan struct{}
 	done chan struct{}
 	once sync.Once
+	// verified, under the network's vmu: the stream's opening verified, or
+	// this gateway opened it.
+	verified bool
 
 	mu       sync.Mutex
 	rbuf     []byte
