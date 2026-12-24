@@ -451,8 +451,8 @@ func TestParseFeedChannels(t *testing.T) {
 	lapsed, _ := parseFeedKey("02a18943a025bdb7368315b16536c42b36681f8b9899475e30ff2726398e27c596")
 	ab, _ := ParseChannelID(strings.Repeat("ab", 32))
 	cd, _ := ParseChannelID(strings.Repeat("cd", 32))
-	if len(f.Channels) != 2 || f.Channels[ab] != (FeedChannel{Payer: funded, Schema: "usage-v1", State: FeedFunded}) ||
-		f.Channels[cd] != (FeedChannel{Payer: lapsed, Schema: ChannelSchema, State: FeedThrottled}) {
+	if len(f.Channels) != 2 || f.Channels[ab] != (FeedChannel{Payer: funded, Schema: "usage-v1", State: FeedFunded, StaleWindows: 1}) ||
+		f.Channels[cd] != (FeedChannel{Payer: lapsed, Schema: ChannelSchema, State: FeedThrottled, StaleWindows: 1}) {
 		t.Fatalf("channels %+v", f.Channels)
 	}
 }
