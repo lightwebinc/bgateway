@@ -63,6 +63,11 @@ func (n *Network) Snapshot() map[string]uint64 {
 		}
 	}
 	out["links"], out["links_up"] = uint64(len(peers)), up
+	if n.hops != nil {
+		for k, v := range n.hops.Snapshot() {
+			out[k] = v
+		}
+	}
 	// The bounds: what waits now, and what is being checked.
 	all, most := n.queuedNow()
 	out["out_queued"], out["out_queued_max"] = uint64(all), uint64(most)                   //nolint:gosec // counts

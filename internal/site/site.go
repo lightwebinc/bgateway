@@ -43,6 +43,7 @@ import (
 	"github.com/lightwebinc/bgateway/internal/pubsink"
 	"github.com/lightwebinc/bgateway/internal/record"
 	"github.com/lightwebinc/bgateway/internal/stamp"
+	"github.com/lightwebinc/bgateway/internal/transit"
 )
 
 // Defaults and bounds.
@@ -292,6 +293,14 @@ type Config struct {
 	// Logf, when set, is told what an operator would want to read.
 	Logf func(format string, args ...any)
 
+	// Transit are the transit stations the network may reach gateways
+	// through (transit.go): a route's via locator naming one of them is
+	// used, through a hop link to it; one naming any other station is not.
+	Transit []TransitStation
+	// HopLimit is the hop limit of this gateway's hop carriers: the links
+	// a frame may cross, the first included. Zero is DefaultHopLimit.
+	HopLimit uint8
+
 	// LinkListener and DeliverListener, when set, are used in place of
 	// listening on Listen and Plane.Deliver.
 	LinkListener, DeliverListener net.Listener
@@ -409,6 +418,19 @@ type Counters struct {
 	CrossNoPath      atomic.Uint64 // not crossed: the peer network has no gateway that is up for the destination
 	CrossHopLimit    atomic.Uint64 // not crossed: the hop limit ran out here
 	CrossTooBig      atomic.Uint64 // not crossed: larger than the peer network's inner size limit
+
+	// Transit (transit.go): hop carriers a station brought this gateway,
+	// and the end-to-end streams they carry.
+	TransitHops      atomic.Uint64 // hop carriers taken from a station that passed the hop link's checks
+	TransitMalformed atomic.Uint64 // their body does not parse
+	TransitNotOurs   atomic.Uint64 // for another gateway: a gateway is never a transit station
+	TransitLoop      atomic.Uint64 // this gateway's own, or one it passed on (transit_loop)
+	TransitOrigin    atomic.Uint64 // a carrier inside that is not the origin's (transit_origin)
+	TransitStranger  atomic.Uint64 // from an origin the table names no route of
+	TransitStream    atomic.Uint64 // for a stream this gateway does not hold and does not take: one it would open itself, past MaxStreamsVia, or not an opening
+	TransitQueueFull atomic.Uint64 // frames dropped: the stream reads more slowly than they come
+	TransitKind      atomic.Uint64 // frames of the link's that do not cross transit (certificates): not sent
+	TransitStreams   atomic.Uint64 // end-to-end streams through transit, opened here or taken
 }
 
 type peer struct {
@@ -553,6 +575,15 @@ type Network struct {
 	statMu  sync.Mutex
 	retired map[string]uint64
 	leaving map[*peer]struct{}
+
+	// Transit (transit.go): the hop links, the stations' transit topics,
+	// and the end-to-end streams through them; hopRun, under vmu, is set
+	// while Run runs.
+	hops     *transit.Links
+	stations map[[33]byte][32]byte
+	vmu      sync.Mutex
+	vconns   map[streamKey]*vconn
+	hopRun   *hopRun
 }
 
 // waiter is one stream still awaited, and where it came from.
@@ -667,6 +698,9 @@ func New(cfg Config) (*Network, error) {
 		v.peers[p.key] = p
 	}
 	n.view.Store(v)
+	if err := n.newHops(); err != nil {
+		return nil, err
+	}
 	n.saySite(cfg.Table)
 	// A link made later, for a gateway a new table names, must not write
 	// to the verifier while the network runs: its record is guarded here,
@@ -993,6 +1027,9 @@ func (n *Network) swap(t *fwd.Table, first bool) {
 		added = append(added, p)
 	}
 	n.view.Store(nv)
+	if err := n.setStations(t); err != nil {
+		n.cfg.Logf("hop links: %v", err)
+	}
 	if first {
 		n.saySite(t)
 	}
@@ -1041,6 +1078,9 @@ func (n *Network) Close() {
 func (n *Network) closeNow() {
 	for _, p := range n.view.Load().peers {
 		p.g.Close()
+	}
+	if n.hops != nil {
+		n.hops.Close()
 	}
 	n.forgetKeys()
 }
@@ -1167,6 +1207,12 @@ func (n *Network) Run(ctx context.Context) error {
 		start(func() { n.sealLoop(ctx) })
 	}
 	start(func() { n.egress(ctx) })
+	if n.hops != nil {
+		n.vmu.Lock()
+		n.hopRun = &hopRun{ctx: ctx, spawn: start}
+		n.vmu.Unlock()
+		start(func() { n.hops.Run(ctx, nil) })
+	}
 	<-ctx.Done()
 	ended := make(chan struct{})
 	go func() {
@@ -1178,6 +1224,9 @@ func (n *Network) Run(ctx context.Context) error {
 		n.life.Unlock()
 		// No link is made from here on: a table swapped in now changes the
 		// view and starts nothing.
+		n.vmu.Lock()
+		n.hopRun = nil
+		n.vmu.Unlock()
 		n.runMu.Lock()
 		n.spawn = nil
 		if n.again != nil {
@@ -1823,7 +1872,7 @@ func (n *Network) dial(ctx context.Context, p *peer) {
 // dialed as if it were the gateway: its address is a transit station's.
 func (n *Network) connect(ctx context.Context, p *peer, l fwd.Locator) (net.Conn, error) {
 	if l.HasVia() {
-		return nil, errNoTransit
+		return n.openVia(p, l.Via)
 	}
 	return (&net.Dialer{Timeout: 10 * time.Second}).DialContext(ctx, "tcp", l.Addr.String())
 }
