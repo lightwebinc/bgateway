@@ -277,10 +277,10 @@ func TestLocatorFailoverFloor(t *testing.T) {
 // next try is the one streams left unanswered have always had.
 func TestLocatorWaitDoubles(t *testing.T) {
 	const retry = 5 * time.Second
-	a, b := netip.MustParseAddrPort("192.0.2.1:8750"), netip.MustParseAddrPort("192.0.2.2:8750")
+	a, b := fwd.Place{Addr: netip.MustParseAddrPort("192.0.2.1:8750")}, fwd.Place{Addr: netip.MustParseAddrPort("192.0.2.2:8750")}
 	now := time.Unix(1_800_000_000, 0)
 	for name, answered := range map[string]bool{"dead": true, "unanswered": false} {
-		tr := &tries{retry: retry, at: map[netip.AddrPort]*tried{}}
+		tr := &tries{retry: retry, at: map[fwd.Place]*tried{}}
 		for i, want := range []time.Duration{10 * time.Second, 20 * time.Second, 40 * time.Second, 80 * time.Second, 160 * time.Second, 5 * time.Minute, 5 * time.Minute} {
 			tr.ended(a, now, answered, answered, time.Minute, time.Minute)
 			if got := tr.at[a].until.Sub(now); got != want {
@@ -294,7 +294,7 @@ func TestLocatorWaitDoubles(t *testing.T) {
 			}
 			now = now.Add(want)
 		}
-		if i, ok := tr.soonest([]fwd.Locator{{Addr: b}, {Addr: a}}, map[netip.AddrPort]bool{b: true}); !ok || i != 1 {
+		if i, ok := tr.soonest([]fwd.Locator{{Addr: b.Addr}, {Addr: a.Addr}}, map[fwd.Place]bool{b: true}); !ok || i != 1 {
 			t.Fatalf("%s: the locator whose wait ends first: %d", name, i)
 		}
 		// A stream that lived five minutes and then died: the count starts
@@ -385,5 +385,42 @@ func TestLocatorClosedEarly(t *testing.T) {
 	}
 	if gap := at[4].Sub(at[3]); gap < 2400*time.Millisecond {
 		t.Fatalf("the fifth stream opened %s after the fourth, each closed at once: want twice the retry of 1s at the least", gap)
+	}
+}
+
+// A route whose only locator is a via locator is never reached directly:
+// the locator's address is a transit station's, and a gateway with no hop
+// link to that station opens nothing there. Here the address leads to the
+// gateway itself, so a stream opened to it as if it were the gateway's
+// would carry: none is, and the packets for it count as having no path.
+func TestViaOnlyNeverDirect(t *testing.T) {
+	w := &world{t: t, tr: &goldentest.Tracker{Roots: map[uint32]string{}, Tip: 1000}, height: 900}
+	var station *path
+	stationKey := w.gateway(0x7f, "tm_site_via").id
+	dial, ans, tab := reached(t, "tm_site_via", 0x70, w, func(to string) []grants.Locator {
+		station = newPath(t, to)
+		l := station.locator(1, 1)
+		l.Via = stationKey
+		return []grants.Locator{l}
+	})
+	w.start(ans, tab, false)
+	w.start(dial, tab, false)
+	p := dial.peer(t)
+	if ls := *p.locs.Load(); len(ls) != 1 || !ls[0].HasVia() {
+		t.Fatalf("the peer's locators: %+v", ls)
+	}
+	dst := "2001:db8:b::10"
+	for range 20 {
+		dial.dev.in <- udp("2001:db8:a::1", dst, 1000, 100)
+		time.Sleep(150 * time.Millisecond)
+	}
+	if n := station.accepts.Load(); n != 0 {
+		t.Fatalf("%d streams were opened to a via locator's address as if it were the gateway's", n)
+	}
+	if p.cur.Load() != nil || dial.n.Counters.LinkStreams.Load() != 0 || dial.n.Counters.OutUnicast.Load() != 0 || len(drain(ans.dev)) != 0 {
+		t.Fatal("a via-only route carried without transit")
+	}
+	if dial.n.Counters.OutNoPath.Load() == 0 {
+		t.Fatalf("the packets were not counted as having no path: %v", dial.n.Snapshot())
 	}
 }

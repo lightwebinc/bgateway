@@ -38,6 +38,9 @@ type JSONLocator struct {
 	Priority  uint8          `json:"priority"`
 	Weight    uint8          `json:"weight"`
 	Transport uint8          `json:"transport"`
+	// Via, when set, is the hex key of the transit station the gateway is
+	// reached through; Address is then the station's.
+	Via string `json:"via,omitempty"`
 }
 
 // JSONAuthority is a piece of evidence.
@@ -157,8 +160,14 @@ func ParseJSON(b []byte, network [32]byte) (*Table, error) {
 		for _, p := range jr.Prefixes {
 			r.Prefixes = append(r.Prefixes, Prefix{Prefix: p})
 		}
-		for _, l := range jr.Locators {
-			r.Locators = append(r.Locators, Locator{Addr: l.Address, Priority: l.Priority, Weight: l.Weight, Transport: l.Transport})
+		for j, l := range jr.Locators {
+			loc := Locator{Addr: l.Address, Priority: l.Priority, Weight: l.Weight, Transport: l.Transport}
+			if l.Via != "" {
+				if loc.Via, err = key(l.Via, fmt.Sprintf("%s locator %d via", what, j)); err != nil {
+					return nil, err
+				}
+			}
+			r.Locators = append(r.Locators, loc)
 		}
 		if jr.OriginAS != nil {
 			r.OriginAS, r.HasOriginAS = *jr.OriginAS, true
@@ -216,7 +225,11 @@ func (t *Table) JSON() *JSONTable {
 			jr.Prefixes = append(jr.Prefixes, p.Prefix)
 		}
 		for _, l := range r.Locators {
-			jr.Locators = append(jr.Locators, JSONLocator{Address: l.Addr, Priority: l.Priority, Weight: l.Weight, Transport: l.Transport})
+			jl := JSONLocator{Address: l.Addr, Priority: l.Priority, Weight: l.Weight, Transport: l.Transport}
+			if l.HasVia() {
+				jl.Via = hex.EncodeToString(l.Via[:])
+			}
+			jr.Locators = append(jr.Locators, jl)
 		}
 		if r.HasOriginAS {
 			jr.OriginAS = &r.OriginAS

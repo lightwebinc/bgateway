@@ -58,7 +58,25 @@ type Locator struct {
 	// Priority orders locators, lowest first. Weight is a locator's share
 	// of new streams among the locators of its priority.
 	Priority, Weight uint8
+	// Via, when not zero, makes this a via locator: the gateway is reached
+	// through the transit station with this key, and Addr is the station's
+	// address, never the gateway's. A stream to a via locator is never
+	// opened to Addr as if it were the gateway.
+	Via [33]byte
 }
+
+// HasVia reports whether the locator is a via locator.
+func (l Locator) HasVia() bool { return l.Via != [33]byte{} }
+
+// Place is what tells two locators of one gateway apart: an address, and
+// the station it is reached through, if any.
+type Place struct {
+	Addr netip.AddrPort
+	Via  [33]byte
+}
+
+// Place is the locator's place.
+func (l Locator) Place() Place { return Place{Addr: l.Addr, Via: l.Via} }
 
 // Choose picks the locator a new stream goes to: among those usable, the
 // ones of the lowest priority, and of them one at random, each with a
@@ -66,11 +84,11 @@ type Locator struct {
 // when every usable locator of that priority has weight 0; they then share
 // alike. draw gives a number below n, each with the same chance. Choose
 // reports false when no locator is usable.
-func Choose(ls []Locator, usable func(netip.AddrPort) bool, draw func(n uint64) uint64) (int, bool) {
+func Choose(ls []Locator, usable func(Place) bool, draw func(n uint64) uint64) (int, bool) {
 	var first, count int
 	var total uint64
 	for i, l := range ls {
-		if !usable(l.Addr) {
+		if !usable(l.Place()) {
 			continue
 		}
 		if count == 0 || l.Priority < ls[first].Priority {
@@ -86,7 +104,7 @@ func Choose(ls []Locator, usable func(netip.AddrPort) bool, draw func(n uint64) 
 	}
 	pick := draw(max(total, uint64(count))) //nolint:gosec // a count
 	for i, l := range ls {
-		if !usable(l.Addr) || l.Priority != ls[first].Priority {
+		if !usable(l.Place()) || l.Priority != ls[first].Priority {
 			continue
 		}
 		share := uint64(l.Weight)
@@ -148,6 +166,9 @@ type Table struct {
 	// holds a grant with the role border (peering.go).
 	peerings []Peering
 	border   map[[33]byte]uint64
+	// stations are the transit stations the routes name in via locators,
+	// this gateway's own routes included, and where each is reached.
+	stations map[[33]byte][]Locator
 }
 
 // New builds the table of a verified static file for the gateway self.
@@ -194,7 +215,7 @@ func FromRecords(gs []*vrec.Grant, rs []*vrec.Route, ps []Peering, self [33]byte
 	for _, r := range rs {
 		ls := make([]grants.Locator, len(r.Locators))
 		for i, l := range r.Locators {
-			ls[i] = grants.Locator{Addr: l.Addr, Priority: l.Priority, Weight: l.Weight, Transport: l.Transport}
+			ls[i] = grants.Locator{Addr: l.Addr, Priority: l.Priority, Weight: l.Weight, Transport: l.Transport, Via: l.Via}
 		}
 		var as []grants.Authority
 		for _, a := range r.Authority {
@@ -224,7 +245,7 @@ func build(t *grants.Table, self [33]byte, seed uint64) *Table {
 // when each key holds a grant with the role border.
 func buildPeered(t *grants.Table, self [33]byte, seed uint64, ps []Peering, border map[[33]byte]uint64) *Table {
 	tab := &Table{self: self, expiry: t.Expiry, grants: map[[33]byte][]held{}, routes: map[netip.Prefix][]route{}, seed: seed,
-		peerings: ps, border: border}
+		peerings: ps, border: border, stations: map[[33]byte][]Locator{}}
 	for i := range t.Grants {
 		g := &t.Grants[i]
 		if g.Role != grants.RoleGateway || g.Evidence != grants.EvidenceGrant {
@@ -312,6 +333,11 @@ func buildPeered(t *grants.Table, self [33]byte, seed uint64, ps []Peering, bord
 				tab.siteEnd[r.Gateway] = max(tab.siteEnd[r.Gateway], exp)
 			}
 		}
+		for _, l := range r.Locators {
+			if l.HasVia() && l.Transport == grants.TransportLink {
+				tab.stations[l.Via] = append(tab.stations[l.Via], Locator{Addr: l.Addr, Priority: l.Priority, Weight: l.Weight})
+			}
+		}
 		if r.Gateway == self {
 			continue
 		}
@@ -342,30 +368,19 @@ func buildPeered(t *grants.Table, self [33]byte, seed uint64, ps []Peering, bord
 			peers[r.Gateway] = p
 		}
 		for _, l := range ls {
-			p.Locators = append(p.Locators, Locator{Addr: l.Addr, Priority: l.Priority, Weight: l.Weight})
+			p.Locators = append(p.Locators, Locator{Addr: l.Addr, Priority: l.Priority, Weight: l.Weight, Via: l.Via})
 		}
 	}
 	sort.Sort(sort.Reverse(sort.IntSlice(tab.bits)))
 	for _, p := range peers {
 		// A gateway's routes may each name locators: they are one list, and
-		// an address named twice counts once, at its lowest priority.
-		ls := p.Locators
-		sort.SliceStable(ls, func(i, j int) bool {
-			if ls[i].Priority != ls[j].Priority {
-				return ls[i].Priority < ls[j].Priority
-			}
-			if ls[i].Weight != ls[j].Weight {
-				return ls[i].Weight > ls[j].Weight
-			}
-			return ls[i].Addr.Compare(ls[j].Addr) < 0
-		})
-		seen := map[netip.AddrPort]bool{}
-		p.Locators = slices.DeleteFunc(ls, func(l Locator) bool {
-			dup := seen[l.Addr]
-			seen[l.Addr] = true
-			return dup
-		})
+		// a place named twice counts once, at its lowest priority. A via
+		// locator and a direct one at the same address are two places.
+		p.Locators = merge(p.Locators)
 		tab.peers = append(tab.peers, *p)
+	}
+	for k, ls := range tab.stations {
+		tab.stations[k] = merge(ls)
 	}
 	sort.Slice(tab.peers, func(i, j int) bool { return string(tab.peers[i].Key[:]) < string(tab.peers[j].Key[:]) })
 	for k := range unbound {
@@ -378,6 +393,40 @@ func buildPeered(t *grants.Table, self [33]byte, seed uint64, ps []Peering, bord
 		tab.peers = nil
 	}
 	return tab
+}
+
+// merge orders locators lowest priority first, then highest weight, and
+// keeps each place once, at the first of them.
+func merge(ls []Locator) []Locator {
+	sort.SliceStable(ls, func(i, j int) bool {
+		if ls[i].Priority != ls[j].Priority {
+			return ls[i].Priority < ls[j].Priority
+		}
+		if ls[i].Weight != ls[j].Weight {
+			return ls[i].Weight > ls[j].Weight
+		}
+		if c := ls[i].Addr.Compare(ls[j].Addr); c != 0 {
+			return c < 0
+		}
+		return bytes.Compare(ls[i].Via[:], ls[j].Via[:]) < 0
+	})
+	seen := map[Place]bool{}
+	return slices.DeleteFunc(ls, func(l Locator) bool {
+		dup := seen[l.Place()]
+		seen[l.Place()] = true
+		return dup
+	})
+}
+
+// Stations are the transit stations the table's routes name in via
+// locators, this gateway's own routes among them, each with the places it
+// is reached at (no Via set). A copy.
+func (t *Table) Stations() map[[33]byte][]Locator {
+	out := make(map[[33]byte][]Locator, len(t.stations))
+	for k, ls := range t.stations {
+		out[k] = slices.Clone(ls)
+	}
+	return out
 }
 
 // overlaps reports whether a grant of key's and a grant of this gateway's

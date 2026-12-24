@@ -1640,7 +1640,7 @@ type tries struct {
 	// failed counts the streams in a row that ended unanswered or dead: it
 	// sets the wait before the next try, whatever the locator.
 	failed int
-	at     map[netip.AddrPort]*tried
+	at     map[fwd.Place]*tried
 }
 
 // tried is one locator's part: its own failed streams in a row, and until
@@ -1651,7 +1651,7 @@ type tried struct {
 }
 
 // usable reports whether loc is not in its wait.
-func (t *tries) usable(loc netip.AddrPort, now time.Time) bool {
+func (t *tries) usable(loc fwd.Place, now time.Time) bool {
 	st := t.at[loc]
 	return st == nil || !now.Before(st.until)
 }
@@ -1666,7 +1666,7 @@ func (t *tries) usable(loc netip.AddrPort, now time.Time) bool {
 // next try goes to another locator. A stream that is answered and then
 // closed costs two stamps, so a peer, or whoever can reset the connection,
 // must not be able to have one every retry for ever.
-func (t *tries) ended(loc netip.AddrPort, now time.Time, answered, dead bool, lived, sound time.Duration) {
+func (t *tries) ended(loc fwd.Place, now time.Time, answered, dead bool, lived, sound time.Duration) {
 	st := t.at[loc]
 	if st == nil {
 		st = &tried{}
@@ -1684,13 +1684,13 @@ func (t *tries) ended(loc netip.AddrPort, now time.Time, answered, dead bool, li
 }
 
 // soonest is the locator whose wait ends first, of those not in skip.
-func (t *tries) soonest(ls []fwd.Locator, skip map[netip.AddrPort]bool) (int, bool) {
+func (t *tries) soonest(ls []fwd.Locator, skip map[fwd.Place]bool) (int, bool) {
 	best, found := 0, false
 	for i, l := range ls {
-		if skip[l.Addr] {
+		if skip[l.Place()] {
 			continue
 		}
-		if !found || t.at[l.Addr].until.Before(t.at[ls[best].Addr].until) {
+		if !found || t.at[l.Place()].until.Before(t.at[ls[best].Place()].until) {
 			best, found = i, true
 		}
 	}
@@ -1726,7 +1726,7 @@ func (n *Network) dial(ctx context.Context, p *peer) {
 	var op *link.Opening
 	defer func() { p.g.Discard(op) }()
 	reached, fast := true, false
-	t := &tries{retry: n.cfg.Retry, at: map[netip.AddrPort]*tried{}}
+	t := &tries{retry: n.cfg.Retry, at: map[fwd.Place]*tried{}}
 	for ctx.Err() == nil {
 		if op != nil && n.cfg.Now().Sub(op.Made()) > openingLife {
 			p.g.Discard(op)
@@ -1745,12 +1745,12 @@ func (n *Network) dial(ctx context.Context, p *peer) {
 		reached = false
 		locators := *p.locs.Load()
 		for a := range t.at {
-			if !slices.ContainsFunc(locators, func(l fwd.Locator) bool { return l.Addr == a }) {
+			if !slices.ContainsFunc(locators, func(l fwd.Locator) bool { return l.Place() == a }) {
 				delete(t.at, a) // the table no longer names it
 			}
 		}
-		skip := map[netip.AddrPort]bool{}
-		usable := func(a netip.AddrPort) bool { return !skip[a] && t.usable(a, n.cfg.Now()) }
+		skip := map[fwd.Place]bool{}
+		usable := func(a fwd.Place) bool { return !skip[a] && t.usable(a, n.cfg.Now()) }
 		again := false
 		for range locators {
 			i, ok := fwd.Choose(locators, usable, n.cfg.Draw)
@@ -1760,8 +1760,8 @@ func (n *Network) dial(ctx context.Context, p *peer) {
 			if !ok {
 				break
 			}
-			loc := locators[i].Addr
-			conn, err := (&net.Dialer{Timeout: 10 * time.Second}).DialContext(ctx, "tcp", loc.String())
+			loc := locators[i].Place()
+			conn, err := n.connect(ctx, p, locators[i])
 			if err != nil {
 				skip[loc] = true
 				continue // the next locator
@@ -1782,7 +1782,7 @@ func (n *Network) dial(ctx context.Context, p *peer) {
 			p.g.Discard(op) // if the stream ended before it was written
 			op = nil
 			if ctx.Err() == nil {
-				n.cfg.Logf("link to %x at %v ended: %v", p.key[:8], loc, err)
+				n.cfg.Logf("link to %x at %v ended: %v", p.key[:8], locators[i].Addr, err)
 			}
 			now, dead := n.cfg.Now(), errors.Is(err, link.ErrDead)
 			t.ended(loc, now, p.g.Counters.Offers.Load() != taken, dead, now.Sub(began),
@@ -1818,6 +1818,18 @@ func (n *Network) dial(ctx context.Context, p *peer) {
 		}
 	}
 }
+
+// connect opens a stream to one of p's locators. A via locator is never
+// dialed as if it were the gateway: its address is a transit station's.
+func (n *Network) connect(ctx context.Context, p *peer, l fwd.Locator) (net.Conn, error) {
+	if l.HasVia() {
+		return nil, errNoTransit
+	}
+	return (&net.Dialer{Timeout: 10 * time.Second}).DialContext(ctx, "tcp", l.Addr.String())
+}
+
+// errNoTransit is a via locator with no hop link to its station.
+var errNoTransit = errors.New("site: no hop link to the transit station")
 
 // batches gathers packets into batches of up to cfg.Batch, none waiting
 // longer than cfg.BatchWait.

@@ -1207,6 +1207,9 @@ func describe(w io.Writer, r *ready, now time.Time, meter bool) {
 		at := make([]string, len(p.Locators))
 		for i, l := range p.Locators {
 			at[i] = l.Addr.String()
+			if l.HasVia() {
+				at[i] = fmt.Sprintf("%s through transit station %x", l.Addr, l.Via)
+			}
 		}
 		fmt.Fprintf(w, "  link with %x at %s\n", p.Key, strings.Join(at, ", "))
 		if meter {
