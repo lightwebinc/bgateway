@@ -552,6 +552,8 @@ gateway reads it with borg's own `reader`:
 | The records | the group's records are asked of the borg hosts and checked from their bytes against what the organization's newest state commits. Every record of the group is needed: with one missing, the group does not read |
 | What a host can do | withhold. A host cannot make an older state of the group read as the current one, because the newest state comes from the walk and not from the host |
 | The hosts | every host is asked at the same time for the organization's chain, each with 30 s of its own, so a host that never answers costs its own answer and no other host's. A host that did not answer is asked nothing more in that read. The rest of the read has 30 s |
+| The nodes | each node of `members.chain` is asked in turn which transaction spent an output. A "spent" counts only with the spending transaction and its Merkle proof, which the gateway checks against its headers, and the first such answer wins. So when one node says "unspent" and another proves the spend, the spend is believed, in whichever order they are named. With no proven spend, the "unspent" as of the highest block is taken. A node has 10 s for a question; one that does not answer in time is passed over for 30 s, and the next is asked |
+| One node that lies | a single node, or every node named, that hides a spend shows an older state. A gateway that already saw the newer state refuses it (below). A gateway that never did cannot tell: name nodes of operators that are independent |
 | How often | at start, and every `members.every` after |
 | A change of the network record | when a newer network record names another group, the state held of the first is dropped at once and the new group is read at the next read |
 

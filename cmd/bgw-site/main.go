@@ -566,6 +566,11 @@ func borgHosts(n *network) ([]*hostclient.Client, error) {
 // borg hosts and the chain views the network names, and this gateway's
 // own headers. It asks nothing.
 func openGroup(n *network, tracker chain.Headers, check bool, logf func(string, ...any)) (*members.Group, error) {
+	return openGroupWith(n, tracker, check, logf, spendLimit)
+}
+
+// openGroupWith is openGroup with the time one node has for one question.
+func openGroupWith(n *network, tracker chain.Headers, check bool, logf func(string, ...any), limit time.Duration) (*members.Group, error) {
 	clients, err := borgHosts(n)
 	if err != nil {
 		return nil, err
@@ -581,7 +586,10 @@ func openGroup(n *network, tracker chain.Headers, check bool, logf func(string, 
 			return nil, fmt.Errorf(`"members.chain": %q is not a node's asset API`, spec)
 		}
 		// "Unspent" is as of the tip the same node names.
-		spends = append(spends, &nodespend.Source{Spends: view, Tip: nodespend.AssetTip(node), Tx: view, Proofs: view})
+		// The node's transaction and proof go with a "spent", so that it
+		// can be checked here and outweighs another node's "unspent".
+		src := &nodespend.Source{Spends: view, Tip: nodespend.AssetTip(node), Tx: view, Proofs: view}
+		spends = append(spends, members.Bounded(src, limit, members.DefaultEvery))
 	}
 	return members.New(members.Config{
 		Hosts: func(hall string) []reader.Host {
@@ -595,6 +603,11 @@ func openGroup(n *network, tracker chain.Headers, check bool, logf func(string, 
 		Marker: filepath.Join(n.State, membersMarker), Reset: n.Members.ResetFloor,
 		Every: time.Duration(n.Members.Every), Logf: logf})
 }
+
+// spendLimit bounds one node's answer to one question of a group read: a
+// third of the read's own time, so one node that stalls leaves the others
+// time to answer.
+const spendLimit = members.DefaultTimeout / 3
 
 // membersFile is where a network that reads its group keeps, under its
 // "state", what it has seen of the group: the floor an older state of the
