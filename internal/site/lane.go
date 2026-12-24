@@ -134,6 +134,7 @@ func NewLane(maxConns int, nets ...*Network) (*Lane, error) {
 				return nil, fmt.Errorf("site: two networks on a shared delivery listener are carried under one name (%x)", name[:8])
 			}
 			l.nets[name] = n
+			n.lane.Store(l)
 		}
 	}
 	if len(l.nets) == 0 {

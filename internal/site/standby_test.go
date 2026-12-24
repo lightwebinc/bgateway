@@ -3,6 +3,8 @@ package site
 import (
 	"context"
 	"encoding/hex"
+	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -110,9 +112,14 @@ func TestForwarderCannotOpen(t *testing.T) {
 	if err := b2.n.Apply(Settings{SizeLimit: 1280, Period: 2 * time.Hour}); err != nil {
 		t.Fatal(err)
 	}
-	wait(t, "b2's statement under the new period", func() bool { return p.state.Load().period == 7200 })
+	// What b1 kept for b2 it delivers: b2 no longer says, in b1's terms,
+	// that it can open it.
+	wait(t, "b2's statement under the new period", func() bool { return p.state.Load().period == 7200 && in(b1) == 9 })
+	if b1.n.Counters.StandbyDelivered.Load() != 2 {
+		t.Fatalf("%d kept packets delivered", b1.n.Counters.StandbyDelivered.Load())
+	}
 	send(1)
-	wait(t, "a batch while the periods differ", func() bool { return in(b1) == 9 && in(b2) == 5 })
+	wait(t, "a batch while the periods differ", func() bool { return in(b1) == 10 && in(b2) == 5 })
 	if left(b1) != 2 {
 		t.Fatal("b1 stood back for a statement made under another period length")
 	}
@@ -120,11 +127,11 @@ func TestForwarderCannotOpen(t *testing.T) {
 	// holds. A sheet it does not hold adds none, a key that has ended is
 	// not counted, and nothing is said of a gateway that is no member.
 	now := clk.now()
-	if tags := b1.n.openTags(now); len(tags) != 1 || len(b1.n.keys.refs(a.id, now)) != 1 {
+	if tags := b1.n.openTags(now, time.Hour, time.Hour); len(tags) != 1 || len(b1.n.keys.refs(a.id, now)) != 1 {
 		t.Fatalf("b1 says %d tags", len(tags))
 	}
 	b1.n.can.note(a.id, chainhash.Hash{9}, now)
-	if tags := b1.n.openTags(now); len(tags) != 1 {
+	if tags := b1.n.openTags(now, time.Hour, time.Hour); len(tags) != 1 {
 		t.Fatalf("b1 says %d tags with a sheet it does not hold", len(tags))
 	}
 	if refs := b1.n.keys.refs(a.id, now.Add(100*time.Hour)); len(refs) != 0 {
@@ -132,7 +139,7 @@ func TestForwarderCannotOpen(t *testing.T) {
 	}
 	at1.set(a.id, false)
 	wait(t, "a to leave the group at b1", func() bool { return !b1.n.Member(a.id, now) })
-	if tags := b1.n.openTags(now); len(tags) != 0 {
+	if tags := b1.n.openTags(now, time.Hour, time.Hour); len(tags) != 0 {
 		t.Fatal("b1 says it can open the batches of a gateway that is no member")
 	}
 }
@@ -147,6 +154,7 @@ func TestSiteStateOnlyOnSiteLink(t *testing.T) {
 	}
 	linked(t, a, b1, b2)
 	st := &record.SiteState{Period: 3600, Tags: [][record.SiteStateTag]byte{{1}}}
+	st0 := st
 	pa, pb := b1.n.view.Load().peers[a.id], a.n.view.Load().peers[b1.id]
 	if sent, err := pa.g.Tell(context.Background(), st); !sent || err != nil {
 		t.Fatalf("tell: %v %v", sent, err)
@@ -157,14 +165,15 @@ func TestSiteStateOnlyOnSiteLink(t *testing.T) {
 	}
 	// b2 is of b1's site. A statement of its on a stream that opens with
 	// no offer is a stranger's.
-	before := b1.mate(t, b2).state.Load()
 	strangers := b1.n.Counters.LinkStrangers.Load()
 	body, _ := st.Bytes()
 	sheet, car := b2.frames(t, &record.Batch{Network: objfmt.TopicID("tm_site_forwarder"), Seq: 1 << 40, Type: record.TypeSiteState,
 		Suite: record.SuiteOneTime, KeyRef: append(b2.id[:], make([]byte, 16)...), Body: append(body, make([]byte, record.SealOverhead)...)})
 	show(t, b1, sheet, car)
 	wait(t, "the stranger", func() bool { return b1.n.Counters.LinkStrangers.Load() == strangers+1 })
-	if b1.mate(t, b2).state.Load() != before {
+	// b2's own statements go on meanwhile: none of them names this tag.
+	time.Sleep(5 * sealEvery)
+	if st := b1.mate(t, b2).state.Load(); st != nil && slices.Contains(st.tags, st0.Tags[0]) {
 		t.Fatal("a statement on a stream that took no link was heard")
 	}
 }
@@ -208,9 +217,10 @@ func TestStandbyAfterSilence(t *testing.T) {
 	wait(t, "ten more", func() bool { return b1.n.Counters.InDelivered.Load() == 60 })
 }
 
-// The packets kept for a forwarder are bounded by bytes, the newest staying,
-// and by time. A forwarder declared dead has them delivered; one whose
-// stream ended some other way has the last two seconds of them delivered.
+// The packets kept for a forwarder are bounded by bytes, the newest staying.
+// A kept batch is destroyed only when the forwarder has since said again
+// that it can open it; it is delivered when the forwarder no longer names
+// it, when its time is up, and when the forwarder's stream ends.
 func TestStandbyBounds(t *testing.T) {
 	const topic = "tm_site_forwarder"
 	w, a, b1, b2, tab := three(t, topic, true, 0xb0)
@@ -228,62 +238,221 @@ func TestStandbyBounds(t *testing.T) {
 		t.Fatalf("the default bound: %d", a.n.standby.max)
 	}
 	n, c := b1.n, &b1.n.Counters
+	p := b1.mate(t, b2)
+	said := *p.state.Load() // the clock stands still: b2 says nothing more
+	tag := said.tags[0]
 	pkt := func(port uint16) []byte { return udp("2001:db8:a::10", "ff15::97", port, 952) } // 1,000 bytes
 	held := func() uint64 { return n.Snapshot()["standby_bytes"] }
 	now := clk.now()
 	first := pkt(1)
-	n.hold(b2.id, a.id, [][]byte{first}, now)
-	n.hold(b2.id, a.id, [][]byte{pkt(2)}, now)
-	n.hold(b2.id, a.id, [][]byte{pkt(3)}, now)
+	for _, b := range [][]byte{first, pkt(2), pkt(3)} {
+		if !n.hold(b2.id, a.id, tag, [][]byte{b}, now) {
+			t.Fatal("a batch that fits was not kept")
+		}
+	}
 	if held() != 3000 || c.StandbyDropped.Load() != 0 {
 		t.Fatalf("three batches: %d bytes, %d dropped", held(), c.StandbyDropped.Load())
 	}
 	// One more pushes the oldest out, and its bytes are cleared.
-	n.hold(b2.id, a.id, [][]byte{pkt(4)}, now)
+	n.hold(b2.id, a.id, tag, [][]byte{pkt(4)}, now)
 	if held() != 3000 || c.StandbyDropped.Load() != 1 || first[0] != 0 || first[999] != 0 {
 		t.Fatalf("past the bound: %d bytes, %d dropped", held(), c.StandbyDropped.Load())
 	}
-	// A batch larger than the bound is not kept.
-	n.hold(b2.id, a.id, [][]byte{pkt(5), pkt(6), pkt(7), pkt(8)}, now)
-	if held() != 3000 || c.StandbyDropped.Load() != 5 {
+	// A batch larger than the bound is not kept, and neither is anything
+	// by a network that keeps none: the caller delivers those.
+	if n.hold(b2.id, a.id, tag, [][]byte{pkt(5), pkt(6), pkt(7), pkt(8)}, now) || held() != 3000 || c.StandbyDropped.Load() != 1 {
 		t.Fatalf("a batch over the bound: %d bytes, %d dropped", held(), c.StandbyDropped.Load())
 	}
-	// A network that keeps none.
-	b2.n.hold(b1.id, a.id, [][]byte{pkt(9)}, now)
-	if b2.n.Snapshot()["standby_bytes"] != 0 || b2.n.Counters.StandbyDropped.Load() != 0 {
+	if b2.n.hold(b1.id, a.id, tag, [][]byte{pkt(9)}, now) || b2.n.Snapshot()["standby_bytes"] != 0 {
 		t.Fatal("a network that keeps nothing kept a batch")
 	}
-	// Time: what is older than three probe intervals and the slack goes,
-	// undelivered, while the forwarder's statement is fresh.
+	// A statement that b2 made before the batches came, or that arrived
+	// before, proves nothing about them: they stay.
+	early, late := said, said
+	early.at = now.Add(time.Millisecond)
+	late.made = now.Add(time.Millisecond)
+	for _, st := range []*told{&early, &late} {
+		p.state.Store(st)
+		time.Sleep(5 * sealEvery)
+		if held() != 3000 || c.StandbyDelivered.Load() != 0 {
+			t.Fatalf("a statement that proves nothing: %d bytes kept, %d delivered", held(), c.StandbyDelivered.Load())
+		}
+	}
+	// Time: what is older than three probe intervals and the slack is
+	// delivered, for nothing b2 said shows it took it.
+	p.state.Store(&said)
 	n.standby.mu.Lock()
 	n.standby.q[0].at = now.Add(-3*link.MinProbe - standbySlack - time.Millisecond)
-	n.standby.q[1].at = now.Add(-3 * link.MinProbe)
 	n.standby.mu.Unlock()
-	wait(t, "the oldest to go", func() bool { return held() == 2000 })
+	wait(t, "the oldest", func() bool { return held() == 2000 && c.StandbyDelivered.Load() == 1 })
 	time.Sleep(5 * sealEvery)
-	if held() != 2000 || c.StandbyDelivered.Load() != 0 {
-		t.Fatalf("after the time bound: %d bytes, %d delivered", held(), c.StandbyDelivered.Load())
+	if held() != 2000 || c.InDelivered.Load() != 1 {
+		t.Fatalf("after the time bound: %d bytes, %d delivered", held(), c.InDelivered.Load())
 	}
-	// The forwarder's stream ended for silence: delivered.
-	p := b1.mate(t, b2)
-	fresh := p.state.Load()
-	p.state.Store(nil)
-	p.dead.Store(true)
-	wait(t, "what was kept for a dead forwarder", func() bool { return c.StandbyDelivered.Load() == 2 && held() == 0 })
-	if c.InDelivered.Load() != 2 {
-		t.Fatalf("%d delivered", c.InDelivered.Load())
+	// A batch whose tag b2 does not name is delivered at once.
+	n.hold(b2.id, a.id, [record.SiteStateTag]byte{0xff}, [][]byte{pkt(10)}, now)
+	wait(t, "a batch b2 does not name", func() bool { return held() == 2000 && c.StandbyDelivered.Load() == 2 })
+	// b2 says again that it can open them, after they came: destroyed.
+	again := said
+	again.at, again.made = now.Add(time.Millisecond), now.Add(time.Millisecond)
+	kept := n.standby.q[0].pkts[0]
+	p.state.Store(&again)
+	wait(t, "what b2 has since confirmed", func() bool { return held() == 0 })
+	if c.StandbyDelivered.Load() != 2 || c.StandbyDropped.Load() != 1 || kept[0] != 0 || kept[999] != 0 {
+		t.Fatalf("confirmed: %d delivered, %d dropped", c.StandbyDelivered.Load(), c.StandbyDropped.Load())
 	}
-	// Its stream ended some other way: what was kept in the last two
-	// seconds is delivered, and what is older is destroyed.
-	p.dead.Store(false)
-	p.state.Store(fresh)
-	n.hold(b2.id, a.id, [][]byte{pkt(10)}, now.Add(-standbySlack-time.Millisecond))
-	n.hold(b2.id, a.id, [][]byte{pkt(11)}, now.Add(-standbySlack))
+	// b2's stream ends, however it ends: everything kept is delivered.
+	n.hold(b2.id, a.id, tag, [][]byte{pkt(11)}, now.Add(-time.Minute))
+	n.hold(b2.id, a.id, tag, [][]byte{pkt(12)}, now.Add(time.Second))
 	p.state.Store(nil)
 	wait(t, "what was kept for a forwarder that left", func() bool { return held() == 0 })
-	if c.StandbyDelivered.Load() != 3 || c.InDelivered.Load() != 3 {
+	if c.StandbyDelivered.Load() != 4 || c.InDelivered.Load() != 4 {
 		t.Fatalf("a forwarder's stream ended: %d delivered", c.StandbyDelivered.Load())
 	}
+}
+
+// unhear closes every delivery connection of g and its listener: the
+// topic no longer reaches it, and it can tell.
+func unhear(g *gw) {
+	_ = g.dl.Close()
+	g.n.feeds.mu.Lock()
+	for c := range g.n.feeds.m {
+		_ = c.Close()
+	}
+	g.n.feeds.mu.Unlock()
+}
+
+// The forwarder stops hearing the topic while its link stays up. It says so
+// by naming nothing, and the other gateway delivers what it had left to it
+// and what comes: nothing is lost.
+func TestForwarderStopsHearing(t *testing.T) {
+	const topic = "tm_site_forwarder"
+	w, a, b1, b2, tab := three(t, topic, true, 0xbc)
+	network := objfmt.TopicID(topic)
+	clk := clockIn(time.Hour, 10*time.Minute, func(p uint64) bool { return lower(network, b2.id, b1.id, p) })
+	w.now, w.probe = clk.now, link.MaxProbe
+	w.start(a, tab, true, b1.dl.Addr().String(), b2.dl.Addr().String())
+	w.start(b1, tab, true)
+	w.start(b2, tab, true)
+	linked(t, a, b1, b2)
+	warm(t, a, b1, b2)
+	// A record of b2's is dropped for want of room: for that turn it
+	// names nothing, and b1 delivers the five it had left to it.
+	sendGroup(a, "2001:db8:a::10", 0, 5, 0)
+	wait(t, "five left to b2", func() bool {
+		return b1.n.Counters.TopicNotForwarder.Load() == 5 && b2.n.Counters.InDelivered.Load() == 5
+	})
+	deaf := b2.n.Counters.SiteStateDeaf.Load()
+	b2.n.Counters.InQueueFull.Add(1)
+	wait(t, "what b1 kept", func() bool { return b1.n.Counters.StandbyDelivered.Load() == 5 })
+	wait(t, "b2 to say again what it can open", func() bool { return b1.says(b2) })
+	if got := b2.n.Counters.SiteStateDeaf.Load() - deaf; got != 1 {
+		t.Fatalf("%d turns not hearing", got)
+	}
+	// The topic no longer reaches b2.
+	unhear(b2)
+	sendGroup(a, "2001:db8:a::10", 5, 55, 0)
+	wait(t, "50 datagrams at b1", func() bool { return b1.n.Counters.InDelivered.Load() == 55 })
+	seen := map[uint16]int{}
+	total := received(t, seen, b1, b2)
+	t.Logf("the forwarder stopped hearing: of 55 sent %d distinct delivered, %d duplicates", len(seen), total-len(seen))
+	for i := 5; i < 55; i++ {
+		if seen[uint16(i+1)] != 1 { //nolint:gosec // a small count
+			t.Fatalf("datagram %d, sent when the forwarder no longer heard, was delivered %d times", i, seen[uint16(i+1)]) //nolint:gosec // a small count
+		}
+	}
+	if len(seen) != 55 || b1.says(b2) || !b2.mate(t, b1).up() {
+		t.Fatalf("%d of 55 delivered", len(seen))
+	}
+}
+
+// Statements that changes cause are bounded: four at once, then one a probe
+// interval. A gateway that was not hearing while a statement of its waits
+// owes the others one that names nothing, and that is what it says next,
+// so what they kept meanwhile is delivered. A statement that could not be
+// sent is not tried again before a probe interval has passed.
+func TestSiteStateChangesBounded(t *testing.T) {
+	const topic = "tm_site_forwarder"
+	w, a, b1, b2, tab := three(t, topic, true, 0xc0)
+	network := objfmt.TopicID(topic)
+	clk := clockIn(time.Hour, 10*time.Minute, func(p uint64) bool { return lower(network, b2.id, b1.id, p) })
+	w.now, w.probe = clk.now, link.MinProbe
+	w.start(a, tab, true, b1.dl.Addr().String(), b2.dl.Addr().String())
+	w.start(b1, tab, true)
+	w.start(b2, tab, true)
+	linked(t, a, b1, b2)
+	warm(t, a, b1, b2)
+	c := &b2.n.Counters
+	deaf, first := c.SiteStateDeaf.Load(), c.SiteStatesSent.Load()
+	// b2 drops a record every few turns: each time it names nothing and
+	// then names its tags again, until the changes are spent.
+	bumps := uint64(0)
+	for c.SiteStatesHeld.Load() == 0 {
+		if bumps++; bumps > 8 {
+			t.Fatal("changes were never held back")
+		}
+		c.InQueueFull.Add(1)
+		time.Sleep(4 * sealEvery)
+	}
+	sent := c.SiteStatesSent.Load()
+	if c.SiteStateDeaf.Load() != deaf+bumps {
+		t.Fatalf("%d turns not hearing after %d records dropped", c.SiteStateDeaf.Load()-deaf, bumps)
+	}
+	// The first statement and what it took to warm up are sent; from
+	// there no more than the changes left, and the clock stands still.
+	time.Sleep(10 * sealEvery)
+	if got := c.SiteStatesSent.Load(); got != sent || sent >= first+stateBurst {
+		t.Fatalf("%d statements sent, then %d", sent-first, got-first)
+	}
+	if !b1.says(b2) {
+		// The changes ran out on a statement that names nothing. The
+		// one that is due a probe interval on names the tags again, and
+		// leaves less than one change.
+		clk.add(link.MinProbe - 2*sealEvery)
+		wait(t, "b2's statement when it is due", func() bool { return b1.says(b2) })
+	}
+	// b2 drops one more record: the statement that names nothing waits.
+	c.InQueueFull.Add(1)
+	time.Sleep(4 * sealEvery)
+	if !b1.says(b2) || c.SiteStatesSent.Load() > sent+1 {
+		t.Fatal("a change was said that had to wait")
+	}
+	// b1 still holds b2's last full statement and leaves batches to it.
+	b1.n.Counters.TopicNotForwarder.Store(0)
+	sendGroup(a, "2001:db8:a::10", 0, 5, 0)
+	wait(t, "five left to b2", func() bool { return b1.n.Counters.TopicNotForwarder.Load() == 5 })
+	// A probe interval on, b2's statement is due. It names nothing, for
+	// that is owed: b1 delivers what it kept.
+	clk.add(link.MinProbe - 2*sealEvery)
+	wait(t, "what b1 kept", func() bool { return b1.n.Counters.StandbyDelivered.Load() == 5 })
+
+	// A statement that cannot be sent: tried once, then again an interval
+	// later, not every turn.
+	for range 3 {
+		clk.add(link.MinProbe - 2*sealEvery)
+		time.Sleep(4 * sealEvery)
+	}
+	// a was quiet for three probe intervals, so b2 names it no longer:
+	// its next batch is delivered by both, and b2 names it again.
+	if b1.says(b2) {
+		t.Fatal("a publisher that was quiet for three probe intervals is still named")
+	}
+	sendGroup(a, "2001:db8:a::10", 5, 6, 0)
+	wait(t, "b2 to say again what it can open", func() bool { return b1.says(b2) })
+	time.Sleep(3 * sealEvery)
+	errs := c.SiteStateErrors.Load()
+	b2.st.mu.Lock()
+	b2.st.fail = errors.New("the home does not answer")
+	b2.st.mu.Unlock()
+	c.InQueueFull.Add(1)
+	wait(t, "a statement that failed", func() bool { return c.SiteStateErrors.Load() == errs+1 })
+	time.Sleep(10 * sealEvery)
+	if got := c.SiteStateErrors.Load(); got != errs+1 {
+		t.Fatalf("a statement that failed was tried %d times within one probe interval", got-errs)
+	}
+	b2.st.mu.Lock()
+	b2.st.fail = nil
+	b2.st.mu.Unlock()
 }
 
 // The clocks of a site's two gateways differ, and the sender's is in another
@@ -381,5 +550,49 @@ func TestRetireKeepsNewKeys(t *testing.T) {
 	n.Swap(tableFor(t, b1, &less))
 	if n.keys.len() != 0 {
 		t.Fatal("the keys of a gateway the table no longer names were kept")
+	}
+}
+
+// A gateway remembers eight sheets of one publisher's: a ninth takes the
+// place of the one used longest ago.
+func TestSheetsRemembered(t *testing.T) {
+	var c canOpen
+	pub, t0 := [33]byte{2}, time.Unix(1_800_000_000, 0)
+	for i := range stateSheets {
+		c.note(pub, chainhash.Hash{byte(i + 1)}, t0.Add(time.Duration(i)*time.Second))
+	}
+	c.note(pub, chainhash.Hash{1}, t0.Add(time.Minute)) // the first again
+	c.note(pub, chainhash.Hash{99}, t0.Add(2*time.Minute))
+	has := func(b byte) bool {
+		return slices.ContainsFunc(c.m[pub], func(s sheetSeen) bool { return s.sheet == chainhash.Hash{b} })
+	}
+	if len(c.m[pub]) != stateSheets || stateSheets != 8 || !has(1) || has(2) || !has(3) || !has(99) {
+		t.Fatalf("remembered: %v", c.m[pub])
+	}
+}
+
+// A network that keeps nothing for a forwarder leaves it nothing: it
+// delivers every batch itself, whoever else of its site does.
+func TestStandbyOff(t *testing.T) {
+	const topic = "tm_site_forwarder"
+	w, a, b1, b2, tab := three(t, topic, true, 0xc4)
+	network := objfmt.TopicID(topic)
+	clk := clockIn(time.Hour, 10*time.Minute, func(p uint64) bool { return lower(network, b2.id, b1.id, p) })
+	w.now, w.probe = clk.now, link.MaxProbe
+	w.start(a, tab, true, b1.dl.Addr().String(), b2.dl.Addr().String())
+	w.start(b2, tab, true)
+	w.standby = -1
+	w.start(b1, tab, true)
+	linked(t, a, b1, b2)
+	wait(t, "b2 to say what it can open", func() bool {
+		sendGroup(a, "2001:db8:a::10", 0, 1, 0)
+		time.Sleep(sealEvery)
+		return b1.says(b2)
+	})
+	in := b1.n.Counters.InDelivered.Load()
+	sendGroup(a, "2001:db8:a::10", 100, 110, 0)
+	wait(t, "ten datagrams at b1", func() bool { return b1.n.Counters.InDelivered.Load() == in+10 })
+	if b1.n.Counters.TopicNotForwarder.Load() != 0 || b1.n.Snapshot()["standby_bytes"] != 0 {
+		t.Fatal("a network that keeps nothing left a batch to another gateway")
 	}
 }

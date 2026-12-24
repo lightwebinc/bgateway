@@ -198,7 +198,8 @@ type Config struct {
 	// parsed and was made within the last probe interval and Skew (payload
 	// type 5). Nil skips it, as on a link that is not between two gateways
 	// of one site.
-	State func(s *record.SiteState)
+	// made is when the peer made it, by the peer's clock.
+	State func(s *record.SiteState, made time.Time)
 	// Turn, when set, is called before the stamp of a carrier that arrived
 	// is checked, and returns what to call when the check has ended: whoever
 	// runs several links bounds the checks in flight with it. It may wait;
@@ -276,6 +277,7 @@ type Counters struct {
 	BadHandover      atomic.Uint64 // handovers that do not parse, or end too far ahead
 	SiteStates       atomic.Uint64 // site states of the peer's taken
 	BadSiteState     atomic.Uint64 // site states that do not parse
+	OldSiteState     atomic.Uint64 // site states sealed to an offer of an earlier stream, or made no later than one already taken
 }
 
 // own is one of this gateway's offers: the one-time key and the keys agreed
@@ -378,22 +380,25 @@ type Gateway struct {
 	mine      map[chainhash.Hash][]byte // this gateway's sheets, as proofs
 	mineOrder []chainhash.Hash
 
-	mu        sync.Mutex
-	closed    bool
-	running   bool
-	gen       uint64 // counts streams: what was sealed for one is not written to the next
-	seq       uint64
-	offered   time.Time // when the last offer was made
-	heard     bool      // the peer's offer was taken on this stream
-	proven    bool      // the peer answered an offer made on this stream
-	quiet     func()    // lifts the wait for the peer's first offer
-	kick      chan struct{}
-	offers    map[[seal.OfferRefLen]byte]*own
-	peer      *peerOffer
-	held      map[chainhash.Hash]*postage.Sheet
-	heldOrder []chainhash.Hash
-	parked    map[chainhash.Hash]*waiting
-	nPark     int
+	mu      sync.Mutex
+	closed  bool
+	running bool
+	gen     uint64 // counts streams: what was sealed for one is not written to the next
+	// The stream a site state was last taken on, when the peer made it,
+	// and its sequence.
+	stateGen, stateAt, stateSeq uint64
+	seq                         uint64
+	offered                     time.Time // when the last offer was made
+	heard                       bool      // the peer's offer was taken on this stream
+	proven                      bool      // the peer answered an offer made on this stream
+	quiet                       func()    // lifts the wait for the peer's first offer
+	kick                        chan struct{}
+	offers                      map[[seal.OfferRefLen]byte]*own
+	peer                        *peerOffer
+	held                        map[chainhash.Hash]*postage.Sheet
+	heldOrder                   []chainhash.Hash
+	parked                      map[chainhash.Hash]*waiting
+	nPark                       int
 
 	// life is when the peer last gave a sign of life on this stream, or
 	// when the stream began; answer says a probe of the peer's waits for
@@ -1486,7 +1491,7 @@ func (g *Gateway) siteState(r *record.Batch) {
 		g.Counters.Skipped.Add(1)
 		return
 	}
-	plain, ok := g.open(r)
+	plain, ok, here := g.openOn(r)
 	if !ok {
 		g.Counters.Unopened.Add(1)
 		return
@@ -1498,12 +1503,24 @@ func (g *Gateway) siteState(r *record.Batch) {
 	}
 	g.mu.Lock()
 	late := g.interval() > 0 && !g.fresh(r.Created, g.cfg.Now())
+	// Only one sealed to an offer made on this stream, and made after
+	// the last one taken on it, says anything: an older one would put
+	// back what the peer has since taken back.
+	// Two made in one microsecond are told apart by their sequence.
+	old := !here || (g.stateGen == g.gen && (r.Created < g.stateAt || (r.Created == g.stateAt && r.Seq <= g.stateSeq)))
+	if !late && !old {
+		g.stateGen, g.stateAt, g.stateSeq = g.gen, r.Created, r.Seq
+	}
 	g.mu.Unlock()
-	if late {
+	switch {
+	case late:
 		return // counted as late when it was opened
+	case old:
+		g.Counters.OldSiteState.Add(1)
+		return
 	}
 	g.Counters.SiteStates.Add(1)
-	g.cfg.State(&s)
+	g.cfg.State(&s, time.UnixMicro(int64(min(r.Created, math.MaxInt64)))) //nolint:gosec // bounded
 }
 
 // retryWait is how long a send that failed after its stamp was taken waits
@@ -1865,9 +1882,16 @@ func (g *Gateway) packets(r *record.Batch) {
 // first time it is named. It holds the lock, so a key is never dropped under
 // it.
 func (g *Gateway) open(r *record.Batch) ([]byte, bool) {
+	plain, ok, _ := g.openOn(r)
+	return plain, ok
+}
+
+// openOn is open, and also reports whether the offer the batch is sealed to
+// was made on the stream there is now.
+func (g *Gateway) openOn(r *record.Batch) (plain []byte, ok, here bool) {
 	e, offerRef, err := seal.SplitKeyRef(r.KeyRef)
 	if err != nil {
-		return nil, false
+		return nil, false, false
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -1875,30 +1899,30 @@ func (g *Gateway) open(r *record.Batch) ([]byte, bool) {
 	g.expire(now)
 	o := g.offers[offerRef]
 	if o == nil {
-		return nil, false
+		return nil, false, false
 	}
 	var ref [seal.KeyRefLen]byte
 	copy(ref[:], r.KeyRef)
 	k := o.keys[ref]
 	if k == nil {
 		if len(o.keys) >= MaxKeys {
-			return nil, false
+			return nil, false, false
 		}
 		k, err = seal.Derive(o.priv, e, seal.Names{SenderOneTime: e, ReceiverOneTime: o.pub,
 			Sender: r.Publisher, Receiver: g.cfg.Identity, Network: g.cfg.Network})
 		if err != nil {
-			return nil, false
+			return nil, false, false
 		}
 		o.keys[ref] = k
 	}
-	plain, err := k.Open(r.Seq, seal.AAD(record.Magic2, r.Publisher, r.Network, r.Type, r.Suite, r.KeyRef), r.Body)
+	plain, err = k.Open(r.Seq, seal.AAD(record.Magic2, r.Publisher, r.Network, r.Type, r.Suite, r.KeyRef), r.Body)
 	if err == nil {
 		if o.gen == g.gen {
 			g.proven = true // sealed to an offer made on this stream
 			g.sign(r.Created, now)
 		}
 	}
-	return plain, err == nil
+	return plain, err == nil, err == nil && o.gen == g.gen
 }
 
 // Sealed reports whether the gateway delivers sealed batches only.

@@ -800,7 +800,7 @@ func TestSiteState(t *testing.T) {
 	a.tune = func(cfg *Config) { cfg.Confirm, cfg.Probe, cfg.keepEvery = true, probeEvery, time.Hour }
 	b.tune = func(cfg *Config) {
 		cfg.Answer, cfg.Probe, cfg.keepEvery = true, probeEvery, time.Hour
-		cfg.State = func(s *record.SiteState) {
+		cfg.State = func(s *record.SiteState, _ time.Time) {
 			mu.Lock()
 			defer mu.Unlock()
 			got = append(got, *s)
@@ -870,6 +870,34 @@ func TestSiteState(t *testing.T) {
 		t.Fatal(err)
 	}
 	wait(t, "a bad site state", func() bool { return b.g.Counters.BadSiteState.Load() == 1 })
+	if b.g.Counters.SiteStates.Load() != 1 {
+		t.Fatalf("%d site states handed on", b.g.Counters.SiteStates.Load())
+	}
+	// One made no later than the last one taken says nothing: it would
+	// put back what the peer has since taken back.
+	cka.Add(-time.Second)
+	if sent, err := a.g.Tell(ctx, st); !sent || err != nil {
+		t.Fatalf("tell: %v %v", sent, err)
+	}
+	wait(t, "an older site state", func() bool { return b.g.Counters.OldSiteState.Load() == 1 })
+	cka.Add(time.Second)
+	// Nor does one sealed to an offer of an earlier stream.
+	b.g.mu.Lock()
+	for _, o := range b.g.offers {
+		o.gen--
+	}
+	b.g.mu.Unlock()
+	cka.Add(time.Millisecond)
+	if sent, err := a.g.Tell(ctx, st); !sent || err != nil {
+		t.Fatalf("tell: %v %v", sent, err)
+	}
+	wait(t, "a site state of an earlier stream", func() bool { return b.g.Counters.OldSiteState.Load() == 2 })
+	b.g.mu.Lock()
+	for _, o := range b.g.offers {
+		o.gen++
+	}
+	b.g.mu.Unlock()
+	cka.Add(time.Millisecond)
 	if b.g.Counters.SiteStates.Load() != 1 {
 		t.Fatalf("%d site states handed on", b.g.Counters.SiteStates.Load())
 	}

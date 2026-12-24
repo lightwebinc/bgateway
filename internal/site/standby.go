@@ -55,7 +55,8 @@ func tagOf(network [32]byte, pub [33]byte, sheet chainhash.Hash, ref [record.Key
 
 // told is what a gateway of this gateway's site last said it can open.
 type told struct {
-	at     time.Time
+	at     time.Time // when it arrived, by this gateway's clock
+	made   time.Time // when the peer made it, by the peer's clock
 	period uint32
 	tags   [][record.SiteStateTag]byte
 }
@@ -66,16 +67,22 @@ func (n *Network) probeOf(p *peer) time.Duration {
 	return max(p.g.Interval(), n.cfg.Probe)
 }
 
+// names reports whether the statement names tag under the period length
+// this gateway runs.
+func (n *Network) names(st *told, tag *[record.SiteStateTag]byte) bool {
+	if uint64(st.period) != uint64(time.Duration(n.period.Load())/time.Second) { //nolint:gosec // a period is not negative
+		return false
+	}
+	_, found := slices.BinarySearchFunc(st.tags, *tag, func(a, b [record.SiteStateTag]byte) int { return bytes.Compare(a[:], b[:]) })
+	return found
+}
+
 // tells reports whether p has said, within the last two probe intervals and
 // under the same period length as this gateway's, that it can open the
 // batch tag names.
 func (n *Network) tells(p *peer, tag *[record.SiteStateTag]byte, now time.Time) bool {
 	st := p.state.Load()
-	if st == nil || uint64(st.period) != uint64(time.Duration(n.period.Load())/time.Second) || now.Sub(st.at) >= 2*n.probeOf(p) { //nolint:gosec // a period is not negative
-		return false
-	}
-	_, found := slices.BinarySearchFunc(st.tags, *tag, func(a, b [record.SiteStateTag]byte) int { return bytes.Compare(a[:], b[:]) })
-	return found
+	return st != nil && now.Sub(st.at) < 2*n.probeOf(p) && n.names(st, tag)
 }
 
 // lowest is the gateway of this gateway's site that ranks lowest for a
@@ -104,71 +111,100 @@ func (n *Network) lowest(made uint64, now time.Time, tag *[record.SiteStateTag]b
 	return best
 }
 
-// opened is what this gateway has taken from one publisher on the topic.
-type opened struct {
-	sheets [2]chainhash.Hash // the sheets of its last batches, newest first
-	seen   time.Time
+// stateSheets is how many sheets of one publisher's a gateway remembers,
+// stateWindow how many probe intervals a batch of a publisher's on a sheet
+// counts for, and stateBurst how many statements changes may cause at once:
+// after those, one a probe interval.
+const (
+	stateSheets = 8
+	stateWindow = 3
+	stateBurst  = 4
+)
+
+// sheetSeen is a sheet this gateway took a batch on, and when it last did.
+type sheetSeen struct {
+	sheet chainhash.Hash
+	seen  time.Time
 }
 
 // canOpen remembers, for each publisher, the sheets of the batches this
-// gateway checked and took from it.
+// gateway checked and took from it, and when: at most stateSheets each.
 type canOpen struct {
 	mu sync.Mutex
-	m  map[[33]byte]*opened
+	m  map[[33]byte][]sheetSeen
 }
 
 // note takes in a checked batch of pub's on sheet.
 func (c *canOpen) note(pub [33]byte, sheet chainhash.Hash, now time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.m == nil {
+		c.m = map[[33]byte][]sheetSeen{}
+	}
 	o := c.m[pub]
-	if o == nil {
-		if c.m == nil {
-			c.m = map[[33]byte]*opened{}
+	oldest := 0
+	for i := range o {
+		if o[i].sheet == sheet {
+			o[i].seen = now
+			return
 		}
-		o = &opened{}
-		c.m[pub] = o
+		if o[i].seen.Before(o[oldest].seen) {
+			oldest = i
+		}
 	}
-	if o.seen = now; o.sheets[0] != sheet {
-		o.sheets[0], o.sheets[1] = sheet, o.sheets[0]
+	if len(o) < stateSheets {
+		c.m[pub] = append(o, sheetSeen{sheet, now})
+		return
 	}
+	o[oldest] = sheetSeen{sheet, now}
 }
 
-// openTags lists what this gateway can open now, lowest first: for each
-// publisher it has taken a batch from within two periods and holds a
-// member, each sheet of those batches it still holds, with each period key
-// of the publisher's it holds and, in clear mode, with no key.
-func (n *Network) openTags(now time.Time) [][record.SiteStateTag]byte {
+// openTags names the batches this gateway can open now and has shown it
+// receives: for each publisher it took a checked batch from within window,
+// and that is a member, each sheet of those batches it still holds, under
+// each key of the publisher's it holds (and in the clear, while the topic
+// is). What is older than the longest window any link has is forgotten.
+func (n *Network) openTags(now time.Time, window, longest time.Duration) [][record.SiteStateTag]byte {
 	type known struct {
-		pub    [33]byte
-		sheets [2]chainhash.Hash
+		pub   [33]byte
+		sheet chainhash.Hash
 	}
 	var ks []known
 	n.can.mu.Lock()
 	for pub, o := range n.can.m {
-		if now.Sub(o.seen) > 2*time.Duration(n.period.Load()) {
+		live := o[:0]
+		for _, t := range o {
+			if now.Sub(t.seen) >= longest {
+				continue
+			}
+			live = append(live, t)
+			if now.Sub(t.seen) < window {
+				ks = append(ks, known{pub, t.sheet})
+			}
+		}
+		if len(live) == 0 {
 			delete(n.can.m, pub)
 			continue
 		}
-		ks = append(ks, known{pub, o.sheets})
+		n.can.m[pub] = live
 	}
 	n.can.mu.Unlock()
 	var tags [][record.SiteStateTag]byte
+	refs := map[[33]byte][][record.KeyRefSuite2]byte{}
 	for _, k := range ks {
-		if !n.Member(k.pub, now) {
+		if !n.Member(k.pub, now) || !n.chk.Holds(k.sheet) {
 			continue
 		}
-		refs := n.keys.refs(k.pub, now)
-		if n.clearMode() {
-			refs = append(refs, [record.KeyRefSuite2]byte{})
+		rs, ok := refs[k.pub]
+		if !ok {
+			rs = n.keys.refs(k.pub, now)
+			if n.clearMode() {
+				rs = append(rs, [record.KeyRefSuite2]byte{})
+			}
+			refs[k.pub] = rs
 		}
-		for _, sheet := range k.sheets {
-			if sheet == (chainhash.Hash{}) || !n.chk.Holds(sheet) {
-				continue
-			}
-			for _, ref := range refs {
-				tags = append(tags, tagOf(n.network, k.pub, sheet, ref))
-			}
+		for _, ref := range rs {
+			tags = append(tags, tagOf(n.network, k.pub, k.sheet, ref))
 		}
 	}
 	slices.SortFunc(tags, func(a, b [record.SiteStateTag]byte) int { return bytes.Compare(a[:], b[:]) })
@@ -181,32 +217,92 @@ func (n *Network) openTags(now time.Time) [][record.SiteStateTag]byte {
 	return tags
 }
 
+// hearing reports whether this gateway took in everything its topic
+// brought since the last turn, as far as it can tell: no delivery record
+// was dropped for want of room, no delivery connection was closed to make
+// room, and where the gateway listens for delivery records, a connection is
+// there. A gateway that is not hearing says it can open nothing, so the
+// others of its site deliver. The schedule's loop alone calls it.
+func (n *Network) hearing() bool {
+	full, gone := n.Counters.InQueueFull.Load(), n.Counters.TopicEvicted.Load()
+	conns, listens := n.feeds.len(), n.cfg.Plane.Deliver != "" || n.cfg.DeliverListener != nil
+	if l := n.lane.Load(); l != nil {
+		gone += l.Counters.Evicted.Load()
+		conns += l.feeds.len()
+		listens = true
+	}
+	ok := full == n.heardFull && gone == n.heardGone && (!listens || conns > 0)
+	n.heardFull, n.heardGone = full, gone
+	return ok
+}
+
 // stateTurn tells each gateway of this gateway's site what this gateway can
 // open: when that changed, on a new stream, and otherwise once a probe
 // interval, a little ahead of the probe it takes the place of. It is called
-// once a turn of the schedule, so a change is said within a turn. Then the
+// once a turn of the schedule, so a change is said within a turn, while the
+// changes come no faster than stateBurst and then one a probe interval: a
+// change that waits is said with the next statement, and until then the
+// others deliver more than they need to, or keep what they leave. Then the
 // packets kept for a forwarder are looked over.
 func (n *Network) stateTurn(ctx context.Context, now time.Time) {
 	v := n.view.Load()
 	if n.chk != nil && len(v.mates) > 0 {
-		st := record.SiteState{Period: uint32(min(time.Duration(n.period.Load())/time.Second, 1<<32-1)), Tags: n.openTags(now)} //nolint:gosec // bounded
+		hears := n.hearing()
+		if !hears {
+			n.Counters.SiteStateDeaf.Add(1)
+		}
+		var longest time.Duration
+		for _, p := range v.mates {
+			longest = max(longest, stateWindow*n.probeOf(p))
+		}
+		period := uint32(min(time.Duration(n.period.Load())/time.Second, 1<<32-1)) //nolint:gosec // bounded
+		byWindow := map[time.Duration][][record.SiteStateTag]byte{}
 		for _, p := range v.mates {
 			cur := p.cur.Load()
 			if cur == nil || !p.up() {
 				continue
 			}
 			every := n.probeOf(p)
-			same := p.toldOn == cur && p.toldPeriod == st.Period && slices.Equal(p.toldTags, st.Tags)
-			if same && now.Sub(p.toldAt) < every-min(every/4, 2*sealEvery) {
+			// A turn in which this gateway was not hearing is owed to
+			// each gateway it had told something: the next statement to
+			// it names nothing, however long it has to wait.
+			if !hears && (len(p.toldTags) > 0 || p.toldOn != cur) {
+				p.owe = true
+			}
+			var tags [][record.SiteStateTag]byte
+			if !p.owe {
+				var ok bool
+				if tags, ok = byWindow[stateWindow*every]; !ok {
+					tags = n.openTags(now, stateWindow*every, longest)
+					byWindow[stateWindow*every] = tags
+				}
+			}
+			fresh := p.toldOn != cur
+			due := now.Sub(p.toldAt) >= every-min(every/4, 2*sealEvery)
+			if !fresh && !due && p.toldPeriod == period && slices.Equal(p.toldTags, tags) {
 				continue
 			}
 			if !p.toldTried.IsZero() && now.Sub(p.toldTried) < every && now.Sub(p.toldTried) >= 0 {
 				continue // a send that failed may have cost its stamp
 			}
+			if fresh {
+				p.changes, p.changesAt = stateBurst, now
+			} else if d := now.Sub(p.changesAt); d > 0 {
+				p.changes, p.changesAt = min(stateBurst, p.changes+float64(d)/float64(every)), now
+			}
+			change := !fresh && !due
+			if change && p.changes < 1 {
+				n.Counters.SiteStatesHeld.Add(1)
+				continue
+			}
+			st := record.SiteState{Period: period, Tags: tags}
 			sent, err := p.g.Tell(ctx, &st)
 			switch {
 			case sent:
-				p.toldOn, p.toldPeriod, p.toldTags, p.toldAt, p.toldTried = cur, st.Period, st.Tags, now, time.Time{}
+				p.toldOn, p.toldPeriod, p.toldTags, p.toldAt, p.toldTried, p.owe = cur, period, tags, now, time.Time{}, false
+				if change {
+					p.changes--
+				}
 				n.Counters.SiteStatesSent.Add(1)
 			case errors.Is(err, link.ErrStamps):
 				n.fail(err)
@@ -220,9 +316,11 @@ func (n *Network) stateTurn(ctx context.Context, now time.Time) {
 	n.standbyTurn(v, now)
 }
 
-// kept is the packets of one batch this gateway left to a forwarder.
+// kept is the packets of one batch this gateway left to a forwarder, the
+// tag the forwarder had named, and when the batch was taken here.
 type kept struct {
 	winner, signer [33]byte
+	tag            [record.SiteStateTag]byte
 	at             time.Time
 	pkts           [][]byte
 	size           int
@@ -244,19 +342,18 @@ type standby struct {
 	max   int
 }
 
-// hold takes the packets of a batch left to winner. When they do not fit,
-// the oldest kept go, and are counted.
-func (n *Network) hold(winner, signer [33]byte, pkts [][]byte, now time.Time) {
+// hold takes the packets of a batch left to winner, which had named tag.
+// When they do not fit, the oldest kept go, and are counted. A network that
+// It reports false for a batch larger than everything it may keep: the
+// caller delivers that one, as a network that keeps nothing delivers all.
+func (n *Network) hold(winner, signer [33]byte, tag [record.SiteStateTag]byte, pkts [][]byte, now time.Time) bool {
 	s := &n.standby
-	k := kept{winner: winner, signer: signer, at: now, pkts: pkts}
+	k := kept{winner: winner, signer: signer, tag: tag, at: now, pkts: pkts}
 	for _, p := range pkts {
 		k.size += len(p)
 	}
 	if k.size > s.max {
-		if s.max > 0 {
-			n.Counters.StandbyDropped.Add(uint64(len(pkts)))
-		}
-		return
+		return false
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -268,14 +365,18 @@ func (n *Network) hold(winner, signer [33]byte, pkts [][]byte, now time.Time) {
 	}
 	s.q = append(s.q, k)
 	s.bytes += k.size
+	return true
 }
 
-// standbyTurn looks over what is kept. Packets kept for a forwarder that
-// was declared dead, or whose statement went stale, are delivered: the
-// forwarder may have delivered some of them, so the site can see those
-// twice. Packets kept for a forwarder whose statement is fresh stay for
-// three probe intervals and a little more. All others are destroyed: their
-// forwarder's stream ended without dying, or it is no longer of the site.
+// standbyTurn looks over what is kept. A batch is destroyed only when the
+// forwarder it was left to has since said again that it can open it: a
+// statement that names the batch's tag, that the forwarder made after the
+// batch was taken here, and that arrived after. Until then it waits, and it
+// is delivered when anything says the forwarder may not have taken it: its
+// stream ended, its statement is two probe intervals old or no longer names
+// the tag, it is no longer of the site, or three probe intervals and a
+// little more have passed. The forwarder may have delivered it all the
+// same, so the site can see it twice.
 func (n *Network) standbyTurn(v *view, now time.Time) {
 	s := &n.standby
 	s.mu.Lock()
@@ -288,13 +389,9 @@ func (n *Network) standbyTurn(v *view, now time.Time) {
 			st = p.state.Load()
 		}
 		switch {
-		case p == nil || !p.control:
-			k.zero()
-		case p.dead.Load() || (st != nil && now.Sub(st.at) >= 2*n.probeOf(p)) || (st == nil && now.Sub(k.at) <= standbySlack):
-			// Silent, or its stream just ended: it may not have
-			// delivered this.
+		case st == nil || now.Sub(st.at) >= 2*n.probeOf(p) || !n.names(st, &k.tag) || now.Sub(k.at) > stateWindow*n.probeOf(p)+standbySlack:
 			due = append(due, k)
-		case st == nil || now.Sub(k.at) > 3*n.probeOf(p)+standbySlack:
+		case st.made.After(k.at) && st.at.After(k.at):
 			k.zero()
 		default:
 			left = append(left, k)

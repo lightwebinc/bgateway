@@ -109,6 +109,10 @@ func warm(t *testing.T, a, x, y *gw) {
 		}
 		time.Sleep(sealEvery)
 	}
+	for _, g := range []*gw{x, y} {
+		sn := g.n.Snapshot()
+		t.Logf("deaf %d sent %d held %d errors %d conns %d delivered %d", sn["site_state_deaf"], sn["site_states_sent"], sn["site_states_held"], sn["site_state_errors"], sn["topic_conns"], sn["in_delivered"])
+	}
 	t.Fatal("the gateways of a site never left a batch to one of them")
 }
 
