@@ -784,152 +784,30 @@ func TestProbeNotDelivered(t *testing.T) {
 	}
 }
 
-// TestSiteState: a site state crosses the link sealed, on a proven stream
-// only, and is handed on once. One shown again is a duplicate; one made too
-// long ago, or ahead of the clock, is not handed on; one that does not
-// parse is counted; an end that takes none skips it.
-func TestSiteState(t *testing.T) {
+// Payload type 5 is unassigned: a record that bears it, sealed to the link
+// like any batch, is skipped and counted, and nothing of it is handed on.
+func TestTypeFiveSkipped(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	c := newChain()
 	a, b := newEnd(t, c, 0x75, 24), newEnd(t, c, 0x76, 24)
 	network := sha256.Sum256([]byte("tm_lab_net"))
 	cka, ckb := &clock{t: time.Unix(1_800_000_000, 0)}, &clock{t: time.Unix(1_800_000_000, 0)}
-	var mu sync.Mutex
-	var got []record.SiteState
 	a.tune = func(cfg *Config) { cfg.Confirm, cfg.Probe, cfg.keepEvery = true, probeEvery, time.Hour }
-	b.tune = func(cfg *Config) {
-		cfg.Answer, cfg.Probe, cfg.keepEvery = true, probeEvery, time.Hour
-		cfg.State = func(s *record.SiteState, _ time.Time) {
-			mu.Lock()
-			defer mu.Unlock()
-			got = append(got, *s)
-		}
-	}
+	b.tune = func(cfg *Config) { cfg.Answer, cfg.Probe, cfg.keepEvery = true, probeEvery, time.Hour }
 	a.start(t, b.id, network, cka, false)
 	b.start(t, a.id, network, ckb, false)
-	st := &record.SiteState{Period: 3600, Tags: [][record.SiteStateTag]byte{{1}, {2}}}
-	if sent, err := a.g.Tell(ctx, st); sent || err != nil || a.spent() != 0 {
-		t.Fatalf("a site state with no stream: %v %v", sent, err)
-	}
 	connect(t, ctx, a.g, b.g)
 	wait(t, "the link proven", func() bool { return a.g.Proven() && b.g.Proven() })
-	spent := a.spent()
-	rec := &tap{}
-	a.g.wmu.Lock()
-	rec.w = a.g.w
-	a.g.w = rec
-	a.g.wmu.Unlock()
-	if sent, err := a.g.Tell(ctx, st); !sent || err != nil || a.spent() != spent+1 {
-		t.Fatalf("tell: %v %v", sent, err)
-	}
-	wait(t, "the site state", func() bool { return b.g.Counters.SiteStates.Load() == 1 })
-	a.g.wmu.Lock()
-	_, err := rec.w.Write(rec.last)
-	a.g.w = rec.w
-	a.g.wmu.Unlock()
-	if err != nil {
-		t.Fatal(err)
-	}
-	wait(t, "the site state shown again", func() bool { return b.g.Counters.Duplicates.Load() == 1 })
-	mu.Lock()
-	if len(got) != 1 || got[0].Period != 3600 || len(got[0].Tags) != 2 || got[0].Tags[1] != st.Tags[1] {
-		t.Fatalf("what arrived is not what was said, once: %+v", got)
-	}
-	mu.Unlock()
-	// It is a batch like any other: the probe it takes the place of waits
-	// an interval from it.
-	if out := time.Unix(0, a.g.out.Load()); !out.Equal(cka.Now()) {
-		t.Fatalf("a site state did not count as sent: %v", out)
-	}
-	// Not on a stream that is not proven.
-	a.g.mu.Lock()
-	a.g.proven = false
-	a.g.mu.Unlock()
-	if sent, err := a.g.Tell(ctx, st); sent || err != nil || a.spent() != spent+1 {
-		t.Fatalf("a site state on a stream that is not proven: %v %v", sent, err)
-	}
-	a.g.mu.Lock()
-	a.g.proven = true
-	a.g.mu.Unlock()
-	// One made ahead of the receiver's clock by more than an interval and
-	// the skew allowed says nothing of now.
-	late := b.g.Counters.Late.Load()
-	cka.Add(probeEvery + Skew + time.Second)
-	if sent, err := a.g.Tell(ctx, st); !sent || err != nil {
-		t.Fatalf("tell: %v %v", sent, err)
-	}
-	wait(t, "the site state out of time", func() bool { return b.g.Counters.Late.Load() == late+1 })
-	cka.Add(-(probeEvery + Skew + time.Second))
-	// A body that is no site state.
-	r, gen, err := a.g.seal(record.TypeSiteState, []byte{9})
+	r, gen, err := a.g.seal(5, []byte{1, 0, 0, 14, 16})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := a.g.mint(ctx, r, gen); err != nil {
 		t.Fatal(err)
 	}
-	wait(t, "a bad site state", func() bool { return b.g.Counters.BadSiteState.Load() == 1 })
-	if b.g.Counters.SiteStates.Load() != 1 {
-		t.Fatalf("%d site states handed on", b.g.Counters.SiteStates.Load())
+	wait(t, "the record skipped", func() bool { return b.g.Counters.Skipped.Load() == 1 })
+	if b.g.Counters.Forwarded.Load() != 0 || b.g.Counters.Refused.Load() != 0 {
+		t.Fatal("a record of an unassigned payload type was acted on")
 	}
-	// One made no later than the last one taken says nothing: it would
-	// put back what the peer has since taken back.
-	cka.Add(-time.Second)
-	if sent, err := a.g.Tell(ctx, st); !sent || err != nil {
-		t.Fatalf("tell: %v %v", sent, err)
-	}
-	wait(t, "an older site state", func() bool { return b.g.Counters.OldSiteState.Load() == 1 })
-	cka.Add(time.Second)
-	// Nor does one sealed to an offer of an earlier stream.
-	b.g.mu.Lock()
-	for _, o := range b.g.offers {
-		o.gen--
-	}
-	b.g.mu.Unlock()
-	cka.Add(time.Millisecond)
-	if sent, err := a.g.Tell(ctx, st); !sent || err != nil {
-		t.Fatalf("tell: %v %v", sent, err)
-	}
-	wait(t, "a site state of an earlier stream", func() bool { return b.g.Counters.OldSiteState.Load() == 2 })
-	b.g.mu.Lock()
-	for _, o := range b.g.offers {
-		o.gen++
-	}
-	b.g.mu.Unlock()
-	cka.Add(time.Millisecond)
-	if b.g.Counters.SiteStates.Load() != 1 {
-		t.Fatalf("%d site states handed on", b.g.Counters.SiteStates.Load())
-	}
-	// One under a suite the link does not know is skipped.
-	a.g.mu.Lock()
-	seq, gen := a.g.next(), a.g.gen
-	a.g.mu.Unlock()
-	ref := make([]byte, record.KeyRefSuite2)
-	ref[19] = 1
-	body, _ := st.Bytes()
-	if err := a.g.mint(ctx, &record.Batch{Seq: seq, Type: record.TypeSiteState, Suite: record.SuiteTopic, KeyRef: ref, Body: append(body, make([]byte, 16)...)}, gen); err != nil {
-		t.Fatal(err)
-	}
-	wait(t, "a site state under another suite", func() bool { return b.g.Counters.Skipped.Load() == 1 })
-	// The largest there is goes through whole.
-	full := &record.SiteState{Period: 1, Tags: make([][record.SiteStateTag]byte, record.MaxSiteStateTags)}
-	for i := range full.Tags {
-		full.Tags[i][0], full.Tags[i][1] = byte(i>>8), byte(i)
-	}
-	if sent, err := a.g.Tell(ctx, full); !sent || err != nil {
-		t.Fatalf("tell: %v %v", sent, err)
-	}
-	wait(t, "the largest site state", func() bool { return b.g.Counters.SiteStates.Load() == 2 })
-	mu.Lock()
-	if len(got) != 2 || len(got[1].Tags) != record.MaxSiteStateTags {
-		t.Fatalf("%d site states", len(got))
-	}
-	mu.Unlock()
-	// An end that takes none skips it.
-	skipped := a.g.Counters.Skipped.Load()
-	if sent, err := b.g.Tell(ctx, st); !sent || err != nil {
-		t.Fatalf("tell: %v %v", sent, err)
-	}
-	wait(t, "a skipped site state", func() bool { return a.g.Counters.Skipped.Load() == skipped+1 })
 }

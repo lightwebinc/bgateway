@@ -44,7 +44,7 @@ func (n *Network) Snapshot() map[string]uint64 {
 	}
 	out := map[string]uint64{}
 	add(out, "", &n.Counters)
-	var up, mates, matesUp uint64
+	up := uint64(0)
 	// The view is read under statMu, as retire's bookkeeping is done: a
 	// link that is ending is counted once, here or among the retired.
 	n.statMu.Lock()
@@ -58,29 +58,11 @@ func (n *Network) Snapshot() map[string]uint64 {
 	n.statMu.Unlock()
 	for _, p := range peers {
 		add(out, "link_", &p.g.Counters)
-		switch {
-		case p.control:
-			mates++
-			if p.up() {
-				matesUp++
-			}
-		case p.up():
+		if p.up() {
 			up++
 		}
 	}
-	// A link with a gateway of this gateway's own site is counted apart: it
-	// carries nothing.
-	out["links"], out["links_up"] = uint64(len(peers))-mates, up
-	out["site_links"], out["site_links_up"] = mates, matesUp
-	now := n.cfg.Now()
-	if n.forwards(uint64(max(now.Unix(), 0)), now) { //nolint:gosec // not negative
-		out["forwarder"] = 1
-	} else {
-		out["forwarder"] = 0
-	}
-	n.standby.mu.Lock()
-	out["standby_bytes"] = uint64(n.standby.bytes) //nolint:gosec // a count
-	n.standby.mu.Unlock()
+	out["links"], out["links_up"] = uint64(len(peers)), up
 	// The bounds: what waits now, and what is being checked.
 	all, most := n.queuedNow()
 	out["out_queued"], out["out_queued_max"] = uint64(all), uint64(most)                   //nolint:gosec // counts

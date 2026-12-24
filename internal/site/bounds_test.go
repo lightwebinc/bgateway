@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"strings"
 	"sync"
 	"testing"
@@ -94,7 +95,7 @@ func TestStampsReturned(t *testing.T) {
 
 // A network that could not go on before it ran does not run.
 func TestFailedBeforeRun(t *testing.T) {
-	w, a, _, _, tab := three(t, "tm_site_forwarder", true, 0xc8)
+	w, a, _, _, tab := three(t, "tm_site_gateways", true, 0xc8)
 	n := w.network(a, tab, true)
 	t.Cleanup(n.Close)
 	why := errors.New("it cannot go on")
@@ -117,7 +118,7 @@ func TestFailedBeforeRun(t *testing.T) {
 // listener, so the network's batches cannot crowd it out, and it is taken
 // before a batch that waits.
 func TestControlRecordsFirst(t *testing.T) {
-	w, a, _, _, tab := three(t, "tm_site_forwarder", true, 0xcc)
+	w, a, _, _, tab := three(t, "tm_site_gateways", true, 0xcc)
 	var mu sync.Mutex
 	var waiting []int
 	var n *Network
@@ -175,7 +176,7 @@ func TestControlRecordsFirst(t *testing.T) {
 // A fault in the gateway's own code while it works for one network stops
 // that network, and says where it was. The process goes on.
 func TestPanicStopsTheNetwork(t *testing.T) {
-	w, a, _, _, tab := three(t, "tm_site_forwarder", true, 0xd0)
+	w, a, _, _, tab := three(t, "tm_site_gateways", true, 0xd0)
 	var mu sync.Mutex
 	var said []string
 	w.logf = func(format string, args ...any) {
@@ -228,11 +229,11 @@ func ran(t *testing.T, g *gw) error {
 // the process: here the home panics when the link's housekeeping takes the
 // stamp of a probe.
 func TestFaultInLinkGoroutine(t *testing.T) {
-	w, a, b1, _, tab := three(t, "tm_site_forwarder", true, 0xd8)
+	w, a, b1, _, tab := three(t, "tm_site_gateways", true, 0xd8)
 	tab.Grants, tab.Routes = tab.Grants[:2], tab.Routes[:2]
 	clk := &fake{}
 	clk.ns.Store(time.Now().UnixNano())
-	w.now, w.probe, w.standby = clk.now, link.MinProbe, -1
+	w.now, w.probe = clk.now, link.MinProbe
 	w.start(a, tab, true)
 	w.start(b1, tab, true)
 	linked(t, a, b1)
@@ -250,7 +251,7 @@ func TestFaultInLinkGoroutine(t *testing.T) {
 
 // A fault while the device is closed at a stop is recovered too.
 func TestFaultAtDeviceClose(t *testing.T) {
-	w, a, _, _, tab := three(t, "tm_site_forwarder", true, 0xdc)
+	w, a, _, _, tab := three(t, "tm_site_gateways", true, 0xdc)
 	a.dev.faulty.Store(true)
 	w.start(a, tab, true)
 	time.Sleep(5 * sealEvery)
@@ -265,7 +266,7 @@ func TestFaultLeavesLockHeld(t *testing.T) {
 	was := deadWait
 	deadWait = 200 * time.Millisecond
 	t.Cleanup(func() { deadWait = was })
-	w, a, _, _, tab := three(t, "tm_site_forwarder", true, 0xe4)
+	w, a, _, _, tab := three(t, "tm_site_gateways", true, 0xe4)
 	var n *Network
 	w.take = func(context.Context, []byte) {
 		n.statMu.Lock()
@@ -347,5 +348,61 @@ func TestFaultAtSharedListener(t *testing.T) {
 	}
 	if h.lane.Counters.Records.Load() != 5 || h.lane.Counters.Stopped.Load() != 1 {
 		t.Fatalf("the listener read %d records, %d for a network that had stopped", h.lane.Counters.Records.Load(), h.lane.Counters.Stopped.Load())
+	}
+}
+
+// closeFaulty is a connection whose Close panics.
+type closeFaulty struct{ net.Conn }
+
+func (closeFaulty) Close() error { panic("a fault at a connection's close") }
+
+// oneConn is a listener that gives one connection, and then waits to be
+// closed.
+type oneConn struct {
+	c    chan net.Conn
+	done chan struct{}
+	once sync.Once
+}
+
+func (l *oneConn) Accept() (net.Conn, error) {
+	select {
+	case c := <-l.c:
+		return c, nil
+	case <-l.done:
+		return nil, net.ErrClosed
+	}
+}
+func (l *oneConn) Close() error   { l.once.Do(func() { close(l.done) }); return nil }
+func (l *oneConn) Addr() net.Addr { return nil }
+
+// A fault where the shared accept path closes a connection, at a stop and
+// after it was served, is recovered by the guard it was given: here the
+// shared listener's, which counts it.
+func TestFaultAtAcceptClose(t *testing.T) {
+	x, y := net.Pipe()
+	t.Cleanup(func() { _ = x.Close(); _ = y.Close() })
+	ln := &oneConn{c: make(chan net.Conn, 1), done: make(chan struct{})}
+	ln.c <- closeFaulty{x}
+	l := &Lane{}
+	ctx, cancel := context.WithCancel(context.Background())
+	served, ended := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(ended)
+		accept(ctx, ln, l.guard, func(net.Conn) func() { return func() {} }, func(net.Conn, func()) {
+			close(served)
+			<-ctx.Done()
+		})
+	}()
+	<-served
+	cancel()
+	_ = ln.Close()
+	select {
+	case <-ended:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the accept loop did not end")
+	}
+	wait(t, "both faults to be taken in", func() bool { return l.Counters.Panics.Load() == 2 })
+	if l.Snapshot()["deliver_panics"] != 2 {
+		t.Fatalf("counters by name: %v", l.Snapshot())
 	}
 }

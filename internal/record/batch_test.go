@@ -91,7 +91,6 @@ func TestBatchRefusals(t *testing.T) {
 		"clear body not array": {func(r *Batch) { r.Body = []byte{0x01} }, ErrShape},
 		"bad padding":          {func(r *Batch) { r.Body = append(r.Body, 1) }, ErrMalformed},
 		"clear probe":          {func(r *Batch) { r.Type = TypeProbe; r.Body = Probe(ProbeAsk) }, ErrField},
-		"clear site state":     {func(r *Batch) { r.Type = TypeSiteState; r.Body = []byte{1, 0, 0, 14, 16} }, ErrField},
 		"bad offer":            {func(r *Batch) { r.Type = TypeOffer; r.Body = make([]byte, OfferLen) }, ErrField},
 		"publisher not a key":  {func(r *Batch) { r.Publisher[0] = 4 }, ErrField},
 		"unknown key 64":       {func(r *Batch) { r.Unknown = map[uint64]RawMessage{64: {0x01}} }, ErrField},

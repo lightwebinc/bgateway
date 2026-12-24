@@ -201,11 +201,6 @@ type network struct {
 		Checks          int     `json:"checks"`
 		DeliverQueue    int     `json:"deliver_queue"`
 		StampsPerSecond float64 `json:"stamps_per_second"`
-		// StandbyBytes turns standing back on, and bounds the packets
-		// kept of batches left to the site's forwarder
-		// (site.Config.Standby). Nothing, or 0, is off: every gateway of
-		// a site then delivers every topic batch.
-		StandbyBytes int `json:"standby_bytes"`
 	} `json:"bounds"`
 }
 
@@ -497,9 +492,9 @@ func loadConfig(path string) (*config, error) {
 			return nil, fmt.Errorf(`%s: "link.probe" must be %s to %s: a quiet link costs a stamp each interval`, who, link.MinProbe, link.MaxProbe)
 		case n.BatchPackets < 0 || n.BatchPackets > site.MaxBatch || n.SheetEvery < 0 || n.BatchWait < 0:
 			return nil, fmt.Errorf(`%s: "batch_packets" is 1 to %d; "sheet_every" and "batch_wait" are not negative`, who, site.MaxBatch)
-		case n.bounds().Check() != nil || n.Bounds.StandbyBytes < 0 || n.Bounds.StandbyBytes > site.MaxStandby:
-			return nil, fmt.Errorf(`%s: "bounds": "queue" is 1 to %d, "checks" 1 to %d, "deliver_queue" 1 to %d, and "stamps_per_second" is not negative (0, or nothing, is the default); "standby_bytes" is 0 to %d (0, or nothing, is off: no gateway of a site stands back for another)`,
-				who, site.MaxQueue, site.MaxBatchChecks, site.MaxInbox, site.MaxStandby)
+		case n.bounds().Check() != nil:
+			return nil, fmt.Errorf(`%s: "bounds": "queue" is 1 to %d, "checks" 1 to %d, "deliver_queue" 1 to %d, and "stamps_per_second" is not negative (0, or nothing, is the default)`,
+				who, site.MaxQueue, site.MaxBatchChecks, site.MaxInbox)
 		case len(n.Plane.Copies) > 64:
 			return nil, fmt.Errorf(`%s: at most 64 "plane.copies"`, who)
 		case n.Plane.MaxConnections < 0 || n.Plane.MaxConnections > maxDeliverConns:
@@ -1218,24 +1213,12 @@ func describe(w io.Writer, r *ready, now time.Time, meter bool) {
 			fmt.Fprintf(w, "    meter: out %s, in %s\n", flowtap.LinkID(r.network, r.id, p.Key), flowtap.LinkID(r.network, p.Key, r.id))
 		}
 	}
-	// The gateways of this gateway's own site: a link that carries nothing,
-	// and is not metered.
+	// The site: every gateway of it delivers the site's topic traffic.
 	if site := r.fwd.Site(); len(site) > 0 {
 		_, _ = fmt.Fprintf(w, "  site %q\n", site)
 	}
-	for _, p := range r.fwd.Mates() {
-		at := make([]string, len(p.Locators))
-		for i, l := range p.Locators {
-			at[i] = l.Addr.String()
-		}
-		if r.cfg.Bounds.StandbyBytes > 0 {
-			_, _ = fmt.Fprintf(w, "  site link with %x at %s\n", p.Key, strings.Join(at, ", "))
-		} else {
-			_, _ = fmt.Fprintf(w, "  %x at %s is of this site: no link with it, both deliver the site's topic traffic (\"bounds.standby_bytes\" is not set)\n", p.Key, strings.Join(at, ", "))
-		}
-	}
 	for _, k := range r.fwd.Unbound() {
-		_, _ = fmt.Fprintf(w, "  %x names this site and holds no grant that overlaps this gateway's: no link, not counted for the forwarder\n", k)
+		_, _ = fmt.Fprintf(w, "  %x names this site and holds no grant that overlaps this gateway's\n", k)
 	}
 }
 
@@ -1536,7 +1519,7 @@ func serve(ctx context.Context, path string, check bool, stats time.Duration, me
 					MaxConnections: n.Plane.MaxConnections, Shared: c.Plane.Deliver != "" && (n.carry() != "" || n.fromRecords())},
 				ClearTopic: n.AllowClearTopic, Period: time.Duration(n.Link.Period), Retry: time.Duration(n.Link.Retry), Probe: time.Duration(n.Link.Probe),
 				Batch: n.BatchPackets, BatchWait: time.Duration(n.BatchWait), SheetEvery: n.SheetEvery,
-				Routes: binding.Sync, Meter: tap, Bounds: n.bounds(), Standby: n.Bounds.StandbyBytes,
+				Routes: binding.Sync, Meter: tap, Bounds: n.bounds(),
 				Logf: func(format string, args ...any) {
 					_, _ = fmt.Fprintf(stderr, "bgw-site: "+name+": "+format+"\n", args...)
 				},
@@ -1587,12 +1570,8 @@ func serve(ctx context.Context, path string, check bool, stats time.Duration, me
 					nw.Swap(t)
 				})
 			}
-			siteLinks := 0
-			if n.Bounds.StandbyBytes > 0 {
-				siteLinks = len(r.fwd.Mates())
-			}
-			_, _ = fmt.Fprintf(stderr, "bgw-site: network %s: gateway %x, %d stamps, %d links, %d site links, %s\n",
-				n.Name, r.id, r.stamps.Left(), len(r.fwd.Peers()), siteLinks, sourceLine(r.ready))
+			_, _ = fmt.Fprintf(stderr, "bgw-site: network %s: gateway %x, %d stamps, %d links, %s\n",
+				n.Name, r.id, r.stamps.Left(), len(r.fwd.Peers()), sourceLine(r.ready))
 			if tap != nil {
 				for _, p := range r.fwd.Peers() {
 					_, _ = fmt.Fprintf(stderr, "bgw-site: network %s: meter: link with %x: out %s, in %s\n",

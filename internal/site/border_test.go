@@ -634,9 +634,9 @@ func TestPeeringRefusals(t *testing.T) {
 	f.by.n.Swap(f.table(f.by, bstate{nMate: true}))
 	f.bx.n.deliverFrom(f.m.id, [][]byte{udp(mA, nC, 22, 100)}, nil, true)
 	if cnt(&x.CrossNoPath) != 1 || cnt(&y.CrossDelivered) != 0 {
-		t.Fatalf("a site mate's prefix: cross_no_path %d, cross_delivered %d", cnt(&x.CrossNoPath), cnt(&y.CrossDelivered))
+		t.Fatalf("a prefix of the site's other gateway: cross_no_path %d, cross_delivered %d", cnt(&x.CrossNoPath), cnt(&y.CrossDelivered))
 	}
-	quiet(t, "a site mate's prefix", f.by.dev, f.n.dev)
+	quiet(t, "a prefix of the site's other gateway", f.by.dev, f.n.dev)
 	f.by.n.Swap(f.table(f.by, bstate{}))
 	// An address the network does not carry never crosses, whatever an
 	// import list holds.

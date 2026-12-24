@@ -135,23 +135,22 @@ func (d *device) Close() error {
 }
 
 type world struct {
-	t       *testing.T
-	tr      *goldentest.Tracker
-	height  uint32
-	retry   time.Duration // between tries of a link; zero is a second
-	conns   int           // delivery connections; zero is the default
-	shared  bool          // a shared listener brings the delivery records
-	bars    bool          // the network's owner does not allow packets on the topic
-	group   Group         // the network's group as the next gateway made reads it; nil reads none
-	probe   time.Duration // the probe interval; zero is the default
-	draw    func(n uint64) uint64
-	now     func() time.Time // the clock; nil is the wall clock
-	period  time.Duration    // the period; zero is the default
-	logf    func(format string, args ...any)
-	carry   string                                // the carry name of the next gateway made; empty is none
-	standby int                                   // the bytes kept for a forwarder; zero is DefaultStandby, below zero is off (the default of a network)
-	bounds  Bounds                                // the bounds of the next gateway made; zero is the defaults
-	take    func(ctx context.Context, obj []byte) // takes the next gateway's control records, when set
+	t      *testing.T
+	tr     *goldentest.Tracker
+	height uint32
+	retry  time.Duration // between tries of a link; zero is a second
+	conns  int           // delivery connections; zero is the default
+	shared bool          // a shared listener brings the delivery records
+	bars   bool          // the network's owner does not allow packets on the topic
+	group  Group         // the network's group as the next gateway made reads it; nil reads none
+	probe  time.Duration // the probe interval; zero is the default
+	draw   func(n uint64) uint64
+	now    func() time.Time // the clock; nil is the wall clock
+	period time.Duration    // the period; zero is the default
+	logf   func(format string, args ...any)
+	carry  string                                // the carry name of the next gateway made; empty is none
+	bounds Bounds                                // the bounds of the next gateway made; zero is the defaults
+	take   func(ctx context.Context, obj []byte) // takes the next gateway's control records, when set
 }
 
 type gw struct {
@@ -261,16 +260,10 @@ func (w *world) network(g *gw, t *grants.Table, clearTopic bool, copies ...strin
 	if w.take != nil {
 		control = Control{Carry: "ctl_" + g.network, Take: w.take, MaxObject: 1 << 16}
 	}
-	// The tests of a site with two gateways are about standing back: it
-	// is on unless a test turns it off.
-	standby := w.standby
-	if standby == 0 {
-		standby = DefaultStandby
-	}
 	n, err := New(Config{Bounds: w.bounds, Control: control, Topic: g.network, Wallet: g.w, Originator: orig, Identity: g.id, Table: tab, Now: w.now, Period: w.period, Logf: w.logf,
 		Verifier: &postage.Verifier{Headers: w.tr, MaxBytes: stamp.MaxProof, Policy: postage.Policy{MinValue: 1, MaxAge: 144, MinConf: 1, Seen: used}},
 		Stamps:   g.st, Device: g.dev, MTU: 1280, Address: addr, ClearTopic: clearTopic, OwnerBarsClearTopic: w.bars, Plane: Plane{Topic: w.carry, Copies: copies, MaxConnections: w.conns, Shared: w.shared},
-		Retry: retry, BatchWait: time.Millisecond, LinkListener: g.ll, DeliverListener: g.dl, Meter: g.tap, Group: w.group, Probe: w.probe, Draw: w.draw, Standby: standby})
+		Retry: retry, BatchWait: time.Millisecond, LinkListener: g.ll, DeliverListener: g.dl, Meter: g.tap, Group: w.group, Probe: w.probe, Draw: w.draw})
 	if err != nil {
 		w.t.Fatal(err)
 	}
@@ -325,11 +318,9 @@ func three(t *testing.T, topic string, clearTopic bool, seed byte) (w *world, a,
 	return
 }
 
-// took is how many packets of topic batches g checked and either delivered
-// or left to its site's forwarder: what a test that is not about the
-// forwarder counts, at a site with two gateways.
+// took is how many packets of topic batches g checked and delivered.
 func took(g *gw) uint64 {
-	return g.n.Counters.InDelivered.Load() + g.n.Counters.TopicNotForwarder.Load()
+	return g.n.Counters.InDelivered.Load()
 }
 
 func linked(t *testing.T, gs ...*gw) {
@@ -545,7 +536,7 @@ func TestTopic(t *testing.T) {
 	a.n.Out(udp("2001:db8:a::10", "2001:db8:d::1", 1, 10)) // no route: every member sees it, none delivers it
 	wait(t, "the unknown destination", func() bool {
 		for _, g := range []*gw{b1, b2} {
-			if g.n.Counters.InNotOurs.Load()+g.n.Counters.TopicNotForwarder.Load() != 1 {
+			if g.n.Counters.InNotOurs.Load() != 1 {
 				return false
 			}
 		}

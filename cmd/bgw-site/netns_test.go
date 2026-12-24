@@ -404,10 +404,6 @@ func netnsInner(t *testing.T) {
 	host(ha, "l97s3la", "l97s3xa", "2001:db8:a::10", "2001:db8:a::1")
 	host(hb, "l97s3lb", "l97s3xb", "2001:db8:b::10", "2001:db8:b::1")
 
-	// Standing back is off unless a network is given bytes to keep: the
-	// run on records gives red some, the run on static files gives none.
-	standing := os.Getenv(envSource) == "records"
-
 	// The chain, the homes, the two networks and their static files.
 	x := newFixture(t)
 	aBlue, idABlue := x.home("a-blue", 1000, 2)
@@ -522,15 +518,11 @@ func netnsInner(t *testing.T) {
 		for i, o := range others {
 			copies[i] = "[2001:db8:ffff::" + o + "]:8761"
 		}
-		n := m{"name": "red", "topic": red, "topic_proof": redProof, redKey: redSource, "home": home, "state": filepath.Join(x.dir, tag+"-red-state"),
+		return m{"name": "red", "topic": red, "topic_proof": redProof, redKey: redSource, "home": home, "state": filepath.Join(x.dir, tag+"-red-state"),
 			"vrf": "l97s3vr", "table": 1102, "device": "l97s3tr", "address": addr,
 			"attachments": []m{{"kind": "tun", "addresses": []string{hostAddr}}},
 			"link":        m{"listen": "[2001:db8:ffff::" + tag + "]:8751", "retry": "1s"},
 			"plane":       m{"topic": "tm_l97s3_red", "deliver": "[2001:db8:ffff::" + tag + "]:8761", "copies": copies}}
-		if standing {
-			n["bounds"] = m{"standby_bytes": 3932160}
-		}
-		return n
 	}
 	conf := func(name string, nets ...m) string {
 		return x.write(name+".json", m{"headers": headers, "max_age": 0, "networks": nets, "meter": m{"listen": "127.0.0.1:9751", "period": "1s"}})
@@ -586,68 +578,43 @@ func netnsInner(t *testing.T) {
 	l.ns(ga, "ping", "-6", "-c", "2", "-i", "0.2", "-W", "2", "-I", "l97s3vr", "2001:db8:b::10")
 
 	// A UDP group on red, across the topic, sealed to the members. Site b
-	// has two gateways on red. With standing back on they hold a link that
-	// carries nothing, and one of them, and one only, delivers the group to
-	// the site. With it off there is no such link and both deliver.
+	// has two gateways on red: both deliver the group to the site.
 	redOf := func(p *proc) map[string]float64 { return last(p.err.String(), "red") }
-	if standing {
-		l.until("the link between site b's two gateways on red", 30*time.Second, func() bool {
-			return redOf(pB1)["site_links_up"] == 1 && redOf(pB2)["site_links_up"] == 1
-		})
-		if f1, f2 := redOf(pB1)["forwarder"], redOf(pB2)["forwarder"]; f1+f2 != 1 || redOf(pA)["site_links"] != 0 || redOf(pA)["forwarder"] != 1 {
-			t.Fatalf("red's forwarder at site b: gb1 %v, gb2 %v; ga: %v", f1, f2, redOf(pA))
-		}
-	} else if s1, s2 := redOf(pB1), redOf(pB2); s1["site_links"] != 0 || s2["site_links"] != 0 || s1["forwarder"] != 1 || s2["forwarder"] != 1 {
-		t.Fatalf("red at site b with standing back off: gb1 %v, gb2 %v", s1, s2)
-	}
-	fwdP, idleP, fwdNS := pB1, pB2, gb1
-	if redOf(pB2)["forwarder"] == 1 {
-		fwdP, idleP, fwdNS = pB2, pB1, gb2
-	}
-	rx := l.help(fwdNS, "mrecv", "ff15::97", "7001", "l97s3tr")
+	rx := l.help(gb1, "mrecv", "ff15::97", "7001", "l97s3tr")
 	l.until("the group's receiver", 10*time.Second, func() bool { return strings.Contains(rx.out.String(), "ready") })
 	l.until("a datagram for the group", 20*time.Second, func() bool {
 		_ = l.help(ga, "msend", "2001:db8:a::10", "ff15::97", "7001", "l97s3tr", "hello-group").wait(5 * time.Second)
 		return strings.Contains(rx.out.String(), "got hello-group from 2001:db8:a::10")
 	})
-	// Forty datagrams more: each is checked at both gateways, delivered by
-	// the forwarder and left to it by the other.
-	settled := func() (float64, float64, float64, float64) {
-		var was [4]float64
+	// Forty datagrams more: each is checked and delivered at both
+	// gateways, so the site sees each twice and misses none.
+	settled := func() (float64, float64) {
+		var was [2]float64
 		for {
 			time.Sleep(700 * time.Millisecond)
-			f, i := redOf(fwdP), redOf(idleP)
-			now := [4]float64{f["in_delivered"], f["topic_not_forwarder"], i["in_delivered"], i["topic_not_forwarder"]}
+			now := [2]float64{redOf(pB1)["in_delivered"], redOf(pB2)["in_delivered"]}
 			if now == was {
-				return now[0], now[1], now[2], now[3]
+				return now[0], now[1]
 			}
 			was = now
 		}
 	}
-	fd0, fn0, id0, in0 := settled()
+	d1, d2 := settled()
 	for i := range 40 {
 		if err := l.help(ga, "msend", "2001:db8:a::10", "ff15::97", "7001", "l97s3tr", "group-"+strconv.Itoa(i)).wait(5 * time.Second); err != nil {
 			t.Fatal(err)
 		}
 	}
 	l.until("forty datagrams at both gateways of site b", 20*time.Second, func() bool {
-		f, i := redOf(fwdP), redOf(idleP)
-		return f["in_delivered"]+f["topic_not_forwarder"]-fd0-fn0 == 40 && i["in_delivered"]+i["topic_not_forwarder"]-id0-in0 == 40
+		return redOf(pB1)["in_delivered"]-d1 == 40 && redOf(pB2)["in_delivered"]-d2 == 40
 	})
-	fd1, fn1, id1, in1 := settled()
-	if !standing {
-		// Both deliver every datagram: the site sees each twice, and
-		// neither spends a stamp on the other.
-		if fd1-fd0 != 40 || id1-id0 != 40 || fn1 != fn0 || in1 != in0 || redOf(fwdP)["site_states_sent"] != 0 || redOf(idleP)["site_states_sent"] != 0 {
-			t.Fatalf("40 datagrams for a group at a site with two gateways that do not stand back: one delivered %v and left %v, the other delivered %v and left %v",
-				fd1-fd0, fn1-fn0, id1-id0, in1-in0)
-		}
-	} else if fd1-fd0 != 40 || fn1 != fn0 || id1 != id0 || in1-in0 != 40 {
-		t.Fatalf("40 datagrams for a group at a site with two gateways: the forwarder delivered %v and left %v, the other delivered %v and left %v",
-			fd1-fd0, fn1-fn0, id1-id0, in1-in0)
+	if e1, e2 := settled(); e1-d1 != 40 || e2-d2 != 40 {
+		t.Fatalf("40 datagrams for a group at a site with two gateways: one delivered %v, the other %v", e1-d1, e2-d2)
 	}
-	if f, i := redOf(fwdP), redOf(idleP); f["topic_own_site"] != 0 || i["topic_own_site"] != 0 || f["site_link_packets"] != 0 || i["site_link_packets"] != 0 {
-		t.Fatalf("site b on red: %v\n%v", f, i)
+	// Neither took a batch the other signed, and they hold no link with
+	// each other: one link each, with site a's gateway.
+	if s1, s2 := redOf(pB1), redOf(pB2); s1["topic_own_site"] != 0 || s2["topic_own_site"] != 0 || s1["links"] != 1 || s2["links"] != 1 {
+		t.Fatalf("site b on red: %v\n%v", s1, s2)
 	}
 
 	// A tenant does not reach the gateway host outside its network: an
@@ -754,14 +721,13 @@ func netnsInner(t *testing.T) {
 		}
 	}
 	t.Logf("before one gateway of site b was killed it had delivered %v packets and the other %v", b1Before, b2Before)
-	// On red the gateway left is the site's forwarder at once, whichever
-	// of the two it was before: the link with the killed one is down.
+	// On red the gateway left delivers on, as it did before.
 	l.until("gb2 to deliver red's group after gb1 was killed", 30*time.Second, func() bool {
 		before := redOf(pB2)["in_delivered"]
 		_ = l.help(ga, "msend", "2001:db8:a::10", "ff15::97", "7001", "l97s3tr", "after-the-kill").wait(5 * time.Second)
 		time.Sleep(700 * time.Millisecond)
 		s := redOf(pB2)
-		return s["forwarder"] == 1 && s["site_links_up"] == 0 && s["in_delivered"] > before
+		return s["in_delivered"] > before
 	})
 
 	// The killed gateway starts again over what it left: its marked VLAN

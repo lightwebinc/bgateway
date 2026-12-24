@@ -89,6 +89,7 @@ type LaneCounters struct {
 	Stopped      atomic.Uint64 // records for a network that has stopped
 	Framing      atomic.Uint64 // connections ended on a record that did not parse
 	Evicted      atomic.Uint64 // connections closed to make room: the one silent longest
+	Panics       atomic.Uint64 // faults while a connection was closed: recovered, and the listener reads on
 }
 
 // Lane is one delivery listener for several networks: a plane that brings
@@ -134,7 +135,6 @@ func NewLane(maxConns int, nets ...*Network) (*Lane, error) {
 				return nil, fmt.Errorf("site: two networks on a shared delivery listener are carried under one name (%x)", name[:8])
 			}
 			l.nets[name] = n
-			n.lane.Store(l)
 		}
 	}
 	if len(l.nets) == 0 {
@@ -143,11 +143,20 @@ func NewLane(maxConns int, nets ...*Network) (*Lane, error) {
 	return l, nil
 }
 
+// guard, deferred where the lane closes a connection, keeps a
+// panic there from ending the process. The lane works for no one network,
+// so none is stopped: the fault is counted.
+func (l *Lane) guard() {
+	if r := recover(); r != nil {
+		l.Counters.Panics.Add(1)
+	}
+}
+
 // Serve takes delivery records from ln until ctx ends, and closes ln.
 func (l *Lane) Serve(ctx context.Context, ln net.Listener) {
 	stop := context.AfterFunc(ctx, func() { _ = ln.Close() })
 	defer stop()
-	accept(ctx, ln, l.feeds.admit, func(c net.Conn, _ func()) {
+	accept(ctx, ln, l.guard, l.feeds.admit, func(c net.Conn, _ func()) {
 		readRecords(ctx, c, l.feeds.of(c), &l.Counters.Framing, func(rec []byte) { l.take(ctx, rec) })
 	})
 }

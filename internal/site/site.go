@@ -269,12 +269,6 @@ type Config struct {
 	// routing table, at start and every RoutesEvery after.
 	Routes      func(ctx context.Context, want []netip.Prefix) error
 	RoutesEvery time.Duration
-	// Standby bounds, in bytes, the packets kept of batches left to the
-	// site's forwarder. Zero, or less, is none: the gateway then makes no
-	// link with the gateways of its own site, says nothing to them and
-	// leaves no batch to another, so every gateway of the site delivers
-	// every topic batch. Standing back runs only when it is above zero.
-	Standby int
 	// Meter, when set, counts what each link carries, both ways
 	// (package flowtap): the inner packets of every batch a link took to
 	// the peer, and those of every checked batch from the peer that pass
@@ -367,18 +361,8 @@ type Counters struct {
 	TopicWrongNet  atomic.Uint64 // delivery records under another topic
 	TopicClosed    atomic.Uint64 // batches on the topic while the network's owner does not allow it
 	TopicNotMember atomic.Uint64 // checked batches on the topic signed by a key that is not a member
-	// One forwarder per site.
-	TopicOwnSite      atomic.Uint64 // batches on the topic that name a gateway of this gateway's own site as their signer: dropped unchecked, and also counted in topic_refused_not_allowed
-	TopicNotForwarder atomic.Uint64 // packets of checked topic batches not delivered: another gateway of the site is the forwarder
-	SiteLinkPackets   atomic.Uint64 // packets that came on a link with a gateway of this gateway's own site: dropped
-	SiteStatesSent    atomic.Uint64 // statements of what this gateway can open, sent to gateways of its site
-	SiteStateErrors   atomic.Uint64 // statements that could not be signed or written: tried again an interval later
-	SiteStateOver     atomic.Uint64 // statements cut to the most a statement holds: the rest is not stood back for
-	StandbyForced     atomic.Uint64 // packets kept for a forwarder and delivered early to make room: more than the bound was kept
-	StandbyDelivered  atomic.Uint64 // packets kept for a forwarder and delivered: nothing it said since shows it took them
-	SiteStatesHeld    atomic.Uint64 // turns in which a changed statement waited: its changes had come too fast
-	SiteStateDeaf     atomic.Uint64 // turns in which this gateway said it can open nothing: it was not hearing its topic
-	RouteErrors       atomic.Uint64 // the routing table could not be set
+	TopicOwnSite   atomic.Uint64 // batches on the topic that name a gateway of this gateway's own site as their signer: dropped unchecked, and also counted in topic_refused_not_allowed
+	RouteErrors    atomic.Uint64 // the routing table could not be set
 
 	// The table, when it comes from records.
 	ControlRecords atomic.Uint64 // delivery records of the control topic handed on
@@ -430,29 +414,10 @@ type peer struct {
 	g       *link.Gateway
 	out, in *flowtap.Link // the link's two directions at the meter; nil without one
 	answer  bool          // this gateway waits for the peer to open the link
-	// control says the peer is a gateway of this gateway's own site: the
-	// link only shows that it is there. Nothing is queued for it, it is
-	// handed no key, and what it sends is not delivered.
-	control bool
-	// state is what the peer last said it can open, on the stream that
-	// runs. The told fields are what this gateway last said to it, owe
-	// says the next statement to it must name nothing (this gateway was
-	// not hearing its topic), and changes and changesAt are the
-	// statements a change may still cause (stateBurst): the schedule's
-	// loop alone reads and writes them.
-	state      atomic.Pointer[told]
-	toldOn     *session
-	toldPeriod uint32
-	toldTags   [][record.SiteStateTag]byte
-	toldAt     time.Time
-	toldTried  time.Time
-	owe        bool
-	changes    float64
-	changesAt  time.Time
-	q          chan []byte
-	take       sync.Mutex              // held while a stream takes the link from another
-	cur        atomic.Pointer[session] // the stream the link runs on
-	taken      time.Time               // when a running stream last lost the link to another; under take
+	q       chan []byte
+	take    sync.Mutex              // held while a stream takes the link from another
+	cur     atomic.Pointer[session] // the stream the link runs on
+	taken   time.Time               // when a running stream last lost the link to another; under take
 
 	// A table that no longer names the peer ends its link: gone is set,
 	// stop ends its loops, and done is closed when they have ended.
@@ -467,24 +432,6 @@ type peer struct {
 type view struct {
 	table *fwd.Table
 	peers map[[33]byte]*peer
-	mates []*peer // those of peers that are gateways of this gateway's own site
-}
-
-// linksOf lists every gateway a table gives a link: those of other sites,
-// then those of this gateway's own.
-func linksOf(t *fwd.Table, mates bool) []fwd.Peer {
-	if !mates {
-		return t.Peers()
-	}
-	return append(slices.Clone(t.Peers()), t.Mates()...)
-}
-
-// add puts a peer in the view.
-func (v *view) add(p *peer) {
-	v.peers[p.key] = p
-	if p.control {
-		v.mates = append(v.mates, p)
-	}
 }
 
 // session is one stream a link runs on.
@@ -528,10 +475,6 @@ type Network struct {
 	// other senders handed it (sealed.go).
 	send sending
 	keys keyStore
-	// can is what this gateway has taken from each publisher on the topic,
-	// and standby the packets it left to its site's forwarder (standby.go).
-	can     canOpen
-	standby standby
 	// What the network agrees on, which Apply changes while it runs: the
 	// inner size limit, the period (nanoseconds), and whether the network's
 	// owner lets packets travel on the topic.
@@ -562,12 +505,6 @@ type Network struct {
 	pendMu  sync.Mutex
 	pending []waiter
 	feeds   feeds // the delivery connections
-	// lane is the shared listener that brings this network's records, if
-	// one does; heardFull and heardGone are what the schedule's loop last
-	// saw of the records dropped and the connections closed (hearing).
-	lane                 atomic.Pointer[Lane]
-	heardFull, heardGone uint64
-
 	// life is held shared by a delivery handed in from outside Run (a
 	// shared listener's), so that Run does not return under it.
 	life  sync.RWMutex
@@ -702,7 +639,6 @@ func New(cfg Config) (*Network, error) {
 		bounds: b, budget: newBudget(b.StampsPerSecond), slots: make(chan struct{}, b.Checks)}
 	n.stamps = spender{n: n, from: cfg.Stamps}
 	n.keys = keyStore{m: map[keyID]*heldKey{}, dropped: &n.Counters.TopicKeysDropped}
-	n.standby.max = cfg.Standby
 	if cfg.Control.Take != nil {
 		if len(cfg.Control.Carry) < 1 || len(cfg.Control.Carry) > objfmt.BEEFMaxTopicLen || cfg.Control.MaxObject <= 0 {
 			return nil, fmt.Errorf("%w: the control topic needs a name of 1 to %d bytes and a bound", ErrConfig, objfmt.BEEFMaxTopicLen)
@@ -718,12 +654,12 @@ func New(cfg Config) (*Network, error) {
 	n.period.Store(int64(cfg.Period))
 	n.clear.Store(!cfg.OwnerBarsClearTopic)
 	v := &view{table: cfg.Table, peers: map[[33]byte]*peer{}}
-	for _, tp := range linksOf(cfg.Table, cfg.Standby > 0) {
+	for _, tp := range cfg.Table.Peers() {
 		p, err := n.newPeer(tp)
 		if err != nil {
 			return nil, err
 		}
-		v.add(p)
+		v.peers[p.key] = p
 	}
 	n.view.Store(v)
 	n.saySite(cfg.Table)
@@ -794,13 +730,13 @@ func New(cfg Config) (*Network, error) {
 // newPeer makes the link to a gateway a table names. It opens nothing.
 func (n *Network) newPeer(tp fwd.Peer) (*peer, error) {
 	cfg := &n.cfg
-	p := &peer{key: tp.Key, q: make(chan []byte, n.bounds.Queue), control: tp.Control,
+	p := &peer{key: tp.Key, q: make(chan []byte, n.bounds.Queue),
 		// One end opens the link and the other answers: the lower key
 		// opens. Both ends compute it alone.
 		answer: bytes.Compare(cfg.Identity[:], tp.Key[:]) > 0}
 	locs := tp.Locators
 	p.locs.Store(&locs)
-	if cfg.Meter != nil && !p.control { // a control link carries nothing to count
+	if cfg.Meter != nil {
 		var err error
 		if p.out, err = cfg.Meter.Link(n.network, cfg.Identity, tp.Key); err != nil {
 			return nil, err
@@ -815,23 +751,12 @@ func (n *Network) newPeer(tp fwd.Peer) (*peer, error) {
 	// and nothing that destroys keys on schedule: it takes no handover,
 	// and the link skips and counts one that comes (link_skipped).
 	take := func(h *record.Handover) link.Verdict {
-		// A gateway of this gateway's own site sends it no topic traffic
-		// that it takes: a key of its is not held.
-		if n.chk == nil || p.control {
+		if n.chk == nil {
 			return link.HandoverSkipped
 		}
 		return n.keys.take(tp.Key, n.network, h, cfg.Now())
 	}
 	deliver := func(pkts [][]byte) { n.deliverFrom(tp.Key, pkts, p.in, true) }
-	var state func(*record.SiteState, time.Time)
-	if p.control {
-		deliver = func(pkts [][]byte) { n.Counters.SiteLinkPackets.Add(uint64(len(pkts))) }
-		// Only a gateway of this gateway's site is heard on what it can
-		// open, and only on the link with it.
-		state = func(s *record.SiteState, made time.Time) {
-			p.state.Store(&told{at: cfg.Now(), made: made, period: s.Period, tags: s.Tags})
-		}
-	}
 	g, err := link.New(link.Config{
 		Wallet: cfg.Wallet, Originator: cfg.Originator, Identity: cfg.Identity, Peer: tp.Key, Network: n.network,
 		Verifier: cfg.Verifier, Stamps: n.stamps, Turn: n.turn, Guard: n.guard, Answer: p.answer, Period: time.Duration(n.period.Load()), Seq: &n.seq, Now: cfg.Now,
@@ -844,7 +769,6 @@ func (n *Network) newPeer(tp fwd.Peer) (*peer, error) {
 		},
 		Deliver:  deliver,
 		Handover: take,
-		State:    state,
 	})
 	if err != nil {
 		return nil, err
@@ -1031,23 +955,13 @@ func (n *Network) swap(t *fwd.Table, first bool) {
 	var wait time.Duration
 	nv := &view{table: t, peers: make(map[[33]byte]*peer, len(old.peers))}
 	var added []*peer
-	for _, tp := range linksOf(t, n.cfg.Standby > 0) {
-		p := old.peers[tp.Key]
-		if p != nil && p.control == tp.Control {
+	for _, tp := range t.Peers() {
+		if p := old.peers[tp.Key]; p != nil {
 			if !slices.Equal(*p.locs.Load(), tp.Locators) {
 				locs := tp.Locators
 				p.locs.Store(&locs)
 			}
-			nv.add(p)
-			continue
-		}
-		if p != nil {
-			// The gateway moved to this gateway's site, or away from it: a
-			// link of one kind is never used as the other. The old link
-			// ends below, and the new one waits Retry as any other does.
-			if wait == 0 {
-				wait = n.cfg.Retry
-			}
+			nv.peers[tp.Key] = p
 			continue
 		}
 		if at, held := n.endedAt[tp.Key]; held {
@@ -1066,7 +980,7 @@ func (n *Network) swap(t *fwd.Table, first bool) {
 			n.cfg.Logf("no link with %x: %v", tp.Key[:8], err)
 			continue
 		}
-		nv.add(p)
+		nv.peers[tp.Key] = p
 		added = append(added, p)
 	}
 	n.view.Store(nv)
@@ -1220,12 +1134,12 @@ func (n *Network) Run(ctx context.Context) error {
 	start(func() { n.keep(ctx) })
 	if ll != nil {
 		start(func() {
-			accept(ctx, ll, n.admitLink, func(c net.Conn, settled func()) { defer n.guard(); n.answer(ctx, c, settled) })
+			accept(ctx, ll, n.guard, n.admitLink, func(c net.Conn, settled func()) { defer n.guard(); n.answer(ctx, c, settled) })
 		})
 	}
 	if dl != nil {
 		start(func() {
-			accept(ctx, dl, n.feeds.admit, func(c net.Conn, _ func()) { defer n.guard(); n.deliveries(ctx, c) })
+			accept(ctx, dl, n.guard, n.feeds.admit, func(c net.Conn, _ func()) { defer n.guard(); n.deliveries(ctx, c) })
 		})
 	}
 	n.runMu.Lock()
@@ -1376,8 +1290,11 @@ func (n *Network) Expires() time.Time { return n.table().End() }
 
 // accept hands each connection of ln that admit lets in to serve. admit
 // returns what to call when the connection is no longer counted (serve is
-// handed it too, to call early), or nil to refuse the connection.
-func accept(ctx context.Context, ln net.Listener, admit func(net.Conn) func(), serve func(c net.Conn, settled func())) {
+// handed it too, to call early), or nil to refuse the connection. guard is
+// deferred wherever a connection is closed, when it has been served and
+// when ctx ends: each runs in a goroutine of its own, and a panic there
+// must not end the process.
+func accept(ctx context.Context, ln net.Listener, guard func(), admit func(net.Conn) func(), serve func(c net.Conn, settled func())) {
 	var wg sync.WaitGroup
 	defer wg.Wait()
 	backoff := 5 * time.Millisecond
@@ -1401,10 +1318,11 @@ func accept(ctx context.Context, ln net.Listener, admit func(net.Conn) func(), s
 			_ = c.Close()
 			continue
 		}
-		stop := context.AfterFunc(ctx, func() { _ = c.Close() })
+		stop := context.AfterFunc(ctx, func() { defer guard(); _ = c.Close() })
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			defer guard()
 			defer settled()
 			defer stop()
 			defer c.Close()
@@ -1520,8 +1438,6 @@ func (n *Network) serve(ctx context.Context, p *peer, conn net.Conn, held [][2][
 	p.cur.Store(s)
 	p.take.Unlock()
 	defer func() {
-		// What the peer said on this stream ends with it.
-		p.state.Store(nil)
 		p.cur.CompareAndSwap(s, nil)
 		close(s.done)
 	}()
@@ -2147,35 +2063,7 @@ func (n *Network) Delivery(ctx context.Context, rec []byte) {
 		n.Counters.TopicNotMember.Add(1)
 		return
 	}
-	// The batch is checked and its stamp recorded whoever forwards. This
-	// gateway stands back only for a gateway of its site that ranks lower
-	// and has said it can open this very batch: its publisher, its sheet
-	// and its key. What it leaves it keeps for a while, in case that
-	// gateway is gone.
-	tag := tagOf(n.network, b.Publisher, b.Sheet, b.KeyRef)
-	// A batch it cannot keep it delivers: it leaves nothing to
-	// another that it could not deliver after all.
-	if w := n.lowest(b.Created/1e6, now, &tag); w != nil && n.hold(w.key, b.Publisher, tag, b.Created/1e6, b.Packets, now) {
-		n.Counters.TopicNotForwarder.Add(uint64(len(b.Packets)))
-		return
-	}
-	// Only what it delivers does it say it can open: a batch it only
-	// keeps for another gateway, or that the device did not take whole,
-	// is nothing another gateway may rely on.
-	if n.deliver(b.Publisher, b.Packets, nil) {
-		n.can.note(b.Publisher, b.Sheet, now)
-	}
-}
-
-// forwards reports whether no live gateway of this gateway's site ranks
-// below it for a batch made at the unix time made, in seconds (fwd.Rank,
-// for the period that time falls in). The batch's own time picks the
-// period, not the clock here and not the moment the batch came, so every
-// gateway of the site gives one batch the same period, at a period's turn
-// too. Whether a gateway that ranks lower is stood back for is asked for
-// each batch (lowest).
-func (n *Network) forwards(made uint64, now time.Time) bool {
-	return n.lowest(made, now, nil) == nil
+	n.deliver(b.Publisher, b.Packets, nil)
 }
 
 // saySite tells the operator what the table says of this gateway's site,
@@ -2183,15 +2071,15 @@ func (n *Network) forwards(made uint64, now time.Time) bool {
 func (n *Network) saySite(t *fwd.Table) {
 	var b strings.Builder
 	if len(t.Site()) == 0 {
-		b.WriteString("this gateway's routes name no one site: it delivers all the topic brings, and has no link with a gateway of its site")
+		b.WriteString("this gateway's routes name no one site: it delivers all the topic brings")
 	} else {
-		fmt.Fprintf(&b, "site %q: %d other gateways count for the forwarder", t.Site(), len(t.Mates()))
+		fmt.Fprintf(&b, "site %q: every gateway of it delivers the site's topic traffic, and none takes a topic batch another of them signed", t.Site())
 	}
 	if t.TwoSites() > 0 {
 		fmt.Fprintf(&b, "; routes left out of %d gateways that name two sites", t.TwoSites())
 	}
 	for _, k := range t.Unbound() {
-		fmt.Fprintf(&b, "; %x names this site and holds no grant that overlaps this gateway's: no link, not counted", k[:8])
+		fmt.Fprintf(&b, "; %x names this site and holds no grant that overlaps this gateway's", k[:8])
 	}
 	if s := b.String(); s != n.saidSite {
 		n.saidSite = s
@@ -2223,8 +2111,8 @@ func carried(a netip.Addr) bool {
 // inside a prefix this gateway holds a grant for. When from is set, the meter
 // counts on it the packets that pass those checks, written or not: a peer
 // is never billed by this end for a packet this end refuses.
-func (n *Network) deliver(signer [33]byte, pkts [][]byte, from *flowtap.Link) (whole bool) {
-	return n.deliverFrom(signer, pkts, from, false)
+func (n *Network) deliver(signer [33]byte, pkts [][]byte, from *flowtap.Link) {
+	n.deliverFrom(signer, pkts, from, false)
 }
 
 // deliverFrom is deliver, and for a batch that came on a link (onLink)
@@ -2233,8 +2121,7 @@ func (n *Network) deliver(signer [33]byte, pkts [][]byte, from *flowtap.Link) (w
 // a packet for a prefix this network imports from a network this gateway
 // also runs crosses to it. A batch of the topic gets neither: topic
 // traffic does not cross a border.
-func (n *Network) deliverFrom(signer [33]byte, pkts [][]byte, from *flowtap.Link, onLink bool) (whole bool) {
-	failed := false
+func (n *Network) deliverFrom(signer [33]byte, pkts [][]byte, from *flowtap.Link, onLink bool) {
 	now := n.cfg.Now()
 	tab := n.table()
 	c := &n.Counters
@@ -2275,23 +2162,19 @@ func (n *Network) deliverFrom(signer [33]byte, pkts [][]byte, from *flowtap.Link
 			sz += uint64(len(p))
 			if err := n.cfg.Device.Emit(p); err != nil {
 				c.InEmitErrors.Add(1)
-				failed = true
 			} else {
 				c.InDelivered.Add(1)
 			}
 		}
 	}
 	n.cfg.Meter.Add(from, sz, took)
-	// Whole: something was due, and the device took all of it.
-	return took > 0 && !failed
 }
 
 // egress reads the device until it closes or ctx ends.
 func (n *Network) egress(ctx context.Context) {
 	if c, ok := n.cfg.Device.(io.Closer); ok {
 		// The routes point at the device: they go first, while it is there.
-		// What is kept for a forwarder is delivered before that.
-		stop := context.AfterFunc(ctx, func() { defer n.guard(); n.standbyFlush(); n.unroute(); _ = c.Close() })
+		stop := context.AfterFunc(ctx, func() { defer n.guard(); n.unroute(); _ = c.Close() })
 		defer stop()
 	}
 	buf := make([]byte, 1<<16)

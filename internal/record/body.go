@@ -1,7 +1,6 @@
 package record
 
 import (
-	"bytes"
 	"encoding/binary"
 	"fmt"
 	"math"
@@ -239,68 +238,4 @@ func ParseHandover(b []byte) (Handover, error) {
 	copy(h.Hand[:], b[5+RunIDSize:])
 	h.NotAfter = binary.BigEndian.Uint32(b[5+RunIDSize+HandSize:])
 	return h, nil
-}
-
-// A site state: the body of payload type 5 before sealing. A gateway tells
-// each gateway of its own site, over the sealed link with it, which topic
-// batches it can open now (docs/site.md, "One forwarder for topic traffic").
-const (
-	// SiteStateVersion is the site state's version byte.
-	SiteStateVersion = 1
-	// SiteStateTag is the length of one tag.
-	SiteStateTag = 16
-	// MaxSiteStateTags bounds the tags of one site state.
-	MaxSiteStateTags = 2048
-	// siteStateHead is the version byte and the period length.
-	siteStateHead = 1 + 4
-)
-
-// SiteState is a parsed site state.
-type SiteState struct {
-	// Period is the network's period as the sender holds it, in seconds.
-	Period uint32
-	// Tags name what the sender can open, each once, lowest first.
-	Tags [][SiteStateTag]byte
-}
-
-// Bytes encodes the site state: the version byte, the period length in
-// seconds (4 bytes, big-endian), then the tags, 16 bytes each.
-func (s *SiteState) Bytes() ([]byte, error) {
-	if s.Period == 0 || len(s.Tags) > MaxSiteStateTags {
-		return nil, fmt.Errorf("%w: a site state of period %d with %d tags", ErrBounds, s.Period, len(s.Tags))
-	}
-	b := make([]byte, siteStateHead, siteStateHead+SiteStateTag*len(s.Tags))
-	b[0] = SiteStateVersion
-	binary.BigEndian.PutUint32(b[1:], s.Period)
-	for i := range s.Tags {
-		if i > 0 && bytes.Compare(s.Tags[i-1][:], s.Tags[i][:]) >= 0 {
-			return nil, fmt.Errorf("%w: site state tags out of order", ErrField)
-		}
-		b = append(b, s.Tags[i][:]...)
-	}
-	return b, nil
-}
-
-// ParseSiteState reads a site state. Another version, a period of zero, a
-// length that is not whole tags, too many tags, and tags that are not in
-// rising order are all refused.
-func ParseSiteState(b []byte) (SiteState, error) {
-	var s SiteState
-	switch {
-	case len(b) < siteStateHead || (len(b)-siteStateHead)%SiteStateTag != 0 || (len(b)-siteStateHead)/SiteStateTag > MaxSiteStateTags:
-		return s, fmt.Errorf("%w: a site state of %d bytes", ErrBounds, len(b))
-	case b[0] != SiteStateVersion:
-		return s, fmt.Errorf("%w: site state version %d", ErrField, b[0])
-	}
-	if s.Period = binary.BigEndian.Uint32(b[1:]); s.Period == 0 {
-		return s, fmt.Errorf("%w: a site state with no period", ErrField)
-	}
-	s.Tags = make([][SiteStateTag]byte, (len(b)-siteStateHead)/SiteStateTag)
-	for i := range s.Tags {
-		copy(s.Tags[i][:], b[siteStateHead+i*SiteStateTag:])
-		if i > 0 && bytes.Compare(s.Tags[i-1][:], s.Tags[i][:]) >= 0 {
-			return s, fmt.Errorf("%w: site state tags out of order", ErrField)
-		}
-	}
-	return s, nil
 }

@@ -116,8 +116,8 @@ func TestPeeringRoutes(t *testing.T) {
 	if !installed {
 		t.Fatalf("the border does not install what it reaches by peering: %v", own.Prefixes(now))
 	}
-	// A route by peering names no site and counts for no forwarder.
-	if len(own.Site()) != 0 || len(tab.Mates()) != 0 {
+	// A route by peering names no site.
+	if len(own.Site()) != 0 || len(tab.Site()) != 0 {
 		t.Fatal("a route by peering named a site")
 	}
 }

@@ -108,19 +108,19 @@ func TestTenantsFailAlone(t *testing.T) {
 			network("blue", 1001, m{"grants": static("blue"), "bounds": blueBounds}),
 			network("red", 1002, m{"records": m{"hosts": []string{hs[0].URL, hs[1].URL}, "every": "1s"},
 				"members": m{"hosts": []string{nobody}, "allow_one_host": true, "chain": []string{"asset:" + nobody}, "allow_one_chain": true, "every": "1s"}}),
-			network("green", 1003, m{"grants": static("green"), "bounds": m{"standby_bytes": 0}}),
+			network("green", 1003, m{"grants": static("green")}),
 			network("amber", 1004, m{"grants": static("amber")}),
 			network("gray", 1005, m{"grants": static("gray")}),
 		}})
 	}
 	// Bounds that cannot be run by are refused before anything is opened.
-	for _, bad := range []m{{"queue": -1}, {"checks": site.MaxBatchChecks + 1}, {"deliver_queue": site.MaxInbox + 1}, {"stamps_per_second": -0.5}, {"standby_bytes": -1}, {"standby_bytes": site.MaxStandby + 1}} {
+	for _, bad := range []m{{"queue": -1}, {"checks": site.MaxBatchChecks + 1}, {"deliver_queue": site.MaxInbox + 1}, {"stamps_per_second": -0.5}} {
 		var so, se bytes.Buffer
 		if code := run(context.Background(), []string{"-config", config(bad), "-check"}, &so, &se, env{}); code != 1 || !strings.Contains(se.String(), `"bounds"`) {
 			t.Fatalf("bounds %v: exit %d: %s", bad, code, se.String())
 		}
 	}
-	cfg := config(m{"queue": 64, "stamps_per_second": 500, "standby_bytes": 65536})
+	cfg := config(m{"queue": 64, "stamps_per_second": 500})
 
 	devs := map[string]*fakeDevice{}
 	for name := range homes {
@@ -176,7 +176,7 @@ func TestTenantsFailAlone(t *testing.T) {
 		t.Fatalf("gray, whose state directory cannot be made:\n%s", g.errs.String())
 	}
 	// Each network's bounds are its own.
-	if of("bound_standby_bytes", "blue") != 65536 || of("bound_standby_bytes", "red") != 0 || of("bound_standby_bytes", "green") != 0 || of("bound_queue", "blue") != 64 || of("bound_stamps_per_second", "blue") != 500 || of("bound_queue", "red") != site.DefaultQueue ||
+	if of("bound_queue", "blue") != 64 || of("bound_stamps_per_second", "blue") != 500 || of("bound_queue", "red") != site.DefaultQueue ||
 		of("bound_stamps_per_second", "red") != 0 || of("bound_checks", "red") != site.MaxChecks || of("bound_deliver_queue", "green") != site.MaxChecksWaiting {
 		t.Fatalf("the bounds in the metrics:\n%s", g.errs.String())
 	}

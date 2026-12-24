@@ -116,8 +116,8 @@ func TestMetersAgree(t *testing.T) {
 				aRecv += recv.PacketsABCumulative
 			}
 		}
-		// b's own two links, and nothing between b1 and b2: the link
-		// between gateways of one site carries nothing and is not metered.
+		// b's own two links, and nothing between b1 and b2: gateways of
+		// one site hold no link with each other.
 		if len(got[b]) != 2 {
 			t.Fatalf("gateway of site b meters %d links", len(got[b]))
 		}
@@ -125,8 +125,8 @@ func TestMetersAgree(t *testing.T) {
 			if other == b {
 				continue
 			}
-			if p := b.mate(t, other); p.out != nil || p.in != nil {
-				t.Fatal("the link between two gateways of one site is at the meter")
+			if b.n.view.Load().peers[other.id] != nil {
+				t.Fatal("two gateways of one site hold a link")
 			}
 		}
 	}
