@@ -159,8 +159,9 @@ func (c *canOpen) note(pub [33]byte, sheet chainhash.Hash, now time.Time) {
 	o[oldest] = sheetSeen{sheet, now}
 }
 
-// openTags names the batches this gateway can open now and has shown it
-// receives: for each publisher it took a checked batch from within window,
+// openTags names the batches this gateway can open now and delivers: for
+// each publisher it delivered a checked batch of within window (not one it
+// only kept for another gateway),
 // and that is a member, each sheet of those batches it still holds, under
 // each key of the publisher's it holds (and in the clear, while the topic
 // is). What is older than the longest window any link has is forgotten.
@@ -321,6 +322,7 @@ func (n *Network) stateTurn(ctx context.Context, now time.Time) {
 type kept struct {
 	winner, signer [33]byte
 	tag            [record.SiteStateTag]byte
+	made           uint64 // when the batch was made, in unix seconds: it picks the period
 	at             time.Time
 	pkts           [][]byte
 	size           int
@@ -342,36 +344,62 @@ type standby struct {
 	max   int
 }
 
-// hold takes the packets of a batch left to winner, which had named tag.
-// When they do not fit, the oldest kept go, and are counted. A network that
-// It reports false for a batch larger than everything it may keep: the
-// caller delivers that one, as a network that keeps nothing delivers all.
-func (n *Network) hold(winner, signer [33]byte, tag [record.SiteStateTag]byte, pkts [][]byte, now time.Time) bool {
+// hold takes the packets of a batch made at made and left to winner, which
+// had named tag. When they do not fit, the oldest kept are delivered to
+// make room, and counted: nothing said they were delivered elsewhere. It
+// reports false for a batch larger than everything it may keep: the caller
+// delivers that one, as a network that keeps nothing delivers all.
+func (n *Network) hold(winner, signer [33]byte, tag [record.SiteStateTag]byte, made uint64, pkts [][]byte, now time.Time) bool {
 	s := &n.standby
-	k := kept{winner: winner, signer: signer, tag: tag, at: now, pkts: pkts}
+	k := kept{winner: winner, signer: signer, tag: tag, made: made, at: now, pkts: pkts}
 	for _, p := range pkts {
 		k.size += len(p)
 	}
 	if k.size > s.max {
 		return false
 	}
+	var out []kept
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	for s.bytes+k.size > s.max {
-		n.Counters.StandbyDropped.Add(uint64(len(s.q[0].pkts)))
+		out = append(out, s.q[0])
 		s.bytes -= s.q[0].size
-		s.q[0].zero()
+		s.q[0] = kept{}
 		s.q = s.q[1:]
 	}
 	s.q = append(s.q, k)
 	s.bytes += k.size
+	s.mu.Unlock()
+	for i := range out {
+		n.Counters.StandbyForced.Add(uint64(len(out[i].pkts)))
+		n.deliver(out[i].signer, out[i].pkts, nil)
+		out[i].zero()
+	}
 	return true
 }
 
+// confirmed reports whether a gateway of the site that ranks below this
+// one for the batch has said, since the batch was taken here, that it
+// delivered batches under its tag: a statement that names the tag, that it
+// made after, and that arrived after.
+func (n *Network) confirmed(v *view, k *kept, now time.Time) bool {
+	period := fwd.PeriodNumber(k.made, time.Duration(n.period.Load()))
+	own := fwd.Rank(n.network, n.cfg.Identity, period)
+	for _, p := range v.mates {
+		st := p.state.Load()
+		if st == nil || now.Sub(st.at) >= 2*n.probeOf(p) || !st.made.After(k.at) || !st.at.After(k.at) || !n.names(st, &k.tag) {
+			continue
+		}
+		if r := fwd.Rank(n.network, p.key, period); bytes.Compare(r[:], own[:]) < 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // standbyTurn looks over what is kept. A batch is destroyed only when the
-// forwarder it was left to has since said again that it can open it: a
-// statement that names the batch's tag, that the forwarder made after the
-// batch was taken here, and that arrived after. Until then it waits, and it
+// forwarder it was left to, or another gateway of the site that ranks below
+// this one for it, has since said that it delivers such batches (confirmed).
+// Until then it waits, and it
 // is delivered when anything says the forwarder may not have taken it: its
 // stream ended, its statement is two probe intervals old or no longer names
 // the tag, it is no longer of the site, or three probe intervals and a
@@ -389,10 +417,10 @@ func (n *Network) standbyTurn(v *view, now time.Time) {
 			st = p.state.Load()
 		}
 		switch {
+		case n.confirmed(v, &k, now):
+			k.zero()
 		case st == nil || now.Sub(st.at) >= 2*n.probeOf(p) || !n.names(st, &k.tag) || now.Sub(k.at) > stateWindow*n.probeOf(p)+standbySlack:
 			due = append(due, k)
-		case st.made.After(k.at) && st.at.After(k.at):
-			k.zero()
 		default:
 			left = append(left, k)
 			continue

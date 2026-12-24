@@ -244,26 +244,31 @@ func TestStandbyBounds(t *testing.T) {
 	pkt := func(port uint16) []byte { return udp("2001:db8:a::10", "ff15::97", port, 952) } // 1,000 bytes
 	held := func() uint64 { return n.Snapshot()["standby_bytes"] }
 	now := clk.now()
+	made := uint64(now.Unix()) //nolint:gosec // a test time
 	first := pkt(1)
 	for _, b := range [][]byte{first, pkt(2), pkt(3)} {
-		if !n.hold(b2.id, a.id, tag, [][]byte{b}, now) {
+		if !n.hold(b2.id, a.id, tag, made, [][]byte{b}, now) {
 			t.Fatal("a batch that fits was not kept")
 		}
 	}
-	if held() != 3000 || c.StandbyDropped.Load() != 0 {
-		t.Fatalf("three batches: %d bytes, %d dropped", held(), c.StandbyDropped.Load())
+	if held() != 3000 || c.StandbyForced.Load() != 0 {
+		t.Fatalf("three batches: %d bytes, %d forced out", held(), c.StandbyForced.Load())
 	}
-	// One more pushes the oldest out, and its bytes are cleared.
-	n.hold(b2.id, a.id, tag, [][]byte{pkt(4)}, now)
-	if held() != 3000 || c.StandbyDropped.Load() != 1 || first[0] != 0 || first[999] != 0 {
-		t.Fatalf("past the bound: %d bytes, %d dropped", held(), c.StandbyDropped.Load())
+	// One more pushes the oldest out: nothing says b2 delivered it, so it
+	// is delivered here, and then its bytes are cleared.
+	n.hold(b2.id, a.id, tag, made, [][]byte{pkt(4)}, now)
+	if held() != 3000 || c.StandbyForced.Load() != 1 || c.InDelivered.Load() != 1 || first[0] != 0 || first[999] != 0 {
+		t.Fatalf("past the bound: %d bytes, %d forced out, %d delivered", held(), c.StandbyForced.Load(), c.InDelivered.Load())
+	}
+	if got := <-b1.dev.out; len(got) != 1000 || got[0] != 0x60 {
+		t.Fatalf("what was forced out was not delivered whole: %d bytes", len(got))
 	}
 	// A batch larger than the bound is not kept, and neither is anything
 	// by a network that keeps none: the caller delivers those.
-	if n.hold(b2.id, a.id, tag, [][]byte{pkt(5), pkt(6), pkt(7), pkt(8)}, now) || held() != 3000 || c.StandbyDropped.Load() != 1 {
-		t.Fatalf("a batch over the bound: %d bytes, %d dropped", held(), c.StandbyDropped.Load())
+	if n.hold(b2.id, a.id, tag, made, [][]byte{pkt(5), pkt(6), pkt(7), pkt(8)}, now) || held() != 3000 || c.StandbyForced.Load() != 1 {
+		t.Fatalf("a batch over the bound: %d bytes, %d forced out", held(), c.StandbyForced.Load())
 	}
-	if b2.n.hold(b1.id, a.id, tag, [][]byte{pkt(9)}, now) || b2.n.Snapshot()["standby_bytes"] != 0 {
+	if b2.n.hold(b1.id, a.id, tag, made, [][]byte{pkt(9)}, now) || b2.n.Snapshot()["standby_bytes"] != 0 {
 		t.Fatal("a network that keeps nothing kept a batch")
 	}
 	// A statement that b2 made before the batches came, or that arrived
@@ -280,17 +285,19 @@ func TestStandbyBounds(t *testing.T) {
 	}
 	// Time: what is older than three probe intervals and the slack is
 	// delivered, for nothing b2 said shows it took it.
-	p.state.Store(&said)
+	before := said // b2's clock is behind: by it, made before any of them came
+	before.made = now.Add(-time.Hour)
+	p.state.Store(&before)
 	n.standby.mu.Lock()
 	n.standby.q[0].at = now.Add(-3*link.MinProbe - standbySlack - time.Millisecond)
 	n.standby.mu.Unlock()
 	wait(t, "the oldest", func() bool { return held() == 2000 && c.StandbyDelivered.Load() == 1 })
 	time.Sleep(5 * sealEvery)
-	if held() != 2000 || c.InDelivered.Load() != 1 {
+	if held() != 2000 || c.InDelivered.Load() != 2 {
 		t.Fatalf("after the time bound: %d bytes, %d delivered", held(), c.InDelivered.Load())
 	}
 	// A batch whose tag b2 does not name is delivered at once.
-	n.hold(b2.id, a.id, [record.SiteStateTag]byte{0xff}, [][]byte{pkt(10)}, now)
+	n.hold(b2.id, a.id, [record.SiteStateTag]byte{0xff}, made, [][]byte{pkt(10)}, now)
 	wait(t, "a batch b2 does not name", func() bool { return held() == 2000 && c.StandbyDelivered.Load() == 2 })
 	// b2 says again that it can open them, after they came: destroyed.
 	again := said
@@ -298,15 +305,15 @@ func TestStandbyBounds(t *testing.T) {
 	kept := n.standby.q[0].pkts[0]
 	p.state.Store(&again)
 	wait(t, "what b2 has since confirmed", func() bool { return held() == 0 })
-	if c.StandbyDelivered.Load() != 2 || c.StandbyDropped.Load() != 1 || kept[0] != 0 || kept[999] != 0 {
-		t.Fatalf("confirmed: %d delivered, %d dropped", c.StandbyDelivered.Load(), c.StandbyDropped.Load())
+	if c.StandbyDelivered.Load() != 2 || c.StandbyForced.Load() != 1 || c.InDelivered.Load() != 3 || kept[0] != 0 || kept[999] != 0 {
+		t.Fatalf("confirmed: %d delivered, %d forced out", c.StandbyDelivered.Load(), c.StandbyForced.Load())
 	}
 	// b2's stream ends, however it ends: everything kept is delivered.
-	n.hold(b2.id, a.id, tag, [][]byte{pkt(11)}, now.Add(-time.Minute))
-	n.hold(b2.id, a.id, tag, [][]byte{pkt(12)}, now.Add(time.Second))
+	n.hold(b2.id, a.id, tag, made, [][]byte{pkt(11)}, now.Add(-time.Minute))
+	n.hold(b2.id, a.id, tag, made, [][]byte{pkt(12)}, now.Add(time.Second))
 	p.state.Store(nil)
 	wait(t, "what was kept for a forwarder that left", func() bool { return held() == 0 })
-	if c.StandbyDelivered.Load() != 4 || c.InDelivered.Load() != 4 {
+	if c.StandbyDelivered.Load() != 4 || c.InDelivered.Load() != 5 {
 		t.Fatalf("a forwarder's stream ended: %d delivered", c.StandbyDelivered.Load())
 	}
 }
@@ -595,5 +602,88 @@ func TestStandbyOff(t *testing.T) {
 	wait(t, "every datagram at b1", func() bool { return b1.n.Counters.InDelivered.Load() == uint64(sent+10) }) //nolint:gosec // a small count
 	if b1.n.Counters.TopicNotForwarder.Load() != 0 || b1.n.Snapshot()["standby_bytes"] != 0 {
 		t.Fatal("a network that keeps nothing left a batch to another gateway")
+	}
+}
+
+// Three gateways of one site rank x, y, z for a batch. y stands back for x
+// and only keeps; z does not hear x. y names nothing it only keeps, so z
+// does not rely on it and delivers: were y and x to go, nothing is lost.
+// And z destroys what it kept for y when x, which ranks below both, says
+// it delivers such batches.
+func TestForwarderChain(t *testing.T) {
+	const topic = "tm_site_forwarder"
+	w, a, x, y, tab := three(t, topic, true, 0xd4)
+	z := w.gateway(0xd4+4, topic)
+	network := objfmt.TopicID(topic)
+	tab.Grants = append(tab.Grants, grantOf(network, z, "2001:db8:b::/48"))
+	tab.Routes = append(tab.Routes, routeOf(network, z, "b", "2001:db8:b::/64"))
+	clk := clockIn(time.Hour, 10*time.Minute, func(p uint64) bool { return lower(network, x.id, y.id, p) && lower(network, y.id, z.id, p) })
+	w.now, w.probe = clk.now, link.MaxProbe
+	w.start(a, tab, true, x.dl.Addr().String(), y.dl.Addr().String(), z.dl.Addr().String())
+	for _, g := range []*gw{x, y, z} {
+		w.start(g, tab, true)
+	}
+	linked(t, a, x, y, z)
+	sent := 0
+	send := func(k int) {
+		sendGroup(a, "2001:db8:a::10", sent, sent+k, 0)
+		sent += k
+	}
+	wait(t, "y and z to leave a's batches to x", func() bool {
+		send(1)
+		time.Sleep(2 * sealEvery)
+		return y.says(x) && z.says(x)
+	})
+	time.Sleep(3 * sealEvery)
+	// y last delivered a batch of a's long ago: it names a no longer.
+	y.n.can.mu.Lock()
+	clear(y.n.can.m)
+	y.n.can.mu.Unlock()
+	wait(t, "y to name nothing", func() bool { return !z.says(y) && !x.says(y) })
+	// z no longer hears x.
+	px := z.mate(t, x)
+	said := *px.state.Load()
+	px.state.Store(nil)
+	z.n.standby.drop()
+	in := func(g *gw) uint64 { return g.n.Counters.InDelivered.Load() }
+	x0, y0, z0, left := in(x), in(y), in(z), y.n.Counters.TopicNotForwarder.Load()
+	for range 5 {
+		send(1)
+		time.Sleep(3 * sealEvery)
+	}
+	wait(t, "five datagrams", func() bool {
+		return in(x) == x0+5 && in(z) == z0+5 && y.n.Counters.TopicNotForwarder.Load() == left+5
+	})
+	if in(y) != y0 || z.says(y) || z.n.Snapshot()["standby_bytes"] != 0 {
+		t.Fatalf("y delivered %d and says it can open a's batches: %v; z keeps %d bytes", in(y)-y0, z.says(y), z.n.Snapshot()["standby_bytes"])
+	}
+	// z kept a batch for y. x, which ranks below both, says after it came
+	// that it delivers such batches: z destroys it. A statement of x's
+	// made before it came leaves it.
+	now := clk.now()
+	if !z.n.hold(y.id, a.id, said.tags[0], uint64(now.Unix()), [][]byte{udp("2001:db8:a::10", "ff15::97", 9, 100)}, now) { //nolint:gosec // a test time
+		t.Fatal("not kept")
+	}
+	py := z.mate(t, y)
+	py.state.Store(&told{at: now, made: now, period: said.period, tags: said.tags})
+	px.state.Store(&said)
+	time.Sleep(5 * sealEvery)
+	if z.n.Snapshot()["standby_bytes"] == 0 {
+		t.Fatal("a batch was destroyed on a statement made before it came")
+	}
+	said.at, said.made = now.Add(time.Millisecond), now.Add(time.Millisecond)
+	px.state.Store(&said)
+	wait(t, "what x confirmed", func() bool { return z.n.Snapshot()["standby_bytes"] == 0 })
+	if in(z) != z0+5 {
+		t.Fatal("a batch that a lower gateway confirmed was delivered")
+	}
+	// What z says proves nothing to y, which ranks below it: y keeps what
+	// it left to x.
+	y.n.standby.drop()
+	y.n.hold(x.id, a.id, said.tags[0], uint64(now.Unix()), [][]byte{udp("2001:db8:a::10", "ff15::97", 9, 100)}, now) //nolint:gosec // a test time
+	y.mate(t, z).state.Store(&said)
+	time.Sleep(5 * sealEvery)
+	if y.n.Snapshot()["standby_bytes"] == 0 || in(y) != y0 {
+		t.Fatal("a batch was destroyed on the word of a gateway that ranks above")
 	}
 }

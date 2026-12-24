@@ -364,7 +364,7 @@ type Counters struct {
 	SiteStatesSent    atomic.Uint64 // statements of what this gateway can open, sent to gateways of its site
 	SiteStateErrors   atomic.Uint64 // statements that could not be signed or written: tried again an interval later
 	SiteStateOver     atomic.Uint64 // statements cut to the most a statement holds: the rest is not stood back for
-	StandbyDropped    atomic.Uint64 // packets kept for a forwarder and pushed out, undelivered: more than the bound was kept
+	StandbyForced     atomic.Uint64 // packets kept for a forwarder and delivered early to make room: more than the bound was kept
 	StandbyDelivered  atomic.Uint64 // packets kept for a forwarder and delivered: nothing it said since shows it took them
 	SiteStatesHeld    atomic.Uint64 // turns in which a changed statement waited: its changes had come too fast
 	SiteStateDeaf     atomic.Uint64 // turns in which this gateway said it can open nothing: it was not hearing its topic
@@ -2073,14 +2073,16 @@ func (n *Network) Delivery(ctx context.Context, rec []byte) {
 	// and has said it can open this very batch: its publisher, its sheet
 	// and its key. What it leaves it keeps for a while, in case that
 	// gateway is gone.
-	n.can.note(b.Publisher, b.Sheet, now)
 	tag := tagOf(n.network, b.Publisher, b.Sheet, b.KeyRef)
 	// A batch it cannot keep it delivers: it leaves nothing to
 	// another that it could not deliver after all.
-	if w := n.lowest(b.Created/1e6, now, &tag); w != nil && n.hold(w.key, b.Publisher, tag, b.Packets, now) {
+	if w := n.lowest(b.Created/1e6, now, &tag); w != nil && n.hold(w.key, b.Publisher, tag, b.Created/1e6, b.Packets, now) {
 		n.Counters.TopicNotForwarder.Add(uint64(len(b.Packets)))
 		return
 	}
+	// Only what it delivers does it say it can open: a batch it only
+	// keeps for another gateway is nothing a third may rely on.
+	n.can.note(b.Publisher, b.Sheet, now)
 	n.deliver(b.Publisher, b.Packets, nil)
 }
 
