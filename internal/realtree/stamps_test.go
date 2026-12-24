@@ -358,7 +358,14 @@ func TestStampsSaveFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer h2.Close()
-	if st, err := h2.Stamps().Next(ctx); err != nil || st.Vout != 2*DefaultReserve {
+	s2 := h2.Stamps()
+	st, err := s2.Next(ctx)
+	// The reservation written ahead runs on its own; let it finish before
+	// the home is removed, or the removal races a file being written.
+	s2.mu.Lock()
+	s2.waitLocked()
+	s2.mu.Unlock()
+	if err != nil || st.Vout != 2*DefaultReserve {
 		t.Fatalf("next run: output %d, %v; want %d, never handed out", st.Vout, err, 2*DefaultReserve)
 	}
 }
