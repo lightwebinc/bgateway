@@ -36,7 +36,7 @@ func TestNewStationVerifiers(t *testing.T) {
 }
 
 // One neighbor that brings many sheets pushes out only its own.
-func TestShelvesPerNeighbor(t *testing.T) {
+func TestStationShelvesPerNeighbor(t *testing.T) {
 	s := &Station{shelves: map[[33]byte]*shelf{}}
 	mk := func() *heldSheet { return &heldSheet{streams: map[uint64]struct{}{}} }
 	a, b := [33]byte{2, 1}, [33]byte{2, 2}
