@@ -154,6 +154,9 @@ type Feed struct {
 	// or, for a feed whose channels could not be read, the last feed's
 	// that could (zero: none).
 	channelsAt time.Time
+	// channelsWindow is the credit window of the feed the channels held
+	// came from, so that kept channels age under their own feed's window.
+	channelsWindow time.Duration
 }
 
 // FeedChannel is one channel's entry in the feed.
@@ -247,7 +250,7 @@ func ParseFeed(data []byte) (*Feed, error) {
 		}
 		f.Publishers[pub] = st
 	}
-	f.channelsAt = gen
+	f.channelsAt, f.channelsWindow = gen, f.CreditWindow
 	if len(d.Channels) > MaxFeedChannels {
 		f.ChannelsOver = true
 	} else {
@@ -498,9 +501,9 @@ func (f *Funded) Apply(feed *Feed, now time.Time) error {
 		// Keep the channels of the last feed that could vouch for them,
 		// aging from when it was generated.
 		cp := *feed
-		cp.Channels, cp.channelsAt = nil, time.Time{}
+		cp.Channels, cp.channelsAt, cp.channelsWindow = nil, time.Time{}, 0
 		if f.feed != nil {
-			cp.Channels, cp.channelsAt = f.feed.Channels, f.feed.channelsAt
+			cp.Channels, cp.channelsAt, cp.channelsWindow = f.feed.Channels, f.feed.channelsAt, f.feed.channelsWindow
 		}
 		feed = &cp
 	}
@@ -639,7 +642,13 @@ func (f *Funded) Payer(payer [33]byte, channel [32]byte) PayerAnswer {
 	if f.feed == nil || f.feed.channelsAt.IsZero() {
 		return PayerAnswer{}
 	}
-	w := f.windowLocked(f.feed)
+	w := f.window
+	if w <= 0 {
+		w = f.feed.channelsWindow
+	}
+	if w <= 0 {
+		w = DefaultCreditWindow
+	}
 	a := PayerAnswer{Have: true, GeneratedAt: f.feed.channelsAt, Window: w + feedRounding}
 	if e, ok := f.feed.Channels[channel]; ok && e.Payer == payer && e.Schema == ChannelSchema {
 		a.Listed, a.State = true, e.State

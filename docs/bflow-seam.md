@@ -351,10 +351,15 @@ own `state`, `payer` and `schema`, never the payer's aggregate in `payers`
 must be `bgw-v1`, the router's leaves: a channel of another schema pays for
 something else and admits nothing here. The answer stands for
 the credit window times the entry's `stale_windows` (the contract's term, 1
-to 4; an entry that names none, or a number outside that range, holds one
-window), from the feed's `generated_at` plus one second of rounding, and
+to 4; an entry that names none, or a whole number outside that range, holds one
+window; an entry whose `stale_windows` is not a whole number of 0 or more
+is left out, so its channel reads as not listed), from the feed's `generated_at` plus one second of rounding, and
 the door refuses an answer past it. A publisher the rule registers no
-channel for holds one credit window.
+channel for holds one credit window. While a channel is held past the
+first window the router's feed status reads stale, and a lapsed channel is
+slowed under the stale bucket (the larger of the rule's and the feed's).
+Channels kept from an earlier feed, when a later one lists too many to
+read, age under the credit window of the feed they came from.
 
 | Feed: `channels.<registered id>` | Door | Router |
 | --- | --- | --- |
