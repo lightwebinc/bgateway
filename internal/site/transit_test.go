@@ -609,8 +609,15 @@ func TestStationSheetPerNeighbor(t *testing.T) {
 	stA, sheet := nextStamp(t, a)
 	rx.send(t, st, record.Hop{Limit: 3, Origin: a.id, Destination: b.id, Previous: a.id, Stream: 1, Kind: record.HopSheet, Object: sheet})
 	wait(t, "x's sheet held", func() bool { return s.Counters.Sheets.Load() == 1 })
+	// The same bytes again: held once, not checked again.
+	rx.send(t, st, record.Hop{Limit: 3, Origin: a.id, Destination: b.id, Previous: a.id, Stream: 2, Kind: record.HopSheet, Object: sheet})
 	ra.send(t, st, record.Hop{Limit: 4, Origin: a.id, Destination: b.id, Previous: a.id, Stream: 1, Kind: record.HopCarrier, Object: mint(t, a, a.id, stA, offer(a, b.id, time.Now()))})
 	wait(t, "the carrier refused", func() bool { return s.Counters.RefusedSheet.Load() == 1 })
+	wait(t, "all taken", func() bool { return s.Counters.Taken.Load() == 3 })
+	time.Sleep(200 * time.Millisecond)
+	if s.Counters.Sheets.Load() != 1 {
+		t.Fatalf("one sheet checked %d times", s.Counters.Sheets.Load())
+	}
 	if s.Counters.Forwarded.Load() != 0 {
 		t.Fatal("a carrier went on with a sheet another neighbor brought")
 	}
