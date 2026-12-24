@@ -531,3 +531,69 @@ func TestJSON(t *testing.T) {
 		}
 	}
 }
+
+// viaBody is a table with one route whose locators are a direct one and a
+// via locator (key 7), by the second encoder; via is the key 7 value.
+func viaBody(via []byte) []byte {
+	_, a := keyOf(0x21)
+	viaLoc := loc("[2001:db8:ffff::7]:8750", 1, 1)
+	viaLoc = append([]byte{0xa7}, viaLoc[1:]...) // seven pairs: the map head grows by one
+	viaLoc = append(viaLoc, append(u(7), bs(via)...)...)
+	route := mp(map[uint64][]byte{0: bs([]byte("gwo\x01")), 1: bs(vecNetwork[:]), 2: bs(a[:]), 3: set(pfx("2001:db8:a::/64", -1)),
+		4: set(loc("[2001:db8:ffff::a]:8750", 2, 1), viaLoc), 6: bs([]byte("a")), 7: u(100), 8: arr(),
+		9: arr(mp(map[uint64][]byte{1: u(1), 2: bs(nil)})), 11: u(vecExpiry), 12: u(1)})
+	grant := mp(map[uint64][]byte{0: bs([]byte("gwg\x01")), 1: bs(vecNetwork[:]), 2: bs(a[:]), 3: set(pfx("2001:db8:a::/48", 64)),
+		4: u(1), 5: u(1), 6: bs(nil), 8: u(vecExpiry), 9: u(1), 10: bs([]byte("a"))})
+	return mp(map[uint64][]byte{0: bs([]byte("gwt\x01")), 1: bs(vecNetwork[:]), 2: u(7), 3: u(vecIssued), 4: u(vecExpiry), 5: set(grant), 6: set(route)})
+}
+
+// TestVia reads a via locator (key 7) as one, writes it back to the same
+// bytes, and refuses one that is not a valid key or names the route's own
+// gateway: no via locator is ever read as a direct one.
+func TestVia(t *testing.T) {
+	w, owner := walletOf(t, 0x11)
+	_, station := keyOf(0x31)
+	body := viaBody(station[:])
+	tab, err := Verify(envelope(t, w, owner, 1, body), owner, vecNetwork, at, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var via, direct int
+	for _, l := range tab.Routes[0].Locators {
+		switch {
+		case l.HasVia() && l.Via == station && l.Addr.String() == "[2001:db8:ffff::7]:8750" && len(l.Extra) == 0:
+			via++
+		case !l.HasVia() && l.Addr.String() == "[2001:db8:ffff::a]:8750":
+			direct++
+		}
+	}
+	if via != 1 || direct != 1 {
+		t.Fatalf("locators: %+v", tab.Routes[0].Locators)
+	}
+	again, err := tab.Encode()
+	if err != nil || !bytes.Equal(again, body) {
+		t.Fatalf("a table with a via locator encodes to other bytes: %v", err)
+	}
+	j, err := json.Marshal(tab.JSON())
+	if err != nil {
+		t.Fatal(err)
+	}
+	back, err := ParseJSON(j, vecNetwork)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, err := back.Encode(); err != nil || !bytes.Equal(b, body) {
+		t.Fatalf("the JSON form loses the via key: %v", err)
+	}
+	_, a := keyOf(0x21)
+	for name, v := range map[string][]byte{"not a key": make([]byte, 33), "the gateway itself": a[:], "short": station[:32]} {
+		if _, err := Verify(envelope(t, w, owner, 1, viaBody(v)), owner, vecNetwork, at, 0); err == nil {
+			t.Errorf("a via key that is %s was taken", name)
+		}
+	}
+	tab.Routes[0].Locators[1].Via = a
+	tab.Routes[0].Locators[0].Via = a
+	if _, err := tab.Encode(); err == nil {
+		t.Error("a via key that is the route's own gateway was written")
+	}
+}

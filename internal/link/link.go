@@ -195,6 +195,12 @@ type Config struct {
 	// (docs/topic-sealing.md). It says what became of it. The secret is
 	// cleared when it returns. Nil skips payload type 3.
 	Handover func(h *record.Handover) Verdict
+	// Hop, when set, is handed the body of each hop carrier of the peer's
+	// (payload type 5) that opened under suite 1: the link is a hop link
+	// between two stations, and whoever runs it checks and forwards what is
+	// inside (record.ParseHop). It must not keep the slice. Nil skips
+	// payload type 5.
+	Hop func(body []byte)
 	// Turn, when set, is called before the stamp of a carrier that arrived
 	// is checked, and returns what to call when the check has ended: whoever
 	// runs several links bounds the checks in flight with it. It may wait;
@@ -274,6 +280,8 @@ type Counters struct {
 	HandoverLate     atomic.Uint64 // handovers of a period that has ended
 	HandoverConflict atomic.Uint64 // handovers of another key under a name held: the key held stays
 	BadHandover      atomic.Uint64 // handovers that do not parse, or end too far ahead
+
+	Hops atomic.Uint64 // hop carriers of the peer's that opened and were handed on (Config.Hop)
 }
 
 // own is one of this gateway's offers: the one-time key and the keys agreed
@@ -1657,9 +1665,39 @@ func (g *Gateway) act(payload []byte) {
 		g.probed(r)
 	case record.TypeHandover:
 		g.handover(r)
+	case record.TypeHop:
+		g.hop(r)
 	default:
 		g.Counters.Skipped.Add(1)
 	}
+}
+
+// hop takes a hop carrier of the peer's: sealed under suite 1, opened, and
+// handed to whoever runs the link (Config.Hop), which checks what is inside.
+func (g *Gateway) hop(r *record.Batch) {
+	if g.cfg.Hop == nil || r.Suite != record.SuiteOneTime {
+		g.Counters.Skipped.Add(1)
+		return
+	}
+	plain, ok := g.open(r)
+	if !ok {
+		g.Counters.Unopened.Add(1)
+		return
+	}
+	g.Counters.Hops.Add(1)
+	g.cfg.Hop(plain)
+	clear(plain)
+}
+
+// SendHop seals a hop carrier's body (record.Hop) to the peer's offer and
+// sends it, on one stamp. The seq it takes is used up whether or not it is
+// sent.
+func (g *Gateway) SendHop(ctx context.Context, body []byte) error {
+	r, gen, err := g.seal(record.TypeHop, body)
+	if err != nil {
+		return err
+	}
+	return g.mint(ctx, r, gen)
 }
 
 // checkOffer judges an offer of the peer's in a verified record: its form,
