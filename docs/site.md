@@ -192,7 +192,7 @@ and is read as a rate over the window.
 | Openings | `openings_busy` / `bound_openings` | `link_check_busy_total`, `link_evicted_total` | `link_strangers_total` | | | |
 | Records from the shared listener | `in_queued` / (2 x `bound_deliver_queue`) | `in_queue_full_total` | `topic_framing_total`, `topic_refused_malformed_total` | | | |
 | Its own delivery connections | `topic_conns` / `plane.max_connections` | `topic_evicted_total` | `topic_framing_total` | | | |
-| Links | `links_up` / `links` | `links_held_total` | `links_dead_total`, `link_errors_total` | | | |
+| Links | `links_up` / `links` | `links_held_total` | `links_dead_total`, `links_stalled_total`, `link_errors_total` | | | |
 | Usage leaves | sum of the network's leaves against `out_unicast_total` (and what arrived on links) | | `meter_records_dropped_total` (the gateway's) | | | |
 
 And once for the gateway, the same for every tenant:
@@ -806,7 +806,11 @@ ends:
 The data device's MTU is set once, at start. A newer record whose size
 limit is above it, or whose period is under 2 minutes or over 24 hours,
 cannot be run by: the gateway logs it and keeps the earlier size limit and
-period. One thing in such a record is still taken: when it says the owner
+period. The 2 minute floor is the gateway's own: the record format takes a
+period from 1 second, but a key handed over must reach every member within
+the clock skew either side (1 minute), so a network whose first record says
+less than 2 minutes does not start, and the log names the period and the
+floor. One thing in such a record is still taken: when it says the owner
 does not allow packets in the clear on the topic, the topic is sealed from
 the next packet. A record that cannot be run by never opens the topic.
 The topic's own key keeps the length it was drawn with: a new period holds
@@ -976,6 +980,13 @@ records too, and so can check a border's routes and sources for itself.
 Without that entry it uses no route by peering and takes no imported
 source: it can reach its own network and nothing else.
 
+A gateway that runs both networks in one process but is named a border by
+neither record is not a border: a packet of its site for the peer's
+prefix goes by the route record to the border gateway, which crosses it.
+Only a process that one of the two records names, by either of its keys,
+crosses a packet itself, and is then held to every check below
+(`cross_*` counters).
+
 ### When a peering is in force
 
 | Condition | Checked by |
@@ -1109,12 +1120,12 @@ equal. `peerings` is how many peerings the table acts on, and
 
 ### What is kept for a peer
 
-For each network under `records.peers` the gateway asks the hosts for that
-network's changes, as it does for its own, and keeps one record: that
-owner's peering record about this network, with its floor, in
-`state/peers/<the peer's TopicID>/records/`. Every other record of the
-peer is dropped unchecked (`records_skipped`, in the peer's own source,
-which has no counters line of its own). It does not listen to the peer's
+For each network under `records.peers` the gateway asks the hosts for one
+record by name, the `peering` question (bvpc `vlook.QPeering`,
+`Client.PeerRecord`): that owner's peering record about this network. It
+checks it as it checks its own records and keeps it, with its floor, in
+`state/peers/<the peer's TopicID>/records/`. Any other record a host gives
+in answer is dropped unchecked. It does not listen to the peer's
 control topic: a change reaches it when the hosts are next asked
 (`records.every`). The border gateway itself runs both networks, and
 hears both control topics.
@@ -1286,6 +1297,7 @@ One JSON line per network. Each counter is one cause.
 | `link_errors` | a link a new table named that could not be made |
 | `links_held` | a link a new table named that waits: the same gateway's last link ended less than `link.retry` ago |
 | `links_dead` | a stream ended because the peer gave no sign of life for two probe intervals (three at the end that answers), counted at each end |
+| `links_stalled` | a stream ended because a write to the peer took longer than the write timeout, counted at the end that wrote. A busy link whose path is cut ends this way, before the want of a sign of life is noticed, and moves to another locator by the usual wait, not as a `failovers` |
 | `failovers` | a link opened again at once at another locator after such an end |
 | `link_late` | a checked record made too long ago, or ahead of the clock, to count as a sign of life. It is still acted on as what it is |
 | `stamps_spent` | a stamp taken from the home, for a batch, an offer, a probe or a handover: what `stamps_left` fell by |

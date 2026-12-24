@@ -295,7 +295,9 @@ func TestPeerWatch(t *testing.T) {
 	}
 	want(t, s, "records_names", 1)
 	want(t, s, "records_peerings", 1)
-	want(t, s, "records_skipped", 3)
+	// Asked by name (the peering question): the host gives the one record,
+	// and nothing else of the peer's is fetched to be skipped.
+	want(t, s, "records_skipped", 0)
 	want(t, s, "records_taken_host", 1)
 
 	// It is this network's owner that must not be believed for it: the

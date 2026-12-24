@@ -13,8 +13,10 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -254,14 +256,35 @@ func (k *fakeKernel) has(s string) bool {
 	return false
 }
 
+// Ports for the command's listeners come from below the kernel's ephemeral
+// range: a port the kernel handed out on 127.0.0.1:0 and that was closed
+// again could be handed to any other test that binds port 0 before the
+// command binds it. Below that range the kernel hands out nothing, and only
+// this package (one process at a time) takes from it; a port some other
+// program holds is skipped.
+const (
+	portLow  = 20000
+	portHigh = 32000 // the ephemeral range starts above this everywhere this runs
+)
+
+var nextPort atomic.Uint32
+
+func init() { nextPort.Store(uint32(os.Getpid() % (portHigh - portLow))) } //nolint:gosec // a small number
+
 func freePort(t *testing.T) string {
 	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	for range portHigh - portLow {
+		port := portLow + int(nextPort.Add(1)%(portHigh-portLow))
+		addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
+		ln, err := net.Listen("tcp", addr)
+		if err != nil {
+			continue
+		}
+		_ = ln.Close()
+		return addr
 	}
-	defer ln.Close()
-	return ln.Addr().String()
+	t.Fatal("no free port below the ephemeral range")
+	return ""
 }
 
 // gateway runs the command with a device and a kernel of the test's.
