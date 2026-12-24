@@ -210,7 +210,7 @@ func openMemory(path string, readOnly bool) (*memory, error) {
 // write puts doc on disk when it changed, or when an earlier write failed.
 // The caller holds mu.
 func (m *memory) write(changed bool) error {
-	if m.path == "" || m.readOnly || !(changed || m.dirty) {
+	if m.path == "" || m.readOnly || (!changed && !m.dirty) {
 		return nil
 	}
 	m.dirty = true
