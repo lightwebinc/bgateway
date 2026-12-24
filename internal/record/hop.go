@@ -18,16 +18,16 @@ import (
 //	1       1     hop limit    1 to 255: the links the frame may still cross
 //	2       33    origin       the gateway the end-to-end stream is from
 //	35      33    destination  the gateway it is for
-//	68      33    previous     the station the sender took it from; the
-//	                           origin itself on the first hop
+//	68      33    previous     whoever sent the frame to the station now
+//	                           sending it: the origin on the first two links
 //	101     8     stream       the end-to-end stream's number, big-endian, not zero
 //	109     1     frame kind   1 a sheet, 2 a carrier, 3 "send me this sheet"
 //	110     n     object       the frame's object: 1 or more bytes; 32 for kind 3
 //
 // The origin's carrier travels unchanged inside, sealed end to end to the
-// destination; a station checks it, never opens it. The previous key is the
-// chain of the hop carrier, one entry in version 1: a later version may
-// carry the whole path.
+// destination; a station checks it, never opens it. The previous key names
+// one link back from the last: with it a gateway or station refuses a frame
+// it passed on itself. Version 1 carries no more of the path.
 
 // TypeHop is the payload type of a hop carrier. It is always sealed.
 const TypeHop uint8 = 5

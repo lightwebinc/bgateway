@@ -311,7 +311,7 @@ in the site (`out_local`).
 | What a receiver sees | a receiver behind several gateways may see a datagram more than once, and never a gap for that reason: receivers drop duplicates |
 | Between the gateways of a site | no link, no message and no stamp: each checks every topic batch itself, so its stamp is recorded and the batch is a duplicate if shown again |
 | A batch signed by a gateway of this gateway's own site | dropped and counted (`topic_own_site`): a site carries its own traffic. It is dropped on the signer the batch names, before the signature and the stamp are looked at, and the stamp is not recorded |
-| Payload type 5 | unassigned: a record that bears it is skipped (`link_skipped`) |
+| Payload type 5 | a hop carrier ([Transit](#transit)): on the links of a network it is skipped (`link_skipped`) |
 
 Which site a gateway is of:
 
@@ -511,7 +511,7 @@ A hop carrier's body (byte offsets):
 | 1 | hop limit | 1 to 255; the gateway's own carriers start at `hop_limit` (4) |
 | 2 to 34 | origin | the gateway whose end-to-end link this is |
 | 35 to 67 | destination | the gateway it is for; not the origin |
-| 68 to 100 | previous | the station it came from; the origin on the first hop |
+| 68 to 100 | previous | whoever sent the frame to the station now sending it: the origin on the first two links, then the station before the last |
 | 101 to 108 | stream | big endian, not zero: one end-to-end stream |
 | 109 | kind | 1 a sheet, 2 a carrier, 3 a sheet request |
 | 110 on | object | the frame's object; exactly 32 bytes for a sheet request |
@@ -526,15 +526,22 @@ At the station, in this order:
 |---|---|
 | the hop link's carrier: the neighbor's signature and stamp, as any link batch | the link's own counters (`hop_link_*`) |
 | the body parses | `transit_refused_malformed` |
-| the station is not the origin, the destination or the station before | `transit_refused_loop` |
-| a carrier from the origin itself names the origin as the station before | `transit_refused_malformed` |
+| the station is not the origin, the destination or the previous key | `transit_refused_loop` |
+| a frame from the origin itself names the origin as previous | `transit_refused_malformed` |
 | the hop limit is above 1 | `transit_refused_hops` |
-| a carrier's publisher is the origin, and its signature and stamp verify against a record of stamps used apart from the hop links'; a sheet checks and is held | `transit_refused_origin`, `transit_refused_duplicate`, `transit_refused_double_use`, `transit_refused_sheet` |
+| a sheet checks from headers: it is held, under the neighbor that brought it and the origin it names, and not sent on yet | `transit_refused_origin` |
+| a carrier's publisher is the origin, and its signature and stamp verify on a sheet that neighbor showed as the origin's, against a record of stamps used apart from the hop links' | `transit_refused_origin`, `transit_refused_sheet`, `transit_refused_duplicate`, `transit_refused_double_use` |
 | a neighbor is up toward the destination: the destination itself, or the first of those whose `reach` names it | `transit_refused_no_path` |
-| that neighbor is not the one it came from, the station before, or the origin | `transit_refused_loop` |
+| that neighbor is not the one it came from, the previous key, or the origin | `transit_refused_loop` |
 
 The station then sends it on in a hop carrier of its own, the hop limit
-one less and itself as the station before. It checks stamps and
+one less and the neighbor it came from as previous. A held sheet goes on
+just before the first carrier on it that verifies, once for each stream it
+came on, and never alone: the carrier is what ties a sheet to its origin.
+Each neighbor's hop carriers wait in a queue of 256 of their own to be
+checked, and each next hop's in one of 256 to be sent, so a slow neighbor
+or next hop holds up no other; past either a carrier is dropped
+(`transit_queue_full`). It checks stamps and
 signatures only, never grants: the destination does that. It holds no key
 of the end-to-end link, so it reads offers and carriers but no packet.
 
@@ -547,7 +554,7 @@ At the destination, the hop link's carrier is checked first, then:
 | the origin and the station before are not this gateway | `transit_loop` |
 | a carrier's publisher is the origin | `transit_origin` |
 | the origin has a route here | `transit_stranger` |
-| the stream is held, or is a new one the origin opens (this gateway answers it), at most 2 an origin | `transit_stream` |
+| the stream is held, or is a new one the origin opens (this gateway answers it): its sheets wait, at most 3 a stream and 16 streams, for 10 s, and its first carrier starts the opening's check. Only a stream whose opening verifies holds one of the origin's 2 | `transit_stream`; an opening that does not verify, `transit_unverified` |
 
 What passes is a frame of the end-to-end stream, which the link checks in
 full: the origin's signature, stamp, grant and offer.
@@ -1375,7 +1382,7 @@ One JSON line per network. Each counter is one cause.
 | `stamp_refused` | an offer, a probe or a handover not sent: the network had spent a second's worth of stamps ahead of its bound. No stamp was taken, and it is tried again one probe interval later |
 | `check_waits`, `check_wait_millis` | a batch or a record that waited to be checked because `bounds.checks` of this network's were being checked, and how long they waited in all |
 | `transit_hops`, `transit_streams` | hop carriers a station brought; end-to-end streams through transit, opened here or taken ([Transit](#transit)) |
-| `transit_malformed`, `transit_not_ours`, `transit_loop`, `transit_origin`, `transit_stranger`, `transit_stream` | a hop carrier refused at the destination ([Transit](#transit)) |
+| `transit_malformed`, `transit_not_ours`, `transit_loop`, `transit_origin`, `transit_stranger`, `transit_stream`, `transit_unverified` | a hop carrier refused at the destination ([Transit](#transit)) |
 | `transit_queue_full`, `transit_kind` | a frame dropped: its stream reads more slowly than frames come; a certificate frame, which does not cross transit |
 | `hop_*`, `hop_link_*` | the hop links': streams, strangers, carriers sent, and the link's own refusals summed over them |
 | `in_queue_full` | a delivery record the shared `plane.deliver` read for this network and dropped: `bounds.deliver_queue` of its records were waiting to be checked |
@@ -1431,7 +1438,7 @@ whose last write to disk failed; anything but 0 needs an operator).
 | A network that reads its group needs `header_source` | on a headers file the group stops reading when the chain moves past the file and, one period later, nobody is a member ([Members](#members)) |
 | A network on records holds at most 8,192 record names, and never forgets one | no rule makes a floor safe to forget ([What is kept on disk](#what-is-kept-on-disk)); past the bound a new name is refused |
 | A host that never answers delays each round of asking by up to 30 s | every host is asked at once, but the answers are taken in the order the hosts are named, so the hosts after a stalled one wait for its time to run out. Nothing is lost, and expiry does not wait |
-| A station does not hold an origin's sheet past 4,096 | an origin whose sheet was pushed out sends it again on its next stream; a carrier before its sheet is refused (`transit_refused_sheet`) |
+| A station holds 1,024 sheets of each neighbor's bringing | a neighbor pushes out only its own; an origin whose sheet was pushed out sends it again on its next stream; a carrier before its sheet is refused (`transit_refused_sheet`) |
 | A transit station has no network and no meter | its counters are one JSON line, `transit_*` and `hop_*`; settlement between neighbors is not built |
 | A link past the meter's bound is not made | with `meter.listen`, a gateway a new table names gets no link when the meter already holds its most (`link_errors`) |
 | A network that cannot be attached at start ends the gateway | only files that do not check are skipped; a device, VRF or listener that cannot be opened is an error for the whole start |

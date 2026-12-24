@@ -29,7 +29,7 @@ stream = 0x0102030405060708
 carrier = bytes(range(1, 41))                                         # stands for a carrier: opaque here
 txid = bytes(range(0xa0, 0xc0))
 first = hop(1, 4, A, B, A, stream, 2, carrier)                        # A's own hop carrier: previous is A
-second = hop(1, 3, A, B, T, stream, 2, carrier)                       # T's, one hop on: previous is T
+second = hop(1, 3, A, B, T, stream, 2, carrier)                       # a station's, one hop on: previous names who sent it to the station
 ask = hop(1, 1, B, A, T, stream, 3, txid)                             # B asks A for a sheet, through T
 
 # The hop carrier T sends B, sealed under suite 1 on the hop link T to B:
