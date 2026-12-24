@@ -1,0 +1,27 @@
+
+=== 17:41:30Z run 3c: silent path, two locators, no traffic
+$ [host-a1] sudo -n ip -6 addr add 2001:db8:ffff:10::136/128 dev bond0 nodad 2>&1; true
+Error: ipv6: address already assigned.
+B1's link to A1 uses [2001:db8:ffff:10::136]:8750
+cut at 1798134111.116086909 (17:41:51)
+$ [host-a1] sudo -n ip6tables -I INPUT -d 2001:db8:ffff:10::136 -p tcp --dport 8750 -j DROP -m comment --comment l97s6
+links_dead before: 2
++1.0 s failovers_total=0 link_probes_answered_total=41 link_probes_taken_total=53 link_streams_total=6 links_dead_total=2 links_up=2 
++2.2 s failovers_total=0 link_probes_answered_total=41 link_probes_taken_total=54 link_streams_total=6 links_dead_total=2 links_up=2 
++8.3 s failovers_total=0 link_probes_answered_total=41 link_probes_taken_total=55 link_streams_total=6 links_dead_total=2 links_up=2 
++34.1 s failovers_total=0 link_probes_answered_total=42 link_probes_taken_total=55 link_streams_total=6 links_dead_total=2 links_up=2 
++63.4 s failovers_total=0 link_probes_answered_total=42 link_probes_taken_total=56 link_streams_total=6 links_dead_total=2 links_up=2 
++69.5 s failovers_total=0 link_probes_answered_total=42 link_probes_taken_total=56 link_streams_total=6 links_dead_total=3 links_up=1 
++75.6 s failovers_total=0 link_probes_answered_total=42 link_probes_taken_total=56 link_streams_total=7 links_dead_total=3 links_up=2 
+bgw-site: blue: link to 03fbb3920815973d at [2001:db8:ffff:10::36]:8750 ended: link: no sign of life from the peer
+bgw-site: blue: link to 03fbb3920815973d at [2001:db8:ffff:10::136]:8750 ended: link: no sign of life from the peer
+0      0      [2001:db8:ffff:10::31]:37816 [2001:db8:ffff:10::36]:8750
+0      0      [2001:db8:ffff:10::31]:57706 [2001:db8:ffff:10::27]:8750
+host-a1 blue  links_dead_total=3 links_up=1
+host-a1 red  links_up=1
+host-a2 blue  links_up=1
+host-a2 red  links_up=1
+host-b1 blue  links_dead_total=3 links_up=2
+host-b1 red  links_up=2
+$ [host-a1] sudo -n ip6tables -D INPUT -d 2001:db8:ffff:10::136 -p tcp --dport 8750 -j DROP -m comment --comment l97s6; sudo -n ip6tables -S INPUT | grep -c l97s6
+0

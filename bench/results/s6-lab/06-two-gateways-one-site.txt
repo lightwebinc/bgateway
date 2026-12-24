@@ -1,0 +1,24 @@
+
+=== 17:52:19Z run 6: two gateways at one site, topic stream 60 s at RATE a second
+host-a1 blue  handovers_sent_total=8 in_delivered_total=30854 link_handovers_total=2 stamps_left=13677 topic_keys_dropped_total=1 topic_keys_total=1
+host-a1 red  handovers_sent_total=1 link_handovers_total=1 stamps_left=11395 topic_keys_total=1
+host-a2 blue  handovers_sent_total=1 link_handovers_total=1 stamps_left=13719 topic_keys_total=1
+host-a2 red  handovers_sent_total=1 link_handovers_total=1 stamps_left=14456 topic_keys_total=1
+host-b1 blue  handovers_sent_total=9 link_handovers_total=3 stamps_left=8869 topic_keys_dropped_total=1 topic_keys_total=2
+host-b1 red  handovers_sent_total=2 link_handovers_total=2 stamps_left=23122 topic_keys_total=2
+1798134808.166 sent 3000 datagrams of 1000 bytes in 60.000 s, 0 send errors
+ready
+received 3000 datagrams, 3000 distinct, highest number 2999, missing below it 0, first 1798134748.197 last 1798134808.154
+ready
+received 3000 datagrams, 3000 distinct, highest number 2999, missing below it 0, first 1798134748.198 last 1798134808.154
+host-a1   deliver_conns=1 deliver_records_total=3000
+host-a1 blue  bound_deliver_queue=64 in_delivered_total=33854 stamps_left=13674 topic_accepted_total=3000 topic_keys_dropped_total=1 topic_keys_total=1 topic_records_total=3000 topic_sheets_total=4
+host-a1 red  bound_deliver_queue=64 stamps_left=11392 topic_keys_total=1
+host-a2   deliver_conns=1 deliver_records_total=3000
+host-a2 blue  bound_deliver_queue=64 in_delivered_total=3000 stamps_left=13716 topic_accepted_total=3000 topic_keys_total=1 topic_records_total=3000 topic_sheets_total=4
+host-a2 red  bound_deliver_queue=64 stamps_left=14453 topic_keys_total=1
+host-b1 blue  bound_deliver_queue=64 out_topic_total=3000 stamps_left=5863 topic_keys_dropped_total=1 topic_keys_total=2
+host-b1 red  bound_deliver_queue=64 stamps_left=23116 topic_keys_total=2
+A1 alone: 3000 datagrams, 3000 distinct, numbers 0..2999, missing 0, duplicates within 0
+A2 alone: 3000 datagrams, 3000 distinct, numbers 0..2999, missing 0, duplicates within 0
+union: 3000 distinct, numbers 0..2999, gaps 0; seen at both gateways (duplicates at the receiver) 3000

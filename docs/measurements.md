@@ -14,7 +14,10 @@ bgateway's own funding trees on a regtest-difficulty chain (section 13).
 Sections 14 to 17 are the unicast link and the fabric path on the lab
 chain, section 18 the site gateway between three lab hosts, section 19
 postage economics, section 20 the site gateway at a steady rate and its
-shared delivery listener, and section 21 a channel sender on the lab chain.
+shared delivery listener, section 21 a channel sender on the lab chain,
+section 22 the site gateway's memory and send path on loopback, and
+section 23 the virtual network (records, sealed topic, locators, tenants,
+peering) between three lab hosts.
 
 
 Measured: 2026-09-28. The first pass ran from 17:10 to 18:19 UTC. After
@@ -2334,3 +2337,217 @@ set, which had 15 retransmissions more.
 - More than one stream, or both directions at once.
 - The lab hosts' figures after these changes: section 20 is the lab's,
   before them.
+
+## 23. The virtual network between lab hosts (2026-12-24)
+
+`bgw-site` at commit `1bfd08d`, on the three lab hosts of section 18, on
+the lab chain, with the networks on records: two `bvpc-engine` overlay
+hosts (bvpc v0.2.0) hold each network's network record, grants and route
+records, and every gateway asks both. Six runs, each short: records and a
+withdrawn grant, the sealed topic across a period rollover and a member
+removed, two locators and probe cost, a shared gateway with one tenant past
+its bound, peering through a border gateway, and two gateways at one site.
+The runs took 17:15 to 18:31 UTC. What is kept is in
+`bench/results/s6-lab/`, with host names and lab addresses replaced.
+
+### 23.1 Setup
+
+| Item | Value |
+|---|---|
+| Hosts | A1 and A2 at site "a", B1 at site "b"; each gateway runs both networks, blue and red, as in 18.1 |
+| Records | network record (period 1 h, sealed topic), three grants (blue `2001:db8:a::/48` to A1 and A2, `2001:db8:b::/48` to B1; red `2001:db8:c::/48` and `2001:db8:d::/48`) and three route records a network, signed with `bvpc` and taken by both hosts; `records.every` 30 s (default). The network record names a group, and `members` is not set, so every key with a live grant is a member (23.8) |
+| Attachments | the network's `tun` device only; the test programs run in the network's VRF on the gateway host |
+| Topic | `plane.copies` to the other two gateways' shared `plane.deliver`: the lab's multicast plane was not used |
+| Headers | a headers file of heights 26,000 to the tip, written before each start |
+| Load | numbered datagrams of 1,000 bytes, each carrying its send time, at a fixed rate; receivers write every arrival |
+| Measurement | a USE snapshot on each gateway host before, during and after each run that carried traffic (3 to 5 s windows), and the gateways' counters each run, per network |
+| Stamps | 32 or 64 record stamps a home (`bvpc sheet mint`, paid from each home's own lab coin), and 3 more sheets of 1,023 for B1's blue home (156,038 lab sat from a lab wallet) |
+
+### 23.2 Records (run 1)
+
+A stream B1 to A1 (blue, 500 datagrams a second). The owner withdrew A1's
+grant at the hosts; later granted it again.
+
+| Event | Time after the owner's command |
+|---|---|
+| Last datagram at A1 | 11.2 s |
+| B1's table without the link to A1 (read each second) | 14.6 s |
+| B1's link to A1 back up after the grant again | 22.0 s |
+
+- The stop is bound by `records.every` (30 s): no control topic was
+  delivered here, so each gateway learned of the withdrawal at its next
+  ask. With the plane delivering the control topic it would be the
+  record's travel time.
+- B1 counted 1,278 packets `out_no_path` in the moment between its own
+  table swap and the route leaving its VRF; after that the sending host's
+  kernel refused them itself (no route).
+- A1's route record waited (`records_routes_waiting` 1) while its grant was
+  withdrawn and came back with the grant: no route was published again.
+- 26,887 packets took about 7,860 stamps at B1: 3.4 packets a stamp at
+  500 a second, batches filled by `batch_wait` (5 ms).
+
+### 23.3 The sealed topic (run 2)
+
+**Period rollover under load.** The blue network record was given a
+period of 2 minutes before the gateways started, so every topic key was
+drawn for 2 minutes. B1 sent to group `ff15::97` at 10 a second for 390 s.
+
+| Receiver | Received | Gaps | Largest interval between two arrivals (sent every 100 ms) |
+|---|---|---|---|
+| A1 | 3,900 of 3,900 | 0 | 131 ms |
+| A2 | 3,900 of 3,900 | 0 | 130 ms |
+
+B1 handed over 8 keys in the run (4 to each of A1 and A2), and each
+receiving gateway dropped expired ones as they ended; no batch was refused
+for want of a key.
+
+**A period shortened while a key is in use.** In a first run the period
+went from 1 h to 2 minutes while the gateways ran: in the 4 minutes of the
+run no key was handed over, since a key keeps the length it was drawn with
+(site.md, "The network record"). The new period holds from the next key.
+
+**A member removed.** In that first run (10 a second for 240 s) the owner
+withdrew A2's grant at 180 s.
+
+| Receiver | Received | After the withdrawal |
+|---|---|---|
+| A1 | 2,400 of 2,400, no gap | unaffected |
+| A2 | 2,083, numbers 0 to 2,082, no gap | last datagram 25.6 s after the owner's command; the next 317 refused `topic_refused_no_key` |
+
+### 23.4 Locators and probes (run 3)
+
+**Probe cost.** 602 s with nothing sent, default probe interval 30 s:
+
+| Gateway | Links | Stamps spent | A day, each link end | Expected (site.md) |
+|---|---|---|---|---|
+| A1 blue, A1 red, A2 blue, A2 red | 1 | 19 to 20 | 2,727 to 2,870 | 2,880 |
+| B1 blue, B1 red | 2 | 38 to 39 | 2,727 to 2,799 | 2,880 |
+
+**Two locators, the one in use cut.** A1's blue route record named two
+locators of equal priority and weight; the one B1's link used was cut by
+dropping inbound TCP to it at A1's host.
+
+| Case | Link ended by | Ended after the cut | Next stream | `failovers` |
+|---|---|---|---|---|
+| 3b: a stream of 20 a second | the 5 s write deadline (the TCP send queue filled), not silence | gap in arrivals 31.7 s, 633 datagrams lost | on the other locator, in the same gap | 0 |
+| 3c: quiet, the stream before had itself died | silence (`links_dead`), 61.0 s after the last probe taken | | 4.8 s later, after `link.retry` | 0 |
+| 3d: quiet, the stream had lived 114 s | silence, 61.2 s after the last probe taken while the path was open (one more was counted taken at 63.4 s and did not keep the link up) | 69.5 s | 6.1 s later, after `link.retry` | 0 |
+| 3e: quiet, the stream had lived over 5 minutes | silence | 62.1 s | at once, in the same second | 1 |
+
+- A dead path was noticed 61 to 62 s after the last sign of life at the
+  default interval: site.md's 60 to 61 s, plus the one-second reading.
+- The move "at once" happens only after a sound stream: 3c and 3d were the
+  second death in a row (a stream that ends dead is not sound until it has
+  lived 5 minutes), and waited `link.retry` as site.md says. 3e moved at
+  once and counted `failovers`.
+- A busy link that is cut ends at the write deadline before any probe
+  interval passes, and that end is not counted in `failovers` or
+  `links_dead`: only the log says why the stream ended.
+
+### 23.5 A shared gateway (run 4)
+
+Both tenants on every gateway. Red was held to `bounds.stamps_per_second`
+50; blue had no bound. Blue sent A1 to B1 at 80 a second for 120 s; from
+42.3 s to 87.3 s red sent A1 to B1 at 5,000 a second, past its bound.
+
+| Blue, by send time | Received | Lost | Delay p50, p90, p99 (ms) |
+|---|---|---|---|
+| 0 to 42 s, blue alone | 3,363 | 0 | 8.96, 9.44, 9.81 |
+| 42 to 87 s, red flooding | 3,600 | 0 | 8.04, 8.58, 8.95 |
+| 87 to 120 s, after | 2,617 | 0 | 8.90, 9.40, 9.75 |
+
+All 9,600 blue datagrams arrived. The delay is read across two hosts'
+clocks: compare the windows, not the figures. It includes the 5 ms
+`batch_wait` a lone datagram waits.
+
+| Counter at A1, whole run | Blue | Red |
+|---|---|---|
+| `stamps_spent` | 9,603 | 2,431 (about 50 a second for 48 s) |
+| `stamp_waits`, `stamp_wait_millis` | 0, 0 | 2,374, 42,836 |
+| `out_queue_full` | 0 | 205,576 |
+| `out_queued_max` | 0 | 1,024 (the bound) |
+| delivered at B1 | 9,600 | 19,424 (8 a batch, 50 batches a second) |
+
+- Red lost what its own bound refused, counted under red only; no blue
+  saturation or error counter moved. One tenant did not starve the other
+  (site.md, "A USE table for each tenant").
+- A1's gateway process: 13 to 15 % of one core with blue alone, 22 to 23 %
+  with red at its bound beside it. Busiest core under 7 %, run queue at
+  most 2, no PSI, no device, softnet or TCP error on any host.
+- The run sets no figure for the defaults: it shows the stamp bound holds
+  a tenant to its rate and keeps the cost of the excess (one queue drop a
+  packet) on that tenant.
+
+### 23.6 Peering (run 5)
+
+Blue and red peer through A1, a border in both (grant role border, both
+keys named in both peering records). Blue imports `2001:db8:c::/48` and
+exports `2001:db8:b::/48`; red imports blue's `2001:db8:b::/48` and exports
+only `2001:db8:c:1::/64`. A1 published a route by peering for
+`2001:db8:c:1::/64` in blue. B1 is a member of blue only and names red
+under `records.peers` (23.8 says why).
+
+| Case | Result | Counted |
+|---|---|---|
+| B1's site to red `c:1::10`, 10 a second for 60 s | 600 of 600 crossed and arrived | A1 blue `cross_out`, A1 red `cross_in` and `cross_delivered` |
+| B1's site to red `c::10` (granted in red, not exported) | B1 holds no route for it: the sending host's kernel refused all 100 | nothing at a gateway |
+| A1's own blue site to `c::10`, through a route put in A1's blue table by hand | 100 refused at the border: the source `2001:db8:a:1::10` is not in red's import list | `cross_source` 100 |
+| The same, red's peering importing `2001:db8:a::/48` too | 100 refused at the border; 100 to `c:1::10` crossed | `cross_not_exported` 100 |
+| Red's peering withdrawn under a crossing stream | last crossing datagram 17.5 s after the owner's command (bound by `records.every`) | the route by peering waits again (`records_routes_waiting`) |
+
+### 23.7 Two gateways at one site (run 6)
+
+B1 sent to group `ff15::97` at 50 a second for 60 s on the sealed topic;
+A1 and A2, both of site "a", each delivered it. A receiver at each
+gateway's device; joined as one receiver behind both would see them:
+
+| | Received | Distinct | Gaps |
+|---|---|---|---|
+| A1 alone | 3,000 | 3,000 | 0 |
+| A2 alone | 3,000 | 3,000 | 0 |
+| Both | 6,000 | 3,000 | 0: every datagram twice |
+
+The site's receiver sees each datagram from each gateway of the site and
+never a gap, as site.md says. B1 spent 3,006 stamps (one a datagram at 50 a
+second).
+
+### 23.8 Findings
+
+| Finding | Where |
+|---|---|
+| A gateway that is a member of both peered networks but not a border crosses its own site's packets for the peer's imported prefix itself, and refuses them (`cross_no_peering`, 600 of 600 at B1 in run 5a), where it would otherwise forward them to the border by the route by peering it holds. The rig was changed (B1 on blue only, with `records.peers`) to measure the crossing | `internal/site/site.go:2241` (`peerFor` before `forward`) |
+| A busy link that is cut ends at the 5 s write deadline, before liveness: the move to another locator works, but `failovers` and `links_dead` stay 0 for it | run 3b |
+| Pulling a home back from a lab host over the operator's copy put an older `bvpc.json` (its record stamp counter) in place; the next record was signed on a used stamp and both overlay hosts refused it (`stamp_fork`). The stamp counter was set right and the record issued again under the next sequence. A procedure matter, not the gateway's | `02b-setup.txt` |
+| Members were not read from a borg group: the network record names a group no host holds, and `members` was not set. Removal was by grant withdrawal, which site.md says cuts a member off at the first of the two | run 2 |
+
+### 23.9 USE
+
+Every resource on the path, before, during and after; the full tables are
+`bench/results/s6-lab/USE-tables.md`.
+
+| Resource | Highest in any run |
+|---|---|
+| Gateway process CPU (one-second figure, 100 = one core) | 24 (run 1, 500 a second); 23 (run 4, red at its bound) |
+| Busiest core, window average | 6.0 % |
+| Run queue | 3 |
+| PSI some avg10 (CPU, memory, I/O) | 0.00, 0.00, up to 0.41 |
+| Memory available | at least 11,573 MiB |
+| Device and LAN errors and drops | 0 |
+| Softnet drops, TCP retransmissions | 0, 0 |
+| Gateway TCP send queue | 8,845 bytes (run 4) |
+| Disk busy | 11.2 % (run 6) |
+
+Nothing on the hosts was saturated; the only saturation in any run was
+red's own stamp bound and queue in run 4, which is what that run set out
+to cause.
+
+### 23.10 What it does not show
+
+- The control topic delivered by the plane: the gateways learned of each
+  record by asking the hosts every 30 s, so the stop and start times above
+  are bound by that interval.
+- A borg group read by the gateways (`members.hosts`), and so a removal by
+  a new epoch.
+- Rates: every stream here was 10 to 500 datagrams a second; sections 20
+  and 22 measure rate.
+- A wire between sites, or a site LAN behind its gateways.

@@ -1,0 +1,66 @@
+
+=== 18:06:19Z run 2b: topic stream 390 s at 10 a second, period 2 min
+host-a1 blue  handovers_sent_total=1 link_handovers_total=1 stamps_spent_total=3 topic_keys_total=1
+host-a1 red  handovers_sent_total=1 link_handovers_total=1 stamps_spent_total=3 topic_keys_total=1
+host-a2 blue  handovers_sent_total=1 link_handovers_total=1 stamps_spent_total=3 topic_keys_total=1
+host-a2 red  handovers_sent_total=1 link_handovers_total=1 stamps_spent_total=3 topic_keys_total=1
+host-b1 blue  handovers_sent_total=2 link_handovers_total=2 stamps_spent_total=8 topic_keys_total=2
+host-b1 red  handovers_sent_total=2 link_handovers_total=2 stamps_spent_total=8 topic_keys_total=2
+--- +60 s 18:07:27
+host-a1 blue  handovers_sent_total=2 link_handovers_total=2 stamps_spent_total=5 topic_accepted_total=600 topic_keys_total=2
+host-a1 red  handovers_sent_total=1 link_handovers_total=1 stamps_spent_total=5 topic_keys_total=1
+host-a2 blue  handovers_sent_total=2 link_handovers_total=2 stamps_spent_total=5 topic_accepted_total=603 topic_keys_total=2
+host-a2 red  handovers_sent_total=1 link_handovers_total=1 stamps_spent_total=5 topic_keys_total=1
+host-b1 blue  handovers_sent_total=4 link_handovers_total=4 stamps_spent_total=617 topic_keys_total=4
+host-b1 red  handovers_sent_total=2 link_handovers_total=2 stamps_spent_total=12 topic_keys_total=2
+--- +120 s 18:08:28
+host-a1 blue  handovers_sent_total=2 link_handovers_total=2 stamps_spent_total=8 topic_accepted_total=1207 topic_keys_total=2
+host-a1 red  handovers_sent_total=1 link_handovers_total=1 stamps_spent_total=7 topic_keys_total=1
+host-a2 blue  handovers_sent_total=2 link_handovers_total=2 stamps_spent_total=8 topic_accepted_total=1210 topic_keys_total=2
+host-a2 red  handovers_sent_total=1 link_handovers_total=1 stamps_spent_total=7 topic_keys_total=1
+host-b1 blue  handovers_sent_total=4 link_handovers_total=4 stamps_spent_total=1229 topic_keys_total=4
+host-b1 red  handovers_sent_total=2 link_handovers_total=2 stamps_spent_total=16 topic_keys_total=2
+--- +180 s 18:09:29
+host-a1 blue  handovers_sent_total=3 link_handovers_total=3 stamps_spent_total=10 topic_accepted_total=1815 topic_keys_total=3
+host-a1 red  handovers_sent_total=1 link_handovers_total=1 stamps_spent_total=9 topic_keys_total=1
+host-a2 blue  handovers_sent_total=3 link_handovers_total=3 stamps_spent_total=10 topic_accepted_total=1817 topic_keys_total=3
+host-a2 red  handovers_sent_total=1 link_handovers_total=1 stamps_spent_total=9 topic_keys_total=1
+host-b1 blue  handovers_sent_total=6 link_handovers_total=6 stamps_spent_total=1840 topic_keys_total=6
+host-b1 red  handovers_sent_total=2 link_handovers_total=2 stamps_spent_total=20 topic_keys_total=2
+--- +240 s 18:10:36
+host-a1 blue  handovers_sent_total=3 link_handovers_total=3 stamps_spent_total=13 topic_accepted_total=2486 topic_keys_dropped_total=1 topic_keys_total=2
+host-a1 red  handovers_sent_total=1 link_handovers_total=1 stamps_spent_total=11 topic_keys_total=1
+host-a2 blue  handovers_sent_total=3 link_handovers_total=3 stamps_spent_total=13 topic_accepted_total=2488 topic_keys_dropped_total=1 topic_keys_total=2
+host-a2 red  handovers_sent_total=1 link_handovers_total=1 stamps_spent_total=11 topic_keys_total=1
+host-b1 blue  handovers_sent_total=6 link_handovers_total=6 stamps_spent_total=2517 topic_keys_dropped_total=2 topic_keys_total=4
+host-b1 red  handovers_sent_total=2 link_handovers_total=2 stamps_spent_total=24 topic_keys_total=2
+--- +300 s 18:11:37
+host-a1 blue  handovers_sent_total=4 link_handovers_total=4 stamps_spent_total=15 topic_accepted_total=3092 topic_keys_dropped_total=1 topic_keys_total=3
+host-a1 red  handovers_sent_total=1 link_handovers_total=1 stamps_spent_total=13 topic_keys_total=1
+host-a2 blue  handovers_sent_total=4 link_handovers_total=4 stamps_spent_total=15 topic_accepted_total=3094 topic_keys_dropped_total=1 topic_keys_total=3
+host-a2 red  handovers_sent_total=1 link_handovers_total=1 stamps_spent_total=13 topic_keys_total=1
+host-b1 blue  handovers_sent_total=8 link_handovers_total=8 stamps_spent_total=3127 topic_keys_dropped_total=2 topic_keys_total=6
+host-b1 red  handovers_sent_total=2 link_handovers_total=2 stamps_spent_total=28 topic_keys_total=2
+--- +360 s 18:12:37
+host-a1 blue  handovers_sent_total=4 link_handovers_total=4 stamps_spent_total=18 topic_accepted_total=3699 topic_keys_dropped_total=2 topic_keys_total=2
+host-a1 red  handovers_sent_total=1 link_handovers_total=1 stamps_spent_total=15 topic_keys_total=1
+host-a2 blue  handovers_sent_total=4 link_handovers_total=4 stamps_spent_total=18 topic_accepted_total=3701 topic_keys_dropped_total=2 topic_keys_total=2
+host-a2 red  handovers_sent_total=1 link_handovers_total=1 stamps_spent_total=15 topic_keys_total=1
+host-b1 blue  handovers_sent_total=8 link_handovers_total=9 stamps_spent_total=3741 topic_keys_dropped_total=4 topic_keys_total=5
+host-b1 red  handovers_sent_total=2 link_handovers_total=2 stamps_spent_total=32 topic_keys_total=2
+1798135978.152 sent 3900 datagrams of 1000 bytes in 390.000 s, 0 send errors
+ready
+received 3900 datagrams, 3900 distinct, highest number 3899, missing below it 0, first 1798135588.184 last 1798135978.060
+ready
+received 3900 datagrams, 3900 distinct, highest number 3899, missing below it 0, first 1798135588.185 last 1798135978.060
+host-a1 blue  handovers_sent_total=5 link_handovers_total=5 stamps_spent_total=20 topic_accepted_total=3900 topic_keys_dropped_total=2 topic_keys_total=3
+host-a1 red  handovers_sent_total=1 link_handovers_total=1 stamps_spent_total=16 topic_keys_total=1
+host-a2 blue  handovers_sent_total=5 link_handovers_total=5 stamps_spent_total=20 topic_accepted_total=3900 topic_keys_dropped_total=2 topic_keys_total=3
+host-a2 red  handovers_sent_total=1 link_handovers_total=1 stamps_spent_total=16 topic_keys_total=1
+host-b1 blue  handovers_sent_total=10 link_handovers_total=10 stamps_spent_total=3941 topic_keys_dropped_total=4 topic_keys_total=6
+host-b1 red  handovers_sent_total=2 link_handovers_total=2 stamps_spent_total=34 topic_keys_total=2
+A1 alone: 3900 datagrams, 3900 distinct, numbers 0..3899, missing 0, duplicates within 0
+A2 alone: 3900 datagrams, 3900 distinct, numbers 0..3899, missing 0, duplicates within 0
+union: 3900 distinct, numbers 0..3899, gaps 0; seen at both gateways (duplicates at the receiver) 3900
+a1: largest interval between two datagrams received 0.131 s (sent every 0.100 s)
+a2: largest interval between two datagrams received 0.130 s (sent every 0.100 s)
