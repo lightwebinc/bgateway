@@ -639,7 +639,7 @@ func checkInterest(c *config, stderr io.Writer) error {
 	case err != nil:
 		return fmt.Errorf("interest.key_file: %w", err)
 	case !found:
-		fmt.Fprintf(stderr, "bgw-site: interest: there is no key file at %s yet: the first start makes it, and the hops must then list its public key\n", c.Interest.KeyFile)
+		_, _ = fmt.Fprintf(stderr, "bgw-site: interest: there is no key file at %s yet: the first start makes it, and the hops must then list its public key\n", c.Interest.KeyFile)
 	}
 	return nil
 }
@@ -917,7 +917,7 @@ func openHeaders(ctx context.Context, c *config, stderr io.Writer) (chain.Header
 		return chain.File(store), nil, nil
 	}
 	s, err := chain.Open(c.HeaderSources, c.HeaderNetwork, func(format string, args ...any) {
-		fmt.Fprintf(stderr, "bgw-site: headers: "+format+"\n", args...)
+		_, _ = fmt.Fprintf(stderr, "bgw-site: headers: "+format+"\n", args...)
 	})
 	if err != nil {
 		return nil, nil, err
