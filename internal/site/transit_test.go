@@ -525,6 +525,28 @@ func TestTransitDestination(t *testing.T) {
 	if n != streams || c.TransitStream.Load() != before+1 {
 		t.Fatalf("past the origin's slots: %d streams, was %d", n, streams)
 	}
+	// Streams being checked full: a carrier opens no stream.
+	hi.n.vmu.Lock()
+	for k := range hi.n.vconns {
+		if k.id == 1 && k.peer == lo.id {
+			delete(hi.n.vconns, k) // the slots filled above
+		}
+	}
+	for i := range MaxPendingVia {
+		k := streamKey{station: st.id, peer: [33]byte{2, byte(i)}, id: 1}
+		hi.n.vconns[k] = hi.n.newVconn(k)
+	}
+	streams = len(hi.n.vconns)
+	hi.n.vmu.Unlock()
+	before = c.TransitStream.Load()
+	_, car2 := lo.frames(t, offer(lo, hi.id, time.Now()))
+	in(hi, record.Hop{Limit: 3, Origin: lo.id, Destination: hi.id, Previous: lo.id, Stream: 7, Kind: record.HopCarrier, Object: car2})
+	hi.n.vmu.Lock()
+	n = len(hi.n.vconns)
+	hi.n.vmu.Unlock()
+	if n != streams || c.TransitStream.Load() != before+1 {
+		t.Fatalf("past the streams being checked: %d streams, was %d", n, streams)
+	}
 	// No hop link to a station: no stream.
 	if _, err := lo.n.openVia(lo.peer(t), unused.id); err == nil {
 		t.Fatal("a stream through a station with no hop link up")
