@@ -603,8 +603,14 @@ func describe(w io.Writer, r *ready, now time.Time, meter bool) {
 	derived, _ := bca.PrefixV1.Network(r.network)
 	fmt.Fprintf(w, "network %s: topic %s, owner %x (sheet %s at height %d), derived prefix %s\n",
 		r.cfg.Name, r.cfg.Topic, r.topic.Owner, r.topic.Sheet, r.topic.Height, derived)
+	// A static file ends as a whole; on records what ends is this
+	// gateway's own grant, unless a newer one comes first.
+	until := r.fwd.Expiry()
+	if r.src != nil {
+		until = r.fwd.End()
+	}
 	fmt.Fprintf(w, "  gateway %x, %d stamps; %s, good until %s\n",
-		r.id, r.stamps.Left(), sourceLine(r), r.fwd.End().UTC().Format(time.RFC3339))
+		r.id, r.stamps.Left(), sourceLine(r), until.UTC().Format(time.RFC3339))
 	fmt.Fprintf(w, "  table %d (vrf %s), device %s, inner size limit %d, address %s\n", r.cfg.Table, r.cfg.VRF, r.cfg.Device, r.cfg.MTU, r.cfg.Address)
 	for _, a := range r.cfg.Attachments {
 		switch a.Kind {
@@ -978,14 +984,18 @@ func serve(ctx context.Context, path string, check bool, stats time.Duration, me
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			unfollow := func() {}
 			if r.src != nil {
-				// The records are followed for as long as the network runs.
+				// The records are followed for as long as the network runs,
+				// and no longer: nothing is swapped into a network that
+				// has ended.
 				sctx, stop := context.WithCancel(ctx)
 				followed := make(chan struct{})
 				go func() { defer close(followed); r.src.Run(sctx) }()
-				defer func() { stop(); <-followed }()
+				unfollow = func() { stop(); <-followed }
 			}
 			r.err = r.net.Run(ctx)
+			unfollow()
 			if r.err == nil {
 				return // the gateway is stopping
 			}
