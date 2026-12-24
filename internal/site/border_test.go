@@ -44,6 +44,9 @@ type bstate struct {
 	bxRole    uint8 // bx's role in X; zero is border
 	clash     bool  // X's table holds the peering with Y as one that clashes
 	zImportsA bool  // Z's owner also lists X's prefix as one of Y's
+	byRole    uint8 // by's role in Y; zero is border
+	nMate     bool  // n's routes name by's site
+	yzClash   bool  // Y's table holds the peering with Z as one that clashes
 }
 
 const (
@@ -139,15 +142,25 @@ func (f *borders) table(g *gw, st bstate) *fwd.Table {
 			ps[0].Clash = true
 		}
 	case f.y:
-		gs = []*vrec.Grant{bgrant(f.y, f.by, vrec.RoleBorder, "2001:db8:b1::/48"), bgrant(f.y, f.n, vrec.RoleGateway, "2001:db8:c::/48", "2001:db8:c1::/48"),
+		byRole, nSite := st.byRole, "yn"
+		if byRole == 0 {
+			byRole = vrec.RoleBorder
+		}
+		if st.nMate {
+			nSite = "yb"
+		}
+		gs = []*vrec.Grant{bgrant(f.y, f.by, byRole, "2001:db8:b1::/48"), bgrant(f.y, f.n, vrec.RoleGateway, "2001:db8:c::/48", "2001:db8:c1::/48"),
 			bgrant(f.y, f.cy, vrec.RoleBorder, "2001:db8:d0::/48")}
-		rs = []*vrec.Route{broute(f.y, f.by, "yb", nil, "2001:db8:b1::/64"), broute(f.y, f.n, "yn", nil, "2001:db8:c::/64", "2001:db8:c1::/64"),
+		rs = []*vrec.Route{broute(f.y, f.by, "yb", nil, "2001:db8:b1::/64"), broute(f.y, f.n, nSite, nil, "2001:db8:c::/64", "2001:db8:c1::/64"),
 			broute(f.y, f.cy, "yc", nil, "2001:db8:d0::/64"), broute(f.y, f.by, "", &f.x, "2001:db8:a::/64", "2001:db8:b0::/64")}
 		if st.yz {
 			rs = append(rs, broute(f.y, f.cy, "", &f.z, "2001:db8:e::/64"))
 		}
 		pair(f.y, f.x)
 		pair(f.y, f.z)
+		if st.yz && st.yzClash {
+			ps[len(ps)-1].Clash = true
+		}
 	case f.z:
 		gs = []*vrec.Grant{bgrant(f.z, f.cz, vrec.RoleBorder, "2001:db8:d1::/48"), bgrant(f.z, f.p, vrec.RoleGateway, "2001:db8:e::/48")}
 		rs = []*vrec.Route{broute(f.z, f.cz, "zc", nil, "2001:db8:d1::/64"), broute(f.z, f.p, "zp", nil, "2001:db8:e::/64")}
@@ -386,6 +399,16 @@ func TestPeeringThirdNetwork(t *testing.T) {
 		t.Fatalf("a packet that came in from X went on to Z: cross_source %d, cross_out %d", cnt(&y.CrossSource), cnt(&y.CrossOut))
 	}
 	quiet(t, "X reached Z", f.p.dev)
+
+	// Y's peering with Z clashes, so Y has no route by it. The prefix is
+	// still one Y imports, and a packet from X for it is a third network's.
+	f.apply(bstate{yz: true, xImportsE: true, zImportsA: true, yzClash: true})
+	linked(t, f.all()...)
+	f.m.n.Out(udp(mA, pE, 11, 100))
+	wait(t, "the packet at the border", func() bool { return cnt(&x.CrossTransit) == 2 })
+	if cnt(&x.CrossNoPath) != 0 {
+		t.Fatalf("a third network's prefix was taken for one of Y's own: cross_no_path %d", cnt(&x.CrossNoPath))
+	}
 }
 
 // One of the two records is withdrawn, or ends: the border stops carrying
@@ -569,6 +592,66 @@ func TestPeeringRefusals(t *testing.T) {
 	}
 	quiet(t, "what the border refused", f.n.dev)
 
+	// Each of the two records must name both of the gateway's keys, and
+	// neither may have ended.
+	recs := f.records(bstate{})
+	refused := cnt(&x.CrossNoPeering)
+	for name, c := range map[string]struct {
+		net, peer [32]byte
+		borders   []*gw
+		ended     bool
+	}{
+		"X's record does not name the key in X": {f.x, f.y, []*gw{f.by}, false},
+		"X's record does not name the key in Y": {f.x, f.y, []*gw{f.bx}, false},
+		"Y's record does not name the key in X": {f.y, f.x, []*gw{f.by}, false},
+		"Y's record does not name the key in Y": {f.y, f.x, []*gw{f.bx}, false},
+		"X's record has ended":                  {f.x, f.y, []*gw{f.bx, f.by}, true},
+	} {
+		key := [2][32]byte{c.net, c.peer}
+		rec := *recs[key]
+		rec.Borders = nil
+		for _, g := range c.borders {
+			rec.Borders = append(rec.Borders, g.id)
+		}
+		if c.ended {
+			rec.Expiry = uint64(time.Now().Unix()) //nolint:gosec // a test's time
+		}
+		f.held(c.net, c.peer, &rec)
+		f.bx.n.deliverFrom(f.m.id, [][]byte{udp(mA, nC, 20, 100)}, nil, true)
+		if refused++; cnt(&x.CrossNoPeering) != refused {
+			t.Fatalf("%s, and the packet was not refused for it: cross_no_peering %d", name, cnt(&x.CrossNoPeering))
+		}
+		f.held(c.net, c.peer, recs[key])
+	}
+	// The owner of Y takes the role border from the gateway's key in Y.
+	f.by.n.Swap(f.table(f.by, bstate{byRole: vrec.RoleGateway}))
+	f.bx.n.deliverFrom(f.m.id, [][]byte{udp(mA, nC, 21, 100)}, nil, true)
+	if refused++; cnt(&x.CrossNoPeering) != refused {
+		t.Fatalf("no role border in the far network, and the packet crossed: cross_no_peering %d", cnt(&x.CrossNoPeering))
+	}
+	// The destination is at Y's site of this gateway, in a prefix another
+	// gateway of that site holds: not this gateway's to write to its device.
+	f.by.n.Swap(f.table(f.by, bstate{nMate: true}))
+	f.bx.n.deliverFrom(f.m.id, [][]byte{udp(mA, nC, 22, 100)}, nil, true)
+	if cnt(&x.CrossNoPath) != 1 || cnt(&y.CrossDelivered) != 0 {
+		t.Fatalf("a site mate's prefix: cross_no_path %d, cross_delivered %d", cnt(&x.CrossNoPath), cnt(&y.CrossDelivered))
+	}
+	quiet(t, "a site mate's prefix", f.by.dev, f.n.dev)
+	f.by.n.Swap(f.table(f.by, bstate{}))
+	// An address the network does not carry never crosses, whatever an
+	// import list holds.
+	wide := *recs[[2][32]byte{f.x, f.y}]
+	wide.Import = append(pfx("fe80::/10"), wide.Import...)
+	f.held(f.x, f.y, &wide)
+	ours := cnt(&x.InNotOurs)
+	f.bx.n.deliverFrom(f.m.id, [][]byte{udp(mA, "fe80::1", 23, 100)}, nil, true)
+	if cnt(&x.InNotOurs) != ours+1 || cnt(&x.CrossNoPath) != 1 || cnt(&x.CrossNoPeering) != refused {
+		t.Fatalf("a link-local destination went to the crossing: in_not_ours %d, cross_no_path %d", cnt(&x.InNotOurs), cnt(&x.CrossNoPath))
+	}
+	f.held(f.x, f.y, recs[[2][32]byte{f.x, f.y}])
+	linked(t, f.all()...)
+	crossed := cnt(&y.CrossIn)
+
 	// More at once than Y's queue holds: dropped at Y's bound, counted in
 	// Y, and nothing of X's is.
 	var burst [][]byte
@@ -576,7 +659,7 @@ func TestPeeringRefusals(t *testing.T) {
 		burst = append(burst, udp(mA, nC, uint16(100+i), 100))
 	}
 	f.bx.n.deliverFrom(f.m.id, burst, nil, true)
-	wait(t, "the burst", func() bool { return cnt(&y.CrossIn)+cnt(&y.OutQueueFull) == 65 })
+	wait(t, "the burst", func() bool { return cnt(&y.CrossIn)+cnt(&y.OutQueueFull) == crossed+64 })
 	if cnt(&y.OutQueueFull) == 0 || cnt(&x.OutQueueFull) != 0 || cnt(&x.CrossOut) != cnt(&y.CrossIn) {
 		t.Fatalf("Y's queue bound: out_queue_full %d in Y, %d in X; cross_out %d, cross_in %d",
 			cnt(&y.OutQueueFull), cnt(&x.OutQueueFull), cnt(&x.CrossOut), cnt(&y.CrossIn))

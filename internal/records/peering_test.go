@@ -164,6 +164,19 @@ func TestPeeringInForce(t *testing.T) {
 		t.Fatal("the peering did not come back when the clash ended")
 	}
 
+	// And: the import list overlaps what this network imports from another
+	// peer.
+	s.Take(ctx, p.owner.Carry(t, rectest.Peering(p.net.ID, third, []string{"2001:db8:c0:9::/64"}, [][33]byte{p.b.ID}, 1, p.later)))
+	want(t, s, "records_peerings_clash", 1)
+	if used() {
+		t.Fatal("an import list that overlaps another peer's is acted on")
+	}
+	s.Take(ctx, p.owner.Carry(t, rectest.Peering(p.net.ID, third, []string{"2001:db8:c0:9::/64"}, [][33]byte{p.b.ID}, 2, time.Now().Add(-time.Minute))))
+	want(t, s, "records_peerings_clash", 0)
+	if !used() {
+		t.Fatal("the peering did not come back when the other peer's record went")
+	}
+
 	// The peer's record goes: out of the table when this source is told.
 	p.set(nil)
 	again()

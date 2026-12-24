@@ -126,13 +126,15 @@ func (n *Network) cross(o *Network, signer [33]byte, pkt []byte, in packet.Info,
 		return false
 	}
 	ov := o.view.Load()
-	gw, verdict, peered := ov.table.Lookup(in.Dst, ov.table.FlowHash(in), now, func(k [33]byte) bool {
+	gw, verdict := ov.table.Next(in.Dst, ov.table.FlowHash(in), now, func(k [33]byte) bool {
 		p := ov.peers[k]
 		return p != nil && p.up()
 	})
-	if peered || ov.table.Imported(in.Dst) {
-		// Not transitive: o reaches the destination by a peering of its
-		// own, so it is a third network's.
+	if ov.table.Imported(in.Dst) {
+		// Not transitive: the destination is inside a prefix o imports by
+		// a peering of its own, in force or not, clashing or not, so it is
+		// a third network's. Every route by peering lies inside such a
+		// prefix, so this one test covers them all.
 		c.CrossTransit.Add(1)
 		return false
 	}

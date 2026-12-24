@@ -2259,12 +2259,15 @@ func (n *Network) deliverFrom(signer [33]byte, pkts [][]byte, from *flowtap.Link
 		case in.Src.IsMulticast() || !carried(in.Src) || !signs(in.Src):
 			c.InSource.Add(1)
 		case !carried(in.Dst) || (!in.Dst.IsMulticast() && !tab.Granted(n.cfg.Identity, in.Dst, now)):
-			if o := n.peerFor(in.Dst); o != nil && onLink {
-				if n.cross(o, signer, p, in, now, false) {
-					took++
-					sz += uint64(len(p))
+			// Only an address the network carries, off a link, may cross.
+			if carried(in.Dst) && onLink {
+				if o := n.peerFor(in.Dst); o != nil {
+					if n.cross(o, signer, p, in, now, false) {
+						took++
+						sz += uint64(len(p))
+					}
+					break
 				}
-				break
 			}
 			c.InNotOurs.Add(1)
 		default:

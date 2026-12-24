@@ -1155,7 +1155,7 @@ for each packet whose destination is not its own site's:
 | 4 | the source is inside a grant of X to the gateway that signed the batch (never a prefix X itself imports), and inside the prefixes Y imports from X | `cross_source` |
 | 5 | the hop limit is above 1. The crossing is a routed hop and takes one | `cross_hop_limit`, answered with ICMPv6 "hop limit exceeded" |
 | 6 | the packet is within Y's inner size limit | `cross_too_big`, answered with ICMPv6 "packet too big" naming Y's limit |
-| 7 | Y's table reaches the destination by a grant of Y's own: not by a prefix Y imports from a third network | `cross_transit` |
+| 7 | the destination is not inside a prefix Y imports under any peering record of its own, in force or not, clashing or not: it is Y's own, not a third network's | `cross_transit` |
 | 8 | a gateway of Y for the destination is up, or the destination is this gateway's own site in Y | `cross_no_path`. Nothing that crossed goes to a topic |
 
 A packet that passes waits in Y's queue for its gateway and leaves in a
@@ -1201,6 +1201,15 @@ imported range is refused like any source outside the gateway's grant
 | What came in by one peering, out by another | peering is not transitive: steps 4 and 7, at every border, whatever the owners list |
 | Topic traffic | a batch of the topic is delivered or dropped, and never crosses. A group's packets stay in their network. Nothing that crossed is sent to a topic |
 | Anything while a border's network is stopped | a network block that stopped answers for no peering: the other's routes by peering go, and what would cross is refused (`cross_no_peering`) |
+
+### What a peering does not limit
+
+| Point | What follows |
+|---|---|
+| There is no export list | a peering record says which of the peer's prefixes this network accepts as sources and routes toward. It never says which of this network's own destinations the peer may reach. Every source the far side imports can reach every host in a prefix the far network has granted and the near network imports. An owner who wants less grants less, imports less, or filters at the site |
+| The import list is read as held, the clash check as built | steps 1, 2 and 4 read the peering records as they are held when the packet arrives. The clash check (step 3) and the far network's routes follow the table, which is built again when a record changes. Between a record's arrival and the table built from it, the import list is the new one and the clash verdict the old |
+| A border's route can attract what the border then refuses | a gateway in one network uses a border's route by peering on what its own network's records say. It cannot see the far network's grants, its table, or whether the border holds its role there. So a member can send toward a border that drops the packet, and no ICMP answer says so: `cross_no_peering`, `cross_clash`, `cross_source`, `cross_transit` and `cross_no_path` are silent. Watch those five at every border gateway; a count that rises while members still send is traffic lost at the border |
+| A gateway in one network hears of a withdrawal late | it learns the peer's record from the hosts, every `records.every` (30 s by default), and its own network's record from its control topic at once. For up to that long after the peer's owner withdraws, it still routes toward the border, which already refuses (`cross_no_peering`) |
 
 ### Bounds and the meter
 

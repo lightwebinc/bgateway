@@ -70,7 +70,12 @@ func TestPeeringRoutes(t *testing.T) {
 		tab     *Table
 		carries bool // whether the border may still sign for the import list
 	}{
-		"no grant as a border":        {FromRecords(grants(vrec.RoleGateway), routes(border, "2001:db8:c::/64", &peer), pair(far, border), me, 7), false},
+		"no grant as a border": {FromRecords(grants(vrec.RoleGateway), routes(border, "2001:db8:c::/64", &peer), pair(far, border), me, 7), false},
+		"a border grant by other evidence": {FromRecords(func() []*vrec.Grant {
+			gs := grants(vrec.RoleBorder)
+			gs[1].Evidence = vrec.EvidenceAttestation
+			return gs
+		}(), routes(border, "2001:db8:c::/64", &peer), pair(far, border), me, 7), false},
 		"no peering":                  {FromRecords(grants(vrec.RoleBorder), routes(border, "2001:db8:c::/64", &peer), nil, me, 7), false},
 		"a peering with another":      {FromRecords(grants(vrec.RoleBorder), routes(border, "2001:db8:c::/64", &other), pair(far, border), me, 7), true},
 		"not named as a border":       {FromRecords(grants(vrec.RoleBorder), routes(border, "2001:db8:c::/64", &peer), pair(far, plain), me, 7), false},
