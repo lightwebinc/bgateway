@@ -508,6 +508,11 @@ routes with `ip`, so it needs the rights for that (Linux).
 The gateway exits with status 1 when a network's static file ends
 ([site.md](site.md#when-the-static-file-ends)).
 
+A network reads its grants and routes from a static file (`grants`) or from
+overlay hosts and the control topic while it runs (`records.hosts`,
+`records.allow_one_host`, `records.every`): [site.md](site.md#records).
+There is no flag for either: both are fields of the configuration.
+
 ## Environment
 
 The commands read no environment variables (a node's RPC credentials come

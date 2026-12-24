@@ -15,7 +15,8 @@ published under them. IPv6 is the only family carried.
 
 | Part | What it does | Package |
 |---|---|---|
-| Static file | The network owner's signed list of grants and routes | `internal/grants` |
+| Static file | The network owner's signed list of grants and routes, read at start | `internal/grants` |
+| Records | The same grants and routes as single signed records, read from overlay hosts and from the control topic while the gateway runs | `internal/records`, on bvpc `vrec` and `vlook` |
 | Forwarding table | Longest prefix, preference, flow hash, the source check, the "packet too big" answer | `internal/fwd` |
 | Attachments | The VRF, the data device, VLAN sub-interfaces, the routes | `internal/attach` |
 | One network at a gateway | Links to the other gateways, the topic, the checks at both doors | `internal/site` |
@@ -23,12 +24,16 @@ published under them. IPv6 is the only family carried.
 
 A network is named by a provable topic (`tm_pt_<sheet txid>_<n>`); its
 owner is the identity the topic proof names, and only that identity's
-signature makes a static file good.
+signature makes a static file or a grant good.
+
+A network's grants and routes come from one of two sources, chosen in the
+configuration: a [static file](#the-static-file) the owner signs whole, or
+[records](#records) that overlay hosts hold. One network uses one source.
 
 ## Tenancy
 
 Each network of the configuration gets its own VRF, table, data device,
-home, static file and record of stamps used. An interface is bound to
+home, source of grants and routes, and record of stamps used. An interface is bound to
 exactly one network: a VRF name, table number, device name, VLAN (parent
 and number) or home named by two networks is refused before anything is
 opened. Two networks may therefore use the same inner prefix on one
@@ -231,7 +236,7 @@ from the file's own directory.
 | `min_value` | `1` | least face value of a stamp, in satoshis |
 | `max_age` | `144` | how many blocks below the tip a sheet may lie; 0 is any. At start the record of stamps used forgets stamps older than this, so it stays bounded; with 0 it is never pruned |
 | `networks` | required | 1 to 64 networks |
-| `plane.deliver` | none | one delivery listener for the whole gateway: each record goes to the network whose `plane.topic` (or `topic`) it names. For a plane that brings every topic down one connection |
+| `plane.deliver` | none | one delivery listener for the whole gateway: each record goes to the network whose `plane.topic` (or `topic`) it names, or whose control topic it names. For a plane that brings every topic down one connection |
 | `plane.max_connections` | `256` | connections held at the gateway's `plane.deliver`, 1 to 4096, with the same share for one source as a network's own |
 | `meter.listen` | none | the link meter's loopback address (an IP literal and a port): what each link carried, both ways, per network, as bflow `flow5-v1` leaves ([bflow-seam.md](bflow-seam.md#the-link-meter-flow5-v1)) |
 | `meter.period` | `60s` | the meter's period, whole seconds from 1s to 24h, aligned to the unix epoch: the contract's `interval_sec` |
@@ -244,9 +249,12 @@ Each network:
 | `name` | required | a label for messages and counters |
 | `topic` | required | the network's provable topic name |
 | `topic_proof` | required | its ownership proof (`bgw-pub chain topic`) |
-| `grants` | required | the static file |
+| `grants` | one of the two | the static file. One of `grants` and `records.hosts` is required, and not both |
+| `records.hosts` | one of the two | the base URLs of the overlay hosts that hold the network's records, for example `["https://overlay-a.example", "https://overlay-b.example"]`: 2 to 16, from operators that are independent where there are any ([Records](#records)) |
+| `records.allow_one_host` | `false` | let `records.hosts` name one host. That host can then withhold a newer record for as long as the older one lives |
+| `records.every` | `30s` | how often the hosts are asked again for what changed, at least `1s` |
 | `home` | required | this gateway's identity and sheets for the network. One network holds a home |
-| `state` | required | a directory this gateway alone holds: the highest static file sequence seen and the record of stamps used. Keep it across runs |
+| `state` | required | a directory this gateway alone holds: the highest static file sequence seen, or under `records/` the floor of every record name and the records in force, and the record of stamps used. Keep it across runs |
 | `vrf`, `table` | required | the VRF's name and table number (not 0 or 253 to 255) |
 | `device` | required | the data device, a TUN the gateway makes |
 | `mtu` | `1280` | the inner size limit |
@@ -259,24 +267,27 @@ Each network:
 | `allow_clear_topic` | `false` | carry packets on the topic, unsealed |
 | `plane.topic` | none | the carry name: the name the plane carries the network under, 1 to 64 bytes, the same at every gateway of the network. Required with `allow_clear_topic` when `topic` is longer than 64 bytes, as a provable name is; a longer carry name is refused |
 | `plane.submit` | none | the plane's ingress: submission records are written here |
-| `plane.deliver` | none | accept delivery records here |
+| `plane.deliver` | none | accept delivery records here. A network on records may set it without `allow_clear_topic`: it then brings the control topic only |
 | `plane.max_connections` | `256` | connections held at `plane.deliver`, 1 to 4096; one source holds at most a quarter of them, and at least 4 |
 | `plane.copies` | none | other gateways' `plane.deliver` addresses: each topic batch is also written to each (a lab without a plane) |
 | `batch_packets`, `batch_wait` | `8`, `5ms` | packets in a batch (1 to 64), and the longest one waits. A batch takes one stamp, so 64 cuts stamps and the record of stamps used by 8 and raised the rate 6.5 times on loopback ([measurements.md](measurements.md) section 22). The setting serves links and the topic alike, and on the topic a larger batch is lost whole more often under loss (sections 11 and 11.4), so 64 suits a site whose traffic is mostly to known gateways |
 | `sheet_every` | `16` | every this many topic batches carry the sheet's proof |
 
-`-check` reads and checks everything and opens nothing. `-stats 10s` writes
+`-check` reads and checks everything and opens nothing. For a network on
+records it asks the hosts, as a start does, and writes nothing. `-stats 10s` writes
 the counters to stderr that often; they are always written once at the end.
 
 `-metrics ADDR` serves the same counters as Prometheus text at `/metrics`.
 A bare port is that port on 127.0.0.1; it is off by default. Every counter
 of [the table below](#what-is-refused-and-the-counters) is
 `bgw_site_<name>_total{network="<name>"}`; the gauges are `bgw_site_links`,
-`bgw_site_links_up`, `bgw_site_stamps_left`, `bgw_site_table_sequence`,
-`bgw_site_table_expiry_seconds` (seconds until the network stops at this
-gateway) and `bgw_site_network_up` (1 for a network that runs, 0 for one
-that was skipped at start or has stopped). A network that is not up has no
-other series.
+`bgw_site_links_up`, `bgw_site_stamps_left`, `bgw_site_table_sequence` (a
+static file's), `bgw_site_table_expiry_seconds` (seconds until this
+gateway's own grant ends) and `bgw_site_network_up` (1 for a network that
+runs, 0 for one that was skipped at start or has stopped). A network on
+records adds the gauges of [its own table](#records):
+`bgw_site_records_generation`, `bgw_site_records_last_answer` and the
+records in force by kind. A network that is not up has no other series.
 
 With `meter.listen` set, `-check` names the meter's two ids of each link
 (`meter: out <id>, in <id>`): the subjects a contract for that direction
@@ -308,6 +319,72 @@ skipped or has stopped starts again with the gateway.
 `state/grants.seq` holds the highest sequence taken and the hash of that
 table, written durably. A file below that sequence is refused, and so is a
 different table under the same sequence.
+
+## Records
+
+With `records.hosts` a network's grants and routes are single signed
+records: a grant signed by the owner, a route record signed by the gateway
+it names. Each travels as a carrier on one of its signer's stamps. Overlay
+hosts that carry the network's control topic hold them and answer for them
+(the lookup service `ls_bvpc`), and the multicast network delivers the
+control topic to every gateway that takes it.
+
+Every record, wherever it comes from, goes through one check, the one an
+overlay host runs: bvpc's `vrec.CheckCarrier`. The gateway has no record
+check of its own. The check proves the stamp on its sheet against the
+gateway's own headers, the signature, that the signer may sign that kind
+(the owner the topic's proof names for a grant, the gateway itself for its
+route record), the sequence against what the gateway holds, and that every
+prefix of a route lies inside a live grant to its gateway. A host cannot
+forge a record. It can only withhold one.
+
+| When | What the gateway does |
+|---|---|
+| At start | asks every host of `records.hosts` for all the network's records, checks each, and builds the forwarding table from the grants and routes in force. For each record name the highest sequence any host gives wins, so a host that serves old records does not hold the gateway back when another serves new ones |
+| At start, and no host answers | starts on the records it kept in `state/records/` that are still in force, and says `NO HOST ANSWERED` on stderr. With none in force the network is skipped |
+| At start, and no grant to this gateway is in force | the network is skipped |
+| While running, a record arrives on the control topic | checks it and, when it changes what is in force, swaps in a new table. The control topic comes in at `plane.deliver`, the network's own or the gateway's, under the name `tm_bvpc_` and the first 56 hex characters of the network's TopicID |
+| While running, every `records.every` | asks each host for what changed since its last whole answer, to mend a record the topic did not bring |
+| A record reaches its own expiry | drops it then, waiting for nothing: its routes and its link go. A record is used no longer than its expiry, so a host that withholds a newer record holds a gateway back only that long |
+| No host answers while running | runs on the records it holds until each expires |
+
+A record is replaced by one of a higher sequence under the same name (the
+member for a grant, the gateway for a route record) and withdrawn by one of
+a higher sequence that has already expired.
+
+### The table swap
+
+A change builds a whole new forwarding table and puts it in force at once:
+every packet is judged by one table, never by parts of two. A flow keeps
+its gateway across a swap.
+
+| Gateway | Its link |
+|---|---|
+| named by the old table and the new | not touched: the same stream, the same keys, no packet lost. A record that was only issued again, with a new sequence and expiry, changes nothing on the link. New locators are used the next time the link is opened |
+| named by the new table only | a link is made (`links_added`) |
+| named by the old table only (withdrawn or expired) | its link ends, its keys are destroyed and its routes leave the routing table (`links_removed`) |
+
+A gateway whose own grant ends keeps running and carries nothing until a
+newer grant arrives. Its links end with the grant.
+
+### What is kept on disk
+
+`state/records/` holds one file a record name: the highest sequence taken
+for the name and the hash of that record, and the record's carrier while it
+is in force. A lower sequence is refused, and so is a different record
+under the sequence held, across restarts. Two different records under one
+name and one sequence can only come from their signer: the one seen first
+is kept, the other is refused, and the gateway says `CONFLICT` on stderr
+(`records_conflicts`). A file that does not read stops the network from
+starting until an operator has looked.
+
+### Not read yet
+
+| Record | Today |
+|---|---|
+| A route record whose authority is peering | kept and counted (`records_routes_by_peering`), not installed |
+| The network record | kept and counted. Its size limit, period and clear topic choice are not applied: `mtu`, `link.period` and `allow_clear_topic` are still set at each gateway |
+| A peering record | kept, so that a route by peering can be named |
 
 ## The static file
 
@@ -450,15 +527,33 @@ One JSON line per network. Each counter is one cause.
 | `link_*`, `topic_refused_*` | the link's and the topic checker's own refusals, summed over the network's links |
 | `topic_wrong_net`, `topic_framing` | a delivery record under another name, or one that did not parse |
 | `route_errors` | the table could not be set |
+| `records_refused_host_<reason>`, `records_refused_topic_<reason>`, `records_refused_disk_<reason>` | a record refused, by where it came from and why. The reasons are the check's own: `lower_sequence`, `different_record`, `bad_signature`, `wrong_signer`, `not_owner`, `no_authority`, `no_peering`, `other_network`, `signer_mismatch`, `unknown_kind`, `form`, `invalid_field`, `unavailable`, and `stamp_<reason>` for a stamp the verifier refuses. A host that is behind another shows as `records_refused_host_lower_sequence` |
+| `records_conflicts` | two different records under one name and one sequence |
+| `records_host_errors`, `records_disk_errors` | a host that did not answer, or not to the end; a floor or a record that could not be written |
+| `link_errors` | a link a new table named that could not be made |
 
 `out_unicast`, `out_topic`, `in_packets`, `in_delivered`, `links`,
 `links_up` and `stamps_left` count what went well.
+
+A network on records also counts `records_taken_<source>` and
+`records_same_<source>` (records taken, and records it already held, by
+`host`, `topic` and `disk`), `records_withdrawn`, `records_expired`,
+`records_polls`, `control_records` (delivery records of the control topic),
+`table_swaps`, `links_added` and `links_removed`. Its gauges are
+`records_generation` (the number of tables built: it goes up by one at each
+swap), `records_last_answer` (when a host last answered, in unix seconds; 0
+is never), and the records in force by kind: `records_grants`,
+`records_routes`, `records_routes_waiting` (a route whose grant is not in
+force), `records_routes_by_peering`, `records_network`, `records_peerings`,
+and `records_names` (names held, floors included).
 
 ## Limits today
 
 | Limit | Why |
 |---|---|
-| The static file is read once at start | a new file needs a restart; a network stops itself when its file or the gateway's grant ends |
+| The static file is read once at start | a new file needs a restart; a network stops itself when its file or the gateway's grant ends. A network on [records](#records) follows them while it runs |
+| A network on records that is not granted at start is skipped | it starts again only with the gateway, on a restart |
+| A link past the meter's bound is not made | with `meter.listen`, a gateway a new table names gets no link when the meter already holds its most (`link_errors`) |
 | A network that cannot be attached at start ends the gateway | only files that do not check are skipped; a device, VRF or listener that cannot be opened is an error for the whole start |
 | A network that stopped alone stays down | it starts again only with the gateway, on a restart |
 | The line of openings to verify is not shared out by source | one source that knows the name of a gateway this one answers can fill the 64 places, and others are then ended unchecked until it empties (`link_check_busy`) |
@@ -470,7 +565,7 @@ One JSON line per network. Each counter is one cause.
 | The end that opens pays for every stream | one stamp for each stream that connects and is not answered: three at `link.retry`, then at a wait that doubles up to 5 minutes, about 300 a day; two for a stream that is answered |
 | A silent `plane.deliver` connection is closed after 10 minutes | the sender opens a new one; this gateway's own `plane.copies` do so before they write |
 | A killed gateway leaves its VRF and, until it starts again, its VLAN sub-interface | the next start takes both over; the VRF then stays after a clean stop |
-| The owner signs the whole table | envelope kinds 2 and 3 (one grant, one route signed on its own) are named and not read |
+| In a static file the owner signs the whole table | single grants and route records are read by a network on [records](#records) only |
 | Only evidence kind 1 gives anything | kinds 2 and 3 are carried in the format and checked by nothing |
 | A group sent by a host behind a VLAN sub-interface does not reach the network | the kernel forwards a group only where multicast routing is set up between the sub-interface and the data device, and the gateway sets none up. Hosts on the TUN attachment send groups; a site that needs groups from a VLAN runs its own multicast routing there |
 | IPv6 only | an IPv4 prefix is good in the file and carries nothing |

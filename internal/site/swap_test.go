@@ -64,8 +64,12 @@ func TestSwap(t *testing.T) {
 	streams, offers := a.n.Counters.LinkStreams.Load(), pb.g.Counters.Offers.Load()
 	before := a.n.Snapshot()
 
-	// A steady stream from a to b, across the swaps.
+	// A steady stream from a to b, across the swaps: one batch at a time
+	// (a batch costs the test's sheet a stamp), each sent when the one
+	// before it has arrived, so the stream goes as fast as the link does
+	// and a packet that is lost stops it.
 	var sent atomic.Uint64
+	var lost atomic.Bool
 	stop, done := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(done)
@@ -75,15 +79,19 @@ func TestSwap(t *testing.T) {
 				return
 			default:
 			}
-			// One batch at a time: a batch costs the test's sheet a stamp.
 			for range DefaultBatch {
 				a.n.Out(udp("2001:db8:a::10", "2001:db8:b::10", uint16(2000+i%16), 100))
 				sent.Add(1)
 			}
-			time.Sleep(20 * time.Millisecond)
+			for end := time.Now().Add(20 * time.Second); b.n.Counters.InDelivered.Load() < sent.Load(); time.Sleep(time.Millisecond) {
+				if time.Now().After(end) {
+					lost.Store(true)
+					return
+				}
+			}
 		}
 	}()
-	wait(t, "the stream to cross", func() bool { return b.n.Counters.InDelivered.Load() > 80 })
+	wait(t, "the stream to cross", func() bool { return b.n.Counters.InDelivered.Load() >= 5*DefaultBatch })
 
 	newTable := func(g *gw) *fwd.Table {
 		ft, err := fwd.New(second, g.id, 7, time.Now())
@@ -101,18 +109,13 @@ func TestSwap(t *testing.T) {
 	})
 	// Swapped again with nothing changed, as a record issued again does.
 	a.n.Swap(newTable(a))
-	wait(t, "the stream to cross after the swaps", func() bool { return sent.Load() > 600 })
+	crossed := sent.Load()
+	wait(t, "the stream to cross after the swaps", func() bool { return lost.Load() || sent.Load() >= crossed+10*DefaultBatch })
 	close(stop)
 	<-done
-	for i := 0; b.n.Counters.InDelivered.Load() < sent.Load(); i++ {
-		if i == 500 {
-			t.Fatalf("the stream lost packets: sent %d\na: %v\nb: %v", sent.Load(), a.n.Snapshot(), b.n.Snapshot())
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	time.Sleep(50 * time.Millisecond)
-	if got, want := b.n.Counters.InDelivered.Load(), sent.Load(); got != want || a.n.Counters.OutUnicast.Load() != want {
-		t.Fatalf("the stream lost packets across the swap: sent %d, sealed %d, delivered %d", want, a.n.Counters.OutUnicast.Load(), got)
+	if got, want := b.n.Counters.InDelivered.Load(), sent.Load(); lost.Load() || got != want || a.n.Counters.OutUnicast.Load() != want {
+		t.Fatalf("the stream lost packets across the swap: sent %d, sealed %d, delivered %d\na: %v\nb: %v",
+			want, a.n.Counters.OutUnicast.Load(), got, a.n.Snapshot(), b.n.Snapshot())
 	}
 
 	// The link with b is the one it was.

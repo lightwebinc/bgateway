@@ -9,9 +9,12 @@
 //	bgw-site grants show   -in FILE
 //	bgw-site grants verify -in FILE -topic NAME -topic-proof FILE -headers FILE
 //
-// A network is a provable topic. Its owner signs a static file of member
-// grants and route records (grants sign); every gateway of the network
-// reads it at start. Packets for a destination a route names go straight
+// A network is a provable topic. Its member grants and route records come
+// from one of two sources. The owner signs a static file of them (grants
+// sign) that every gateway of the network reads at start; or they are
+// single signed records that overlay hosts hold, which a gateway reads at
+// start and follows while it runs, from those hosts and from the network's
+// control topic ("records" in the configuration). Packets for a destination a route names go straight
 // to that route's gateway on a sealed link; with "allow_clear_topic", every
 // other packet goes to the network's topic. The plane names a topic in at
 // most 64 bytes and a provable name is longer, so a network on the topic

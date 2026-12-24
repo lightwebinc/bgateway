@@ -130,7 +130,7 @@ func (s *Source) keep(n vrec.Name) error {
 	if err != nil {
 		return err
 	}
-	defer d.Close()
+	defer func() { _ = d.Close() }()
 	return d.Sync()
 }
 
