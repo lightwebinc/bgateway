@@ -444,3 +444,159 @@ func TestMarker(t *testing.T) {
 		t.Fatal("a read-only memory wrote its marker")
 	}
 }
+
+// flaky is a spend source over the world that can be made to fail. As a
+// node does, it hands over the spender of a "spent" with its proof.
+type flaky struct {
+	w   *borgtest.World
+	err error
+}
+
+func (f *flaky) Spend(ctx context.Context, o [borgrec.OriginLen]byte) (reader.Spend, error) {
+	if f.err != nil {
+		return reader.Spend{}, f.err
+	}
+	a, err := f.w.Spends().Spend(ctx, o)
+	if err == nil && a.Spent {
+		mined, _ := f.w.Held()
+		for _, tx := range mined {
+			if borgrec.Txid(tx) == a.Txid {
+				a.By = tx
+			}
+		}
+	}
+	return a, err
+}
+
+// An "unspent" is taken only when two spend sources answered: one source
+// alone, with the other down, does not renew the state in use.
+func TestUnspentNeedsTwoSources(t *testing.T) {
+	x := newWorld(t)
+	c := &clock{t: time.Unix(1_800_000_000, 0)}
+	one, other := &flaky{w: x.w}, &flaky{w: x.w}
+	open := func(need int) *Group {
+		g, err := New(Config{Hosts: func(string) []reader.Host { return []reader.Host{x.w.Host()} },
+			Spends: Agreed(need, one, other), Headers: x.w.Headers(), Timeout: 200 * time.Millisecond, Now: c.now, Logf: t.Logf})
+		if err != nil {
+			t.Fatal(err)
+		}
+		g.Set(x.name, period)
+		return g
+	}
+	g := open(MinChain)
+	if err := g.Poll(ctx); err != nil {
+		t.Fatalf("two sources that answer: %v", err)
+	}
+	proved := g.Snapshot()["members_proven_at"]
+	other.err = errors.New("down")
+	c.t = c.t.Add(period - time.Minute)
+	if err := g.Poll(ctx); !errors.Is(err, ErrFewSources) {
+		t.Fatalf("one source's \"unspent\" with the other down: %v", err)
+	}
+	if got := g.Snapshot()["members_proven_at"]; got != proved {
+		t.Fatalf("the state was renewed on one source's word: proven at %d, was %d", got, proved)
+	}
+	c.t = c.t.Add(2 * time.Minute)
+	if g.Holds(key(borgtest.Alice), c.t) {
+		t.Fatal("a state one source alone stood behind outlived the bound")
+	}
+	// The operator's word that one source is all there is.
+	if err := open(1).Poll(ctx); err != nil {
+		t.Fatalf("one source where one is allowed: %v", err)
+	}
+	other.err = nil
+	if err := g.Poll(ctx); err != nil || !g.Holds(key(borgtest.Alice), c.t) {
+		t.Fatalf("both sources again: %v", err)
+	}
+}
+
+// slow is a host whose answer takes time on the test's clock.
+type slow struct {
+	reader.Host
+	c    *clock
+	took time.Duration
+}
+
+func (s *slow) Chain(ctx context.Context, hall string, origin [borgrec.OriginLen]byte) ([]*transaction.Transaction, error) {
+	s.c.t = s.c.t.Add(s.took)
+	return s.Host.Chain(ctx, hall, origin)
+}
+
+// A state is as old as the start of the read that proved it: what a
+// source said was true no later than when it was asked.
+func TestProvenAtReadStart(t *testing.T) {
+	x := newWorld(t)
+	c := &clock{t: time.Unix(1_800_000_000, 0)}
+	began := c.t
+	g := x.group(t, "", c, &slow{Host: x.w.Host(), c: c, took: 10 * time.Minute})
+	if err := g.Poll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := g.Snapshot()["members_proven_at"]; got != uint64(began.Unix()) { //nolint:gosec // a test's time
+		t.Fatalf("proven at %d, want the start of the read %d", got, began.Unix())
+	}
+	if g.Holds(key(borgtest.Alice), began.Add(period+time.Second)) {
+		t.Fatal("the bound was counted from the end of the read")
+	}
+}
+
+// How often the group is read must fit the period, and follows a period
+// that changes while the gateway runs.
+func TestEveryFitsPeriod(t *testing.T) {
+	for _, c := range []struct {
+		every, timeout, period time.Duration
+		fits                   bool
+	}{
+		{0, 0, time.Hour, true},
+		{0, 0, 91 * time.Second, true},
+		{0, 0, 90 * time.Second, false}, // 30 s and twice 30 s: the period itself
+		{0, 0, time.Minute, false},
+		{time.Second, 0, 62 * time.Second, true},
+		{time.Second, 0, 61 * time.Second, false},
+		{10 * time.Minute, time.Second, 10 * time.Minute, false},
+	} {
+		if err := Fits(c.every, c.timeout, c.period); (err == nil) != c.fits || (err != nil && !errors.Is(err, ErrConfig)) {
+			t.Errorf("every %s, timeout %s, period %s: %v", c.every, c.timeout, c.period, err)
+		}
+	}
+	x := newWorld(t)
+	var said []string
+	g, err := New(Config{Hosts: func(string) []reader.Host { return []reader.Host{x.w.Host()} }, Spends: x.w.Spends(), Headers: x.w.Headers(),
+		Every: time.Hour, Timeout: 200 * time.Millisecond, Logf: func(f string, _ ...any) { said = append(said, f) }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.Set(x.name, 2*time.Hour)
+	if g.interval() != time.Hour || len(said) != 0 {
+		t.Fatalf("a period the interval fits: every %s, said %v", g.interval(), said)
+	}
+	// The owner's next record: a period shorter than the interval.
+	g.Set(x.name, 10*time.Minute)
+	if want := (10*time.Minute - 400*time.Millisecond) / 2; g.interval() != want || len(said) != 1 {
+		t.Fatalf("a period the interval does not fit: every %s, want %s, said %v", g.interval(), want, said)
+	}
+	g.Set(x.name, 10*time.Minute)
+	if len(said) != 1 {
+		t.Fatal("the same period was reported twice")
+	}
+	// A period no read fits is read as often as allowed, and Run reads by
+	// the interval in force, not the one configured.
+	g.Set(x.name, 1500*time.Millisecond)
+	if g.interval() != MinEvery {
+		t.Fatalf("every %s under a period of 1.5 s", g.interval())
+	}
+	rctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() { defer close(done); g.Run(rctx) }()
+	for end := time.Now().Add(10 * time.Second); g.Snapshot()["members_reads"] == 0; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("the group was not read at the interval the period needs")
+		}
+	}
+	cancel()
+	<-done
+	g.Set(x.name, 2*time.Hour)
+	if g.interval() != time.Hour {
+		t.Fatal("the configured interval did not come back with a period it fits")
+	}
+}

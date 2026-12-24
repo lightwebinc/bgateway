@@ -195,6 +195,7 @@ func TestGroupFromNodes(t *testing.T) {
 		}
 		n := &network{Name: "blue", State: dir}
 		n.Members.Hosts, n.Members.AllowOneHost = []string{host.URL}, true
+		n.Members.AllowOneChain = len(nodes) == 1
 		for _, nd := range nodes {
 			n.Members.Chain = append(n.Members.Chain, "asset:"+nd.srv.URL)
 		}
@@ -271,20 +272,46 @@ func TestGroupFromNodes(t *testing.T) {
 	c.mu.Unlock()
 
 	// A node that stalls is given its own time for one question and then
-	// passed over: the node after it answers.
+	// passed over: the nodes after it answer.
 	stalled := newNode(t, c)
 	stalled.stall = true
-	n := &network{Name: "blue", State: t.TempDir()}
-	n.Members.Hosts, n.Members.AllowOneHost = []string{host.URL}, true
-	n.Members.Chain = []string{"asset:" + stalled.srv.URL, "asset:" + honest.srv.URL}
-	gs, err := openGroupWith(n, c, false, t.Logf, 100*time.Millisecond)
-	if err != nil {
-		t.Fatal(err)
+	beside := func(one bool, nodes ...*node) *members.Group {
+		t.Helper()
+		n := &network{Name: "blue", State: t.TempDir()}
+		n.Members.Hosts, n.Members.AllowOneHost, n.Members.AllowOneChain = []string{host.URL}, true, one
+		for _, nd := range nodes {
+			n.Members.Chain = append(n.Members.Chain, "asset:"+nd.srv.URL)
+		}
+		g, err := openGroupWith(n, c, false, t.Logf, 100*time.Millisecond)
+		if err != nil {
+			t.Fatal(err)
+		}
+		g.Set(name, time.Hour)
+		return g
 	}
-	gs.Set(name, time.Hour)
+	// One node's "unspent" is not taken while the other does not answer:
+	// the read fails, whether the one that answers lies or not.
+	for _, answers := range []*node{honest, liar} {
+		g := beside(false, stalled, answers)
+		if err := g.Poll(context.Background()); !errors.Is(err, members.ErrFewSources) {
+			t.Fatalf("one node's \"unspent\" beside a stalled node: %v", err)
+		}
+		if g.Holds(key(borgtest.Alice), now) {
+			t.Fatal("a group was proven on one node's word")
+		}
+	}
+	// Under the operator's word that one node is enough it is taken.
+	if err := beside(true, stalled, honest).Poll(context.Background()); err != nil {
+		t.Fatalf("a stalled node and an honest one, one allowed: %v", err)
+	}
+	second := newNode(t, c)
+	c.mu.Lock()
+	stalled.asked = 0
+	c.mu.Unlock()
+	gs := beside(false, stalled, honest, second)
 	start := time.Now()
 	if err := gs.Poll(context.Background()); err != nil {
-		t.Fatalf("a stalled node and an honest one: %v", err)
+		t.Fatalf("a stalled node and two honest ones: %v", err)
 	}
 	c.mu.Lock()
 	asked := stalled.asked

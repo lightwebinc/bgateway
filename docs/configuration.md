@@ -525,7 +525,7 @@ set (`interest.upstreams`, `interest.key_file`, `interest.bind`,
 
 A network on records reads the borg group its network record names when
 `members.hosts` is set (`members.hosts`, `members.allow_one_host`,
-`members.chain`, `members.every`, `members.reset_floor`): a key is then a member only with a live
+`members.chain`, `members.allow_one_chain`, `members.every`, `members.reset_floor`): a key is then a member only with a live
 grant and a place in the group. Without it every key with a live grant is
 a member: [site.md](site.md#members).
 

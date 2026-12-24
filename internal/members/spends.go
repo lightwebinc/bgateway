@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/lightwebinc/borg/borgrec"
+	"github.com/lightwebinc/borg/nodespend"
 	"github.com/lightwebinc/borg/reader"
 )
 
@@ -45,4 +47,63 @@ func (b *bounded) Spend(ctx context.Context, o [borgrec.OriginLen]byte) (reader.
 		return reader.Spend{}, fmt.Errorf("%w: %w", ErrResting, err)
 	}
 	return a, err
+}
+
+// ErrFewSources is an "unspent" that too few spend sources stood behind.
+var ErrFewSources = errors.New("members: too few spend sources answered for an \"unspent\" to be taken")
+
+// agreed is several spend sources as one, with a count of those that
+// answered the question in hand.
+type agreed struct {
+	all  nodespend.Spenders
+	need int
+	mu   sync.Mutex // one question at a time
+	n    int        // the sources that answered it
+}
+
+// tally is one source of agreed: it notes that it answered.
+type tally struct {
+	s reader.Spends
+	q *agreed
+}
+
+func (t *tally) Spend(ctx context.Context, o [borgrec.OriginLen]byte) (reader.Spend, error) {
+	a, err := t.s.Spend(ctx, o)
+	// A "spent" that cannot be checked is no answer (nodespend.Spenders).
+	if err == nil && (!a.Spent || nodespend.Verifiable(a, o)) {
+		t.q.n++
+	}
+	return a, err
+}
+
+// Agreed is several spend sources as one. Which answer is taken is borg's
+// rule (nodespend.Spenders): a spend that is proven wins, and otherwise
+// the "unspent" as of the highest block. On top of it, an "unspent" is
+// taken only when at least need sources answered the question. A spend
+// needs no second source, since its proof is checked against the headers.
+// An "unspent" has no proof: it is the word of the source, and a source
+// that hides a spend shows an older state of the group as the current one.
+// So with need 2, one source that says "unspent" while the other fails or
+// is passed over is no answer, the read fails, and the state in use ages.
+func Agreed(need int, srcs ...reader.Spends) reader.Spends {
+	q := &agreed{need: need}
+	for _, s := range srcs {
+		q.all = append(q.all, &tally{s: s, q: q})
+	}
+	return q
+}
+
+// Spend implements reader.Spends.
+func (q *agreed) Spend(ctx context.Context, o [borgrec.OriginLen]byte) (reader.Spend, error) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.n = 0
+	a, err := q.all.Spend(ctx, o)
+	if err != nil || a.Spent {
+		return a, err
+	}
+	if q.n < q.need {
+		return reader.Spend{}, fmt.Errorf("%w: %d of %d", ErrFewSources, q.n, q.need)
+	}
+	return a, nil
 }

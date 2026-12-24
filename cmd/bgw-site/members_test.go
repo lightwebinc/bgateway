@@ -31,7 +31,7 @@ func TestMembersConfig(t *testing.T) {
 	}
 	with := func(n m, v m) m { n["members"] = v; return n }
 	two := []string{"https://borg-a.example", "https://borg-b.example"}
-	node := []string{"asset:http://node.example:8090"}
+	node := []string{"asset:http://node-a.example:8090", "asset:http://node-b.example:8090"}
 	c, err := load(with(base(), m{"hosts": two, "chain": node, "every": "10s"}))
 	if err != nil {
 		t.Fatalf("a members block: %v", err)
@@ -45,23 +45,28 @@ func TestMembersConfig(t *testing.T) {
 	if _, err := load(with(base(), m{"hosts": two[:1], "allow_one_host": true, "chain": node})); err != nil {
 		t.Fatalf("one host, allowed: %v", err)
 	}
+	if _, err := load(with(base(), m{"hosts": two, "chain": node[:1], "allow_one_chain": true})); err != nil {
+		t.Fatalf("one node, allowed: %v", err)
+	}
 	static := base()
 	delete(static, "records")
 	static["grants"] = "g"
 	for name, n := range map[string]m{
-		"one host":                   with(base(), m{"hosts": two[:1], "chain": node}),
-		"one host named twice":       with(base(), m{"hosts": []string{two[0], two[0] + "/"}, "chain": node}),
-		"a host that is no URL":      with(base(), m{"hosts": []string{"borg-a", two[1]}, "chain": node}),
-		"no chain view":              with(base(), m{"hosts": two}),
-		"a chain view of no node":    with(base(), m{"hosts": two, "chain": []string{"woc:main"}}),
-		"two backends in one view":   with(base(), m{"hosts": two, "chain": []string{node[0] + ",woc:main"}}),
-		"a chain view and no host":   with(base(), m{"chain": node}),
-		"read too often":             with(base(), m{"hosts": two, "chain": node, "every": "10ms"}),
-		"on a static file":           with(static, m{"hosts": two, "chain": node}),
-		"an unknown field":           with(base(), m{"hosts": two, "chain": node, "group": "x"}),
-		"more hosts than are asked":  with(base(), m{"hosts": strings.Fields(strings.Repeat("https://h.example ", 17)), "chain": node}),
-		"allow_one_host and no host": with(base(), m{"allow_one_host": true}),
-		"reset_floor and no host":    with(base(), m{"reset_floor": true}),
+		"one host":                    with(base(), m{"hosts": two[:1], "chain": node}),
+		"one host named twice":        with(base(), m{"hosts": []string{two[0], two[0] + "/"}, "chain": node}),
+		"a host that is no URL":       with(base(), m{"hosts": []string{"borg-a", two[1]}, "chain": node}),
+		"no chain view":               with(base(), m{"hosts": two}),
+		"one node":                    with(base(), m{"hosts": two, "chain": node[:1]}),
+		"allow_one_chain and no host": with(base(), m{"allow_one_chain": true}),
+		"a chain view of no node":     with(base(), m{"hosts": two, "chain": []string{"woc:main", node[1]}}),
+		"two backends in one view":    with(base(), m{"hosts": two, "chain": []string{node[0] + ",woc:main", node[1]}}),
+		"a chain view and no host":    with(base(), m{"chain": node}),
+		"read too often":              with(base(), m{"hosts": two, "chain": node, "every": "10ms"}),
+		"on a static file":            with(static, m{"hosts": two, "chain": node}),
+		"an unknown field":            with(base(), m{"hosts": two, "chain": node, "group": "x"}),
+		"more hosts than are asked":   with(base(), m{"hosts": strings.Fields(strings.Repeat("https://h.example ", 17)), "chain": node}),
+		"allow_one_host and no host":  with(base(), m{"allow_one_host": true}),
+		"reset_floor and no host":     with(base(), m{"reset_floor": true}),
 	} {
 		if _, err := load(n); err == nil {
 			t.Errorf("%s: loaded", name)
@@ -73,7 +78,7 @@ func TestMembersConfig(t *testing.T) {
 func TestOpenGroup(t *testing.T) {
 	n := &network{Name: "blue", State: t.TempDir()}
 	n.Members.Hosts = []string{"https://borg-a.example", "https://borg-b.example"}
-	n.Members.Chain = []string{"asset:http://node.example:8090"}
+	n.Members.Chain = []string{"asset:http://node-a.example:8090", "asset:http://node-b.example:8090"}
 	tracker := chain.File(lab.NewHeaderStore())
 	g, err := openGroup(n, tracker, true, t.Logf)
 	if err != nil {
@@ -88,7 +93,7 @@ func TestOpenGroup(t *testing.T) {
 	}
 	// A group is read against block hashes, which bare routes do not
 	// give.
-	n.Members.Chain = []string{"asset:http://node.example:8090"}
+	n.Members.Chain = []string{"asset:http://node-a.example:8090", "asset:http://node-b.example:8090"}
 	bare, err := chain.Open([]string{"http://127.0.0.1:8090"}, "regtest", nil)
 	if err != nil {
 		t.Fatal(err)

@@ -47,6 +47,9 @@ const (
 	// MinHosts and MaxHosts bound the hosts named.
 	MinHosts = records.MinHosts
 	MaxHosts = records.MaxHosts
+	// MinChain is the fewest spend sources that must answer for an
+	// "unspent" to be taken (Agreed).
+	MinChain = 2
 )
 
 // ErrConfig is a configuration that cannot be used.
@@ -91,6 +94,34 @@ type Config struct {
 	Logf func(format string, args ...any)
 }
 
+// Fits reports whether a group read every every, with timeout for each of
+// a read's two waits (zero is the default of each), keeps a state in use
+// through a period in which every read succeeds. A state is used for one
+// period from when the read that proved it began. The next read begins
+// every later and may take two timeouts (the hosts' first answers, then
+// the rest), so it must be that every + 2 x timeout < period: otherwise
+// the state in use runs out between two good reads and, for a moment,
+// nobody is a member.
+func Fits(every, timeout, period time.Duration) error {
+	if every == 0 {
+		every = DefaultEvery
+	}
+	if timeout <= 0 {
+		timeout = DefaultTimeout
+	}
+	if every+2*timeout >= period {
+		return fmt.Errorf("%w: the group is read every %s and a read may take %s, which is not within the network's period %s: a proven state would run out between two reads", ErrConfig, every, 2*timeout, period)
+	}
+	return nil
+}
+
+// safeEvery is how often to read under a period the configured interval
+// does not fit: half of what the period leaves after a read's own time,
+// and no less than MinEvery.
+func safeEvery(timeout, period time.Duration) time.Duration {
+	return max((period-2*timeout)/2, MinEvery)
+}
+
 // proven is a group state that a read proved.
 type proven struct {
 	name  Name
@@ -110,6 +141,7 @@ type Group struct {
 	mu     sync.Mutex
 	name   Name
 	maxAge time.Duration
+	every  time.Duration // how often Run reads, under the period in force
 	last   *proven
 	failed bool // the last read failed, and was logged
 
@@ -141,7 +173,7 @@ func New(cfg Config) (*Group, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Group{cfg: cfg, mem: mem,
+	return &Group{cfg: cfg, mem: mem, every: cfg.Every,
 		rd: &reader.Reader{Spends: cfg.Spends, Headers: cfg.Headers, Memory: mem, Now: cfg.Now}}, nil
 }
 
@@ -155,6 +187,24 @@ func (g *Group) Set(n Name, maxAge time.Duration) {
 	if g.last != nil && g.last.name != n {
 		g.last = nil
 	}
+	// The period is the owner's and may change while the gateway runs. A
+	// period the configured interval does not fit is not a reason to stop
+	// reading: the group is read as often as the period needs.
+	every := g.cfg.Every
+	if Fits(every, g.cfg.Timeout, maxAge) != nil {
+		every = safeEvery(g.cfg.Timeout, maxAge)
+		if every != g.every {
+			g.cfg.Logf("members: THE NETWORK'S PERIOD %s IS TOO SHORT FOR READING THE GROUP EVERY %s (a read may take %s): it is read every %s instead. Set \"members.every\" to fit the period", maxAge, g.cfg.Every, 2*g.cfg.Timeout, every)
+		}
+	}
+	g.every = every
+}
+
+// interval is how often Run reads now.
+func (g *Group) interval() time.Duration {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.every
 }
 
 // current is the proven state in use at now, or nil: none was proven, it
@@ -299,13 +349,14 @@ func (g *Group) Poll(ctx context.Context) error {
 	return nil
 }
 
-// Run reads the group every Every until ctx ends.
+// Run reads the group every Every, or as often as the period in force
+// needs (Set), until ctx ends.
 func (g *Group) Run(ctx context.Context) {
-	t := time.NewTicker(g.cfg.Every)
-	defer t.Stop()
 	for {
+		t := time.NewTimer(g.interval())
 		select {
 		case <-ctx.Done():
+			t.Stop()
 			return
 		case <-t.C:
 			_ = g.Poll(ctx)

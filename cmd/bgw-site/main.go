@@ -147,8 +147,11 @@ type network struct {
 		AllowOneHost bool     `json:"allow_one_host"`
 		// Chain are the chain views asked which transaction spent an
 		// output: each one node's asset API ("asset:http://node:8090").
-		Chain []string `json:"chain"`
-		Every dur      `json:"every"`
+		// An "unspent" is taken when two of them answer, or one with
+		// AllowOneChain.
+		Chain         []string `json:"chain"`
+		AllowOneChain bool     `json:"allow_one_chain"`
+		Every         dur      `json:"every"`
 		// ResetFloor lets the network start once with what it had seen
 		// of the group gone: the operator's word, to be taken out again.
 		ResetFloor bool `json:"reset_floor"`
@@ -336,12 +339,14 @@ func loadConfig(path string) (*config, error) {
 			return nil, fmt.Errorf(`%s: "records.hosts" names one host: name at least %d, from operators that are independent where there are any, or set "records.allow_one_host"`, who, records.MinHosts)
 		case time.Duration(n.Records.Every) != 0 && time.Duration(n.Records.Every) < records.MinEvery:
 			return nil, fmt.Errorf(`%s: "records.every" must be at least %s`, who, records.MinEvery)
-		case !n.readsGroup() && (n.Members.AllowOneHost || len(n.Members.Chain) > 0 || n.Members.Every != 0 || n.Members.ResetFloor):
+		case !n.readsGroup() && (n.Members.AllowOneHost || n.Members.AllowOneChain || len(n.Members.Chain) > 0 || n.Members.Every != 0 || n.Members.ResetFloor):
 			return nil, fmt.Errorf(`%s: "members" is set without "members.hosts"`, who)
 		case n.readsGroup() && !n.fromRecords():
 			return nil, fmt.Errorf(`%s: "members" is set on a network with a static file: the group is named by the network record, which only a network on records has`, who)
 		case n.readsGroup() && len(n.Members.Chain) == 0:
 			return nil, fmt.Errorf(`%s: "members.chain" is required: the group is read by following spends, which a node answers`, who)
+		case n.readsGroup() && len(n.Members.Chain) < members.MinChain && !n.Members.AllowOneChain:
+			return nil, fmt.Errorf(`%s: "members.chain" names one node: name at least %d, from operators that are independent where there are any, or set "members.allow_one_chain"`, who, members.MinChain)
 		case len(n.Members.Hosts) > members.MaxHosts || len(n.Members.Chain) > members.MaxHosts:
 			return nil, fmt.Errorf(`%s: at most %d "members.hosts" and "members.chain"`, who, members.MaxHosts)
 		case time.Duration(n.Members.Every) != 0 && time.Duration(n.Members.Every) < members.MinEvery:
@@ -578,7 +583,7 @@ func openGroupWith(n *network, tracker chain.Headers, check bool, logf func(stri
 	if err != nil {
 		return nil, err
 	}
-	var spends nodespend.Spenders
+	var spends []reader.Spends
 	for _, spec := range n.Members.Chain {
 		view, err := nodeapi.ParseChain(spec, nodeapi.ChainOptions{Headers: tracker})
 		if err != nil {
@@ -594,6 +599,12 @@ func openGroupWith(n *network, tracker chain.Headers, check bool, logf func(stri
 		src := &nodespend.Source{Spends: view, Tip: nodespend.AssetTip(node), Tx: view, Proofs: view}
 		spends = append(spends, members.Bounded(src, limit, members.DefaultEvery))
 	}
+	// An "unspent" is one node's word, so two must answer for it to be
+	// taken, unless the operator says one node is all there is.
+	need := members.MinChain
+	if n.Members.AllowOneChain {
+		need = 1
+	}
 	return members.New(members.Config{
 		Hosts: func(hall string) []reader.Host {
 			out := make([]reader.Host, len(clients))
@@ -602,7 +613,7 @@ func openGroupWith(n *network, tracker chain.Headers, check bool, logf func(stri
 			}
 			return out
 		},
-		Spends: spends, Headers: tracker, File: filepath.Join(n.State, membersFile), ReadOnly: check,
+		Spends: members.Agreed(need, spends...), Headers: tracker, File: filepath.Join(n.State, membersFile), ReadOnly: check,
 		Marker: filepath.Join(n.State, membersMarker), Reset: n.Members.ResetFloor,
 		Every: time.Duration(n.Members.Every), Logf: logf})
 }
@@ -769,6 +780,9 @@ func prepare(ctx context.Context, c *config, n *network, tracker chain.Headers, 
 			}
 			// A state of the group is used for one period at most: the
 			// time within which a key that was removed must be cut off.
+			if err := members.Fits(time.Duration(n.Members.Every), 0, r.settings.Period); err != nil {
+				return nil, fmt.Errorf(`"members.every": %w`, err)
+			}
 			r.grp.Set(groupOf(nr), r.settings.Period)
 			// A first read that fails stops nothing but the topic: no key
 			// is a member until the group is proven.
