@@ -1478,6 +1478,21 @@ func TestHop(t *testing.T) {
 	}
 	wait(t, "the hop carrier", func() bool { mu.Lock(); defer mu.Unlock(); return len(got) == 1 })
 	wait(t, "the skipped one", func() bool { return a.g.Counters.Skipped.Load() == 1 })
+	// A hop carrier under a suite other than the link's is skipped, not
+	// opened.
+	skipped, unopened := b.g.Counters.Skipped.Load(), b.g.Counters.Unopened.Load()
+	a.g.mu.Lock()
+	seq, gen := a.g.next(), a.g.gen
+	a.g.mu.Unlock()
+	ref := make([]byte, record.KeyRefSuite2)
+	ref[19] = 1
+	if err := a.g.mint(ctx, &record.Batch{Seq: seq, Type: record.TypeHop, Suite: record.SuiteTopic, KeyRef: ref, Body: make([]byte, 160)}, gen); err != nil {
+		t.Fatal(err)
+	}
+	wait(t, "the skipped hop carrier", func() bool { return b.g.Counters.Skipped.Load() == skipped+1 })
+	if b.g.Counters.Unopened.Load() != unopened {
+		t.Fatal("a hop carrier under the topic's suite was opened")
+	}
 	mu.Lock()
 	defer mu.Unlock()
 	if !bytes.Equal(got[0], body) || b.g.Counters.Hops.Load() != 1 || a.g.Counters.Hops.Load() != 0 || a.delivered()+b.delivered() != 0 {

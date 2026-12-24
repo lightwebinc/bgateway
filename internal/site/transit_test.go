@@ -7,11 +7,14 @@ import (
 	"testing"
 	"time"
 
+	bcarrier "github.com/lightwebinc/bcommon/carrier"
 	"github.com/lightwebinc/bcommon/goldentest"
 	"github.com/lightwebinc/bcommon/postage"
 	"github.com/lightwebinc/shard-common/objfmt"
 
+	"github.com/lightwebinc/bgateway/internal/fwd"
 	"github.com/lightwebinc/bgateway/internal/grants"
+	"github.com/lightwebinc/bgateway/internal/link"
 	"github.com/lightwebinc/bgateway/internal/record"
 	"github.com/lightwebinc/bgateway/internal/stamp"
 	"github.com/lightwebinc/bgateway/internal/transit"
@@ -147,11 +150,13 @@ func TestTransitHopLimit(t *testing.T) {
 // there: each checks that the carrier's publisher is the origin.
 func TestTransitForgedOrigin(t *testing.T) {
 	w, a, b, st, tab := transitWorld(t, 0xb0)
+	// Every gateway is made before anything runs: making one adds a root
+	// to the headers the others read.
+	other := w.gateway(0xbf, "tm_site_e2e")
 	s := w.station(st, nil, a, b)
 	w.startVia(a, tab, st, 0)
 	w.startVia(b, tab, st, 0)
 	wait(t, "the hop links", func() bool { return a.n.hops.Up(st.id) && s.Up(b.id) })
-	other := w.gateway(0xbf, "tm_site_e2e")
 	_, car := a.frames(t, offer(a, b.id, time.Now()))
 	forged := hopBody(t, &record.Hop{Limit: 4, Origin: other.id, Destination: b.id, Previous: other.id, Stream: 7, Kind: record.HopCarrier, Object: car})
 	if err := a.n.hops.Send(context.Background(), st.id, forged); err != nil {
@@ -185,7 +190,6 @@ func TestTransitLoop(t *testing.T) {
 		t.Fatal(err)
 	}
 	wait(t, "the station's refusal", func() bool { return s.Counters.RefusedLoop.Load() >= 1 })
-	t.Logf("station: %v", s.Snapshot())
 	if s.Counters.Forwarded.Load() != 0 {
 		t.Fatal("the station forwarded a loop")
 	}
@@ -203,4 +207,353 @@ func hopBody(t *testing.T, h *record.Hop) []byte {
 		t.Fatal(err)
 	}
 	return b
+}
+
+// stationOf runs a station on g's link listener with the neighbors given.
+func (w *world) stationOf(g *gw, ns ...transit.StationNeighbor) *transit.Station {
+	w.t.Helper()
+	s, err := transit.NewStation(transit.StationConfig{
+		Links: transit.Config{Wallet: g.w, Originator: orig, Identity: g.id, Verifier: w.verifier(g), Stamps: g.st, Retry: time.Second},
+		Origin: &postage.Verifier{Headers: w.tr, MaxBytes: stamp.MaxProof,
+			Policy: postage.Policy{MinValue: 1, MaxAge: 144, MinConf: 1, Seen: &memSeen{m: map[postage.Outpoint][32]byte{}}}},
+		Neighbors: ns})
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	go s.Run(ctx, g.ll)
+	w.t.Cleanup(func() { cancel(); s.Close() })
+	return s
+}
+
+// neighbor is g as a station's neighbor that opens the hop link itself.
+func neighbor(g *gw, reach ...*gw) transit.StationNeighbor {
+	n := transit.StationNeighbor{Neighbor: transit.Neighbor{Key: g.id, Network: objfmt.TopicID(transitTopic)}}
+	for _, r := range reach {
+		n.Reach = append(n.Reach, r.id)
+	}
+	return n
+}
+
+// dialed is the station st as a neighbor another station opens the hop
+// link to.
+func dialed(st *gw, reach ...*gw) transit.StationNeighbor {
+	n := neighbor(st, reach...)
+	n.Locators = []fwd.Locator{{Addr: st.locator(), Priority: 1, Weight: 1}}
+	return n
+}
+
+// raw is an end with hop links of its own and no network: it sends what a
+// test makes and keeps what it is sent.
+type raw struct {
+	g   *gw
+	ls  *transit.Links
+	mu  sync.Mutex
+	got []record.Hop
+}
+
+func (w *world) raw(g *gw, stations ...*gw) *raw {
+	w.t.Helper()
+	r := &raw{g: g}
+	ls, err := transit.New(transit.Config{Wallet: g.w, Originator: orig, Identity: g.id, Verifier: w.verifier(g), Stamps: g.st, Retry: time.Second,
+		Hop: func(_ [33]byte, body []byte) {
+			h, err := record.ParseHop(body)
+			if err != nil {
+				return
+			}
+			h.Object = bytes.Clone(h.Object)
+			r.mu.Lock()
+			r.got = append(r.got, h)
+			r.mu.Unlock()
+		}})
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	var ns []transit.Neighbor
+	for _, st := range stations {
+		ns = append(ns, transit.Neighbor{Key: st.id, Network: objfmt.TopicID(transitTopic), Locators: []fwd.Locator{{Addr: st.locator(), Priority: 1, Weight: 1}}})
+	}
+	if err := ls.Set(ns); err != nil {
+		w.t.Fatal(err)
+	}
+	r.ls = ls
+	ctx, cancel := context.WithCancel(context.Background())
+	go ls.Run(ctx, nil)
+	w.t.Cleanup(func() { cancel(); ls.Close() })
+	return r
+}
+
+func (r *raw) send(t *testing.T, to *gw, h record.Hop) {
+	t.Helper()
+	if err := r.ls.Send(context.Background(), to.id, hopBody(t, &h)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (r *raw) took() []record.Hop {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]record.Hop(nil), r.got...)
+}
+
+// mint is a carrier of signer's wallet, naming pub as its publisher, on
+// the stamp st: what a link mints when signer and pub are one.
+func mint(t *testing.T, signer *gw, pub [33]byte, st link.Stamp, r *record.Batch) []byte {
+	t.Helper()
+	r.Publisher, r.SheetKey = pub, st.Key
+	r.Created = uint64(time.Now().UnixMicro()) //nolint:gosec // a test time
+	payload, err := r.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := bcarrier.Mint(context.Background(), signer.w, orig, stamp.Params(st.Key), payload, st.Sheet, st.Vout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c.Bytes()
+}
+
+func nextStamp(t *testing.T, g *gw) (link.Stamp, []byte) {
+	t.Helper()
+	st, err := g.st.Next(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	sheet, err := st.Sheet.AtomicBEEF(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return st, sheet
+}
+
+// The station checks the origin's carrier in full on a sheet shown as the
+// origin's: a carrier signed by another key, one on another key's stamp, a
+// duplicate and a second carrier on one stamp are refused; a sheet goes on
+// only just before the first carrier on it that verifies, never alone; the
+// frames that go on are the station's own, one hop limit lower.
+func TestStationChecksOrigin(t *testing.T) {
+	w := &world{t: t, tr: &goldentest.Tracker{Roots: map[uint32]string{}, Tip: 1000}, height: 900}
+	a, b, x, st := w.gateway(0xd1, "tm_site_e2e"), w.gateway(0xd2, "tm_site_e2e"), w.gateway(0xd3, "tm_site_e2e"), w.gateway(0xd4, transitTopic)
+	s := w.stationOf(st, neighbor(a), neighbor(b))
+	ra, rb := w.raw(a, st), w.raw(b, st)
+	wait(t, "the hop links", func() bool { return s.Up(a.id) && s.Up(b.id) })
+	hop := func(stream uint64, kind uint8, obj []byte) record.Hop {
+		return record.Hop{Limit: 4, Origin: a.id, Destination: b.id, Previous: a.id, Stream: stream, Kind: kind, Object: obj}
+	}
+	stA, sheetA := nextStamp(t, a)
+	stX, sheetX := nextStamp(t, x)
+	// A sheet alone goes nowhere.
+	ra.send(t, st, hop(1, record.HopSheet, sheetA))
+	ra.send(t, st, hop(1, record.HopSheet, sheetX)) // x's, shown as a's
+	wait(t, "the sheets held", func() bool { return s.Counters.Sheets.Load() == 2 })
+	time.Sleep(200 * time.Millisecond)
+	if len(rb.took()) != 0 {
+		t.Fatal("a sheet went on alone")
+	}
+	refused := func(what string, c interface{ Load() uint64 }, want uint64) {
+		t.Helper()
+		wait(t, what, func() bool { return c.Load() == want })
+	}
+	// Signed by x on x's own stamp, naming a, with x's sheet shown as a's:
+	// everything a station can see says a, but for the signature and the
+	// stamp's key.
+	ra.send(t, st, hop(1, record.HopCarrier, mint(t, x, a.id, stX, offer(a, b.id, time.Now()))))
+	refused("a carrier signed by another key, on its stamp", &s.Counters.RefusedOrigin, 1)
+	// Bytes of a good carrier of a's changed in its signed part.
+	bent := mint(t, a, a.id, stA, offer(a, b.id, time.Now()))
+	for i := len(bent) - 40; i < len(bent); i++ {
+		bent[i] ^= 0x01
+	}
+	ra.send(t, st, hop(1, record.HopCarrier, bent))
+	refused("a carrier whose signature does not verify", &s.Counters.RefusedOrigin, 2)
+	if s.Counters.Forwarded.Load() != 0 || len(rb.took()) != 0 {
+		t.Fatal("the station forwarded a carrier that does not verify")
+	}
+	// The good one: the sheet, then the carrier.
+	stA, _ = nextStamp(t, a)
+	good := mint(t, a, a.id, stA, offer(a, b.id, time.Now()))
+	ra.send(t, st, hop(1, record.HopCarrier, good))
+	wait(t, "the sheet and the carrier at b", func() bool { return len(rb.took()) == 2 })
+	got := rb.took()
+	if got[0].Kind != record.HopSheet || !bytes.Equal(got[0].Object, sheetA) || got[1].Kind != record.HopCarrier || !bytes.Equal(got[1].Object, good) {
+		t.Fatalf("b took %+v", got)
+	}
+	for _, h := range got {
+		if h.Limit != 3 || h.Previous != a.id || h.Origin != a.id || h.Stream != 1 {
+			t.Fatalf("a frame sent on: limit %d, previous %x, stream %d", h.Limit, h.Previous[:4], h.Stream)
+		}
+	}
+	// Again: a duplicate. Another carrier on that stamp: a double use.
+	ra.send(t, st, hop(1, record.HopCarrier, good))
+	refused("a duplicate", &s.Counters.RefusedDuplicate, 1)
+	ra.send(t, st, hop(1, record.HopCarrier, mint(t, a, a.id, stA, offer(a, b.id, time.Now().Add(time.Second)))))
+	refused("a double use", &s.Counters.RefusedDoubleUse, 1)
+	if len(rb.took()) != 2 {
+		t.Fatalf("b took %d frames", len(rb.took()))
+	}
+	// A carrier of the origin's own hop link that names a station before
+	// it; one for the station itself; one naming the station before.
+	bad := hop(2, record.HopCarrier, good)
+	bad.Previous = x.id
+	ra.send(t, st, bad)
+	refused("an origin naming a station before it", &s.Counters.RefusedMalformed, 1)
+	self := hop(2, record.HopCarrier, good)
+	self.Destination = st.id
+	ra.send(t, st, self)
+	refused("a frame for the station", &s.Counters.RefusedLoop, 1)
+	if s.Counters.Forwarded.Load() != 2 {
+		t.Fatalf("forwarded %d", s.Counters.Forwarded.Load())
+	}
+}
+
+// Two stations in a row: each sends on a hop carrier of its own, the hop
+// limit one lower each time, naming the one it came from; a station whose
+// way on leads back to the one it came from refuses it as a loop.
+func TestStationPath(t *testing.T) {
+	w := &world{t: t, tr: &goldentest.Tracker{Roots: map[uint32]string{}, Tip: 1000}, height: 900}
+	a, b, t1, t2 := w.gateway(0xe1, "tm_site_e2e"), w.gateway(0xe2, "tm_site_e2e"), w.gateway(0xe3, transitTopic), w.gateway(0xe4, transitTopic)
+	t3, t4 := w.gateway(0xe5, transitTopic), w.gateway(0xe6, transitTopic)
+	// a - t1 - t2 - b.
+	s2 := w.stationOf(t2, neighbor(t1), neighbor(b))
+	s1 := w.stationOf(t1, neighbor(a), dialed(t2, b))
+	ra, rb := w.raw(a, t1), w.raw(b, t2)
+	// t4, a station played by the test, is t3's neighbor, and t3 reaches b
+	// through it.
+	s3 := w.stationOf(t3, neighbor(t4, b))
+	r4 := w.raw(t4, t3)
+	wait(t, "the hop links", func() bool { return s1.Up(a.id) && s1.Up(t2.id) && s2.Up(b.id) && s3.Up(t4.id) })
+	stA, sheet := nextStamp(t, a)
+	car := mint(t, a, a.id, stA, offer(a, b.id, time.Now()))
+	for _, k := range []uint8{record.HopSheet, record.HopCarrier} {
+		obj := sheet
+		if k == record.HopCarrier {
+			obj = car
+		}
+		ra.send(t, t1, record.Hop{Limit: 4, Origin: a.id, Destination: b.id, Previous: a.id, Stream: 1, Kind: k, Object: obj})
+	}
+	wait(t, "both frames at b", func() bool { return len(rb.took()) == 2 })
+	for _, h := range rb.took() {
+		if h.Limit != 2 || h.Previous != t1.id {
+			t.Fatalf("at b: limit %d, previous %x; want 2 and t1's", h.Limit, h.Previous[:4])
+		}
+	}
+	// Limit 2 from a crosses t1 and is refused at t2.
+	stB, sheetB := nextStamp(t, a)
+	car2 := mint(t, a, a.id, stB, offer(a, b.id, time.Now()))
+	ra.send(t, t1, record.Hop{Limit: 2, Origin: a.id, Destination: b.id, Previous: a.id, Stream: 2, Kind: record.HopSheet, Object: sheetB})
+	ra.send(t, t1, record.Hop{Limit: 2, Origin: a.id, Destination: b.id, Previous: a.id, Stream: 2, Kind: record.HopCarrier, Object: car2})
+	wait(t, "t2's refusal", func() bool { return s2.Counters.RefusedHops.Load() == 2 })
+	// From t4, as passed on by it, for b: t3's way on is back to t4.
+	r4.send(t, t3, record.Hop{Limit: 3, Origin: a.id, Destination: b.id, Previous: a.id, Stream: 3, Kind: record.HopCarrier, Object: car})
+	wait(t, "t3's refusal", func() bool { return s3.Counters.RefusedLoop.Load() == 1 })
+	if s3.Counters.Forwarded.Load() != 0 {
+		t.Fatal("t3 sent a frame back where it came from")
+	}
+}
+
+// ends of a pair: lo opens their link, hi answers it.
+func loHi(a, b *gw) (lo, hi *gw) {
+	if bytes.Compare(a.id[:], b.id[:]) < 0 {
+		return a, b
+	}
+	return b, a
+}
+
+// What a gateway refuses of hop carriers itself, and that a stream through
+// transit holds an origin's slot only once its opening verified.
+func TestTransitDestination(t *testing.T) {
+	w, a, b, st, tab := transitWorld(t, 0x60)
+	other := w.gateway(0x6f, "tm_site_e2e")
+	unused := w.gateway(0x6e, transitTopic)
+	s := w.station(st, nil, a, b)
+	w.startVia(a, tab, st, 0)
+	w.startVia(b, tab, st, 0)
+	wait(t, "the hop links", func() bool { return s.Up(a.id) && s.Up(b.id) })
+	linked(t, a, b)
+	lo, hi := loHi(a, b)
+	sheet, car := lo.frames(t, offer(lo, hi.id, time.Now()))
+	in := func(g *gw, h record.Hop) { g.n.hopIn(st.id, hopBody(t, &h)) }
+	c := &hi.n.Counters
+	in(hi, record.Hop{Limit: 3, Origin: lo.id, Destination: other.id, Previous: lo.id, Stream: 5, Kind: record.HopSheet, Object: sheet})
+	if c.TransitNotOurs.Load() != 1 {
+		t.Fatal("a gateway took a frame for another")
+	}
+	in(hi, record.Hop{Limit: 3, Origin: other.id, Destination: hi.id, Previous: other.id, Stream: 5, Kind: record.HopSheet, Object: sheet})
+	if c.TransitStranger.Load() != 1 {
+		t.Fatal("a gateway took a frame of an origin with no route")
+	}
+	in(hi, record.Hop{Limit: 3, Origin: lo.id, Destination: hi.id, Previous: lo.id, Stream: 5, Kind: record.HopNeedSheet, Object: make([]byte, 32)})
+	if c.TransitStream.Load() != 1 {
+		t.Fatal("a request for a sheet opened a stream")
+	}
+	if lo.n.hopIn(st.id, hopBody(t, &record.Hop{Limit: 3, Origin: hi.id, Destination: lo.id, Previous: hi.id, Stream: 5, Kind: record.HopSheet, Object: sheet})); lo.n.Counters.TransitStream.Load() != 1 {
+		t.Fatal("the end that opens took a stream the other end started")
+	}
+	// A sheet alone opens nothing: it waits for its carrier.
+	hi.n.vmu.Lock()
+	streams := len(hi.n.vconns)
+	hi.n.vmu.Unlock()
+	in(hi, record.Hop{Limit: 3, Origin: lo.id, Destination: hi.id, Previous: lo.id, Stream: 6, Kind: record.HopSheet, Object: sheet})
+	hi.n.vmu.Lock()
+	if len(hi.n.vconns) != streams || len(hi.n.vpend) != 1 {
+		hi.n.vmu.Unlock()
+		t.Fatalf("a sheet alone: %d streams, %d waiting", len(hi.n.vconns), len(hi.n.vpend))
+	}
+	// The origin's slots full: a carrier opens no stream.
+	for i := hi.n.verifiedVia(lo.id); i < MaxStreamsVia; i++ {
+		k := streamKey{station: [33]byte{byte(i + 1)}, peer: lo.id, id: 1}
+		vc := hi.n.newVconn(k)
+		vc.verified = true
+		hi.n.vconns[k] = vc
+	}
+	streams = len(hi.n.vconns)
+	hi.n.vmu.Unlock()
+	before := c.TransitStream.Load()
+	in(hi, record.Hop{Limit: 3, Origin: lo.id, Destination: hi.id, Previous: lo.id, Stream: 6, Kind: record.HopCarrier, Object: car})
+	hi.n.vmu.Lock()
+	n := len(hi.n.vconns)
+	hi.n.vmu.Unlock()
+	if n != streams || c.TransitStream.Load() != before+1 {
+		t.Fatalf("past the origin's slots: %d streams, was %d", n, streams)
+	}
+	// No hop link to a station: no stream.
+	if _, err := lo.n.openVia(lo.peer(t), unused.id); err == nil {
+		t.Fatal("a stream through a station with no hop link up")
+	}
+}
+
+// One opening sent through two stations: the destination checks the
+// origin's stamp, so it takes the stream once and refuses the copy.
+func TestTransitTwoPaths(t *testing.T) {
+	w := &world{t: t, tr: &goldentest.Tracker{Roots: map[uint32]string{}, Tip: 1000}, height: 900}
+	a, b := loHi(w.gateway(0x71, "tm_site_e2e"), w.gateway(0x72, "tm_site_e2e"))
+	t1, t2 := w.gateway(0x73, transitTopic), w.gateway(0x74, transitTopic)
+	tab := viaRoutes(a, b, t1, "tm_site_e2e")
+	for i := range tab.Routes {
+		tab.Routes[i].Locators = append(tab.Routes[i].Locators,
+			grants.Locator{Addr: t2.locator(), Priority: 2, Weight: 1, Transport: grants.TransportLink, Via: t2.id})
+	}
+	s1, s2 := w.station(t1, nil, a, b), w.station(t2, nil, a, b)
+	ra := w.raw(a, t1, t2)
+	b.n = w.network(b, tab, false)
+	b.n.cfg.Transit = []TransitStation{{Key: t1.id, Network: objfmt.TopicID(transitTopic)}, {Key: t2.id, Network: objfmt.TopicID(transitTopic)}}
+	if err := b.n.newHops(); err != nil {
+		t.Fatal(err)
+	}
+	w.run(b)
+	wait(t, "the hop links", func() bool { return s1.Up(a.id) && s1.Up(b.id) && s2.Up(a.id) && s2.Up(b.id) })
+	sheet, car := a.frames(t, offer(a, b.id, time.Now()))
+	for _, st := range []*gw{t1, t2} {
+		ra.send(t, st, record.Hop{Limit: 4, Origin: a.id, Destination: b.id, Previous: a.id, Stream: 9, Kind: record.HopSheet, Object: sheet})
+		ra.send(t, st, record.Hop{Limit: 4, Origin: a.id, Destination: b.id, Previous: a.id, Stream: 9, Kind: record.HopCarrier, Object: car})
+	}
+	wait(t, "both copies judged", func() bool {
+		return b.n.Counters.TransitStreams.Load()+b.n.Counters.TransitUnverified.Load() == 2
+	})
+	if b.n.Counters.TransitStreams.Load() != 1 {
+		t.Fatalf("%d streams from one opening", b.n.Counters.TransitStreams.Load())
+	}
+	if s1.Counters.Forwarded.Load() != 2 || s2.Counters.Forwarded.Load() != 2 {
+		t.Fatal("a station did not send the opening on")
+	}
 }
