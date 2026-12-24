@@ -462,7 +462,7 @@ func (l *Links) accept(ctx context.Context, ln net.Listener) {
 			defer l.wg.Done()
 			defer l.cfg.Guard()
 			defer stop()
-			defer c.Close()
+			defer func() { _ = c.Close() }()
 			l.answer(ctx, c)
 		}()
 	}

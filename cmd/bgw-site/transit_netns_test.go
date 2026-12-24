@@ -210,7 +210,7 @@ func sniffHelper(dev, pattern, span string) error {
 	if err != nil {
 		return err
 	}
-	defer syscall.Close(fd)
+	defer func() { _ = syscall.Close(fd) }()
 	ifi, err := net.InterfaceByName(dev)
 	if err != nil {
 		return err
@@ -274,7 +274,7 @@ func forgeHelper(a []string) error {
 	if err != nil {
 		return err
 	}
-	defer seen.Close()
+	defer func() { _ = seen.Close() }()
 	stamps := h.Stamps()
 	defer stamps.Settle()
 	ls, err := transit.New(transit.Config{Wallet: h.Wallet(), Originator: realtree.Originator, Identity: id, Stamps: stamps,

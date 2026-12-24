@@ -217,12 +217,12 @@ func serveStation(ctx context.Context, c *config, check bool, stats time.Duratio
 	if err != nil {
 		return err
 	}
-	defer hopSeen.Close()
+	defer func() { _ = hopSeen.Close() }()
 	originSeen, err := postage.OpenLog(filepath.Join(s.State, "origin-stamps-used.log"))
 	if err != nil {
 		return err
 	}
-	defer originSeen.Close()
+	defer func() { _ = originSeen.Close() }()
 	for _, l := range []*postage.Log{hopSeen, originSeen} {
 		if _, err := forget(ctx, l, tracker, maxAge(c)); err != nil {
 			return fmt.Errorf("the record of stamps used: %w", err)

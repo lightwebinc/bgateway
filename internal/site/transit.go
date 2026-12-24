@@ -186,7 +186,7 @@ func (n *Network) hopIn(station [33]byte, body []byte) {
 		n.Counters.TransitStreams.Add(1)
 		run.spawn(func() {
 			defer n.guard()
-			defer vc.Close()
+			defer func() { _ = vc.Close() }()
 			n.answer(run.ctx, vc, func() {})
 		})
 	}
