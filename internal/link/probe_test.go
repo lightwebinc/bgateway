@@ -5,8 +5,11 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"fmt"
+	"io"
 	"net"
-	"sync/atomic"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -24,7 +27,51 @@ type probing struct {
 	network  [32]byte
 	ctx      context.Context
 	ra, rb   chan error
-	told     atomic.Int64 // times a was told its peer states no probe interval
+	ca, cb   net.Conn
+	logMu    sync.Mutex
+	logs     []string // what a's link was told
+}
+
+// said counts the lines a's link was told that hold what.
+func (p *probing) said(what string) int {
+	p.logMu.Lock()
+	defer p.logMu.Unlock()
+	n := 0
+	for _, l := range p.logs {
+		if strings.Contains(l, what) {
+			n++
+		}
+	}
+	return n
+}
+
+// link runs both ends over a new stream, and returns when both have taken
+// an offer more.
+func (p *probing) link(t *testing.T) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	accepted := make(chan net.Conn, 1)
+	go func() { c, _ := ln.Accept(); accepted <- c }()
+	if p.ca, err = net.Dial("tcp", ln.Addr().String()); err != nil {
+		t.Fatal(err)
+	}
+	p.cb = <-accepted
+	ca, cb := p.ca, p.cb
+	t.Cleanup(func() { _, _ = ca.Close(), cb.Close() })
+	a, b := p.a.g.Counters.Offers.Load(), p.b.g.Counters.Offers.Load()
+	go func() { p.ra <- p.a.g.Run(p.ctx, ca) }()
+	go func() { p.rb <- p.b.g.Run(p.ctx, cb) }()
+	wait(t, "both offers", func() bool { return p.a.g.Counters.Offers.Load() == a+1 && p.b.g.Counters.Offers.Load() == b+1 })
+}
+
+// unlink ends the stream and waits for both ends to leave it.
+func (p *probing) unlink() {
+	_, _ = p.ca.Close(), p.cb.Close()
+	_, _ = <-p.ra, <-p.rb
 }
 
 func probePair(t *testing.T, ia, ib time.Duration) *probing {
@@ -35,8 +82,15 @@ func probePair(t *testing.T, ia, ib time.Duration) *probing {
 	p := &probing{a: newEnd(t, c, 0x71, 40), b: newEnd(t, c, 0x72, 40), ctx: ctx,
 		network: sha256.Sum256([]byte("tm_lab_net")), ra: make(chan error, 1), rb: make(chan error, 1),
 		cka: &clock{t: time.Unix(1_800_000_000, 0)}, ckb: &clock{t: time.Unix(1_800_000_000, 0)}}
-	p.a.tune = func(c *Config) { c.Probe, c.NoProbe = ia, func() { p.told.Add(1) } }
-	p.b.tune = func(c *Config) { c.Probe = ib }
+	p.a.tune = func(c *Config) {
+		c.keepEvery = time.Hour
+		c.Probe, c.Logf = ia, func(f string, a ...any) {
+			p.logMu.Lock()
+			p.logs = append(p.logs, fmt.Sprintf(f, a...))
+			p.logMu.Unlock()
+		}
+	}
+	p.b.tune = func(c *Config) { c.Probe, c.keepEvery = ib, time.Hour }
 	p.a.start(t, p.b.id, p.network, p.cka, false)
 	p.b.start(t, p.a.id, p.network, p.ckb, false)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -51,6 +105,7 @@ func probePair(t *testing.T, ia, ib time.Duration) *probing {
 		t.Fatal(err)
 	}
 	cb := <-accepted
+	p.ca, p.cb = ca, cb
 	t.Cleanup(func() { _, _ = ca.Close(), cb.Close() })
 	go func() { p.ra <- p.a.g.Run(ctx, ca) }()
 	go func() { p.rb <- p.b.g.Run(ctx, cb) }()
@@ -58,8 +113,18 @@ func probePair(t *testing.T, ia, ib time.Duration) *probing {
 	return p
 }
 
-// add moves both clocks on.
-func (p *probing) add(d time.Duration) { p.cka.Add(d); p.ckb.Add(d) }
+// add moves both clocks on, once neither end has housekeeping asked for
+// that would otherwise run at the new time and find its end quiet.
+func (p *probing) add(d time.Duration) {
+	for _, e := range []*end{p.a, p.b} {
+		for len(e.g.kick) > 0 {
+			time.Sleep(time.Millisecond)
+		}
+	}
+	time.Sleep(20 * time.Millisecond)
+	p.cka.Add(d)
+	p.ckb.Add(d)
+}
 
 func (e *end) spent() uint32 { e.st.mu.Lock(); defer e.st.mu.Unlock(); return e.st.next }
 
@@ -277,7 +342,7 @@ func TestProbeNoInterval(t *testing.T) {
 	if n, s := p.a.liveness(), p.a.spent()-before; n != 0 || s != 0 {
 		t.Fatalf("%d probes and answers sent, %d stamps spent, to a peer without probes", n, s)
 	}
-	if n, told, iv := p.a.g.Counters.NoProbe.Load(), p.told.Load(), p.a.g.Interval(); n != 1 || told != 1 || iv != 0 {
+	if n, told, iv := p.a.g.Counters.NoProbe.Load(), p.said("no probe interval"), p.a.g.Interval(); n != 1 || told != 1 || iv != 0 {
 		t.Fatalf("counted %d, told %d times, interval %s: want 1, 1 and none", n, told, iv)
 	}
 	// An offer of the same peer's later on the link is not told again.
@@ -285,8 +350,14 @@ func TestProbeNoInterval(t *testing.T) {
 		t.Fatal(err)
 	}
 	wait(t, "the next offer", func() bool { return p.a.g.Counters.Offers.Load()+p.a.g.Counters.OfferKept.Load() == 2 })
-	if n, told := p.a.g.Counters.NoProbe.Load(), p.told.Load(); n != 1 || told != 1 {
+	if n, told := p.a.g.Counters.NoProbe.Load(), p.said("no probe interval"); n != 1 || told != 1 {
 		t.Fatalf("after a second offer: counted %d, told %d times", n, told)
+	}
+	// The next stream is counted again, and the link is told once in all.
+	p.unlink()
+	p.link(t)
+	if n, told := p.a.g.Counters.NoProbe.Load(), p.said("no probe interval"); n != 2 || told != 1 {
+		t.Fatalf("after a second stream: counted %d, told %d times, want 2 and 1", n, told)
 	}
 }
 
@@ -296,6 +367,15 @@ func TestProbeLongerInterval(t *testing.T) {
 	p := probePair(t, probeEvery, 2*probeEvery)
 	if a, b := p.a.g.Interval(), p.b.g.Interval(); a != 2*probeEvery || b != 2*probeEvery {
 		t.Fatalf("intervals in force: %s and %s, want %s at both", a, b, 2*probeEvery)
+	}
+	// The end whose own interval is not the one in force is told, once,
+	// with both and with when a dead path is noticed.
+	if err := p.b.g.Offer(p.ctx); err != nil {
+		t.Fatal(err)
+	}
+	wait(t, "the next offer", func() bool { return p.a.g.Counters.Offers.Load()+p.a.g.Counters.OfferKept.Load() == 2 })
+	if n := p.said("probe interval of 20s is in force, not this gateway's 10s: a dead path is noticed after 40s"); n != 1 || len(p.logs) != 1 {
+		t.Fatalf("told of the longer interval %d times: %q", n, p.logs)
 	}
 	p.cka.Add(2*probeEvery - time.Second)
 	if err := p.a.g.keep(p.ctx); err != nil || p.a.liveness() != 0 {
@@ -323,6 +403,13 @@ func TestProbeIntervalBounds(t *testing.T) {
 		if bad, none, iv := p.a.g.Counters.ProbeBad.Load(), p.a.g.Counters.NoProbe.Load(), p.a.g.Interval(); bad != 1 || none != 1 || iv != 0 {
 			t.Fatalf("%s: %d counted out of bounds, %d streams without probes, interval %s", name, bad, none, iv)
 		}
+		if err := p.b.g.Offer(p.ctx); err != nil {
+			t.Fatal(err)
+		}
+		wait(t, "the next offer", func() bool { return p.a.g.Counters.ProbeBad.Load() == 2 })
+		if n := p.said("outside 5s to 1h0m0s"); n != 1 {
+			t.Fatalf("%s: told of the interval out of bounds %d times: %q", name, n, p.logs)
+		}
 	}
 	for name, d := range map[string]time.Duration{"shortest": MinProbe, "longest": MaxProbe} {
 		p := probePair(t, probeEvery, d)
@@ -330,6 +417,135 @@ func TestProbeIntervalBounds(t *testing.T) {
 			t.Fatalf("%s: %d counted out of bounds, interval %s", name, bad, iv)
 		}
 	}
+}
+
+// unanswering makes a's offers ones no offer of b's answers on this stream,
+// so that an offer of b's is no sign of life at a.
+func (p *probing) unanswering() {
+	p.a.g.mu.Lock()
+	for _, o := range p.a.g.offers {
+		o.gen--
+	}
+	p.a.g.mu.Unlock()
+}
+
+// reoffer has b offer again, stating the interval d, and waits for a to
+// have checked the offer.
+func (p *probing) reoffer(t *testing.T, d time.Duration) {
+	t.Helper()
+	p.b.g.stating.Store(&d)
+	n := p.a.g.Counters.Offers.Load() + p.a.g.Counters.OfferKept.Load()
+	if err := p.b.g.Offer(p.ctx); err != nil {
+		t.Fatal(err)
+	}
+	wait(t, "the next offer", func() bool { return p.a.g.Counters.Offers.Load()+p.a.g.Counters.OfferKept.Load() == n+1 })
+}
+
+// TestOfferIsSignOnlyWhenItAnswers: an offer of the peer's that answers no
+// offer made on this stream could be shown by anyone who read it: it is no
+// sign of life.
+func TestOfferIsSignOnlyWhenItAnswers(t *testing.T) {
+	p := probePair(t, probeEvery, probeEvery)
+	p.unanswering()
+	was := p.a.life()
+	p.add(time.Second)
+	p.reoffer(t, probeEvery)
+	if !p.a.life().Equal(was) {
+		t.Fatal("an offer that answers none of this stream's counted as a sign of life")
+	}
+}
+
+// TestProbeIntervalComesAndGoes: the interval in force follows the peer's
+// last offer. When one comes where there was none, silence is counted from
+// then; when a later offer states none, probing stops.
+func TestProbeIntervalComesAndGoes(t *testing.T) {
+	p := probePair(t, probeEvery, 0)
+	p.unanswering()
+	p.add(5 * probeEvery)
+	p.reoffer(t, probeEvery)
+	if iv := p.a.g.Interval(); iv != probeEvery {
+		t.Fatalf("interval in force %s, want %s", iv, probeEvery)
+	}
+	p.cka.Add(2*probeEvery - time.Second)
+	if err := p.a.g.keep(p.ctx); err != nil {
+		t.Fatalf("judged by silence from before there was an interval: %v", err)
+	}
+	p.reoffer(t, 0)
+	if iv := p.a.g.Interval(); iv != 0 {
+		t.Fatalf("interval in force %s after an offer that states none", iv)
+	}
+	p.cka.Add(5 * probeEvery)
+	if err := p.a.g.keep(p.ctx); err != nil {
+		t.Fatalf("judged after the peer stated no interval: %v", err)
+	}
+}
+
+// TestProbeIntervalIsOfTheStream: a new stream starts with no interval in
+// force until the peer's offer on it says one.
+func TestProbeIntervalIsOfTheStream(t *testing.T) {
+	p := probePair(t, probeEvery, probeEvery)
+	p.unlink()
+	near, far := net.Pipe()
+	t.Cleanup(func() { _, _ = near.Close(), far.Close() })
+	go func() { _, _ = io.Copy(io.Discard, far) }() // a peer that says nothing
+	go func() { _ = p.a.g.Run(p.ctx, near) }()
+	wait(t, "the second stream", func() bool { p.a.g.mu.Lock(); defer p.a.g.mu.Unlock(); return p.a.g.gen == 2 && p.a.g.running })
+	if iv := p.a.g.Interval(); iv != 0 {
+		t.Fatalf("interval in force %s on a stream the peer has offered nothing on", iv)
+	}
+}
+
+// TestProbeWithoutOfferCostsNoWait: a probe that could not be made for want
+// of an offer of the peer's spent nothing, so the next one does not wait.
+func TestProbeWithoutOfferCostsNoWait(t *testing.T) {
+	p := probePair(t, probeEvery, probeEvery)
+	p.a.g.mu.Lock()
+	p.a.g.dropPeer()
+	p.a.g.mu.Unlock()
+	before := p.a.spent()
+	p.cka.Add(probeEvery)
+	if err := p.a.g.keep(p.ctx); err != nil || p.a.spent() != before {
+		t.Fatalf("with no offer to seal to: %v, %d stamps spent", err, p.a.spent()-before)
+	}
+	p.reoffer(t, probeEvery)
+	if err := p.a.g.keep(p.ctx); err != nil || p.a.g.Counters.ProbesSent.Load() != 1 {
+		t.Fatalf("with an offer again: %v, %d probes sent, want 1 at once", err, p.a.g.Counters.ProbesSent.Load())
+	}
+}
+
+// TestOfferFailedWaits: an offer whose stamp was taken and that was then
+// not sent is not tried again at every turn: the next try waits an interval.
+func TestOfferFailedWaits(t *testing.T) {
+	p := probePair(t, probeEvery, probeEvery)
+	p.a.g.wmu.Lock()
+	wire := p.a.g.w
+	p.a.g.w = failing{}
+	p.a.g.wmu.Unlock()
+	p.a.g.mu.Lock()
+	p.a.g.offered = time.Time{} // an offer is due
+	p.a.g.mu.Unlock()
+	before := p.a.spent()
+	for range 5 {
+		if err := p.a.g.keep(p.ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if s := p.a.spent() - before; s != 1 {
+		t.Fatalf("an offer that cannot be written cost %d stamps in five turns, want 1", s)
+	}
+	p.cka.Add(probeEvery - time.Second)
+	if err := p.a.g.keep(p.ctx); err != nil || p.a.spent()-before != 1 {
+		t.Fatalf("tried again before an interval passed: %v, %d stamps", err, p.a.spent()-before)
+	}
+	p.a.g.wmu.Lock()
+	p.a.g.w = wire
+	p.a.g.wmu.Unlock()
+	p.cka.Add(time.Second)
+	offers := p.b.g.Counters.Offers.Load() + p.b.g.Counters.OfferKept.Load()
+	if err := p.a.g.keep(p.ctx); err != nil {
+		t.Fatal(err)
+	}
+	wait(t, "the offer, an interval later", func() bool { return p.b.g.Counters.Offers.Load()+p.b.g.Counters.OfferKept.Load() == offers+1 })
 }
 
 // failing refuses every write.

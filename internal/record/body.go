@@ -164,6 +164,7 @@ func OfferedProbe(r *Batch) (time.Duration, bool) {
 		return 0, false
 	}
 	ms, ok := v.(uint64)
+	// A larger count would wrap as a duration, and could land in bounds.
 	if !ok || ms > uint64(math.MaxInt64/int64(time.Millisecond)) {
 		return 0, false
 	}

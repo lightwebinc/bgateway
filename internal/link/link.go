@@ -176,13 +176,18 @@ type Config struct {
 	// Each end states its interval in the record of every offer it makes
 	// (record.KOfferProbe), and both go by the longer of the two. A peer
 	// whose offers state none, or one outside ProbeFloor to MaxProbe, gets
-	// no probe and is never judged dead: NoProbe, when set, is told so once
-	// for the link.
+	// no probe and is never judged dead. Logf, when set, is told once for
+	// the link of each of: a peer that states none, an offer that states
+	// one out of bounds, and a peer whose longer interval is the one in
+	// force (with both), since that moves when a dead path is noticed.
 	Probe time.Duration
 	// ProbeFloor is the least interval taken from a peer's offer; zero is
 	// MinProbe.
 	ProbeFloor time.Duration
-	NoProbe    func()
+	Logf       func(format string, args ...any)
+	// keepEvery, when set, is how often the housekeeping runs. Tests that
+	// run it by hand set it long.
+	keepEvery time.Duration
 	// Now is the clock; nil is time.Now.
 	Now func() time.Time
 }
@@ -353,11 +358,19 @@ type Gateway struct {
 	out    atomic.Int64
 	// theirs is the probe interval the peer's last offer on this stream
 	// stated, or zero; noted that a stream without one was counted, and
-	// told that NoProbe was called. Under mu. tried is when a probe was
+	// told that Logf was told of it. Under mu. tried is when a probe was
 	// last tried and not sent, in unix nanoseconds.
 	theirs      time.Duration
 	noted, told bool
 	tried       atomic.Int64
+	// toldBad and toldLonger: Logf was told of an interval out of bounds,
+	// and of a longer one in force. offerTried is when an offer was last
+	// tried and not sent, its stamp perhaps spent. Under mu.
+	toldBad, toldLonger bool
+	// stating, when set, is the interval the next offers state in place
+	// of Probe. Tests set it.
+	stating    atomic.Pointer[time.Duration]
+	offerTried time.Time
 
 	peerKey *ec.PublicKey
 	// The peer's certified addresses on this stream, how many certificates
@@ -494,7 +507,7 @@ func (g *Gateway) run(ctx context.Context, rw io.ReadWriter, first []byte, openi
 	g.certs, g.certTries, g.showed = map[netip.Addr]struct{}{}, 0, false
 	g.early, g.asked, g.again, g.reshown = false, false, false, false
 	g.life, g.answer = g.cfg.Now(), false
-	g.theirs, g.noted = 0, false
+	g.theirs, g.noted, g.offerTried = 0, false, time.Time{}
 	g.tried.Store(0)
 	g.out.Store(g.life.UnixNano())
 	// An answering end spends nothing on a stream until the peer has
@@ -571,6 +584,9 @@ func (g *Gateway) run(ctx context.Context, rw io.ReadWriter, first []byte, openi
 		if g.cfg.Probe > 0 {
 			// Silence is measured in quarters of an interval at the least.
 			every = min(every, g.cfg.Probe/4)
+		}
+		if g.cfg.keepEvery > 0 {
+			every = g.cfg.keepEvery
 		}
 		keep := time.NewTicker(every)
 		flush := time.NewTicker(g.cfg.SyncEvery)
@@ -715,6 +731,13 @@ func (g *Gateway) keep(ctx context.Context) error {
 		}
 	}
 	due := !now.Before(g.offered.Add(g.every())) && (g.heard || !g.cfg.Answer)
+	// An offer that failed after its stamp was taken is not tried again at
+	// every turn: it waits an interval, as a probe does.
+	wait := g.interval()
+	if wait <= 0 {
+		wait = max(g.cfg.Probe, DefaultProbe)
+	}
+	due = due && (g.offerTried.IsZero() || now.Sub(g.offerTried) >= wait)
 	// The peer passed over our certificates (its sheet check or its offer
 	// check ran late) and asks for them again: once a stream, and only
 	// after they were shown.
@@ -744,7 +767,13 @@ func (g *Gateway) keep(ctx context.Context) error {
 	if due {
 		// Any other failure is tried again at the next turn; with no stamp
 		// to be had there is no next turn.
-		if err := g.Offer(ctx); errors.Is(err, ErrStamps) {
+		err := g.Offer(ctx)
+		if err != nil && !errors.Is(err, ErrStamps) && !errors.Is(err, ErrNotRunning) && !errors.Is(err, ErrClosed) {
+			g.mu.Lock()
+			g.offerTried = now
+			g.mu.Unlock()
+		}
+		if errors.Is(err, ErrStamps) {
 			return err
 		}
 	}
@@ -794,14 +823,32 @@ func (g *Gateway) Interval() time.Duration {
 
 // stated takes the probe interval a checked offer of the peer's states.
 // The caller holds mu.
-func (g *Gateway) stated(r *record.Batch) {
+func (g *Gateway) stated(r *record.Batch, now time.Time) {
+	logf := g.cfg.Logf
+	if logf == nil {
+		logf = func(string, ...any) {}
+	}
 	d, ok := record.OfferedProbe(r)
 	if ok && (d < g.cfg.ProbeFloor || d > MaxProbe) {
 		g.Counters.ProbeBad.Add(1)
 		ok = false
+		if !g.toldBad {
+			g.toldBad = true
+			logf("the peer's offer states a probe interval of %s, outside %s to %s: taken as none stated", d, g.cfg.ProbeFloor, MaxProbe)
+		}
 	}
+	was := g.theirs
 	if g.theirs = 0; ok {
 		g.theirs = d
+		if was <= 0 && g.cfg.Probe > 0 {
+			// Silence is counted from now, not from before there was an
+			// interval to count it by.
+			g.life = now
+		}
+		if d > g.cfg.Probe && g.cfg.Probe > 0 && !g.toldLonger {
+			g.toldLonger = true
+			logf("the peer's probe interval of %s is in force, not this gateway's %s: a dead path is noticed after %s", d, g.cfg.Probe, 2*d)
+		}
 		return
 	}
 	if g.cfg.Probe <= 0 || g.noted {
@@ -809,19 +856,23 @@ func (g *Gateway) stated(r *record.Batch) {
 	}
 	g.noted = true
 	g.Counters.NoProbe.Add(1)
-	if !g.told && g.cfg.NoProbe != nil {
+	if !g.told {
 		g.told = true
-		g.cfg.NoProbe()
+		logf("the peer's offer states no probe interval this gateway takes: a quiet link is not probed and silence does not end it")
 	}
 }
 
 // offerKeys is what the record of this gateway's offers states beside the
 // offer: its probe interval, when it has one.
 func (g *Gateway) offerKeys() map[uint64]record.RawMessage {
-	if g.cfg.Probe <= 0 {
+	d := g.cfg.Probe
+	if s := g.stating.Load(); s != nil {
+		d = *s
+	}
+	if d <= 0 {
 		return nil
 	}
-	return record.OfferProbe(g.cfg.Probe)
+	return record.OfferProbe(d)
 }
 
 // probe sends a probe or its answer, sealed to the peer's offer.
@@ -1513,7 +1564,7 @@ func (g *Gateway) takeOffer(r *record.Batch) {
 	}
 	// The peer names an offer of ours made on this stream: it is reading
 	// this stream, now.
-	g.stated(r)
+	g.stated(r, now)
 	if mine := g.offers[o.Answers]; mine != nil && mine.gen == g.gen {
 		g.proven = true
 		// Only an offer that answers one made on this stream shows the

@@ -158,6 +158,17 @@ func TestOfferProbe(t *testing.T) {
 	if d, ok := OfferedProbe(back); !ok || d != 1500*time.Millisecond || KOfferProbe != 10 {
 		t.Fatalf("the interval read back: %s, %v", d, ok)
 	}
+	// A count of milliseconds too large for a duration states nothing: as
+	// nanoseconds this one would wrap to a little over ten seconds.
+	big := OfferProbe(0)
+	big[KOfferProbe], err = cbor.Encode(uint64(18446744073710 + 10000))
+	if err != nil {
+		t.Fatal(err)
+	}
+	back.Unknown = big
+	if d, ok := OfferedProbe(back); ok {
+		t.Fatalf("a count that wraps read as %s", d)
+	}
 	back.Unknown[KOfferProbe] = RawMessage{0x41, 0x01} // a byte string
 	if _, ok := OfferedProbe(back); ok {
 		t.Fatal("a byte string read as an interval")

@@ -201,6 +201,11 @@ func TestLocatorFailover(t *testing.T) {
 	// The stream lives longer than the retry before its path is cut.
 	time.Sleep(w.retry)
 	snap := dial.n.Snapshot()
+	for _, k := range []string{"link_no_probe", "link_probe_bad", "link_late", "link_probes_sent", "link_probes_answered", "link_probes_taken", "link_answers_sent", "links_dead", "failovers"} {
+		if _, ok := snap[k]; !ok {
+			t.Fatalf("the network's counters lack %q", k)
+		}
+	}
 	if snap["link_probes_sent"]+snap["link_answers_sent"] == 0 || snap["link_probes_taken"]+snap["link_probes_answered"] == 0 {
 		t.Fatalf("a quiet link carried no probe: %v", snap)
 	}
@@ -349,8 +354,11 @@ func TestLocatorMoveNotBackAtOnce(t *testing.T) {
 // A stream that is answered and then closed before it lived two probe
 // intervals counts against the link like one left unanswered: three are
 // tried again after the retry, and from the fourth the wait doubles. Each
-// costs the end that opens two stamps.
+// costs the end that opens two stamps. The interval is the one in force on
+// the link, here the peer's 30 s and not this gateway's own short one: each
+// stream lives longer than two of its own.
 func TestLocatorClosedEarly(t *testing.T) {
+	lowProbe(t)
 	w := &world{t: t, tr: &goldentest.Tracker{Roots: map[uint32]string{}, Tip: 1000}, height: 900}
 	var only *path
 	dial, ans, tab := reached(t, "tm_site_early", 0x60, w, func(to string) []grants.Locator {
@@ -358,6 +366,7 @@ func TestLocatorClosedEarly(t *testing.T) {
 		return []grants.Locator{only.locator(1, 1)}
 	})
 	w.start(ans, tab, false)
+	w.probe = 100 * time.Millisecond
 	w.start(dial, tab, false)
 	p := dial.peer(t)
 	var at [5]time.Time
@@ -368,9 +377,13 @@ func TestLocatorClosedEarly(t *testing.T) {
 			return s != nil && p.up() && only.accepts.Load() == int64(i+1)
 		})
 		at[i] = time.Unix(0, only.last.Load())
+		time.Sleep(400 * time.Millisecond)
 		_ = s.conn.Close()
 	}
-	if gap := at[4].Sub(at[3]); gap < 2*time.Second {
+	if iv := p.g.Interval(); iv != 30*time.Second {
+		t.Fatalf("interval in force %s, want the peer's 30s", iv)
+	}
+	if gap := at[4].Sub(at[3]); gap < 2400*time.Millisecond {
 		t.Fatalf("the fifth stream opened %s after the fourth, each closed at once: want twice the retry of 1s at the least", gap)
 	}
 }

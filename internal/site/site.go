@@ -607,8 +607,8 @@ func (n *Network) newPeer(tp fwd.Peer) (*peer, error) {
 		// taken, so both ends hold proof; a write the peer does not
 		// take in time ends the stream, and the link is then down.
 		Confirm: !p.answer, WriteTimeout: writeTimeout, Probe: cfg.Probe, ProbeFloor: probeFloor,
-		NoProbe: func() {
-			cfg.Logf("the link with %x has no probes: its offer states no probe interval this gateway takes, so a quiet link is not probed and silence does not end it", tp.Key[:8])
+		Logf: func(format string, args ...any) {
+			cfg.Logf("the link with %x: "+format, append([]any{tp.Key[:8]}, args...)...)
 		},
 		Deliver: func(pkts [][]byte) { n.deliver(tp.Key, pkts, p.in) },
 	})

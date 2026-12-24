@@ -111,6 +111,11 @@ offer and goes by the longer of the two ends'; a peer that states none, or
 one outside 5 s to 1 h, gets no probe and is not judged by its silence.
 `bgw-link` states none.
 
+An offer whose stamp was taken and that could then not be signed or
+written is not made again at the next turn: the next try waits one probe
+interval (30 s where the link has none), so a write that keeps failing
+costs one stamp an interval and not one a second.
+
 The offer is the body of payload type 2, 87 bytes:
 
 | Offset | Bytes | Field |
