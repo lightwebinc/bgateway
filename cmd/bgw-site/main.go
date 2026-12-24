@@ -196,10 +196,11 @@ func (n *network) readsGroup() bool { return len(n.Members.Hosts) > 0 }
 
 type config struct {
 	Headers string `json:"headers"`
-	// HeaderSources are header sources that follow the chain, in place of
-	// the headers file; HeaderNetwork is the network whose work floor
-	// they are held to ("main", "test" or "regtest"; empty is main).
-	HeaderSources []string  `json:"header_sources"`
+	// HeaderSource is the header daemon on this host, which follows the
+	// chain, in place of the headers file; HeaderNetwork is the network
+	// whose work floor its headers are held to ("main", "test" or
+	// "regtest"; empty is main).
+	HeaderSource  string    `json:"header_source"`
 	HeaderNetwork string    `json:"header_network"`
 	MinValue      *uint64   `json:"min_value"`
 	MaxAge        *uint32   `json:"max_age"`
@@ -281,16 +282,16 @@ func loadConfig(path string) (*config, error) {
 	} else if c.Interest.Bind != "" || c.Interest.KeyFile != "" || c.Interest.DeliverTo != "" || c.Interest.Lifetime != 0 {
 		return nil, errors.New(`"interest" is set without "interest.upstreams"`)
 	}
-	if len(c.HeaderSources) > 0 {
-		if _, err := chain.Open(c.HeaderSources, c.HeaderNetwork, nil); err != nil {
-			return nil, fmt.Errorf(`"header_sources": %w`, err)
+	if c.HeaderSource != "" {
+		if _, err := chain.Open(c.HeaderSource, c.HeaderNetwork); err != nil {
+			return nil, fmt.Errorf(`"header_source": %w`, err)
 		}
 	}
 	switch {
-	case (c.Headers == "") == (len(c.HeaderSources) == 0):
-		return nil, errors.New(`one of "headers" (a headers file, read once) and "header_sources" (sources that follow the chain) is required, and not both`)
-	case len(c.HeaderSources) == 0 && c.HeaderNetwork != "":
-		return nil, errors.New(`"header_network" is set without "header_sources"`)
+	case (c.Headers == "") == (c.HeaderSource == ""):
+		return nil, errors.New(`one of "headers" (a headers file, read once) and "header_source" (the header daemon on this host, which follows the chain) is required, and not both`)
+	case c.HeaderSource == "" && c.HeaderNetwork != "":
+		return nil, errors.New(`"header_network" is set without "header_source"`)
 	case len(c.Networks) == 0 || len(c.Networks) > maxNetworks:
 		return nil, fmt.Errorf("%d networks: 1 to %d", len(c.Networks), maxNetworks)
 	case c.MaxAge != nil && *c.MaxAge > 1<<31:
@@ -576,8 +577,8 @@ func openGroup(n *network, tracker chain.Headers, check bool, logf func(string, 
 
 // openGroupWith is openGroup with the time one node has for one question.
 func openGroupWith(n *network, tracker chain.Headers, check bool, logf func(string, ...any), limit time.Duration) (*members.Group, error) {
-	if h, ok := tracker.(*chain.Sources); ok && !h.Hashes() {
-		return nil, errors.New(`"members" is set and too few header sources serve header fields: a group is read against block hashes, which a header daemon's bare routes do not give (name chaintracks:, bhs: or arcade: sources)`)
+	if h, ok := tracker.(*chain.Source); ok && !h.Hashes() {
+		return nil, errors.New(`"members" is set and "header_source" serves no header fields: a group is read against block hashes, which a header daemon's bare routes do not give (name its chaintracks: routes)`)
 	}
 	clients, err := borgHosts(n)
 	if err != nil {
@@ -904,21 +905,19 @@ func sourceLine(r *ready) string {
 	return fmt.Sprintf("static file sequence %d", r.table.Sequence)
 }
 
-// openHeaders is the gateway's own headers: the file, or the sources that
-// follow the chain, with what follows them while the gateway runs. Sources
-// must answer now: a source that is down or misnamed fails the start, not
-// the first proof.
-func openHeaders(ctx context.Context, c *config, stderr io.Writer) (chain.Headers, func(context.Context), error) {
-	if len(c.HeaderSources) == 0 {
+// openHeaders is the gateway's own headers: the file, or the header daemon
+// on this host, with what follows it while the gateway runs. The daemon
+// must answer now: one that is down or misnamed fails the start, not the
+// first proof.
+func openHeaders(ctx context.Context, c *config) (chain.Headers, func(context.Context), error) {
+	if c.HeaderSource == "" {
 		store, err := lab.LoadHeaders(c.Headers)
 		if err != nil {
 			return nil, nil, err
 		}
 		return chain.File(store), nil, nil
 	}
-	s, err := chain.Open(c.HeaderSources, c.HeaderNetwork, func(format string, args ...any) {
-		_, _ = fmt.Fprintf(stderr, "bgw-site: headers: "+format+"\n", args...)
-	})
+	s, err := chain.Open(c.HeaderSource, c.HeaderNetwork)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -927,9 +926,9 @@ func openHeaders(ctx context.Context, c *config, stderr io.Writer) (chain.Header
 	tip, err := s.CurrentHeight(actx)
 	switch {
 	case err != nil:
-		return nil, nil, fmt.Errorf("the header sources give no tip: %w", err)
+		return nil, nil, fmt.Errorf("the header source does not answer: %w", err)
 	case tip == 0:
-		return nil, nil, errors.New("the header sources report height 0: they have not started")
+		return nil, nil, errors.New("the header source reports height 0: it has not started")
 	}
 	return s, s.Run, nil
 }
@@ -939,10 +938,6 @@ func openHeaders(ctx context.Context, c *config, stderr io.Writer) (chain.Header
 // its record is no longer needed, and the record's floor refuses it should
 // a later tip be lower. Age 0 (any age) keeps every record. It is done once,
 // at start.
-//
-// What is dropped does not come back, so the tip is the lowest the header
-// sources hold (chain.Sources): one source that names a tip far above the
-// others drops nothing.
 func forget(ctx context.Context, l *postage.Log, headers interface {
 	CurrentHeight(context.Context) (uint32, error)
 }, age uint32) (int, error) {
@@ -1165,7 +1160,7 @@ func serve(ctx context.Context, path string, check bool, stats time.Duration, me
 	if err != nil {
 		return err
 	}
-	tracker, follow, err := openHeaders(ctx, c, stderr)
+	tracker, follow, err := openHeaders(ctx, c)
 	if err != nil {
 		return fmt.Errorf("headers: %w", err)
 	}
@@ -1207,7 +1202,7 @@ func serve(ctx context.Context, path string, check bool, stats time.Duration, me
 		}
 	}
 	if w := deliverWarning(c); w != "" {
-		fmt.Fprintf(stderr, "bgw-site: interest: %s\n", w)
+		_, _ = fmt.Fprintf(stderr, "bgw-site: interest: %s\n", w)
 	}
 	if check {
 		if err := checkInterest(c, stderr); err != nil {
@@ -1395,11 +1390,7 @@ func serve(ctx context.Context, path string, check bool, stats time.Duration, me
 		if err != nil {
 			return fmt.Errorf("metrics: %w", err)
 		}
-		var hdr func() map[string]uint64
-		if h, ok := tracker.(*chain.Sources); ok {
-			hdr = h.Snapshot
-		}
-		srv := metricsServer(up, skipped, lane, tap, hdr)
+		srv := metricsServer(up, skipped, lane, tap)
 		go func() { _ = srv.Serve(ln) }()
 		defer srv.Close()
 		fmt.Fprintf(stderr, "bgw-site: metrics at http://%s/metrics\n", ln.Addr())

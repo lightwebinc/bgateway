@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -178,6 +179,22 @@ func TestInterestFollowsNetworks(t *testing.T) {
 			network("blue", blue, blueProof, blueFile, homeA, "2001:db8:a::2", la, 1001),
 			network("red", red, redProof, redFile, homeC, "2001:db8:c::2", lc, 1002),
 		}})
+	// A check reads the interest key file as the start would, and fails
+	// on one it would not take.
+	var so, se bytes.Buffer
+	if err := os.Chmod(keyFile, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code := run(context.Background(), []string{"-config", cfg, "-check"}, &so, &se, env{}); code == 0 || !strings.Contains(se.String(), "interest.key_file") {
+		t.Fatalf("a check with a key file others can read: exit %d: %s", code, se.String())
+	}
+	if err := os.Chmod(keyFile, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	se.Reset()
+	if code := run(context.Background(), []string{"-config", cfg, "-check"}, &so, &se, env{}); code != 0 {
+		t.Fatalf("a check with the key file: exit %d: %s", code, se.String())
+	}
 	g := &gateway{kernel: &fakeKernel{}, done: make(chan int, 1)}
 	ctx, cancel := context.WithCancel(context.Background())
 	g.cancel = cancel

@@ -235,9 +235,9 @@ from the file's own directory.
 
 | Field | Default | Meaning |
 |---|---|---|
-| `headers` | one of the two | the blocks this gateway trusts, as a headers file read once at start ([configuration.md](configuration.md#the-headers-file)). One of `headers` and `header_sources` is required, and not both |
-| `header_sources` | one of the two | header sources that follow the chain, 2 to 8, or 1 on this host, for example `["chaintracks:http://127.0.0.1:8090/chaintracks/v2", "chaintracks:https://headers.example/v2"]` ([The gateway's headers](#the-gateways-headers)). Two must agree on every block, so name them from operators that are independent where there are any |
-| `header_network` | `main` | the network whose floor a served header's target is checked against: `main`, `test` or `regtest`. Only with `header_sources` |
+| `headers` | one of the two | the blocks this gateway trusts, as a headers file read once at start ([configuration.md](configuration.md#the-headers-file)). One of `headers` and `header_source` is required, and not both |
+| `header_source` | one of the two | the header daemon on this host, which follows the chain: one source, at a loopback address, for example `"chaintracks:http://127.0.0.1:8090/chaintracks/v2"`. A source on another host is refused ([The gateway's headers](#the-gateways-headers)) |
+| `header_network` | `main` | the network whose floor a served header's target is checked against: `main`, `test` or `regtest`. Only with `header_source` |
 | `min_value` | `1` | least face value of a stamp, in satoshis |
 | `max_age` | `144` | how many blocks below the tip a sheet may lie; 0 is any. At start the record of stamps used forgets stamps older than this, so it stays bounded; with 0 it is never pruned |
 | `networks` | required | 1 to 64 networks |
@@ -324,51 +324,38 @@ port is that port on 127.0.0.1) and is off by default.
 
 Everything the gateway checks a proof against uses one set of headers: a
 topic's ownership, every stamp, every record, and a network's group. They
-come from one of two places.
+come from one of two places, and never from both.
 
 | Source | What it is |
 |---|---|
 | `headers` | a file, read once at start. The gateway knows no block mined after the file was written, so a stamp from a newer sheet, a newer record and a change of a group are not proven until it is started again with a newer file. It suits tests and a network on a static file |
-| `header_sources` | services that follow the chain. A new block is known within moments where the source has a tip stream, and within 30 s otherwise |
+| `header_source` | the header daemon on this host, which follows the chain. A new block is known within moments where the daemon has a tip stream, and within 30 s otherwise |
 
-A source is named as bcommon's `headers` package names one:
-`chaintracks:URL`, `bhs:URL`, `arcade:URL`, `woc:main`, or a bare URL for a
-header daemon's own routes.
+**The header daemon is what is trusted for the chain.** Every host runs a
+header daemon. It follows several upstreams and does the chain tracking:
+which block is at a height, and what the tip is. The gateway asks that
+daemon, on a loopback address, and believes what it says. It names exactly
+one source and does not combine several.
 
-**What a source is trusted for.** A source is trusted to say which block is
-at a height. The check made on a header it serves (its fields hash to its
-hash, under its own target and at or above the floor of `header_network`)
-catches a mangled answer. It does not show that the header is on the chain,
-or at the height asked for: a real header served at another height passes
-it. So one source alone could make a false proof pass, and the rule is:
+**Why a source on another host is refused.** The gateway can check little
+of a header it is served: that its fields hash to its hash, under its own
+target and at or above the floor of `header_network`. That catches a
+mangled answer. It does not show that the header is on the chain, or at
+the height asked for. So whoever answers the gateway's header questions
+decides which proofs pass, and that must be the operator's own process on
+the operator's own host, not a service across a network. A `header_source`
+that is not a loopback IP literal (`127.0.0.1`, `[::1]`; not a host name)
+is refused when the configuration is read, at start and at `-check`, and
+the error says to run the header daemon on the host.
 
-| Sources | Rule |
+| Point | What happens |
 |---|---|
-| One, on this host (a loopback IP literal) | taken at its word. It is the host's own header daemon, and whoever runs it runs the gateway |
-| One, on another host | refused at start and at `-check` |
-| Two or more | a block is accepted only when at least two sources that answered name the same block at the height, and no source names another. It is never a vote: with five sources, four that agree and one that differs is a refusal |
-
-A bare URL serves no header fields. It is taken only on this host, and it
-answers no block hash, so a network that reads its group needs two sources
-of another kind (or one, where one is allowed).
-
-| Question | Answer |
-|---|---|
-| Is this the root of that block? | yes when two sources say yes and none says no. A source that fails, or whose own tip is below the height, has not answered. Fewer than two answers: the question fails |
-| What is the hash of that block? | the hash two sources give, when none gives another |
-| The sources differ | refused. `bgw_site_headers_disagreements_total` counts it and the log names the height, at most once a minute |
-| What is the tip? | the lowest tip among the sources that answered, and at least two must answer. A source more than 3 blocks above the next one is left out and counted (`bgw_site_headers_sources_ahead_total`): sources on one chain learn a block within seconds of each other, and nothing here is fresh for longer than 3 blocks |
+| How it is named | as bcommon's `headers` package names a source, for example `chaintracks:http://127.0.0.1:8090/chaintracks/v2`. A bare URL names a header daemon's own routes, which serve no header fields: it answers roots and the tip and no block hash, so a network that reads its group cannot use it |
+| Redirects | not followed. The daemon cannot hand a question to another host, and the gateway's client connects to no address that is not loopback |
+| Time | each question has 5 s. The daemon answers from memory on the same host, and a read of a group (30 s in all) asks several |
+| The tip | the daemon is asked its tip every 30 s and told of a new block by its stream. The answer is kept and used for up to 90 s without asking again; it stays fresh for as long as the daemon answers, and when it stops answering the gateway asks each time and gets the error |
 | No answer | what asked fails closed: a stamp or a record is not taken, a group is not read |
-
-The lowest tip is used because the tip decides what is thrown away: at
-start the record of stamps used drops every stamp older than `max_age`
-below the tip, and a group's "unspent" must be no later than the tip. A
-source that names a tip far ahead therefore moves nothing. A source that
-names a tip too low holds the gateway back (newer stamps and group changes
-wait), which is a fault that shows and loses nothing.
-
-At start the sources must give a tip above 0, or the gateway does not
-start.
+| At start | the daemon must answer with a tip above 0, or the gateway does not start |
 
 ## The gateway's interest
 
@@ -585,7 +572,7 @@ gateway reads it with borg's own `reader`:
 | The records | the group's records are asked of the borg hosts and checked from their bytes against what the organization's newest state commits. Every record of the group is needed: with one missing, the group does not read |
 | What a host can do | withhold. A host cannot make an older state of the group read as the current one, because the newest state comes from the walk and not from the host |
 | The hosts | every host is asked at the same time for the organization's chain, each with 30 s of its own, so a host that never answers costs its own answer and no other host's. A host that did not answer is asked nothing more in that read. The rest of the read has 30 s |
-| The nodes | each node of `members.chain` is asked in turn which transaction spent an output. A "spent" counts only with the spending transaction and its Merkle proof, which the gateway checks against its headers, and the first such answer wins. So when one node says "unspent" and another proves the spend, the spend is believed, in whichever order they are named. With no proven spend, the "unspent" as of the highest block is taken, and only when at least two nodes answered the question (one, with `members.allow_one_chain`). A node has 10 s for a question; one that does not answer in time is passed over for 30 s, and the next is asked |
+| The nodes | each node of `members.chain` is asked in turn which transaction spent an output. A "spent" counts only with the spending transaction and its Merkle proof, which the gateway checks against its headers, and the first such answer wins. So when one node says "unspent" and another proves the spend, the spend is believed, in whichever order they are named. With no proven spend, the "unspent" as of the highest block is taken, and only when at least two nodes stand behind it (one, with `members.allow_one_chain`): each said "unspent" as of a block at most 3 blocks below the one taken. A node that lags further, or fails, or answers "spent" with no proof, does not count. The answer taken must itself be at most 3 blocks below the gateway's header tip. A node has 10 s for a question; one that does not answer in time is passed over for 30 s, and the next is asked |
 | How often | at start, and every `members.every` after |
 | A change of the network record | when a newer network record names another group, the state held of the first is dropped at once and the new group is read at the next read |
 
@@ -598,7 +585,7 @@ key that was removed is still a member.
 | Nodes | What a lying node can and cannot do |
 |---|---|
 | Two or more, one lies, another answers honestly | nothing: the honest node proves the spend and the spend wins, in whichever order they are named |
-| Two or more, one lies, no other answers | nothing for long: one node's "unspent" is not taken, so the read fails, the state in use is not renewed, and after one period no key is a member |
+| Two or more, one lies, no other answers or keeps within 3 blocks | nothing for long: one node's "unspent" is not taken, so the read fails, the state in use is not renewed, and after one period no key is a member |
 | Every node that answers lies | the older state is shown. A gateway that already saw the newer state refuses it (below); a gateway that never did cannot tell. Name nodes of operators that are independent |
 | One node, with `members.allow_one_chain` | the same as every node lying: that node alone decides how new the group is, down to the floor the gateway keeps |
 
@@ -613,8 +600,9 @@ says so. The default `30s` fits every period the gateway runs by (2
 minutes at least). When a
 newer network record shortens the period below what fits while the gateway
 runs, the gateway does not stop: it logs `THE NETWORK'S PERIOD ... IS TOO
-SHORT FOR READING THE GROUP EVERY ...` and reads at half of what the
-period leaves after a read's own time, and no more often than every 1 s.
+SHORT FOR READING THE GROUP EVERY ...` and reads at once, and from then on at half of what
+the period leaves after a read's own time, and no more often than every
+1 s.
 The gateway runs by no period under 2 minutes, so there is always such an
 interval.
 
@@ -656,7 +644,7 @@ topic.
 **The headers must follow the chain.** A node's answer "unspent" counts
 only as of a block that is in the gateway's headers and at most 3 blocks
 below their tip, and a transaction counts only when its block is in them.
-A network that reads its group therefore needs `header_sources`
+A network that reads its group therefore needs `header_source`
 ([The gateway's headers](#the-gateways-headers)). On a headers file, once a
 node's chain is past the last block of the file its answers name blocks
 the gateway does not have, and no read works: the state proven before goes
@@ -860,7 +848,7 @@ whose last write to disk failed; anything but 0 needs an operator).
 | The static file is read once at start | a new file needs a restart; a network stops itself when its file or the gateway's grant ends. A network on [records](#records) follows them while it runs |
 | A network on records that is not granted at start is skipped | it starts again only with the gateway, on a restart |
 | The gateway announces interest and receives nothing from the multicast network itself | it sends topic interest, and takes delivery records on `plane.deliver`. Something above it must turn the network's frames into delivery records for that address: a relay that distributes, or the consumer it reads from today |
-| A network that reads its group needs `header_sources` | on a headers file the group stops reading when the chain moves past the file and, one period later, nobody is a member ([Members](#members)) |
+| A network that reads its group needs `header_source` | on a headers file the group stops reading when the chain moves past the file and, one period later, nobody is a member ([Members](#members)) |
 | A network on records holds at most 8,192 record names, and never forgets one | no rule makes a floor safe to forget ([What is kept on disk](#what-is-kept-on-disk)); past the bound a new name is refused |
 | A host that never answers delays each round of asking by up to 30 s | every host is asked at once, but the answers are taken in the order the hosts are named, so the hosts after a stalled one wait for its time to run out. Nothing is lost, and expiry does not wait |
 | A link past the meter's bound is not made | with `meter.listen`, a gateway a new table names gets no link when the meter already holds its most (`link_errors`) |
@@ -883,6 +871,6 @@ whose last write to disk failed; anything but 0 needs an operator).
 | A topic batch whose sheet is not held is dropped | it is not parked; `sheet_every` bounds the wait |
 | Two gateways of one site both deliver topic traffic | a group's receiver behind both sees a datagram twice; one forwarder per site belongs to the virtual network step |
 | A stranger can hold a place at `link.listen` for 10 s | as on the link: nothing is spent on a stream until its first offer verifies |
-| A headers file is read once at start | as on the link; `header_sources` follow the chain |
+| A headers file is read once at start | as on the link; `header_source` follows the chain |
 | The gateway runs `ip` | it needs the rights to make devices, VRFs and routes |
 | One send loop a peer link | a link carries 62 to 69 Mbit/s of TCP on the lab hosts, in 8-packet batches; the loop mints a stamp for each batch and writes a reservation of stamps to disk every 16, and a stream past that rate fills the link's queue of 1,024 packets and loses what does not fit (`out_queue_full`). More streams to the same peer carry no more ([measurements.md](measurements.md), section 20) |

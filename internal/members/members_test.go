@@ -450,13 +450,18 @@ func TestMarker(t *testing.T) {
 type flaky struct {
 	w   *borgtest.World
 	err error
+	// behind makes an "unspent" be as of that many blocks before.
+	behind uint32
+	// claims makes an "unspent" a "spent" with no transaction to show.
+	claims bool
 }
 
 func (f *flaky) Spend(ctx context.Context, o [borgrec.OriginLen]byte) (reader.Spend, error) {
-	if f.err != nil {
-		return reader.Spend{}, f.err
-	}
 	a, err := f.w.Spends().Spend(ctx, o)
+	if f.err != nil {
+		// A source that fails may hand back anything beside its error.
+		return a, f.err
+	}
 	if err == nil && a.Spent {
 		mined, _ := f.w.Held()
 		for _, tx := range mined {
@@ -464,6 +469,12 @@ func (f *flaky) Spend(ctx context.Context, o [borgrec.OriginLen]byte) (reader.Sp
 				a.By = tx
 			}
 		}
+	}
+	if err == nil && !a.Spent {
+		if f.claims {
+			return reader.Spend{Spent: true, Txid: [32]byte{1}, AsOfHeight: a.AsOfHeight}, nil
+		}
+		a.AsOfHeight -= f.behind
 	}
 	return a, err
 }
@@ -500,6 +511,23 @@ func TestUnspentNeedsTwoSources(t *testing.T) {
 	if g.Holds(key(borgtest.Alice), c.t) {
 		t.Fatal("a state one source alone stood behind outlived the bound")
 	}
+	// A source that lags has not seen what the other says it has: its
+	// older "unspent" does not stand behind the newer one.
+	other.err = nil
+	other.behind = 4
+	if err := g.Poll(ctx); !errors.Is(err, ErrFewSources) {
+		t.Fatalf("an \"unspent\" beside one from 4 blocks before: %v", err)
+	}
+	other.behind = 3
+	if err := g.Poll(ctx); err != nil {
+		t.Fatalf("an \"unspent\" beside one from 3 blocks before: %v", err)
+	}
+	// A "spent" with no proof is no answer, and stands behind nothing.
+	other.behind, other.claims = 0, true
+	if err := g.Poll(ctx); !errors.Is(err, ErrFewSources) {
+		t.Fatalf("an \"unspent\" beside a \"spent\" with no proof: %v", err)
+	}
+	other.claims, other.err = false, errors.New("down")
 	// The operator's word that one source is all there is.
 	if err := open(1).Poll(ctx); err != nil {
 		t.Fatalf("one source where one is allowed: %v", err)
@@ -579,20 +607,38 @@ func TestEveryFitsPeriod(t *testing.T) {
 	if len(said) != 1 {
 		t.Fatal("the same period was reported twice")
 	}
-	// A period no read fits is read as often as allowed, and Run reads by
-	// the interval in force, not the one configured.
-	g.Set(x.name, 1500*time.Millisecond)
-	if g.interval() != MinEvery {
-		t.Fatalf("every %s under a period of 1.5 s", g.interval())
+	// Run waits by the interval in force. A shorter one applies at once:
+	// the wait in hand, an hour here, is not sat out first.
+	g.Set(x.name, 2*time.Hour)
+	select {
+	case <-g.wake:
+	default:
 	}
 	rctx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() { defer close(done); g.Run(rctx) }()
-	for end := time.Now().Add(10 * time.Second); g.Snapshot()["members_reads"] == 0; time.Sleep(20 * time.Millisecond) {
-		if time.Now().After(end) {
-			t.Fatal("the group was not read at the interval the period needs")
+	time.Sleep(50 * time.Millisecond)
+	if g.Snapshot()["members_reads"] != 0 {
+		t.Fatal("the group was read before its interval")
+	}
+	g.Set(x.name, 1500*time.Millisecond)
+	if g.interval() != MinEvery {
+		t.Fatalf("every %s under a period of 1.5 s", g.interval())
+	}
+	began := time.Now()
+	reads := func(n uint64, what string) {
+		t.Helper()
+		for end := time.Now().Add(10 * time.Second); g.Snapshot()["members_reads"] < n; time.Sleep(10 * time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatal(what)
+			}
 		}
 	}
+	reads(1, "a shorter period did not wake the reading")
+	if d := time.Since(began); d > 500*time.Millisecond {
+		t.Fatalf("the new interval applied after %s", d)
+	}
+	reads(2, "the group was not read again at the interval the period needs")
 	cancel()
 	<-done
 	g.Set(x.name, 2*time.Hour)

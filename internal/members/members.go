@@ -142,6 +142,9 @@ type Group struct {
 	name   Name
 	maxAge time.Duration
 	every  time.Duration // how often Run reads, under the period in force
+	// wake tells Run that every changed, so the wait in hand is not sat
+	// out at the interval that no longer holds.
+	wake   chan struct{}
 	last   *proven
 	failed bool // the last read failed, and was logged
 
@@ -173,7 +176,7 @@ func New(cfg Config) (*Group, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Group{cfg: cfg, mem: mem, every: cfg.Every,
+	return &Group{cfg: cfg, mem: mem, every: cfg.Every, wake: make(chan struct{}, 1),
 		rd: &reader.Reader{Spends: cfg.Spends, Headers: cfg.Headers, Memory: mem, Now: cfg.Now}}, nil
 }
 
@@ -197,7 +200,13 @@ func (g *Group) Set(n Name, maxAge time.Duration) {
 			g.cfg.Logf("members: THE NETWORK'S PERIOD %s IS TOO SHORT FOR READING THE GROUP EVERY %s (a read may take %s): it is read every %s instead. Set \"members.every\" to fit the period", maxAge, g.cfg.Every, 2*g.cfg.Timeout, every)
 		}
 	}
-	g.every = every
+	if every != g.every {
+		g.every = every
+		select {
+		case g.wake <- struct{}{}:
+		default:
+		}
+	}
 }
 
 // interval is how often Run reads now.
@@ -358,6 +367,10 @@ func (g *Group) Run(ctx context.Context) {
 		case <-ctx.Done():
 			t.Stop()
 			return
+		case <-g.wake:
+			// The interval changed: read now, and wait by the new one.
+			t.Stop()
+			_ = g.Poll(ctx)
 		case <-t.C:
 			_ = g.Poll(ctx)
 		}

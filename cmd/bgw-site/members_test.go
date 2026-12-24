@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -95,14 +94,14 @@ func TestOpenGroup(t *testing.T) {
 	// A group is read against block hashes, which bare routes do not
 	// give.
 	n.Members.Chain = []string{"asset:http://node-a.example:8090", "asset:http://node-b.example:8090"}
-	bare, err := chain.Open([]string{"http://127.0.0.1:8090"}, "regtest", nil)
+	bare, err := chain.Open("http://127.0.0.1:8090", "regtest")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := openGroup(n, bare, true, t.Logf); err == nil || !strings.Contains(err.Error(), "block hashes") {
 		t.Fatalf("a group opened on bare header routes: %v", err)
 	}
-	own, err := chain.Open([]string{"chaintracks:http://127.0.0.1:8090/v2"}, "regtest", nil)
+	own, err := chain.Open("chaintracks:http://127.0.0.1:8090/v2", "regtest")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,30 +124,32 @@ func TestHeadersConfig(t *testing.T) {
 		}
 		return loadConfig(p)
 	}
-	two := []string{"chaintracks:http://127.0.0.1:8090/chaintracks/v2", "chaintracks:https://headers.example/v2"}
-	if _, err := load(m{"header_sources": two, "header_network": "regtest"}); err != nil {
+	const own, remote = "chaintracks:http://127.0.0.1:8090/chaintracks/v2", "chaintracks:https://headers.example/v2"
+	if _, err := load(m{"header_source": own, "header_network": "regtest"}); err != nil {
 		t.Fatal(err)
 	}
 	for name, top := range map[string]m{
 		"neither":                     {},
-		"both":                        {"headers": "h.txt", "header_sources": two},
+		"both":                        {"headers": "h.txt", "header_source": own},
 		"a network and a file":        {"headers": "h.txt", "header_network": "regtest"},
-		"a source that is none":       {"header_sources": []string{"ftp://x"}},
-		"a network that is none":      {"header_sources": two, "header_network": "dev"},
-		"bare routes on another host": {"header_sources": []string{"http://headers.example:8090", two[1]}},
-		"one source on another host":  {"header_sources": two[1:]},
+		"a source that is none":       {"header_source": "ftp://x"},
+		"a network that is none":      {"header_source": own, "header_network": "dev"},
+		"bare routes on another host": {"header_source": "http://headers.example:8090"},
+		"a source on another host":    {"header_source": remote},
+		"a list of sources":           {"header_source": []string{own}},
+		"the name there was before":   {"header_sources": []string{own}},
 	} {
 		if _, err := load(top); err == nil {
 			t.Errorf("%s: loaded", name)
 		}
 	}
-	// Sources that do not answer fail the start.
-	c := &config{HeaderSources: []string{"chaintracks:http://127.0.0.1:1/v2"}, HeaderNetwork: "regtest"}
-	if _, _, err := openHeaders(context.Background(), c, io.Discard); err == nil {
-		t.Fatal("headers opened with no source answering")
+	if _, err := load(m{"header_source": remote}); err == nil || !strings.Contains(err.Error(), "Run the header daemon on this host") {
+		t.Fatalf("what a source on another host is told: %v", err)
 	}
-	if _, err := load(m{"header_sources": two[:1], "header_network": "regtest"}); err != nil {
-		t.Fatalf("this host's own daemon alone: %v", err)
+	// A source that does not answer fails the start.
+	c := &config{HeaderSource: "chaintracks:http://127.0.0.1:1/v2", HeaderNetwork: "regtest"}
+	if _, _, err := openHeaders(context.Background(), c); err == nil {
+		t.Fatal("headers opened with no source answering")
 	}
 }
 

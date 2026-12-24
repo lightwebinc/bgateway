@@ -514,8 +514,10 @@ overlay hosts and the control topic while it runs (`records.hosts`,
 [site.md](site.md#records).
 There is no flag for either: both are fields of the configuration.
 
-The gateway's headers are the headers file (`headers`) or header sources
-that follow the chain (`header_sources`, `header_network`), one of the two:
+The gateway's headers are the headers file (`headers`) or the header
+daemon on this host, at a loopback address (`header_source`,
+`header_network`), one of the two. The daemon is what is trusted for the
+chain, so a source on another host is refused:
 [site.md](site.md#the-gateways-headers).
 
 The gateway announces its own topic interest when `interest.upstreams` is
