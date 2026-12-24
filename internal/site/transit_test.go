@@ -3,6 +3,7 @@ package site
 import (
 	"bytes"
 	"context"
+	"sync"
 	"testing"
 	"time"
 
@@ -21,6 +22,10 @@ const transitTopic = "tm_site_transit"
 // station runs a transit station on g's link listener, with a and b its
 // neighbors that open the hop links to it.
 func (w *world) station(g *gw, reach map[[33]byte][][33]byte, ns ...*gw) *transit.Station {
+	return w.tapped(g, reach, nil, ns...)
+}
+
+func (w *world) tapped(g *gw, reach map[[33]byte][][33]byte, tap func(record.Hop), ns ...*gw) *transit.Station {
 	w.t.Helper()
 	id := objfmt.TopicID(transitTopic)
 	var sn []transit.StationNeighbor
@@ -32,7 +37,7 @@ func (w *world) station(g *gw, reach map[[33]byte][][33]byte, ns ...*gw) *transi
 		Links: transit.Config{Wallet: g.w, Originator: orig, Identity: g.id, Verifier: w.verifier(g), Stamps: g.st, Retry: time.Second},
 		Origin: &postage.Verifier{Headers: w.tr, MaxBytes: stamp.MaxProof,
 			Policy: postage.Policy{MinValue: 1, MaxAge: 144, MinConf: 1, Seen: originSeen}},
-		Neighbors: sn})
+		Neighbors: sn, Tap: tap})
 	if err != nil {
 		w.t.Fatal(err)
 	}
@@ -76,7 +81,17 @@ func (w *world) startVia(g *gw, tab *grants.Table, st *gw, limit uint8) {
 // and the station forwards hop carriers whose objects it cannot open.
 func TestTransitCarries(t *testing.T) {
 	w, a, b, st, tab := transitWorld(t, 0x80)
-	s := w.station(st, nil, a, b)
+	marker := bytes.Repeat([]byte{0x5a}, 32)
+	var mu sync.Mutex
+	var seen, clear int
+	s := w.tapped(st, nil, func(h record.Hop) {
+		mu.Lock()
+		defer mu.Unlock()
+		seen++
+		if bytes.Contains(h.Object, marker) {
+			clear++
+		}
+	}, a, b)
 	w.startVia(a, tab, st, 0)
 	w.startVia(b, tab, st, 0)
 	wait(t, "the hop links", func() bool { return s.Up(a.id) && s.Up(b.id) })
@@ -89,6 +104,11 @@ func TestTransitCarries(t *testing.T) {
 	if !bytes.Equal(got, pkt) {
 		t.Fatal("the packet changed on the way")
 	}
+	mu.Lock()
+	if seen == 0 || clear != 0 {
+		t.Fatalf("the station read %d hop carriers, %d with the packet in the clear", seen, clear)
+	}
+	mu.Unlock()
 	c := s.Snapshot()
 	if c["transit_forwarded"] == 0 || c["transit_refused_origin"] != 0 || c["transit_refused_hops"] != 0 {
 		t.Fatalf("the station's counters: %v", c)

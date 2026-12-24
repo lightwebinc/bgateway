@@ -42,6 +42,9 @@ type StationConfig struct {
 	// record of stamps used of its own, apart from the hop links'.
 	Origin    *postage.Verifier
 	Neighbors []StationNeighbor
+	// Tap, when set, is shown every hop carrier the station opened and
+	// parsed: all the station can read of a batch. Tests use it.
+	Tap func(h record.Hop)
 }
 
 // StationCounters count what a station did with the hop carriers it took.
@@ -140,6 +143,9 @@ func (s *Station) hop(from [33]byte, body []byte) {
 	if err != nil {
 		s.Counters.RefusedMalformed.Add(1)
 		return
+	}
+	if s.cfg.Tap != nil {
+		s.cfg.Tap(h)
 	}
 	self := s.cfg.Links.Identity
 	switch {
