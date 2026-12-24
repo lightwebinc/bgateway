@@ -584,14 +584,15 @@ func TestStandbyOff(t *testing.T) {
 	w.standby = -1
 	w.start(b1, tab, true)
 	linked(t, a, b1, b2)
+	sent := 0
 	wait(t, "b2 to say what it can open", func() bool {
-		sendGroup(a, "2001:db8:a::10", 0, 1, 0)
+		sendGroup(a, "2001:db8:a::10", sent, sent+1, 0)
+		sent++
 		time.Sleep(sealEvery)
 		return b1.says(b2)
 	})
-	in := b1.n.Counters.InDelivered.Load()
 	sendGroup(a, "2001:db8:a::10", 100, 110, 0)
-	wait(t, "ten datagrams at b1", func() bool { return b1.n.Counters.InDelivered.Load() == in+10 })
+	wait(t, "every datagram at b1", func() bool { return b1.n.Counters.InDelivered.Load() == uint64(sent+10) }) //nolint:gosec // a small count
 	if b1.n.Counters.TopicNotForwarder.Load() != 0 || b1.n.Snapshot()["standby_bytes"] != 0 {
 		t.Fatal("a network that keeps nothing left a batch to another gateway")
 	}

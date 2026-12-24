@@ -23,6 +23,7 @@ import (
 	"math/rand/v2"
 	"net"
 	"net/netip"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
@@ -115,6 +116,10 @@ var ErrExpired = errors.New("site: the static file, or this gateway's grant in i
 
 // ErrConfig is a configuration that cannot run.
 var ErrConfig = errors.New("site: bad configuration")
+
+// ErrPanic is a fault in the gateway's own code while it worked for this
+// network: the network has stopped, and the others run on.
+var ErrPanic = errors.New("site: a fault in the gateway while it worked for this network")
 
 // Device is the network's data device: a TUN.
 type Device interface {
@@ -391,6 +396,7 @@ type Counters struct {
 	CheckWaits      atomic.Uint64 // batches and records that waited to be checked: the network's checks at once were all in use
 	CheckWaitMillis atomic.Uint64 // how long they waited, in all
 	InQueueFull     atomic.Uint64 // delivery records from the shared listener dropped: the network checks more slowly than they come
+	Panics          atomic.Uint64 // faults in the gateway's own code while it worked for this network: the network stopped
 }
 
 type peer struct {
@@ -1048,6 +1054,7 @@ func (n *Network) swap(t *fwd.Table, first bool) {
 	}
 	if wait > 0 {
 		n.again = time.AfterFunc(wait, func() {
+			defer n.guard()
 			n.runMu.Lock()
 			defer n.runMu.Unlock()
 			n.swap(n.table(), false)
@@ -1073,6 +1080,17 @@ func (n *Network) Close() {
 	n.forgetKeys()
 }
 
+// guard, deferred in a goroutine the network runs, keeps a panic there from
+// ending the process: the network stops as one that cannot go on, and says
+// where the fault was. A lock the fault left held stays held.
+func (n *Network) guard() {
+	if r := recover(); r != nil {
+		n.Counters.Panics.Add(1)
+		n.cfg.Logf("PANIC, THE NETWORK STOPS: %v\n%s", r, debug.Stack())
+		n.fail(fmt.Errorf("%w: %v", ErrPanic, r))
+	}
+}
+
 func (n *Network) fail(err error) {
 	n.fatal.CompareAndSwap(nil, &err)
 	if halt := n.halt.Load(); halt != nil {
@@ -1095,10 +1113,13 @@ func (n *Network) Run(ctx context.Context) error {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			defer func() {
+				if n.fatal.Load() != nil {
+					cancel()
+				}
+			}()
+			defer n.guard()
 			f()
-			if n.fatal.Load() != nil {
-				cancel()
-			}
 		}()
 	}
 	lns := []net.Listener{}
@@ -1135,10 +1156,14 @@ func (n *Network) Run(ctx context.Context) error {
 	n.routes(ctx)
 	start(func() { n.keep(ctx) })
 	if ll != nil {
-		start(func() { accept(ctx, ll, n.admitLink, func(c net.Conn, settled func()) { n.answer(ctx, c, settled) }) })
+		start(func() {
+			accept(ctx, ll, n.admitLink, func(c net.Conn, settled func()) { defer n.guard(); n.answer(ctx, c, settled) })
+		})
 	}
 	if dl != nil {
-		start(func() { accept(ctx, dl, n.feeds.admit, func(c net.Conn, _ func()) { n.deliveries(ctx, c) }) })
+		start(func() {
+			accept(ctx, dl, n.feeds.admit, func(c net.Conn, _ func()) { defer n.guard(); n.deliveries(ctx, c) })
+		})
 	}
 	n.runMu.Lock()
 	n.spawn, n.runCtx = start, ctx
@@ -1431,6 +1456,7 @@ func (n *Network) serve(ctx context.Context, p *peer, conn net.Conn, held [][2][
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
+		defer n.guard()
 		for _, f := range held {
 			if n.pass(f[0][0], f[1]) {
 				if err := link.WriteFrame(pw, f[0][0], f[1]); err != nil {

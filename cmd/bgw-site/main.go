@@ -197,14 +197,27 @@ type network struct {
 		DeliverQueue    int     `json:"deliver_queue"`
 		StampsPerSecond float64 `json:"stamps_per_second"`
 		// StandbyBytes bounds the packets kept of batches left to the
-		// site's forwarder (site.Config.Standby).
-		StandbyBytes int `json:"standby_bytes"`
+		// site's forwarder (site.Config.Standby). Nothing is the default;
+		// 0 keeps none, and the network then leaves no batch to another
+		// gateway of its site.
+		StandbyBytes *int `json:"standby_bytes"`
 	} `json:"bounds"`
 }
 
 // bounds is the network's bounds as the site package takes them.
 func (n *network) bounds() site.Bounds {
 	return site.Bounds{Queue: n.Bounds.Queue, Checks: n.Bounds.Checks, Inbox: n.Bounds.DeliverQueue, StampsPerSecond: n.Bounds.StampsPerSecond}
+}
+
+// standby is the network's standby bound as the site package takes it.
+func (n *network) standby() int {
+	switch {
+	case n.Bounds.StandbyBytes == nil:
+		return 0 // the default
+	case *n.Bounds.StandbyBytes == 0:
+		return -1 // none
+	}
+	return *n.Bounds.StandbyBytes
 }
 
 // provable reports whether the network's topic is a provable name, whole:
@@ -417,8 +430,8 @@ func loadConfig(path string) (*config, error) {
 			return nil, fmt.Errorf(`%s: "link.probe" must be %s to %s: a quiet link costs a stamp each interval`, who, link.MinProbe, link.MaxProbe)
 		case n.BatchPackets < 0 || n.BatchPackets > site.MaxBatch || n.SheetEvery < 0 || n.BatchWait < 0:
 			return nil, fmt.Errorf(`%s: "batch_packets" is 1 to %d; "sheet_every" and "batch_wait" are not negative`, who, site.MaxBatch)
-		case n.bounds().Check() != nil || n.Bounds.StandbyBytes < 0 || n.Bounds.StandbyBytes > site.MaxStandby:
-			return nil, fmt.Errorf(`%s: "bounds": "queue" is 1 to %d, "checks" 1 to %d, "deliver_queue" 1 to %d, "standby_bytes" 1 to %d, and "stamps_per_second" is not negative (0, or nothing, is the default)`,
+		case n.bounds().Check() != nil || (n.Bounds.StandbyBytes != nil && (*n.Bounds.StandbyBytes < 0 || *n.Bounds.StandbyBytes > site.MaxStandby)):
+			return nil, fmt.Errorf(`%s: "bounds": "queue" is 1 to %d, "checks" 1 to %d, "deliver_queue" 1 to %d, and "stamps_per_second" is not negative (0, or nothing, is the default); "standby_bytes" is 0 to %d (nothing is the default, 0 keeps none)`,
 				who, site.MaxQueue, site.MaxBatchChecks, site.MaxInbox, site.MaxStandby)
 		case len(n.Plane.Copies) > 64:
 			return nil, fmt.Errorf(`%s: at most 64 "plane.copies"`, who)
@@ -1300,119 +1313,138 @@ func serve(ctx context.Context, path string, check bool, stats time.Duration, me
 			return fmt.Errorf("meter: %w", err)
 		}
 	}
+	// A network that cannot be opened (its state directory, its record of
+	// stamps used, its device, its attachments) does not start, and does
+	// not keep the others from starting: what it had opened is closed.
+	started := make([]*running, 0, len(up))
 	for _, r := range up {
-		n := r.cfg
-		for _, a := range n.Attachments {
-			if a.Kind == attach.KindVLAN && !forwarding() {
-				fmt.Fprintf(stderr, "bgw-site: network %s has a VLAN attachment and this host does not forward IPv6 (net.ipv6.conf.all.forwarding): nothing will cross between the VLAN and the network\n", n.Name)
-				break
+		if err := func() error {
+			var err error
+			n := r.cfg
+			for _, a := range n.Attachments {
+				if a.Kind == attach.KindVLAN && !forwarding() {
+					_, _ = fmt.Fprintf(stderr, "bgw-site: network %s has a VLAN attachment and this host does not forward IPv6 (net.ipv6.conf.all.forwarding): nothing will cross between the VLAN and the network\n", n.Name)
+					break
+				}
 			}
-		}
-		if err := os.MkdirAll(n.State, 0o700); err != nil {
-			return err
-		}
-		if r.table != nil {
-			if err := keepSequence(n.State, r.table.Sequence, r.sum); err != nil {
+			if err := os.MkdirAll(n.State, 0o700); err != nil {
+				return err
+			}
+			if r.table != nil {
+				if err := keepSequence(n.State, r.table.Sequence, r.sum); err != nil {
+					return fmt.Errorf("network %s: %w", n.Name, err)
+				}
+			}
+			if r.seen, err = postage.OpenLog(filepath.Join(n.State, "stamps-used.log")); err != nil {
 				return fmt.Errorf("network %s: %w", n.Name, err)
 			}
-		}
-		if r.seen, err = postage.OpenLog(filepath.Join(n.State, "stamps-used.log")); err != nil {
-			return fmt.Errorf("network %s: %w", n.Name, err)
-		}
-		if k, err := forget(ctx, r.seen, tracker, maxAge(c)); err != nil {
-			return fmt.Errorf("network %s: the record of stamps used: %w", n.Name, err)
-		} else if k > 0 {
-			fmt.Fprintf(stderr, "bgw-site: network %s: forgot %d stamps used on sheets older than max_age; %d kept\n", n.Name, k, r.seen.Len())
-		}
-		if r.dev, err = e.device(n.Device); err != nil {
-			return fmt.Errorf("network %s: %w", n.Name, err)
-		}
-		if r.binding, err = attach.Bind(ctx, e.kernel, kernelOf(n)); err != nil {
-			return fmt.Errorf("network %s: %w", n.Name, err)
-		}
-		binding, name := r.binding, n.Name
-		var control site.Control
-		if r.src != nil {
-			// The control topic is carried under a name both a gateway and
-			// a host compute from the network alone.
-			control = site.Control{Carry: vrec.CarryName(r.network), Take: r.src.Take, MaxObject: vrec.MaxProof}
-		}
-		maxMTU := 0
-		if r.src != nil {
-			maxMTU = n.DeviceMTU
-		}
-		var group site.Group
-		if r.grp != nil {
-			group = r.grp
-		}
-		r.net, err = site.New(site.Config{
-			Group: group,
-			Live:  r.src != nil, Control: control, OwnerBarsClearTopic: r.src != nil && !r.settings.ClearTopic, MaxMTU: maxMTU,
-			Topic: n.Topic, Wallet: r.home.Wallet(), Originator: realtree.Originator, Identity: r.id, Table: r.fwd,
-			Verifier: &postage.Verifier{Headers: tracker, MaxBytes: stamp.MaxProof,
-				Policy: postage.Policy{MinValue: minValue(c), MaxAge: maxAge(c), MinConf: 1, Seen: r.seen}},
-			Stamps: r.stamps, Device: r.dev, MTU: n.MTU, Address: n.Address, Listen: n.Link.Listen,
-			Plane: site.Plane{Topic: n.Plane.Topic, Submit: n.Plane.Submit, Deliver: n.Plane.Deliver, Copies: n.Plane.Copies,
-				MaxConnections: n.Plane.MaxConnections, Shared: c.Plane.Deliver != "" && (n.carry() != "" || n.fromRecords())},
-			ClearTopic: n.AllowClearTopic, Period: time.Duration(n.Link.Period), Retry: time.Duration(n.Link.Retry), Probe: time.Duration(n.Link.Probe),
-			Batch: n.BatchPackets, BatchWait: time.Duration(n.BatchWait), SheetEvery: n.SheetEvery,
-			Routes: binding.Sync, Meter: tap, Bounds: n.bounds(), Standby: n.Bounds.StandbyBytes,
-			Logf: func(format string, args ...any) { fmt.Fprintf(stderr, "bgw-site: "+name+": "+format+"\n", args...) },
-		})
-		if err != nil {
-			return fmt.Errorf("network %s: %w", n.Name, err)
-		}
-		if r.src != nil {
-			// From here on every change of the records swaps the table in,
-			// after what a newer network record says is put in force. With
-			// no network record in force the table names no one.
-			src, nw, seq, grp, period, logf := r.src, r.net, r.netSeq, r.grp, r.settings.Period, func(format string, args ...any) {
-				_, _ = fmt.Fprintf(stderr, "bgw-site: "+name+": "+format+"\n", args...)
+			if k, err := forget(ctx, r.seen, tracker, maxAge(c)); err != nil {
+				return fmt.Errorf("network %s: the record of stamps used: %w", n.Name, err)
+			} else if k > 0 {
+				_, _ = fmt.Fprintf(stderr, "bgw-site: network %s: forgot %d stamps used on sheets older than max_age; %d kept\n", n.Name, k, r.seen.Len())
 			}
-			have := true
-			src.OnTable(func(t *fwd.Table) {
-				nr := src.Network()
-				if nr == nil && have {
-					// No network record is in force: the table names no
-					// one, so every packet would go to the topic. Nothing
-					// says the owner still allows that.
-					have = false
-					nw.BarTopic()
-					logf("NO NETWORK RECORD IS IN FORCE: packets in the clear on the topic stop until one is")
-				}
-				if nr != nil && (!have || nr.Sequence != seq) {
-					have = true
-					seq = nr.Sequence
-					st := settingsOf(nr)
-					if err := nw.Apply(st); err != nil {
-						// What cannot be run by is refused whole, but for
-						// the owner's bar on the topic, which Apply takes.
-						topic := "the topic stays as it was"
-						if !st.ClearTopic {
-							topic = "packets in the clear on the topic are not allowed by the owner from now on"
-						}
-						logf("THE NETWORK RECORD OF SEQUENCE %d CANNOT BE RUN BY HERE, AND THE EARLIER ONE'S SIZE LIMIT AND PERIOD STAY; %s: %v", nr.Sequence, topic, err)
-					} else {
-						period = st.Period
-						logf("network record %d: size limit %d, period %s, packets in the clear on the topic %s by the owner", nr.Sequence, st.SizeLimit, st.Period, yesNo(st.ClearTopic))
-					}
-					if grp != nil {
-						// The group the record names now, under the period
-						// in force. Another group is read at the next read.
-						grp.Set(groupOf(nr), period)
-					}
-				}
-				nw.Swap(t)
+			if r.dev, err = e.device(n.Device); err != nil {
+				return fmt.Errorf("network %s: %w", n.Name, err)
+			}
+			if r.binding, err = attach.Bind(ctx, e.kernel, kernelOf(n)); err != nil {
+				return fmt.Errorf("network %s: %w", n.Name, err)
+			}
+			binding, name := r.binding, n.Name
+			var control site.Control
+			if r.src != nil {
+				// The control topic is carried under a name both a gateway and
+				// a host compute from the network alone.
+				control = site.Control{Carry: vrec.CarryName(r.network), Take: r.src.Take, MaxObject: vrec.MaxProof}
+			}
+			maxMTU := 0
+			if r.src != nil {
+				maxMTU = n.DeviceMTU
+			}
+			var group site.Group
+			if r.grp != nil {
+				group = r.grp
+			}
+			r.net, err = site.New(site.Config{
+				Group: group,
+				Live:  r.src != nil, Control: control, OwnerBarsClearTopic: r.src != nil && !r.settings.ClearTopic, MaxMTU: maxMTU,
+				Topic: n.Topic, Wallet: r.home.Wallet(), Originator: realtree.Originator, Identity: r.id, Table: r.fwd,
+				Verifier: &postage.Verifier{Headers: tracker, MaxBytes: stamp.MaxProof,
+					Policy: postage.Policy{MinValue: minValue(c), MaxAge: maxAge(c), MinConf: 1, Seen: r.seen}},
+				Stamps: r.stamps, Device: r.dev, MTU: n.MTU, Address: n.Address, Listen: n.Link.Listen,
+				Plane: site.Plane{Topic: n.Plane.Topic, Submit: n.Plane.Submit, Deliver: n.Plane.Deliver, Copies: n.Plane.Copies,
+					MaxConnections: n.Plane.MaxConnections, Shared: c.Plane.Deliver != "" && (n.carry() != "" || n.fromRecords())},
+				ClearTopic: n.AllowClearTopic, Period: time.Duration(n.Link.Period), Retry: time.Duration(n.Link.Retry), Probe: time.Duration(n.Link.Probe),
+				Batch: n.BatchPackets, BatchWait: time.Duration(n.BatchWait), SheetEvery: n.SheetEvery,
+				Routes: binding.Sync, Meter: tap, Bounds: n.bounds(), Standby: n.standby(),
+				Logf: func(format string, args ...any) {
+					_, _ = fmt.Fprintf(stderr, "bgw-site: "+name+": "+format+"\n", args...)
+				},
 			})
-		}
-		_, _ = fmt.Fprintf(stderr, "bgw-site: network %s: gateway %x, %d stamps, %d links, %d site links, %s\n",
-			n.Name, r.id, r.stamps.Left(), len(r.fwd.Peers()), len(r.fwd.Mates()), sourceLine(r.ready))
-		if tap != nil {
-			for _, p := range r.fwd.Peers() {
-				fmt.Fprintf(stderr, "bgw-site: network %s: meter: link with %x: out %s, in %s\n",
-					n.Name, p.Key, flowtap.LinkID(r.network, r.id, p.Key), flowtap.LinkID(r.network, p.Key, r.id))
+			if err != nil {
+				return fmt.Errorf("network %s: %w", n.Name, err)
 			}
+			if r.src != nil {
+				// From here on every change of the records swaps the table in,
+				// after what a newer network record says is put in force. With
+				// no network record in force the table names no one.
+				src, nw, seq, grp, period, logf := r.src, r.net, r.netSeq, r.grp, r.settings.Period, func(format string, args ...any) {
+					_, _ = fmt.Fprintf(stderr, "bgw-site: "+name+": "+format+"\n", args...)
+				}
+				have := true
+				src.OnTable(func(t *fwd.Table) {
+					nr := src.Network()
+					if nr == nil && have {
+						// No network record is in force: the table names no
+						// one, so every packet would go to the topic. Nothing
+						// says the owner still allows that.
+						have = false
+						nw.BarTopic()
+						logf("NO NETWORK RECORD IS IN FORCE: packets in the clear on the topic stop until one is")
+					}
+					if nr != nil && (!have || nr.Sequence != seq) {
+						have = true
+						seq = nr.Sequence
+						st := settingsOf(nr)
+						if err := nw.Apply(st); err != nil {
+							// What cannot be run by is refused whole, but for
+							// the owner's bar on the topic, which Apply takes.
+							topic := "the topic stays as it was"
+							if !st.ClearTopic {
+								topic = "packets in the clear on the topic are not allowed by the owner from now on"
+							}
+							logf("THE NETWORK RECORD OF SEQUENCE %d CANNOT BE RUN BY HERE, AND THE EARLIER ONE'S SIZE LIMIT AND PERIOD STAY; %s: %v", nr.Sequence, topic, err)
+						} else {
+							period = st.Period
+							logf("network record %d: size limit %d, period %s, packets in the clear on the topic %s by the owner", nr.Sequence, st.SizeLimit, st.Period, yesNo(st.ClearTopic))
+						}
+						if grp != nil {
+							// The group the record names now, under the period
+							// in force. Another group is read at the next read.
+							grp.Set(groupOf(nr), period)
+						}
+					}
+					nw.Swap(t)
+				})
+			}
+			_, _ = fmt.Fprintf(stderr, "bgw-site: network %s: gateway %x, %d stamps, %d links, %d site links, %s\n",
+				n.Name, r.id, r.stamps.Left(), len(r.fwd.Peers()), len(r.fwd.Mates()), sourceLine(r.ready))
+			if tap != nil {
+				for _, p := range r.fwd.Peers() {
+					_, _ = fmt.Fprintf(stderr, "bgw-site: network %s: meter: link with %x: out %s, in %s\n",
+						n.Name, p.Key, flowtap.LinkID(r.network, r.id, p.Key), flowtap.LinkID(r.network, p.Key, r.id))
+				}
+			}
+			return nil
+		}(); err != nil {
+			_, _ = fmt.Fprintf(stderr, "bgw-site: NETWORK %s IS SKIPPED AND DOES NOT START: %v\n", r.cfg.Name, err)
+			skipped = append(skipped, r.cfg.Name)
+			r.close(stderr, false)
+			continue
 		}
+		started = append(started, r)
+	}
+	if up = started; len(up) == 0 {
+		return fmt.Errorf("no network can start: %s", strings.Join(skipped, ", "))
 	}
 	if tap != nil {
 		ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", c.Meter.Listen)

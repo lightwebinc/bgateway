@@ -60,6 +60,9 @@ func (n *Network) Bounds() Bounds { return n.bounds }
 //
 // The bucket runs on the monotonic clock, whatever clock the network is
 // given: a step of the wall clock must neither grant stamps nor stop them.
+// maxStampWait is the longest one wait for a stamp is said to be.
+const maxStampWait = time.Hour
+
 type budget struct {
 	mu   sync.Mutex
 	rate float64 // stamps a second
@@ -92,7 +95,10 @@ func (b *budget) data() time.Duration {
 		b.have--
 		return 0
 	}
-	return max(time.Duration((1-b.have)/b.rate*float64(time.Second)), time.Millisecond)
+	// The wait is bounded: at a rate close to nothing it would not fit
+	// in a duration. The caller asks again when it is over.
+	wait := min((1-b.have)/b.rate, maxStampWait.Seconds())
+	return max(time.Duration(wait*float64(time.Second)), time.Millisecond)
 }
 
 // control takes a stamp for an offer, a probe or a handover, ahead of the
