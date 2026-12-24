@@ -176,12 +176,24 @@ func routeOf(net [32]byte, g *gw, site, prefix string) grants.Route {
 // start runs g on the table t, with copies of topic batches to others.
 func (w *world) start(g *gw, t *grants.Table, clearTopic bool, copies ...string) {
 	w.t.Helper()
-	n := w.network(g, t, clearTopic, copies...)
+	g.n = w.network(g, t, clearTopic, copies...)
+	w.run(g)
+}
+
+// run runs g's network.
+func (w *world) run(g *gw) {
+	n := g.n
 	ctx, cancel := context.WithCancel(context.Background())
-	g.n, g.cancel, g.done = n, cancel, make(chan error, 1)
+	g.cancel, g.done = cancel, make(chan error, 1)
 	go func() { g.done <- n.Run(ctx) }()
 	w.t.Cleanup(func() { g.stop(); n.Close() })
 }
+
+func (w *world) verifier(g *gw) *postage.Verifier {
+	return &postage.Verifier{Headers: w.tr, MaxBytes: stamp.MaxProof, Policy: postage.Policy{MinValue: 1, MaxAge: 144, MinConf: 1, Seen: g.seen}}
+}
+
+func mustAddr(s string) netip.Addr { return netip.MustParseAddr(s) }
 
 // network makes g's network on the table t, not yet run.
 func (w *world) network(g *gw, t *grants.Table, clearTopic bool, copies ...string) *Network {
