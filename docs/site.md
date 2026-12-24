@@ -17,6 +17,7 @@ published under them. IPv6 is the only family carried.
 |---|---|---|
 | Static file | The network owner's signed list of grants and routes, read at start | `internal/grants` |
 | Records | The same grants and routes as single signed records, read from overlay hosts and from the control topic while the gateway runs | `internal/records`, on bvpc `vrec` and `vlook` |
+| Members | Who is a member of a network: a key with a live grant that is also in the group the network record names, read with borg's `reader` | `internal/members`, on borg `reader`, `hostclient` and `nodespend`; asked in `internal/site` |
 | Forwarding table | Longest prefix, preference, flow hash, the source check, the "packet too big" answer | `internal/fwd` |
 | Attachments | The VRF, the data device, VLAN sub-interfaces, the routes | `internal/attach` |
 | One network at a gateway | Links to the other gateways, the topic, the checks at both doors | `internal/site` |
@@ -255,7 +256,11 @@ Each network:
 | `records.every` | `30s` | how often the hosts are asked again for what changed, at least `1s` |
 | `records.reset_floors` | `false` | start once with no floor after `state/records/` was lost: set it for one start, then remove it ([What is kept on disk](#what-is-kept-on-disk)) |
 | `home` | required | this gateway's identity and sheets for the network. One network holds a home |
-| `state` | required | a directory this gateway alone holds: the highest static file sequence seen, or under `records/` the floor of every record name and the records in force (with `records.kept` beside it, which says floors were kept), and the record of stamps used. Keep it across runs |
+| `members.hosts` | none | the base URLs of the borg hosts that hold the records of the network's group: 2 to 16, from operators that are independent where there are any. With it the gateway reads the group; without it the group is not read and every key with a live grant is a member ([Members](#members)). Only on a network on records |
+| `members.allow_one_host` | `false` | let `members.hosts` name one host. That host can then keep the gateway from reading the group at all |
+| `members.chain` | required with `members.hosts` | the nodes asked which transaction spent an output, each one node's asset API, for example `["asset:http://node-a.example:8090", "asset:http://node-b.example:8090"]`: 1 to 16. Name more than one where there is more than one |
+| `members.every` | `30s` | how often the group is read again, at least `1s` |
+| `state` | required | a directory this gateway alone holds: the highest static file sequence seen, or under `records/` the floor of every record name and the records in force (with `records.kept` beside it, which says floors were kept), `members.seen` (what the gateway has seen of the network's group), and the record of stamps used. Keep it across runs |
 | `vrf`, `table` | required | the VRF's name and table number (not 0 or 253 to 255) |
 | `device` | required | the data device, a TUN the gateway makes |
 | `mtu` | `1280` | the inner size limit. On records the network record's size limit is used |
@@ -289,7 +294,10 @@ runs, 0 for one that was skipped at start or has stopped). A network on
 records adds the gauges of [its own table](#records):
 `bgw_site_records_generation`, `bgw_site_records_last_answer`,
 `bgw_site_records_floors`, `bgw_site_records_unwritten` and the records in
-force by kind. A network that is not up has no other series.
+force by kind. A network that reads its group adds the gauges of
+[the group](#members): `bgw_site_members_epoch`, `bgw_site_members_record`,
+`bgw_site_members_keys`, `bgw_site_members_proven_at` and
+`bgw_site_members_in_use`. A network that is not up has no other series.
 
 With `meter.listen` set, `-check` names the meter's two ids of each link
 (`meter: out <id>, in <id>`): the subjects a contract for that direction
@@ -460,6 +468,85 @@ packets on the topic, the topic is closed from the next packet. A record
 that cannot be run by never opens the topic. Set `device_mtu` to the
 largest size limit the network may come to use.
 
+### Members
+
+A member of a network is a key that holds a live grant and is in the
+current epoch of the group the network record names. The grant says which
+prefixes the key may use; the group says which keys are members. A key
+needs both. One function answers who is a member (`Member` and `Members`
+of `internal/site`), and everything that needs to know asks it.
+
+What membership decides today: a batch on the topic that checks and is
+signed by a key that is not a member is refused whole and counted
+(`topic_not_member`). Batches on a link are not judged by it: a link is
+made only with a gateway that holds a grant and a route.
+
+The group is a borg group, named in the network record by its hall, its
+organization's origin and its group id. With `members.hosts` set the
+gateway reads it with borg's own `reader`:
+
+| Step | What happens |
+|---|---|
+| The walk | the organization is followed from its origin, spend by spend, to its newest state. Each spend is answered by a node of `members.chain`, and every transaction on the way is checked against the gateway's own headers (`headers`) |
+| The records | the group's records are asked of the borg hosts and checked from their bytes against what the organization's newest state commits. Every record of the group is needed: with one missing, the group does not read |
+| What a host can do | withhold. A host cannot make an older state of the group read as the current one, because the newest state comes from the walk and not from the host |
+| The hosts | every host is asked at the same time for the organization's chain, each with 30 s of its own, so a host that never answers costs its own answer and no other host's. A host that did not answer is asked nothing more in that read. The rest of the read has 30 s |
+| How often | at start, and every `members.every` after |
+| A change of the network record | when a newer network record names another group, the state held of the first is dropped at once and the new group is read at the next read |
+
+**A network whose group is not read.** Without `members.hosts`, and on a
+static file (which has no network record and so names no group), every key
+with a live grant is a member. A network on records says so once at start.
+
+**An older state is not believed.** The gateway keeps, in
+`state/members.seen`, the walk it last accepted for the organization and
+the highest record number and epoch it has seen of the group. A read that
+ends before the state already seen (`members_read_rollback`), or that gives
+the group at a lower record number or epoch (`members_read_behind`), is a
+failed read: the state in use stays. The file is written before the read
+that changed it is used, and is read at start, so the same holds after a
+restart. A file that does not read stops the network from starting. If the
+file is lost the gateway starts with no floor for the group: it then
+depends on its nodes alone not to answer from an older chain.
+
+**When the group cannot be read.** The last state that was proven goes on
+being used, for at most one period of the network record counted from the
+start of the read that proved it. After that no key is a member, and every
+batch on the topic is refused (`topic_not_member`), until a read proves the
+group again. The bound is the period because the period is the time within
+which a key removed from the group must be cut off: a state older than
+that can no longer keep that promise. The gateway logs `THE GROUP COULD NOT
+BE READ` when reads start to fail and `the group is proven` when they work
+again. At start nothing is proven until the first read works, so a gateway
+that starts while no borg host or node answers takes nothing from the
+topic.
+
+**The headers must follow the chain.** A node's answer "unspent" counts
+only as of a block that is in the gateway's headers and at most 3 blocks
+below their tip, and a transaction counts only when its block is in them.
+The gateway reads `headers` once at start. Once a node's chain is past the
+last block of that file its answers name blocks the gateway does not have,
+and no read works: the state proven before goes on being used for one
+period, and then no key is a member. A network that
+sets `members.hosts` needs a headers file that is kept current and a
+restart to take it in; see [Limits today](#limits-today).
+
+**Removing a member.** The owner withdraws the key's grant, which takes
+effect at each gateway when the record arrives, and then takes the key out
+of the group under a new epoch. A gateway cuts the key off at the first of
+the two it learns: the grant's withdrawal, or the read that proves the new
+epoch.
+
+The group's counters are `members_reads`, `members_read_errors` (a read
+that failed for any other reason), `members_read_rollback`,
+`members_read_behind` and `members_host_errors` (a borg host that did not
+answer). Its gauges describe the state in use and are 0 when none is:
+`members_epoch`, `members_record` (the group's newest record number),
+`members_keys` (keys in the group), `members_proven_at` (when it was
+proven, in unix seconds) and `members_in_use` (1 while a proven state is
+in use). `members_in_use` at 0 on a network that carries topic traffic
+needs an operator.
+
 ### Not read yet
 
 | Record | Today |
@@ -609,6 +696,7 @@ One JSON line per network. Each counter is one cause.
 | `link_*`, `topic_refused_*` | the link's and the topic checker's own refusals, summed over the network's links |
 | `topic_wrong_net`, `topic_framing` | a delivery record under another name, or one that did not parse |
 | `topic_closed` | a batch on the topic while the network's owner does not allow packets there |
+| `topic_not_member` | a checked batch on the topic signed by a key that is not a [member](#members): it holds no live grant, it is outside the group, or the group is not proven |
 | `route_errors` | the table could not be set |
 | `records_refused_host_<reason>`, `records_refused_topic_<reason>`, `records_refused_disk_<reason>` | a record refused, by where it came from and why. The reasons are the check's own: `lower_sequence`, `different_record`, `bad_signature`, `wrong_signer`, `not_owner`, `no_authority`, `no_peering`, `other_network`, `signer_mismatch`, `unknown_kind`, `form`, `invalid_field`, `unavailable`, and `stamp_<reason>` for a stamp the verifier refuses. A host that is behind another shows as `records_refused_host_lower_sequence` |
 | `records_conflicts` | two different records under one name and one sequence |
@@ -639,6 +727,9 @@ whose last write to disk failed; anything but 0 needs an operator).
 |---|---|
 | The static file is read once at start | a new file needs a restart; a network stops itself when its file or the gateway's grant ends. A network on [records](#records) follows them while it runs |
 | A network on records that is not granted at start is skipped | it starts again only with the gateway, on a restart |
+| The gateway does not announce its own interest in the data topic and the control topic | it still takes both from the consumer named by `plane.deliver`, which announces for it |
+| A network that reads its group needs headers that are current at start | `headers` is read once; when the chain moves past the file the group stops reading and, one period later, nobody is a member, until a restart with newer headers ([Members](#members)) |
+| What is kept of the group has no marker | a lost `state/members.seen` is not noticed at start, as lost record floors are |
 | A network on records holds at most 8,192 record names, and never forgets one | no rule makes a floor safe to forget ([What is kept on disk](#what-is-kept-on-disk)); past the bound a new name is refused |
 | A host that never answers delays each round of asking by up to 30 s | every host is asked at once, but the answers are taken in the order the hosts are named, so the hosts after a stalled one wait for its time to run out. Nothing is lost, and expiry does not wait |
 | A link past the meter's bound is not made | with `meter.listen`, a gateway a new table names gets no link when the meter already holds its most (`link_errors`) |

@@ -118,21 +118,21 @@ func (s *Source) keep(n vrec.Name) error {
 	}
 	if !s.marked && s.cfg.Marker != "" {
 		// The marker goes first: a floor is never on disk without it.
-		if err := durable(s.cfg.Marker, []byte(markerText)); err != nil {
+		if err := Durable(s.cfg.Marker, []byte(markerText)); err != nil {
 			return err
 		}
 		s.marked = true
 	}
-	return durable(s.fileOf(n), append(append(line, '\n'), k.proof...))
+	return Durable(s.fileOf(n), append(append(line, '\n'), k.proof...))
 }
 
 // markerText is what the marker says to whoever opens it.
 const markerText = "This gateway keeps a floor for every record name of this network in the directory \"records\" beside this file.\n" +
 	"Do not delete this file. If that directory is lost, see \"records.reset_floors\" in the gateway's documentation.\n"
 
-// durable writes a file whole beside its place, syncs it, renames it into
+// Durable writes a file whole beside its place, syncs it, renames it into
 // its place and syncs the directory.
-func durable(path string, b []byte) error {
+func Durable(path string, b []byte) error {
 	tmp := path + ".tmp"
 	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600) //nolint:gosec // the gateway's own file
 	if err != nil {

@@ -514,6 +514,12 @@ overlay hosts and the control topic while it runs (`records.hosts`,
 [site.md](site.md#records).
 There is no flag for either: both are fields of the configuration.
 
+A network on records reads the borg group its network record names when
+`members.hosts` is set (`members.hosts`, `members.allow_one_host`,
+`members.chain`, `members.every`): a key is then a member only with a live
+grant and a place in the group. Without it every key with a live grant is
+a member: [site.md](site.md#members).
+
 ## Environment
 
 The commands read no environment variables (a node's RPC credentials come

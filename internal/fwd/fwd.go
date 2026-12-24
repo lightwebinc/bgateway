@@ -6,11 +6,13 @@
 package fwd
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
 	"math"
 	"net/netip"
+	"slices"
 	"sort"
 	"time"
 
@@ -257,6 +259,18 @@ func (t *Table) Member(key [33]byte, now time.Time) bool {
 		}
 	}
 	return false
+}
+
+// Holders lists the keys that hold a live grant, in key order.
+func (t *Table) Holders(now time.Time) [][33]byte {
+	var out [][33]byte
+	for k := range t.grants {
+		if t.Member(k, now) {
+			out = append(out, k)
+		}
+	}
+	slices.SortFunc(out, func(a, b [33]byte) int { return bytes.Compare(a[:], b[:]) })
+	return out
 }
 
 // Granted reports whether key may sign for a packet from src: src is inside

@@ -51,9 +51,14 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/bsv-blockchain/go-sdk/chainhash"
 	"github.com/lightwebinc/bcommon/bca"
+	"github.com/lightwebinc/bcommon/nodeapi"
 	"github.com/lightwebinc/bcommon/postage"
 	"github.com/lightwebinc/bcommon/verify"
+	"github.com/lightwebinc/borg/hostclient"
+	"github.com/lightwebinc/borg/nodespend"
+	"github.com/lightwebinc/borg/reader"
 	"github.com/lightwebinc/bvpc/vrec"
 	"github.com/lightwebinc/shard-common/objfmt"
 
@@ -64,6 +69,7 @@ import (
 	"github.com/lightwebinc/bgateway/internal/grants"
 	"github.com/lightwebinc/bgateway/internal/lab"
 	"github.com/lightwebinc/bgateway/internal/link"
+	"github.com/lightwebinc/bgateway/internal/members"
 	"github.com/lightwebinc/bgateway/internal/realtree"
 	"github.com/lightwebinc/bgateway/internal/record"
 	"github.com/lightwebinc/bgateway/internal/records"
@@ -130,6 +136,18 @@ type network struct {
 		// gone: the operator's word, to be taken out again.
 		ResetFloors bool `json:"reset_floors"`
 	} `json:"records"`
+	// Members says how the network's group (the borg group its network
+	// record names) is read. Without it the group is not read, and every
+	// key with a live grant is a member.
+	Members struct {
+		// Hosts are the borg hosts asked for the group's records.
+		Hosts        []string `json:"hosts"`
+		AllowOneHost bool     `json:"allow_one_host"`
+		// Chain are the chain views asked which transaction spent an
+		// output: each one node's asset API ("asset:http://node:8090").
+		Chain []string `json:"chain"`
+		Every dur      `json:"every"`
+	} `json:"members"`
 	Home          string       `json:"home"`
 	State         string       `json:"state"`
 	VRF           string       `json:"vrf"`
@@ -164,6 +182,9 @@ type network struct {
 
 // fromRecords reports whether the network reads records, not a static file.
 func (n *network) fromRecords() bool { return len(n.Records.Hosts) > 0 }
+
+// readsGroup says whether the network's group is read.
+func (n *network) readsGroup() bool { return len(n.Members.Hosts) > 0 }
 
 type config struct {
 	Headers  string    `json:"headers"`
@@ -275,6 +296,16 @@ func loadConfig(path string) (*config, error) {
 			return nil, fmt.Errorf(`%s: "records.hosts" names one host: name at least %d, from operators that are independent where there are any, or set "records.allow_one_host"`, who, records.MinHosts)
 		case time.Duration(n.Records.Every) != 0 && time.Duration(n.Records.Every) < records.MinEvery:
 			return nil, fmt.Errorf(`%s: "records.every" must be at least %s`, who, records.MinEvery)
+		case !n.readsGroup() && (n.Members.AllowOneHost || len(n.Members.Chain) > 0 || n.Members.Every != 0):
+			return nil, fmt.Errorf(`%s: "members" is set without "members.hosts"`, who)
+		case n.readsGroup() && !n.fromRecords():
+			return nil, fmt.Errorf(`%s: "members" is set on a network with a static file: the group is named by the network record, which only a network on records has`, who)
+		case n.readsGroup() && len(n.Members.Chain) == 0:
+			return nil, fmt.Errorf(`%s: "members.chain" is required: the group is read by following spends, which a node answers`, who)
+		case len(n.Members.Hosts) > members.MaxHosts || len(n.Members.Chain) > members.MaxHosts:
+			return nil, fmt.Errorf(`%s: at most %d "members.hosts" and "members.chain"`, who, members.MaxHosts)
+		case time.Duration(n.Members.Every) != 0 && time.Duration(n.Members.Every) < members.MinEvery:
+			return nil, fmt.Errorf(`%s: "members.every" must be at least %s`, who, members.MinEvery)
 		case !strings.HasPrefix(n.Topic, postage.TopicPrefix):
 			return nil, fmt.Errorf("%s: %q is not a provable topic (%s...): nothing would say whose network it is", who, n.Topic, postage.TopicPrefix)
 		case n.MTU < fwd.MinMTU || n.MTU > record.MaxPacketSize:
@@ -305,6 +336,16 @@ func loadConfig(path string) (*config, error) {
 				return nil, fmt.Errorf(`%s: "records.hosts": %q is not an http or https base URL, or is named twice`, who, h)
 			}
 			hostOnce[h] = true
+		}
+		if n.readsGroup() {
+			if _, err := borgHosts(n); err != nil {
+				return nil, fmt.Errorf(`%s: "members.hosts": %w`, who, err)
+			}
+			for _, spec := range n.Members.Chain {
+				if !strings.HasPrefix(spec, "asset:") || strings.Contains(spec, ",") {
+					return nil, fmt.Errorf(`%s: "members.chain": %q is not one node's asset API ("asset:http://node:8090")`, who, spec)
+				}
+			}
 		}
 		keys := []string{"name " + n.Name, "topic " + n.Topic, "home " + n.Home, "state " + n.State}
 		if n.AllowClearTopic {
@@ -449,6 +490,7 @@ type ready struct {
 	topic   *postage.Topic
 	table   *grants.Table   // the static file's; nil on records
 	src     *records.Source // the records; nil on a static file
+	grp     *members.Group  // the network's group; nil when it is not read
 	fwd     *fwd.Table
 	home    *realtree.Home
 	stamps  *realtree.Stamps
@@ -465,6 +507,70 @@ type ready struct {
 func settingsOf(n *vrec.Network) site.Settings {
 	return site.Settings{SizeLimit: int(n.SizeLimit), Period: time.Duration(n.Period) * time.Second, ClearTopic: n.ClearTopic}
 }
+
+// groupOf is the group a network record names.
+func groupOf(n *vrec.Network) members.Name {
+	return members.Name{Hall: n.Group.Hall, Origin: n.Group.Origin, ID: n.Group.ID}
+}
+
+// borgHosts are the borg hosts a network names, one client each.
+func borgHosts(n *network) ([]*hostclient.Client, error) {
+	least := members.MinHosts
+	if n.Members.AllowOneHost {
+		least = 1
+	}
+	return hostclient.Clients(n.Members.Hosts, hostclient.Options{Min: least})
+}
+
+// ownChain is the gateway's headers as borg's reader asks for them.
+type ownChain struct{ *lab.HeaderStore }
+
+// HashAt is the hash of the block at height.
+func (c ownChain) HashAt(_ context.Context, height uint32) (chainhash.Hash, error) {
+	h, ok := c.Header(height)
+	if !ok {
+		return chainhash.Hash{}, fmt.Errorf("no header at height %d", height)
+	}
+	return h.Hash(), nil
+}
+
+// openGroup makes the reader of a network's group: borg's reader over the
+// borg hosts and the chain views the network names, and this gateway's
+// own headers. It asks nothing.
+func openGroup(n *network, tracker *lab.HeaderStore, check bool, logf func(string, ...any)) (*members.Group, error) {
+	clients, err := borgHosts(n)
+	if err != nil {
+		return nil, err
+	}
+	var spends nodespend.Spenders
+	for _, spec := range n.Members.Chain {
+		view, err := nodeapi.ParseChain(spec, nodeapi.ChainOptions{Headers: tracker})
+		if err != nil {
+			return nil, err
+		}
+		node, ok := view.Spends.(*nodeapi.Asset)
+		if !ok {
+			return nil, fmt.Errorf(`"members.chain": %q is not a node's asset API`, spec)
+		}
+		// "Unspent" is as of the tip the same node names.
+		spends = append(spends, &nodespend.Source{Spends: view, Tip: nodespend.AssetTip(node), Tx: view, Proofs: view})
+	}
+	return members.New(members.Config{
+		Hosts: func(hall string) []reader.Host {
+			out := make([]reader.Host, len(clients))
+			for i, c := range clients {
+				out[i] = c.ForHall(hall)
+			}
+			return out
+		},
+		Spends: spends, Headers: ownChain{tracker}, File: filepath.Join(n.State, membersFile), ReadOnly: check,
+		Every: time.Duration(n.Members.Every), Logf: logf})
+}
+
+// membersFile is where a network that reads its group keeps, under its
+// "state", what it has seen of the group: the floor an older state of the
+// group is refused by.
+const membersFile = "members.seen"
 
 // yesNo is how a permission reads in a log line.
 func yesNo(b bool) string {
@@ -520,6 +626,9 @@ func prepare(ctx context.Context, c *config, n *network, tracker *lab.HeaderStor
 			return nil, err
 		}
 		name := n.Name
+		logf := func(format string, args ...any) {
+			_, _ = fmt.Fprintf(stderr, "bgw-site: "+name+": "+format+"\n", args...)
+		}
 		r.src, err = records.New(records.Config{Network: topic.ID, OwnerProof: proof, Hosts: n.Records.Hosts, AllowOneHost: n.Records.AllowOneHost,
 			Headers: tracker, MinValue: minValue(c), Dir: filepath.Join(n.State, recordsDir), ReadOnly: check, Self: r.id,
 			Marker: filepath.Join(n.State, recordsMarker), ResetFloors: n.Records.ResetFloors,
@@ -554,6 +663,19 @@ func prepare(ctx context.Context, c *config, n *network, tracker *lab.HeaderStor
 			_, _ = fmt.Fprintf(stderr, "bgw-site: %s: \"link.period\" %s is not the network record's period %s: the record's is used\n", n.Name, p, r.settings.Period)
 		}
 		n.MTU, n.Link.Period = r.settings.SizeLimit, dur(r.settings.Period)
+		if n.readsGroup() {
+			if r.grp, err = openGroup(n, tracker, check, logf); err != nil {
+				return nil, err
+			}
+			// A state of the group is used for one period at most: the
+			// time within which a key that was removed must be cut off.
+			r.grp.Set(groupOf(nr), r.settings.Period)
+			// A first read that fails stops nothing but the topic: no key
+			// is a member until the group is proven.
+			_ = r.grp.Poll(ctx)
+		} else {
+			logf("the network record names a group and \"members\" is not set: the group is not read, and every key with a live grant is a member")
+		}
 	} else {
 		file, err := readBounded(n.Grants, grants.MaxFile)
 		if err != nil {
@@ -791,6 +913,11 @@ func (r *running) line() map[string]any {
 			line[k] = v
 		}
 	}
+	if r.grp != nil {
+		for k, v := range r.grp.Snapshot() {
+			line[k] = v
+		}
+	}
 	return line
 }
 
@@ -937,8 +1064,13 @@ func serve(ctx context.Context, path string, check bool, stats time.Duration, me
 		if r.src != nil {
 			maxMTU = n.DeviceMTU
 		}
+		var group site.Group
+		if r.grp != nil {
+			group = r.grp
+		}
 		r.net, err = site.New(site.Config{
-			Live: r.src != nil, Control: control, OwnerBarsClearTopic: r.src != nil && !r.settings.ClearTopic, MaxMTU: maxMTU,
+			Group: group,
+			Live:  r.src != nil, Control: control, OwnerBarsClearTopic: r.src != nil && !r.settings.ClearTopic, MaxMTU: maxMTU,
 			Topic: n.Topic, Wallet: r.home.Wallet(), Originator: realtree.Originator, Identity: r.id, Table: r.fwd,
 			Verifier: &postage.Verifier{Headers: tracker, MaxBytes: stamp.MaxProof,
 				Policy: postage.Policy{MinValue: minValue(c), MaxAge: maxAge(c), MinConf: 1, Seen: r.seen}},
@@ -957,7 +1089,7 @@ func serve(ctx context.Context, path string, check bool, stats time.Duration, me
 			// From here on every change of the records swaps the table in,
 			// after what a newer network record says is put in force. With
 			// no network record in force the table names no one.
-			src, nw, seq, logf := r.src, r.net, r.netSeq, func(format string, args ...any) {
+			src, nw, seq, grp, period, logf := r.src, r.net, r.netSeq, r.grp, r.settings.Period, func(format string, args ...any) {
 				_, _ = fmt.Fprintf(stderr, "bgw-site: "+name+": "+format+"\n", args...)
 			}
 			have := true
@@ -984,7 +1116,13 @@ func serve(ctx context.Context, path string, check bool, stats time.Duration, me
 						}
 						logf("THE NETWORK RECORD OF SEQUENCE %d CANNOT BE RUN BY HERE, AND THE EARLIER ONE'S SIZE LIMIT AND PERIOD STAY; %s: %v", nr.Sequence, topic, err)
 					} else {
+						period = st.Period
 						logf("network record %d: size limit %d, period %s, packets on the topic %s by the owner", nr.Sequence, st.SizeLimit, st.Period, yesNo(st.ClearTopic))
+					}
+					if grp != nil {
+						// The group the record names now, under the period
+						// in force. Another group is read at the next read.
+						grp.Set(groupOf(nr), period)
 					}
 				}
 				nw.Swap(t)
@@ -1079,7 +1217,14 @@ func serve(ctx context.Context, path string, check bool, stats time.Duration, me
 				sctx, stop := context.WithCancel(ctx)
 				followed := make(chan struct{})
 				go func() { defer close(followed); r.src.Run(sctx) }()
-				unfollow = func() { stop(); <-followed }
+				read := make(chan struct{})
+				go func() {
+					defer close(read)
+					if r.grp != nil {
+						r.grp.Run(sctx)
+					}
+				}()
+				unfollow = func() { stop(); <-followed; <-read }
 			}
 			r.err = r.net.Run(ctx)
 			unfollow()

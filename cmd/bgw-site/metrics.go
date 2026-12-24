@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/lightwebinc/bgateway/internal/flowtap"
+	"github.com/lightwebinc/bgateway/internal/members"
 	"github.com/lightwebinc/bgateway/internal/records"
 	"github.com/lightwebinc/bgateway/internal/site"
 )
@@ -22,6 +23,9 @@ import (
 var gauges = func() map[string]bool {
 	out := map[string]bool{"links": true, "links_up": true}
 	for _, g := range records.Gauges {
+		out[g] = true
+	}
+	for _, g := range members.Gauges {
 		out[g] = true
 	}
 	return out
@@ -75,6 +79,11 @@ func writeMetrics(w io.Writer, up []*running, skipped []string, lane *site.Lane,
 			// came from and why, the table's generation, when a host last
 			// answered, and the records in force by kind.
 			for k, v := range r.src.Snapshot() {
+				snap[k] = v
+			}
+		}
+		if r.grp != nil {
+			for k, v := range r.grp.Snapshot() {
 				snap[k] = v
 			}
 		}

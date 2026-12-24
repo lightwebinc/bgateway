@@ -207,6 +207,11 @@ type Config struct {
 	// the shape, source and destination checks.
 	// Several networks of a gateway share one.
 	Meter *flowtap.Tap
+	// Group, when set, is the network's group as this gateway reads it
+	// (package members): a key is a member only when it also holds a live
+	// grant. Nil is a network whose group is not read: every key with a
+	// live grant is then a member.
+	Group Group
 	// Now is the clock; nil is time.Now.
 	Now func() time.Time
 	// Logf, when set, is told what an operator would want to read.
@@ -215,6 +220,12 @@ type Config struct {
 	// LinkListener and DeliverListener, when set, are used in place of
 	// listening on Listen and Plane.Deliver.
 	LinkListener, DeliverListener net.Listener
+}
+
+// Group answers whether a key is in the network's group now. It answers
+// no when it cannot tell.
+type Group interface {
+	Holds(key [33]byte, now time.Time) bool
 }
 
 // Control is where the records of a network's control topic go.
@@ -261,19 +272,20 @@ type Counters struct {
 	InEmitErrors   atomic.Uint64
 
 	// Streams.
-	LinkStrangers atomic.Uint64 // streams that did not open with a good offer of a gateway this one answers
-	LinkDisplaced atomic.Uint64 // streams ended because the peer opened a newer one that verified
-	LinkEvicted   atomic.Uint64 // streams still awaited that were ended to make room for a newer one
-	LinkTooSoon   atomic.Uint64 // verified streams refused: the link was taken from a running stream a moment ago
-	LinkCheckBusy atomic.Uint64 // streams ended unchecked: too many openings were being verified
-	TopicEvicted  atomic.Uint64 // delivery connections closed to make room: the one silent longest
-	LinkScreened  atomic.Uint64 // carriers not handed to a link: another network's, or packets in the clear
-	LinkStreams   atomic.Uint64 // streams served
-	TopicRecords  atomic.Uint64 // delivery records read
-	TopicFraming  atomic.Uint64 // delivery records that did not parse
-	TopicWrongNet atomic.Uint64 // delivery records under another topic
-	TopicClosed   atomic.Uint64 // batches on the topic while the network's owner does not allow it
-	RouteErrors   atomic.Uint64 // the routing table could not be set
+	LinkStrangers  atomic.Uint64 // streams that did not open with a good offer of a gateway this one answers
+	LinkDisplaced  atomic.Uint64 // streams ended because the peer opened a newer one that verified
+	LinkEvicted    atomic.Uint64 // streams still awaited that were ended to make room for a newer one
+	LinkTooSoon    atomic.Uint64 // verified streams refused: the link was taken from a running stream a moment ago
+	LinkCheckBusy  atomic.Uint64 // streams ended unchecked: too many openings were being verified
+	TopicEvicted   atomic.Uint64 // delivery connections closed to make room: the one silent longest
+	LinkScreened   atomic.Uint64 // carriers not handed to a link: another network's, or packets in the clear
+	LinkStreams    atomic.Uint64 // streams served
+	TopicRecords   atomic.Uint64 // delivery records read
+	TopicFraming   atomic.Uint64 // delivery records that did not parse
+	TopicWrongNet  atomic.Uint64 // delivery records under another topic
+	TopicClosed    atomic.Uint64 // batches on the topic while the network's owner does not allow it
+	TopicNotMember atomic.Uint64 // checked batches on the topic signed by a key that is not a member
+	RouteErrors    atomic.Uint64 // the routing table could not be set
 
 	// The table, when it comes from records.
 	ControlRecords atomic.Uint64 // delivery records of the control topic handed on
@@ -620,6 +632,24 @@ func (n *Network) Apply(s Settings) error {
 // BarTopic stops packets on the topic until Apply allows them again. It is
 // for the time no network record is in force.
 func (n *Network) BarTopic() { n.clear.Store(false) }
+
+// Member reports whether key is a member of the network now: it holds a
+// live grant and, when the network's group is read, is in the group. This
+// is the one place that says who a member is.
+func (n *Network) Member(key [33]byte, now time.Time) bool {
+	return n.table().Member(key, now) && (n.cfg.Group == nil || n.cfg.Group.Holds(key, now))
+}
+
+// Members lists the members of the network now, in key order.
+func (n *Network) Members(now time.Time) [][33]byte {
+	var out [][33]byte
+	for _, k := range n.table().Holders(now) {
+		if n.Member(k, now) {
+			out = append(out, k)
+		}
+	}
+	return out
+}
 
 // table is the table the network forwards by now.
 func (n *Network) table() *fwd.Table { return n.view.Load().table }
@@ -1591,6 +1621,10 @@ func (n *Network) Delivery(ctx context.Context, rec []byte) {
 	b, rf := n.chk.Check(ctx, obj, n.network)
 	if rf != nil {
 		return // counted by the checker, by reason
+	}
+	if !n.Member(b.Publisher, n.cfg.Now()) {
+		n.Counters.TopicNotMember.Add(1)
+		return
 	}
 	n.deliver(b.Publisher, b.Packets, nil)
 }

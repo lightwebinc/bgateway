@@ -111,6 +111,7 @@ type world struct {
 	conns  int           // delivery connections; zero is the default
 	shared bool          // a shared listener brings the delivery records
 	bars   bool          // the network's owner does not allow packets on the topic
+	group  Group         // the network's group as the next gateway made reads it; nil reads none
 }
 
 type gw struct {
@@ -214,7 +215,7 @@ func (w *world) network(g *gw, t *grants.Table, clearTopic bool, copies ...strin
 	n, err := New(Config{Topic: g.network, Wallet: g.w, Originator: orig, Identity: g.id, Table: tab,
 		Verifier: &postage.Verifier{Headers: w.tr, MaxBytes: stamp.MaxProof, Policy: postage.Policy{MinValue: 1, MaxAge: 144, MinConf: 1, Seen: g.seen}},
 		Stamps:   g.st, Device: g.dev, MTU: 1280, Address: addr, ClearTopic: clearTopic, OwnerBarsClearTopic: w.bars, Plane: Plane{Copies: copies, MaxConnections: w.conns, Shared: w.shared},
-		Retry: retry, BatchWait: time.Millisecond, LinkListener: g.ll, DeliverListener: g.dl, Meter: g.tap})
+		Retry: retry, BatchWait: time.Millisecond, LinkListener: g.ll, DeliverListener: g.dl, Meter: g.tap, Group: w.group})
 	if err != nil {
 		w.t.Fatal(err)
 	}
