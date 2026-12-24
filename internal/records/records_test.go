@@ -71,7 +71,7 @@ func (r *rig) base() [][]byte {
 func (r *rig) source(dir string, now func() time.Time, hosts ...string) *Source {
 	r.t.Helper()
 	s, err := New(Config{Network: r.net.ID, OwnerProof: r.net.Proof, Hosts: hosts, AllowOneHost: len(hosts) == 1, Headers: r.tr, MinValue: 1,
-		Dir: dir, Self: r.a.ID, Seed: 7, Every: time.Hour, Timeout: 5 * time.Second, Now: now,
+		Dir: dir, Self: r.a.ID, Seed: 7, Every: time.Hour, Timeout: 5 * time.Second, Now: now, Coalesce: -1,
 		Logf: func(f string, a ...any) {
 			r.logMu.Lock()
 			defer r.logMu.Unlock()
@@ -370,6 +370,32 @@ func TestExpiry(t *testing.T) {
 	want(t, s, "records_expired", 1)
 	want(t, s, "records_routes", 0)
 	want(t, s, "records_grants", 2)
+
+	// A grant ends before the route under it: the route stays held, loses
+	// its authority with the grant, and leaves the table then.
+	short := time.Now().Add(4 * time.Second)
+	s.Take(ctx, r.grant(r.c, r.pc, 1, short))
+	s.Take(ctx, r.route(r.c, "c", r.prefC.String(), r.locC, 1, r.later))
+	for range 2 {
+		<-tables
+	}
+	if tab := s.Table(); peer(tab, r.c.ID) == nil || !has(tab, r.prefC) {
+		t.Fatalf("with c's grant and route: %v", tab.Prefixes(time.Now()))
+	}
+	select {
+	case tab := <-tables:
+		if time.Now().Before(time.Unix(short.Unix(), 0)) {
+			t.Fatal("the grant went before its expiry")
+		}
+		if peer(tab, r.c.ID) != nil || has(tab, r.prefC) || tab.Member(r.c.ID, time.Now()) {
+			t.Fatalf("a route in the table after its grant expired: %v %v", tab.Prefixes(time.Now()), tab.Peers())
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("no table after the grant's expiry")
+	}
+	want(t, s, "records_expired", 2)
+	want(t, s, "records_routes", 0)
+	want(t, s, "records_routes_waiting", 1)
 }
 
 // Records from the control topic: a new gateway's grant and route make a

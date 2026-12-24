@@ -14,7 +14,13 @@
 // record are kept on disk, so a lower sequence, and a different record
 // under the same one, are refused across restarts. The carriers of the
 // records in force are kept beside them: a gateway that finds no host at
-// start runs on those that have not expired.
+// start runs on those that have not expired. A name that could not be
+// written is remembered and written again until it is.
+//
+// The hosts are not trusted to answer. Each is asked on its own, under its
+// own time limit, so one that stalls costs only its own answer; the answers
+// are taken in the order the hosts are named. Expiry runs on its own timer
+// and never waits for a host.
 package records
 
 import (
@@ -24,6 +30,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -43,8 +50,11 @@ const (
 	DefaultEvery = 30 * time.Second
 	// MinEvery is the least Every.
 	MinEvery = time.Second
-	// DefaultTimeout bounds one round of asking the hosts.
+	// DefaultTimeout bounds the asking of one host in one round.
 	DefaultTimeout = 30 * time.Second
+	// DefaultCoalesce is the least time between two tables when the newer
+	// one only adds records.
+	DefaultCoalesce = 5 * time.Second
 	// MinHosts is how many hosts a gateway names, unless one is allowed.
 	MinHosts = 2
 	// MaxHosts bounds the hosts a gateway names.
@@ -72,6 +82,8 @@ var (
 	// ErrNoRecords is a start with no host answering and nothing kept that
 	// is still in force.
 	ErrNoRecords = errors.New("records: no host answered and no record kept on disk is still in force")
+	// ErrFloorsGone is a start that finds no floor where floors were kept.
+	ErrFloorsGone = errors.New("records: the floors kept on disk are gone")
 	// ErrNotMember is a start on records that grant this gateway nothing.
 	ErrNotMember = errors.New("records: no grant to this gateway is in force")
 	// ErrNoNetwork is a start with no network record in force: nothing
@@ -97,14 +109,26 @@ type Config struct {
 	// reads it and writes nothing (a check of the configuration).
 	Dir      string
 	ReadOnly bool
+	// Marker is a file outside Dir that is written the first time a floor
+	// is kept. A start that finds it and no floor in Dir fails with
+	// ErrFloorsGone, unless ResetFloors: the operator's word, for one
+	// start, that the gateway may begin again with no floor.
+	Marker      string
+	ResetFloors bool
 	// Self is this gateway's identity key and Seed keys its flow hash: the
 	// same for every table, so a flow keeps its gateway across a change.
 	Self [33]byte
 	Seed uint64
 	// Every is how often the hosts are asked again; zero is DefaultEvery.
 	Every time.Duration
-	// Timeout bounds one round of asking; zero is DefaultTimeout.
+	// Timeout bounds the asking of one host in one round, each host on
+	// its own; zero is DefaultTimeout.
 	Timeout time.Duration
+	// Coalesce is the least time between two tables when the newer one
+	// only adds records: additions that come sooner are gathered into one
+	// table. A table that takes anything away, and a new network record,
+	// never wait. Zero is DefaultCoalesce; below zero nothing waits.
+	Coalesce time.Duration
 	// Now is the clock; nil is time.Now.
 	Now func() time.Time
 	// Logf, when set, is told what an operator would want to read. It is
@@ -143,12 +167,25 @@ type Source struct {
 	grants   map[vrec.Name]*vrec.Grant
 	peerings map[vrec.Name]*vrec.Peering
 	hosts    []host
+	epoch    uint64   // goes up when every host's mark is set back to the start
 	built    [32]byte // what the table in force was built from
-	network  atomic.Pointer[vrec.Network]
-	onTable  func(*fwd.Table)
-	next     uint64        // the next expiry of a record in force, unix seconds; 0 is none
-	wake     chan struct{} // tells Run that next changed
-	table    atomic.Pointer[fwd.Table]
+	// What the table in force was built from, record by record, and when:
+	// a table that only adds to it may wait (Config.Coalesce) until due.
+	builtFrom [][32]byte
+	builtNet  [32]byte
+	builtAt   time.Time
+	due       time.Time
+	network   atomic.Pointer[vrec.Network]
+	onTable   func(*fwd.Table)
+	next      uint64        // the next expiry of a record in force, unix seconds; 0 is none
+	wake      chan struct{} // tells Run that next or due changed
+	table     atomic.Pointer[fwd.Table]
+	// unwritten are the names whose last write to disk failed. Each is
+	// written again at every round of asking and every tick of Run.
+	unwritten map[vrec.Name]struct{}
+	marked    bool // the marker is on disk
+	// check is vrec.CheckCarrier; a test counts its calls.
+	check func(context.Context, *postage.Verifier, []byte, *vrec.State) (*vrec.Carried, error)
 
 	stats stats
 }
@@ -183,11 +220,14 @@ func New(cfg Config) (*Source, error) {
 	if cfg.Timeout <= 0 {
 		cfg.Timeout = DefaultTimeout
 	}
+	if cfg.Coalesce == 0 {
+		cfg.Coalesce = DefaultCoalesce
+	}
 	if cfg.Logf == nil {
 		cfg.Logf = func(string, ...any) {}
 	}
 	s := &Source{cfg: cfg, names: map[vrec.Name]*kept{}, grants: map[vrec.Name]*vrec.Grant{}, peerings: map[vrec.Name]*vrec.Peering{},
-		wake: make(chan struct{}, 1), cl: cfg.Client,
+		wake: make(chan struct{}, 1), cl: cfg.Client, unwritten: map[vrec.Name]struct{}{}, check: vrec.CheckCarrier,
 		ver: &postage.Verifier{Headers: cfg.Headers, Policy: postage.Policy{MinValue: cfg.MinValue}, MaxBytes: vrec.MaxProof}}
 	if s.cl == nil {
 		s.cl = &vlook.Client{Headers: cfg.Headers, MinValue: cfg.MinValue, Now: cfg.Now}
@@ -264,7 +304,12 @@ func (s *Source) set(n vrec.Name, h vrec.Held, rec vrec.Record, proof []byte) {
 // The caller holds mu.
 func (s *Source) take(ctx context.Context, proof []byte, from string) (changed bool, reason string, notYet bool) {
 	now := s.cfg.Now()
-	c, err := vrec.CheckCarrier(ctx, s.ver, proof, s.state(now))
+	if s.known(proof, now) {
+		// A replay costs a parse and a comparison, and no check.
+		s.stats.same[from].Add(1)
+		return false, "", false
+	}
+	c, err := s.check(ctx, s.ver, proof, s.state(now))
 	if err != nil {
 		var ref *vrec.Refusal
 		if !errors.As(err, &ref) {
@@ -304,13 +349,67 @@ func (s *Source) take(ctx context.Context, proof []byte, from string) (changed b
 		return false, "", false
 	}
 	s.stats.taken[from].Add(1)
-	if err := s.keep(c.Name); err != nil {
-		// What is not written is not forgotten while the gateway runs; a
-		// restart falls back to the floor last written.
-		s.stats.diskErrors.Add(1)
-		s.cfg.Logf("records: %v", err)
-	}
+	s.write(c.Name)
 	return true, "", false
+}
+
+// known reports whether a carrier can change nothing, with nothing
+// checked: it is, byte for byte, the carrier kept for its name, or it holds
+// the very record a floor names (the same sequence and hash) and that
+// record is not in force and has expired. Either way the check could only
+// say "the same" or refuse, so it is not run. A record that a floor names
+// and that has not expired is checked: it may be put back in force. The
+// caller holds mu.
+func (s *Source) known(proof []byte, now time.Time) bool {
+	e, err := vrec.Peek(proof)
+	if err != nil {
+		return false
+	}
+	rec, err := e.Record()
+	if err != nil {
+		return false
+	}
+	n, err := vrec.NameOf(rec)
+	if err != nil {
+		return false
+	}
+	k := s.names[n]
+	switch {
+	case k == nil:
+		return false
+	case k.rec != nil:
+		return bytes.Equal(k.proof, proof)
+	}
+	return k.Sequence == vrec.SequenceOf(rec) && k.Hash == vrec.Hash(e.Body) && !vrec.Live(rec, now)
+}
+
+// write keeps a name on disk. A write that fails is counted, and the name
+// is remembered: what is not written is not forgotten while the gateway
+// runs, but a restart would fall back to what the disk holds, so the write
+// is tried again (flush) until it is done. The caller holds mu.
+func (s *Source) write(n vrec.Name) {
+	_, was := s.unwritten[n]
+	if err := s.keep(n); err != nil {
+		s.stats.diskErrors.Add(1)
+		if !was {
+			s.cfg.Logf("records: NOT WRITTEN, AND TRIED AGAIN UNTIL IT IS: %s: %v: a restart before then, with no host answering, runs on what the disk holds", describe(n), err)
+		}
+		s.unwritten[n] = struct{}{}
+	} else if was {
+		delete(s.unwritten, n)
+		if len(s.unwritten) == 0 {
+			s.cfg.Logf("records: every name is written again")
+		}
+	}
+	s.stats.unwritten.Store(uint64(len(s.unwritten)))
+}
+
+// flush writes again every name whose last write failed. The caller holds
+// mu.
+func (s *Source) flush() {
+	for n := range s.unwritten {
+		s.write(n)
+	}
 }
 
 // conflict reports a second record under a sequence already held: only its
@@ -362,6 +461,7 @@ func describe(n vrec.Name) string {
 func (s *Source) rebuild() {
 	now := s.cfg.Now()
 	var next uint64
+	expired := false
 	for n, k := range s.names {
 		if k.rec == nil {
 			continue
@@ -371,22 +471,28 @@ func (s *Source) rebuild() {
 			s.set(n, k.Held, nil, nil)
 			s.stats.expired.Add(1)
 			s.cfg.Logf("records: %s expired", describe(n))
-			if err := s.keep(n); err != nil {
-				s.stats.diskErrors.Add(1)
-				s.cfg.Logf("records: %v", err)
-			}
+			s.write(n)
+			expired = true
 			continue
 		}
 		if e := vrec.ExpiryOf(k.rec); next == 0 || e < next {
 			next = e
 		}
 	}
+	if expired {
+		// An expiry is this gateway's clock speaking, and a clock can be
+		// wrong: one that ran ahead dropped records that are still good,
+		// and a host asked from its mark would never give them again. So
+		// every host is asked from the start next time. What is held comes
+		// back at the cost of a parse (known).
+		for i := range s.hosts {
+			s.hosts[i].mark, s.hosts[i].id = 0, ""
+		}
+		s.epoch++
+	}
 	if next != s.next {
 		s.next = next
-		select {
-		case s.wake <- struct{}{}:
-		default:
-		}
+		s.nudge()
 	}
 	st := s.state(now)
 	var netRec *vrec.Network
@@ -419,6 +525,8 @@ func (s *Source) rebuild() {
 			netRec, netHash = r, k.Hash
 		case *vrec.Peering:
 			g.peerings++
+		case nil:
+			g.floors++
 		}
 	}
 	g.names = uint64(len(s.names))
@@ -442,14 +550,29 @@ func (s *Source) rebuild() {
 	}
 	var built [32]byte
 	sum.Sum(built[:0])
-	if s.table.Load() != nil && built == s.built {
-		return
+	if s.table.Load() != nil {
+		if built == s.built {
+			s.wait(time.Time{})
+			return
+		}
+		// A table that only adds to the one in force waits until that one
+		// is Coalesce old, and takes with it whatever else was added by
+		// then: a member that withdraws and announces its route over and
+		// over makes at most one new link in that time. Nothing that was
+		// taken away waits: a table without a record that was withdrawn,
+		// replaced or expired, or under another network record, is built
+		// now.
+		if at := s.builtAt.Add(s.cfg.Coalesce); s.cfg.Coalesce > 0 && netHash == s.builtNet && !now.Before(s.builtAt) && now.Before(at) && adds(s.builtFrom, hashes) {
+			s.wait(at)
+			return
+		}
 	}
+	s.wait(time.Time{})
 	// The table is built in one order whatever order the records came in.
 	sort.Slice(gs, func(i, j int) bool { return bytes.Compare(gs[i].Member[:], gs[j].Member[:]) < 0 })
 	sort.Slice(rs, func(i, j int) bool { return bytes.Compare(rs[i].Gateway[:], rs[j].Gateway[:]) < 0 })
 	t := fwd.FromRecords(gs, rs, s.cfg.Self, s.cfg.Seed)
-	s.built = built
+	s.built, s.builtFrom, s.builtNet, s.builtAt = built, hashes, netHash, now
 	s.table.Store(t)
 	gen := s.stats.generation.Add(1)
 	s.cfg.Logf("records: table %d: %d grants, %d routes, %d links", gen, len(gs), len(rs), len(t.Peers()))
@@ -458,35 +581,72 @@ func (s *Source) rebuild() {
 	}
 }
 
+// adds reports whether every record of was is among now: nothing was taken
+// away.
+func adds(was, now [][32]byte) bool {
+	if len(now) < len(was) {
+		return false
+	}
+	have := make(map[[32]byte]struct{}, len(now))
+	for _, h := range now {
+		have[h] = struct{}{}
+	}
+	for _, h := range was {
+		if _, ok := have[h]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// wait sets when a table that was put off is due, or that none is. The
+// caller holds mu.
+func (s *Source) wait(at time.Time) {
+	if !at.Equal(s.due) {
+		s.due = at
+		s.nudge()
+	}
+}
+
+// nudge tells Run that what it waits for has changed.
+func (s *Source) nudge() {
+	select {
+	case s.wake <- struct{}{}:
+	default:
+	}
+}
+
 // Start proves the owner, reads what is kept on disk, asks every host for
-// all the network's records (vlook.Collect, which checks each with vrec's
-// check), and builds the first table. With no host answering it starts on
-// the kept records that are still in force, and fails when none is. It
-// fails when the records grant this gateway nothing.
+// all the network's records, each host on its own and every record through
+// vrec's check, and builds the first table. With no host answering it
+// starts on the kept records that are still in force, and fails when none
+// is. It fails when the records grant this gateway nothing.
 func (s *Source) Start(ctx context.Context) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	topic, err := vrec.ProveOwner(ctx, s.cfg.Headers, s.cfg.OwnerProof, s.cfg.Network)
 	if err != nil {
+		s.mu.Unlock()
 		return err
 	}
 	s.owner = topic.Owner
 	proofs, err := s.load()
 	if err != nil {
+		s.mu.Unlock()
 		return err
 	}
 	routesLast(proofs)
 	for _, p := range proofs {
 		s.take(ctx, p, FromDisk)
 	}
-	actx, cancel := context.WithTimeout(ctx, s.cfg.Timeout)
-	view, err := s.cl.Collect(actx, vlook.Request{Network: s.cfg.Network, OwnerProof: s.cfg.OwnerProof, Hosts: s.cfg.Hosts, Held: s.held})
-	cancel()
-	if err != nil {
-		s.stats.hostErrors.Add(uint64(len(s.cfg.Hosts)))
+	s.mu.Unlock()
+	// Nothing is locked while the hosts are asked. The first table is
+	// built once, from all of them.
+	answered, errs := s.round(ctx, false)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !answered {
+		err = errors.Join(errs...)
 		s.cfg.Logf("records: NO HOST ANSWERED: %v: starting on the records kept on disk that are still in force", err)
-	} else {
-		s.merge(ctx, view)
 	}
 	s.rebuild()
 	g := s.stats.gauges()
@@ -502,58 +662,6 @@ func (s *Source) Start(ctx context.Context) error {
 	return nil
 }
 
-// merge takes a view of the hosts into what is held. Every record of the
-// view passed vrec's check in vlook; each goes through take, so one path
-// files every record.
-func (s *Source) merge(ctx context.Context, v *vlook.View) {
-	answered := false
-	for i, r := range v.Hosts {
-		for reason, k := range r.Refused {
-			s.stats.refuseN(FromHost, reason, uint64(k))
-		}
-		switch {
-		case r.Err == nil:
-			answered = true
-			s.hosts[i].mark, s.hosts[i].id = r.Mark, r.Host
-		case r.Incomplete:
-			// Its mark is not used: it is asked from the beginning.
-			answered = true
-			s.stats.hostErrors.Add(1)
-			s.cfg.Logf("records: host %d gave part of its answer: %v", i+1, r.Err)
-		default:
-			s.stats.hostErrors.Add(1)
-			s.cfg.Logf("records: host %d did not answer: %v", i+1, r.Err)
-		}
-	}
-	if answered {
-		s.stats.lastAnswer.Store(s.cfg.Now().Unix())
-	}
-	for _, c := range v.Conflicts {
-		s.stats.conflicts.Add(1)
-		s.cfg.Logf("records: CONFLICT from host %s: %s sequence %d has two records; %x is kept (seen first), %x is refused",
-			hostLabel(s.cfg.Hosts, c.Host), describe(c.Name), c.Sequence, c.Kept[:8], c.Other[:8])
-	}
-	proofs := make([][]byte, 0, len(v.Names))
-	for _, k := range v.Names {
-		proofs = append(proofs, k.Proof)
-	}
-	// One order whatever the map gives: the owner's records, then routes.
-	sort.Slice(proofs, func(i, j int) bool { return bytes.Compare(proofs[i], proofs[j]) < 0 })
-	routesLast(proofs)
-	for _, p := range proofs {
-		s.take(ctx, p, FromHost)
-	}
-}
-
-func hostLabel(hosts []string, base string) string {
-	for i, h := range hosts {
-		if h == base {
-			return fmt.Sprintf("%d", i+1)
-		}
-	}
-	return "?"
-}
-
 // Take takes one carrier of the control topic.
 func (s *Source) Take(ctx context.Context, proof []byte) {
 	s.mu.Lock()
@@ -563,70 +671,154 @@ func (s *Source) Take(ctx context.Context, proof []byte) {
 	}
 }
 
-// Poll asks every host for what changed since its last whole answer, to
-// mend a record the topic did not bring.
-func (s *Source) Poll(ctx context.Context) {
-	ctx, cancel := context.WithTimeout(ctx, s.cfg.Timeout)
-	defer cancel()
-	answered := false
-	for i := range s.hosts {
-		// The host is asked with nothing locked: a slow host holds no
-		// record of the topic back.
-		s.mu.Lock()
-		h := s.hosts[i]
-		s.mu.Unlock()
+// maxWaiting bounds the route records one round keeps to try again once
+// every host has answered. A variable for the tests.
+var maxWaiting = vlook.MaxLimit
+
+// answer is one host's answer to one round: its pages as they come, and
+// how it ended, which is set before pages is closed.
+type answer struct {
+	pages chan []vlook.Item
+	last  vlook.Context
+	err   error
+}
+
+// ask asks one host for what changed after its mark, on a goroutine of its
+// own and under a time limit of its own (Config.Timeout): a host that
+// stalls costs its own answer and no other host's. Each page is handed over
+// before the next is asked for, so one page a host is held. The time a
+// page waits for its turn to be taken is not the host's: its clock stops
+// for it.
+func (s *Source) ask(ctx context.Context, h host) *answer {
+	a := &answer{pages: make(chan []vlook.Item)}
+	hctx, cancel := context.WithCancel(ctx)
+	end := time.Now().Add(s.cfg.Timeout)
+	limit := time.AfterFunc(s.cfg.Timeout, cancel)
+	go func() {
+		defer close(a.pages)
+		defer cancel()
+		defer limit.Stop()
 		q := vlook.Question{Q: vlook.QChanges, Network: hex.EncodeToString(s.cfg.Network[:]), After: h.mark, Host: h.id, Limit: vlook.MaxLimit}
-		var waiting [][]byte
+		a.last, a.err = s.cl.Pages(hctx, h.base, q, func(items []vlook.Item) error {
+			limit.Stop()
+			left := time.Until(end)
+			select {
+			case a.pages <- items:
+			case <-hctx.Done():
+				return hctx.Err()
+			}
+			end = time.Now().Add(left)
+			limit.Reset(left)
+			return nil
+		})
+	}()
+	return a
+}
+
+// round asks every host at once for what changed since its last whole
+// answer, and takes the answers in the order the hosts are named, whatever
+// order they arrive in: what is held after a round does not depend on which
+// host was quicker. It reports whether any host answered, and the errors
+// of those that did not. With build set a new table is handed over as soon
+// as a host's answer changed what is held.
+//
+// A route that came before its grant is tried once more when every host
+// has answered. While one still waits, or more waited than a round keeps,
+// its host's mark stays where it was, so the route is asked for again.
+func (s *Source) round(ctx context.Context, build bool) (answered bool, errs []error) {
+	// The hosts are asked with nothing locked: a slow host holds no record
+	// of the topic back.
+	s.mu.Lock()
+	s.flush()
+	hosts := slices.Clone(s.hosts)
+	epoch := s.epoch
+	s.mu.Unlock()
+	answers := make([]*answer, len(hosts))
+	for i, h := range hosts {
+		answers[i] = s.ask(ctx, h)
+	}
+	type late struct {
+		proof []byte
+		host  int
+	}
+	var waiting []late
+	stay := make([]bool, len(hosts)) // the host's mark stays where it was
+	gave := make([]bool, len(hosts))
+	for i, a := range answers {
 		changed := false
-		last, err := s.cl.Pages(ctx, h.base, q, func(items []vlook.Item) error {
+		for items := range a.pages {
+			gave[i] = true
 			proofs := make([][]byte, len(items))
 			for j, it := range items {
 				proofs[j] = it.Proof
 			}
 			routesLast(proofs)
 			s.mu.Lock()
-			defer s.mu.Unlock()
 			for _, p := range proofs {
 				ch, reason, notYet := s.take(ctx, p, FromHost)
 				changed = changed || ch
-				if notYet && (reason == vrec.ReasonAuthority || reason == vrec.ReasonPeering) && len(waiting) < vlook.MaxLimit {
-					waiting = append(waiting, p)
+				if !notYet || (reason != vrec.ReasonAuthority && reason != vrec.ReasonPeering) {
+					continue
+				}
+				if len(waiting) < maxWaiting {
+					waiting = append(waiting, late{p, i})
+				} else {
+					stay[i] = true
 				}
 			}
-			return nil
-		})
-		s.mu.Lock()
-		// A route that came before its grant is tried once more, now that
-		// the whole answer is in. While one still waits the host's mark
-		// stays where it was, so the route is asked for again.
-		still := 0
-		for _, p := range waiting {
-			ch, reason, _ := s.take(ctx, p, FromHost)
-			changed = changed || ch
-			if reason != "" {
-				still++
-			}
+			s.mu.Unlock()
 		}
-		switch {
-		case err != nil:
-			s.stats.hostErrors.Add(1)
-			if ctx.Err() == nil {
-				s.cfg.Logf("records: host %d: %v", i+1, err)
-			}
-		case still == 0:
-			answered = true
-			s.hosts[i].mark, s.hosts[i].id = last.Mark, last.Host
-		default:
-			answered = true
-		}
-		if changed {
+		if changed && build {
+			s.mu.Lock()
 			s.rebuild()
+			s.mu.Unlock()
 		}
-		s.mu.Unlock()
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	changed := false
+	for _, w := range waiting {
+		ch, reason, notYet := s.take(ctx, w.proof, FromHost)
+		changed = changed || ch
+		if notYet && reason != "" {
+			stay[w.host] = true
+		}
+	}
+	for i, a := range answers {
+		switch {
+		case a.err == nil:
+			answered = true
+			// A mark set back to the start since this round began (an
+			// expiry) stays there.
+			if !stay[i] && s.epoch == epoch {
+				s.hosts[i].mark, s.hosts[i].id = a.last.Mark, a.last.Host
+			}
+		case errors.Is(a.err, vlook.ErrIncomplete) && gave[i]:
+			// Its mark is not used: it is asked from where it was.
+			answered = true
+			s.stats.hostErrors.Add(1)
+			s.cfg.Logf("records: host %d gave part of its answer: %v", i+1, a.err)
+		default:
+			s.stats.hostErrors.Add(1)
+			errs = append(errs, a.err)
+			if ctx.Err() == nil {
+				s.cfg.Logf("records: host %d did not answer: %v", i+1, a.err)
+			}
+		}
+	}
+	if changed && build {
+		s.rebuild()
 	}
 	if answered {
 		s.stats.lastAnswer.Store(s.cfg.Now().Unix())
 	}
+	return answered, errs
+}
+
+// Poll asks every host for what changed since its last whole answer, to
+// mend a record the topic did not bring.
+func (s *Source) Poll(ctx context.Context) {
+	s.round(ctx, true)
 	s.stats.polls.Add(1)
 }
 
@@ -638,16 +830,58 @@ func (s *Source) Expire() {
 	s.rebuild()
 }
 
-// Run asks the hosts again every Every and drops each record at its own
-// expiry, waiting for nothing else, until ctx ends.
+// tickEvery is how often Run writes again what was not written.
+const tickEvery = time.Second
+
+// tick is Run's housekeeping, once a tickEvery: names that were not written
+// are written again, and what is due (an expiry, a table that was put off)
+// is done even when the clock was set since Run last looked.
+func (s *Source) tick() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.flush()
+	now := s.cfg.Now()
+	if (s.next != 0 && vrec.Expired(s.next, now)) || (!s.due.IsZero() && !now.Before(s.due)) {
+		s.rebuild()
+	}
+}
+
+// Run asks the hosts again every Every, and drops each record at its own
+// expiry, until ctx ends. The two do not wait for each other: the hosts are
+// asked on a goroutine of their own, so a host that is slow to answer
+// delays no expiry.
 func (s *Source) Run(ctx context.Context) {
-	poll := time.NewTicker(s.cfg.Every)
-	defer poll.Stop()
+	polled := make(chan struct{})
+	go func() {
+		defer close(polled)
+		poll := time.NewTicker(s.cfg.Every)
+		defer poll.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-poll.C:
+				s.Poll(ctx)
+			}
+		}
+	}()
+	defer func() { <-polled }()
+	tick := time.NewTicker(tickEvery)
+	defer tick.Stop()
 	expiry := time.NewTimer(time.Hour)
 	defer expiry.Stop()
 	for {
+		// The next thing due: a record's expiry, or a table that was put
+		// off.
 		s.mu.Lock()
-		next := s.next
+		var at time.Time
+		if s.next != 0 {
+			// Unix seconds: a record is used up to, and not at, its expiry.
+			at = time.Unix(int64(min(s.next, 1<<62)), 0) //nolint:gosec // bounded
+		}
+		if !s.due.IsZero() && (at.IsZero() || s.due.Before(at)) {
+			at = s.due
+		}
 		s.mu.Unlock()
 		if !expiry.Stop() {
 			select {
@@ -655,9 +889,8 @@ func (s *Source) Run(ctx context.Context) {
 			default:
 			}
 		}
-		if next != 0 {
-			// Unix seconds: a record is used up to, and not at, its expiry.
-			expiry.Reset(max(time.Unix(int64(min(next, 1<<62)), 0).Sub(s.cfg.Now()), 0)) //nolint:gosec // bounded
+		if !at.IsZero() {
+			expiry.Reset(max(at.Sub(s.cfg.Now()), 0))
 		}
 		select {
 		case <-ctx.Done():
@@ -665,8 +898,8 @@ func (s *Source) Run(ctx context.Context) {
 		case <-s.wake:
 		case <-expiry.C:
 			s.Expire()
-		case <-poll.C:
-			s.Poll(ctx)
+		case <-tick.C:
+			s.tick()
 		}
 	}
 }

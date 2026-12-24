@@ -253,8 +253,9 @@ Each network:
 | `records.hosts` | one of the two | the base URLs of the overlay hosts that hold the network's records, for example `["https://overlay-a.example", "https://overlay-b.example"]`: 2 to 16, from operators that are independent where there are any ([Records](#records)) |
 | `records.allow_one_host` | `false` | let `records.hosts` name one host. That host can then withhold a newer record for as long as the older one lives |
 | `records.every` | `30s` | how often the hosts are asked again for what changed, at least `1s` |
+| `records.reset_floors` | `false` | start once with no floor after `state/records/` was lost: set it for one start, then remove it ([What is kept on disk](#what-is-kept-on-disk)) |
 | `home` | required | this gateway's identity and sheets for the network. One network holds a home |
-| `state` | required | a directory this gateway alone holds: the highest static file sequence seen, or under `records/` the floor of every record name and the records in force, and the record of stamps used. Keep it across runs |
+| `state` | required | a directory this gateway alone holds: the highest static file sequence seen, or under `records/` the floor of every record name and the records in force (with `records.kept` beside it, which says floors were kept), and the record of stamps used. Keep it across runs |
 | `vrf`, `table` | required | the VRF's name and table number (not 0 or 253 to 255) |
 | `device` | required | the data device, a TUN the gateway makes |
 | `mtu` | `1280` | the inner size limit. On records the network record's size limit is used |
@@ -286,8 +287,9 @@ static file's), `bgw_site_table_expiry_seconds` (seconds until this
 gateway's own grant ends) and `bgw_site_network_up` (1 for a network that
 runs, 0 for one that was skipped at start or has stopped). A network on
 records adds the gauges of [its own table](#records):
-`bgw_site_records_generation`, `bgw_site_records_last_answer` and the
-records in force by kind. A network that is not up has no other series.
+`bgw_site_records_generation`, `bgw_site_records_last_answer`,
+`bgw_site_records_floors`, `bgw_site_records_unwritten` and the records in
+force by kind. A network that is not up has no other series.
 
 With `meter.listen` set, `-check` names the meter's two ids of each link
 (`meter: out <id>, in <id>`): the subjects a contract for that direction
@@ -340,12 +342,14 @@ forge a record. It can only withhold one.
 
 | When | What the gateway does |
 |---|---|
-| At start | asks every host of `records.hosts` for all the network's records, checks each, and builds the forwarding table from the grants and routes in force. For each record name the highest sequence any host gives wins, so a host that serves old records does not hold the gateway back when another serves new ones |
+| At start | asks every host of `records.hosts` for all the network's records, checks each, and builds the forwarding table from the grants and routes in force. For each record name the highest sequence any host gives wins, so a host that serves old records does not hold the gateway back when another serves new ones. The hosts are asked at the same time, each with 30 s of its own to answer in, so a host that takes the question and never answers costs its own answer and no other host's. The answers are taken in the order the hosts are named |
 | At start, and no host answers | starts on the records it kept in `state/records/` that are still in force, and says `NO HOST ANSWERED` on stderr. With none in force the network is skipped |
 | At start, and no grant to this gateway is in force | the network is skipped |
 | While running, a record arrives on the control topic | checks it and, when it changes what is in force, swaps in a new table. The control topic comes in at `plane.deliver`, the network's own or the gateway's, under the name `tm_bvpc_` and the first 56 hex characters of the network's TopicID |
-| While running, every `records.every` | asks each host for what changed since its last whole answer, to mend a record the topic did not bring |
-| A record reaches its own expiry | drops it then, waiting for nothing: its routes and its link go. A record is used no longer than its expiry, so a host that withholds a newer record holds a gateway back only that long |
+| While running, every `records.every` | asks each host for what changed since its last whole answer, to mend a record the topic did not bring. As at start, every host is asked at the same time and has 30 s of its own |
+| A record reaches its own expiry | drops it then, waiting for nothing: its routes and its link go. Expiry runs on its own timer and does not wait for a host that is slow to answer. A record is used no longer than its expiry, so a host that withholds a newer record holds a gateway back only that long |
+| A record expired | asks every host from the start the next time, not only for what changed. The gateway's clock decides an expiry, and a clock that ran ahead drops records that are still good; when the clock is right again they come back with the next answer. A record the gateway already holds costs it one comparison then, and no check |
+| A record it already holds arrives again | drops it before the check: the same carrier as the one kept, or the record a floor names once that record has expired. Showing a gateway old records over and over costs it a parse each |
 | No host answers while running | runs on the records it holds until each expires |
 
 A record is replaced by one of a higher sequence under the same name (the
@@ -358,11 +362,20 @@ A change builds a whole new forwarding table and puts it in force at once:
 every packet is judged by one table, never by parts of two. A flow keeps
 its gateway across a swap.
 
+A change that takes something away is put in force at once: a record that
+was withdrawn, replaced or has expired, and a new network record. A change
+that only adds records waits until the table in force is 5 s old, and the
+additions that came by then go into one table. A member that withdraws its
+route and announces it again, over and over, makes the other gateways
+build a table for each withdrawal and at most one more every 5 s.
+
 | Gateway | Its link |
 |---|---|
 | named by the old table and the new | not touched: the same stream, the same keys, no packet lost. A record that was only issued again, with a new sequence and expiry, changes nothing on the link. New locators are used the next time the link is opened |
 | named by the new table only | a link is made (`links_added`) |
+| named by the new table only, and its last link ended less than `link.retry` ago | no link yet (`links_held`): one is made when `link.retry` has passed since the old link ended. Until then nothing is sent to it (`out_no_path`) and a stream it opens is a stranger's. A link costs the end that opens it a stamp, so a route that goes and comes back costs each gateway at most one stamp a `link.retry`, however often it does |
 | named by the old table only (withdrawn or expired) | its link ends, its keys are destroyed and its routes leave the routing table (`links_removed`) |
+| named by both, with fewer routes in the new one | the link stays. Packets that were waiting on it for a route it no longer holds are dropped, not sent (`out_route_ended`) |
 
 A gateway whose own grant ends keeps running and carries nothing until a
 newer grant arrives. Its links end with the grant.
@@ -377,6 +390,38 @@ name and one sequence can only come from their signer: the one seen first
 is kept, the other is refused, and the gateway says `CONFLICT` on stderr
 (`records_conflicts`). A file that does not read stops the network from
 starting until an operator has looked.
+
+A floor or a record that cannot be written (`records_disk_errors`) is
+written again every second and before every round of asking the hosts,
+until it is on disk. `records_unwritten` is how many names wait; the
+gateway says `NOT WRITTEN` on stderr for each. While a name waits the
+running gateway is right: it goes by what it holds in memory. What is at
+risk is a restart before the write succeeds: if no host answers then, the
+gateway runs on what the disk holds, which can be a record that was
+withdrawn or replaced since, for as long as that record has not expired.
+Do not restart a gateway whose `records_unwritten` is not 0 before its
+disk is fixed, or make sure a host answers when you do.
+
+The first time a floor is kept, the gateway writes `state/records.kept`.
+A start that finds that file and no floor in `state/records/` does not go
+on: the directory was lost, and without the floors a record that was
+withdrawn or replaced could be taken again. Put the directory back from a
+copy. If there is none, set `"records.reset_floors": true` for that
+network for one start, which begins with no floor, and then remove it. The
+file tells of a directory that is gone or empty, not of single files
+deleted from it.
+
+Floors are never removed. A record's expiry does not make its floor safe
+to forget: a record of a lower sequence can have a later expiry (a
+withdrawal is a higher sequence that has already expired), and nothing in
+a record bounds how long an older one stays good. So a gateway holds a
+name for every member that was ever granted and every gateway that ever
+announced a route, up to 8,192 names for one network. Past that a record
+under a new name is refused (`records_refused_<source>_full`) while the
+names held go on working. `records_names` counts the names held and
+`records_floors` those that are a floor alone. The only way to drop
+floors is to move `state/records/` away and start once with
+`records.reset_floors`, which gives up what they protect.
 
 ### The network record
 
@@ -408,8 +453,11 @@ ends:
 
 The data device's MTU is set once, at start. A newer record whose size
 limit is above it, or whose period is under 2 minutes, cannot be run by:
-the gateway logs it and keeps the earlier settings. Set `device_mtu` to
-the largest size limit the network may come to use.
+the gateway logs it and keeps the earlier size limit and period. One thing
+in such a record is still taken: when it says the owner does not allow
+packets on the topic, the topic is closed from the next packet. A record
+that cannot be run by never opens the topic. Set `device_mtu` to the
+largest size limit the network may come to use.
 
 ### Not read yet
 
@@ -544,6 +592,7 @@ One JSON line per network. Each counter is one cause.
 | `out_no_route`, `out_no_path` | is named by nothing in the file and the topic is not allowed; is named by the file and has no sealed path now |
 | `out_malformed`, `out_not_ipv6` | is not a whole IPv6 packet |
 | `out_queue_full`, `out_no_offer`, `out_send_errors`, `topic_write_errs` | could not be sent |
+| `out_route_ended` | was waiting on a link for a route that a new table took from that gateway |
 | `in_source` | arrived with a source outside the grant of the gateway that signed its batch |
 | `in_not_ours` | arrived for a destination outside this gateway's grant |
 | `in_oversize`, `in_source_routed`, `in_malformed`, `in_not_ipv6` | arrived over the limit, source routed, or not IPv6 |
@@ -562,8 +611,9 @@ One JSON line per network. Each counter is one cause.
 | `route_errors` | the table could not be set |
 | `records_refused_host_<reason>`, `records_refused_topic_<reason>`, `records_refused_disk_<reason>` | a record refused, by where it came from and why. The reasons are the check's own: `lower_sequence`, `different_record`, `bad_signature`, `wrong_signer`, `not_owner`, `no_authority`, `no_peering`, `other_network`, `signer_mismatch`, `unknown_kind`, `form`, `invalid_field`, `unavailable`, and `stamp_<reason>` for a stamp the verifier refuses. A host that is behind another shows as `records_refused_host_lower_sequence` |
 | `records_conflicts` | two different records under one name and one sequence |
-| `records_host_errors`, `records_disk_errors` | a host that did not answer, or not to the end; a floor or a record that could not be written |
+| `records_host_errors`, `records_disk_errors` | a host that did not answer, or not to the end; a try to write a floor or a record that failed (each new try counts) |
 | `link_errors` | a link a new table named that could not be made |
+| `links_held` | a link a new table named that waits: the same gateway's last link ended less than `link.retry` ago |
 
 `out_unicast`, `out_topic`, `in_packets`, `in_delivered`, `links`,
 `links_up` and `stamps_left` count what went well.
@@ -578,7 +628,9 @@ swap), `records_last_answer` (when a host last answered, in unix seconds; 0
 is never), and the records in force by kind: `records_grants`,
 `records_routes`, `records_routes_waiting` (a route whose grant is not in
 force), `records_routes_by_peering`, `records_network`, `records_peerings`,
-and `records_names` (names held, floors included).
+`records_names` (names held, floors included), `records_floors` (names
+held as a floor alone: withdrawn or expired) and `records_unwritten` (names
+whose last write to disk failed; anything but 0 needs an operator).
 
 ## Limits today
 
@@ -586,6 +638,8 @@ and `records_names` (names held, floors included).
 |---|---|
 | The static file is read once at start | a new file needs a restart; a network stops itself when its file or the gateway's grant ends. A network on [records](#records) follows them while it runs |
 | A network on records that is not granted at start is skipped | it starts again only with the gateway, on a restart |
+| A network on records holds at most 8,192 record names, and never forgets one | no rule makes a floor safe to forget ([What is kept on disk](#what-is-kept-on-disk)); past the bound a new name is refused |
+| A host that never answers delays each round of asking by up to 30 s | every host is asked at once, but the answers are taken in the order the hosts are named, so the hosts after a stalled one wait for its time to run out. Nothing is lost, and expiry does not wait |
 | A link past the meter's bound is not made | with `meter.listen`, a gateway a new table names gets no link when the meter already holds its most (`link_errors`) |
 | A network that cannot be attached at start ends the gateway | only files that do not check are skipped; a device, VRF or listener that cannot be opened is an error for the whole start |
 | A network that stopped alone stays down | it starts again only with the gateway, on a restart |

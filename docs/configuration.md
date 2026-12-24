@@ -510,7 +510,8 @@ The gateway exits with status 1 when a network's static file ends
 
 A network reads its grants and routes from a static file (`grants`) or from
 overlay hosts and the control topic while it runs (`records.hosts`,
-`records.allow_one_host`, `records.every`): [site.md](site.md#records).
+`records.allow_one_host`, `records.every`, `records.reset_floors`):
+[site.md](site.md#records).
 There is no flag for either: both are fields of the configuration.
 
 ## Environment

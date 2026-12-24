@@ -336,3 +336,86 @@ func TestRecordsGateways(t *testing.T) {
 		t.Fatalf("a start with no host: %s\n%s", so.String(), se.String())
 	}
 }
+
+// TestRecordsOwnerBarsTopic runs one gateway as the command does, with the
+// operator allowing packets on the topic: they travel there only while the
+// network record in force allows it too. A newer record this gateway cannot
+// run by (a size limit above its device's MTU) still closes the topic when
+// the owner closes it there, and does not open it.
+func TestRecordsOwnerBarsTopic(t *testing.T) {
+	x := newFixture(t)
+	homeA, _ := x.home("a", 64, 1)
+	topic, proof := x.topic(homeA, 0)
+	pa, doneA := x.signer(homeA)
+	headers := x.headersFile()
+	la, da := freePort(t), freePort(t)
+	later := time.Now().Add(time.Hour)
+	id := objfmt.TopicID(topic)
+	record := func(size uint16, clearTopic bool, seq uint64) []byte {
+		return pa.Carry(t, rectest.Network(id, size, 3600, clearTopic, seq, later))
+	}
+	closed, opened, tooBigClosed, tooBigOpen := record(1280, false, 1), record(1280, true, 2), record(1400, false, 3), record(1400, true, 4)
+	base := [][]byte{closed, pa.Carry(t, rectest.Grant(id, pa.ID, "2001:db8:a::/48", 64, 1, later)),
+		pa.Carry(t, rectest.Route(id, pa.ID, "a", "2001:db8:a::/64", la, 1, later))}
+	doneA()
+	hs := x.hosts(2, topic, proof, headers)
+	hs[0].Must(base...)
+	hs[1].Must(base...)
+	// Where the topic's batches are written: read and dropped.
+	sink, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = sink.Close() }()
+	go func() {
+		for {
+			c, err := sink.Accept()
+			if err != nil {
+				return
+			}
+			go func() { _, _ = io.Copy(io.Discard, c); _ = c.Close() }()
+		}
+	}()
+	cfg := x.write("bars.json", m{"headers": headers, "max_age": 0, "networks": []m{{
+		"name": "blue", "topic": topic, "topic_proof": proof, "home": homeA, "state": filepath.Join(x.dir, "bars-state"),
+		"records": m{"hosts": []string{hs[0].URL, hs[1].URL}, "every": "1h"},
+		"vrf":     "blue", "table": 1001, "device": "bgwblue", "address": "2001:db8:a::2",
+		"attachments": []m{{"kind": "tun"}}, "link": m{"listen": la, "retry": "1s"},
+		"allow_clear_topic": true, "plane": m{"topic": "lane_bars", "submit": sink.Addr().String(), "deliver": da}}}})
+	mport := freePort(t)
+	_, mport, _ = strings.Cut(mport, ":")
+	a := start(t, cfg, "-metrics", mport)
+	// One packet for a group, which only the topic carries, and where it went.
+	group := func(what string, noRoute, onTopic float64) {
+		t.Helper()
+		a.dev.in <- udp("2001:db8:a::10", "ff15::97", 100)
+		until(t, what, 20*time.Second, func() bool {
+			return metric(mport, "bgw_site_out_no_route_total") == noRoute && metric(mport, "bgw_site_out_topic_total") == onTopic
+		})
+	}
+	said := func(what, line string, times int) {
+		t.Helper()
+		until(t, what, 20*time.Second, func() bool { return strings.Count(a.errs.String(), line) == times })
+	}
+	until(t, "the gateway to start", 20*time.Second, func() bool { return metric(mport, "bgw_site_out_packets_total") == 0 })
+	if !strings.Contains(a.errs.String(), "packets on the topic not allowed by the owner and allowed here") {
+		t.Fatalf("the start: %s", a.errs.String())
+	}
+	group("a packet while the owner does not allow the topic", 1, 0)
+
+	deliver(t, da, rectest.Delivery(t, id, opened))
+	said("the record that opens the topic", "network record 2: size limit 1280, period 1h0m0s, packets on the topic allowed by the owner", 1)
+	group("a packet on the topic the owner opened", 1, 1)
+
+	const refused = "THE NETWORK RECORD OF SEQUENCE %d CANNOT BE RUN BY HERE, AND THE EARLIER ONE'S SIZE LIMIT AND PERIOD STAY; %s"
+	deliver(t, da, rectest.Delivery(t, id, tooBigClosed))
+	said("the record that cannot be run by and closes the topic", fmt.Sprintf(refused, 3, "packets on the topic are not allowed by the owner from now on"), 1)
+	group("a packet after the owner closed the topic in a record that is refused", 2, 1)
+
+	deliver(t, da, rectest.Delivery(t, id, tooBigOpen))
+	said("the record that cannot be run by and opens the topic", fmt.Sprintf(refused, 4, "the topic stays as it was"), 1)
+	group("a packet after a refused record that would open the topic", 3, 1)
+	if code := a.stop(); code != 0 {
+		t.Fatalf("exit %d: %s", code, a.errs.String())
+	}
+}

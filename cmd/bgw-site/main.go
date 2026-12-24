@@ -126,6 +126,9 @@ type network struct {
 		Hosts        []string `json:"hosts"`
 		AllowOneHost bool     `json:"allow_one_host"`
 		Every        dur      `json:"every"`
+		// ResetFloors lets the network start once with the floors it kept
+		// gone: the operator's word, to be taken out again.
+		ResetFloors bool `json:"reset_floors"`
 	} `json:"records"`
 	Home          string       `json:"home"`
 	State         string       `json:"state"`
@@ -264,7 +267,7 @@ func loadConfig(path string) (*config, error) {
 			return nil, fmt.Errorf(`%s: "name", "topic", "topic_proof", "home" and "state" are required`, who)
 		case (n.Grants == "") == !n.fromRecords():
 			return nil, fmt.Errorf(`%s: one of "grants" (a static file) and "records.hosts" (overlay hosts) is required, and not both: one network uses one source`, who)
-		case !n.fromRecords() && (n.Records.AllowOneHost || n.Records.Every != 0):
+		case !n.fromRecords() && (n.Records.AllowOneHost || n.Records.Every != 0 || n.Records.ResetFloors):
 			return nil, fmt.Errorf(`%s: "records" is set without "records.hosts"`, who)
 		case len(n.Records.Hosts) > records.MaxHosts:
 			return nil, fmt.Errorf(`%s: at most %d "records.hosts"`, who, records.MaxHosts)
@@ -519,6 +522,7 @@ func prepare(ctx context.Context, c *config, n *network, tracker *lab.HeaderStor
 		name := n.Name
 		r.src, err = records.New(records.Config{Network: topic.ID, OwnerProof: proof, Hosts: n.Records.Hosts, AllowOneHost: n.Records.AllowOneHost,
 			Headers: tracker, MinValue: minValue(c), Dir: filepath.Join(n.State, recordsDir), ReadOnly: check, Self: r.id,
+			Marker: filepath.Join(n.State, recordsMarker), ResetFloors: n.Records.ResetFloors,
 			Seed: binary.BigEndian.Uint64(seed[:]), Every: time.Duration(n.Records.Every),
 			Logf: func(format string, args ...any) {
 				_, _ = fmt.Fprintf(stderr, "bgw-site: "+name+": "+format+"\n", args...)
@@ -596,6 +600,10 @@ func prepare(ctx context.Context, c *config, n *network, tracker *lab.HeaderStor
 // recordsDir is where a network on records keeps, under its "state", the
 // floor of every record name and the records in force.
 const recordsDir = "records"
+
+// recordsMarker is the file, beside that directory, that says floors were
+// kept in it: a start that finds the file and no floor does not go on.
+const recordsMarker = "records.kept"
 
 // sourceLine says where a network's grants and routes come from.
 func sourceLine(r *ready) string {
@@ -957,7 +965,13 @@ func serve(ctx context.Context, path string, check bool, stats time.Duration, me
 					seq = nr.Sequence
 					st := settingsOf(nr)
 					if err := nw.Apply(st); err != nil {
-						logf("THE NETWORK RECORD OF SEQUENCE %d CANNOT BE RUN BY HERE, AND THE EARLIER ONE'S SETTINGS STAY: %v", nr.Sequence, err)
+						// What cannot be run by is refused whole, but for
+						// the owner's bar on the topic, which Apply takes.
+						topic := "the topic stays as it was"
+						if !st.ClearTopic {
+							topic = "packets on the topic are not allowed by the owner from now on"
+						}
+						logf("THE NETWORK RECORD OF SEQUENCE %d CANNOT BE RUN BY HERE, AND THE EARLIER ONE'S SIZE LIMIT AND PERIOD STAY; %s: %v", nr.Sequence, topic, err)
 					} else {
 						logf("network record %d: size limit %d, period %s, packets on the topic %s by the owner", nr.Sequence, st.SizeLimit, st.Period, yesNo(st.ClearTopic))
 					}

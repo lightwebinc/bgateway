@@ -19,11 +19,12 @@ var Reasons = append(append([]string{}, vrec.Reasons...), reasonError, reasonFul
 
 // Gauges are the names of Snapshot that go up and down.
 var Gauges = []string{"records_generation", "records_last_answer", "records_names", "records_grants", "records_routes",
-	"records_routes_waiting", "records_routes_by_peering", "records_network", "records_peerings"}
+	"records_routes_waiting", "records_routes_by_peering", "records_network", "records_peerings", "records_floors", "records_unwritten"}
 
 // gauges are the records held, by kind, as the last table was built.
 type gauges struct {
 	names, grants, routes, waiting, peeringRoutes, network, peerings uint64
+	floors                                                           uint64 // names held with no record in force: a floor alone
 }
 
 type stats struct {
@@ -34,6 +35,7 @@ type stats struct {
 	conflicts   atomic.Uint64                        // two records under one name and sequence
 	hostErrors  atomic.Uint64                        // a host that did not answer, or not to the end
 	diskErrors  atomic.Uint64                        // a floor or a record that could not be written
+	unwritten   atomic.Uint64                        // names whose last write failed: not yet on disk
 	polls       atomic.Uint64                        // rounds of asking the hosts again
 	generation  atomic.Uint64                        // tables built
 	lastAnswer  atomic.Int64                         // when a host last answered, unix seconds
@@ -90,5 +92,6 @@ func (s *Source) Snapshot() map[string]uint64 {
 	out["records_names"], out["records_grants"], out["records_routes"] = g.names, g.grants, g.routes
 	out["records_routes_waiting"], out["records_routes_by_peering"] = g.waiting, g.peeringRoutes
 	out["records_network"], out["records_peerings"] = g.network, g.peerings
+	out["records_floors"], out["records_unwritten"] = g.floors, st.unwritten.Load()
 	return out
 }

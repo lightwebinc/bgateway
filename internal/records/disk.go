@@ -20,6 +20,14 @@ import (
 // record's carrier while the record is in force, and none once the name
 // was withdrawn or the record expired. A file is written whole beside its
 // place, synced, and renamed into it.
+//
+// The floors are what stops a record that was withdrawn or replaced from
+// being taken again, and a directory can be deleted. So the first time a
+// floor is kept a marker is written outside the directory (Config.Marker),
+// and a start that finds the marker and no floor fails (ErrFloorsGone)
+// until the operator says, for one start, to begin without them. The
+// marker tells of a directory that is gone or empty, not of one file that
+// is missing from it.
 const (
 	fileSuffix = ".rec"
 	fileV      = 1
@@ -108,13 +116,29 @@ func (s *Source) keep(n vrec.Name) error {
 	if err := os.MkdirAll(s.cfg.Dir, 0o700); err != nil {
 		return err
 	}
-	path := s.fileOf(n)
+	if !s.marked && s.cfg.Marker != "" {
+		// The marker goes first: a floor is never on disk without it.
+		if err := durable(s.cfg.Marker, []byte(markerText)); err != nil {
+			return err
+		}
+		s.marked = true
+	}
+	return durable(s.fileOf(n), append(append(line, '\n'), k.proof...))
+}
+
+// markerText is what the marker says to whoever opens it.
+const markerText = "This gateway keeps a floor for every record name of this network in the directory \"records\" beside this file.\n" +
+	"Do not delete this file. If that directory is lost, see \"records.reset_floors\" in the gateway's documentation.\n"
+
+// durable writes a file whole beside its place, syncs it, renames it into
+// its place and syncs the directory.
+func durable(path string, b []byte) error {
 	tmp := path + ".tmp"
 	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600) //nolint:gosec // the gateway's own file
 	if err != nil {
 		return err
 	}
-	if _, err = f.Write(append(append(line, '\n'), k.proof...)); err == nil {
+	if _, err = f.Write(b); err == nil {
 		err = f.Sync()
 	}
 	if cerr := f.Close(); err == nil {
@@ -126,12 +150,30 @@ func (s *Source) keep(n vrec.Name) error {
 	if err := os.Rename(tmp, path); err != nil {
 		return err
 	}
-	d, err := os.Open(s.cfg.Dir)
+	d, err := os.Open(filepath.Dir(path))
 	if err != nil {
 		return err
 	}
 	defer func() { _ = d.Close() }()
 	return d.Sync()
+}
+
+// gone judges a start that read no floor: with the marker on disk floors
+// were kept and are gone, and the start fails unless the operator has said
+// to begin without them. The caller holds mu.
+func (s *Source) gone() error {
+	if !s.marked || len(s.names) > 0 {
+		if s.cfg.ResetFloors {
+			s.cfg.Logf(`records: "records.reset_floors" is set and nothing is missing: nothing is reset. Remove it from the configuration`)
+		}
+		return nil
+	}
+	if !s.cfg.ResetFloors {
+		return fmt.Errorf(`%w: %s says floors were kept for this network's records, and %s holds none. Without them a record that was withdrawn or replaced can be taken again for as long as it has not expired. Put the directory back from a copy, or, to start without the floors, set "records.reset_floors": true for this network for one start and then remove it`,
+			ErrFloorsGone, s.cfg.Marker, s.cfg.Dir)
+	}
+	s.cfg.Logf(`records: THE FLOORS ARE GONE AND "records.reset_floors" IS SET: starting with no floor. A record that was withdrawn or replaced before now can be taken again until it expires. Remove "records.reset_floors" from the configuration`)
+	return nil
 }
 
 // load reads every floor into what is held and returns the carriers kept
@@ -142,11 +184,16 @@ func (s *Source) load() ([][]byte, error) {
 	if s.cfg.Dir == "" {
 		return nil, nil
 	}
-	ents, err := os.ReadDir(s.cfg.Dir)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
+	if s.cfg.Marker != "" {
+		switch _, err := os.Stat(s.cfg.Marker); {
+		case err == nil:
+			s.marked = true
+		case !errors.Is(err, os.ErrNotExist):
+			return nil, err
+		}
 	}
-	if err != nil {
+	ents, err := os.ReadDir(s.cfg.Dir)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
 	var proofs [][]byte
@@ -193,5 +240,5 @@ func (s *Source) load() ([][]byte, error) {
 			proofs = append(proofs, proof)
 		}
 	}
-	return proofs, nil
+	return proofs, s.gone()
 }

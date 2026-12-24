@@ -244,6 +244,7 @@ type Counters struct {
 	OutNoRoute      atomic.Uint64 // no route, and the topic is not allowed
 	OutNoPath       atomic.Uint64 // routes, and no gateway of theirs is up
 	OutQueueFull    atomic.Uint64 // the path is slower than the traffic
+	OutRouteEnded   atomic.Uint64 // queued for a gateway that a new table no longer routes them to
 	OutNoOffer      atomic.Uint64 // the link went down under a batch
 	OutSendErrors   atomic.Uint64 // a batch was not sent
 	TopicWriteErrs  atomic.Uint64 // a batch was not written to a carrier of the topic
@@ -280,6 +281,7 @@ type Counters struct {
 	LinksAdded     atomic.Uint64 // links made for a gateway a new table named
 	LinksRemoved   atomic.Uint64 // links ended for a gateway a new table no longer named
 	LinkErrors     atomic.Uint64 // links a new table named that could not be made
+	LinksHeld      atomic.Uint64 // links a new table named that wait: the gateway's last link ended less than Retry ago
 }
 
 type peer struct {
@@ -384,6 +386,11 @@ type Network struct {
 	runMu  sync.Mutex
 	spawn  func(func())
 	runCtx context.Context //nolint:containedctx // Run's, for links made while it runs
+	// endedAt is when the link to a gateway last ended because a table no
+	// longer named it, for Retry after: no link to the same gateway is made
+	// sooner. again makes the links that waited. Both under runMu.
+	endedAt map[[33]byte]time.Time
+	again   *time.Timer
 
 	// The counters of links that have ended, so that a sum over links
 	// never falls; leaving are the peers whose links are ending.
@@ -455,7 +462,7 @@ func New(cfg Config) (*Network, error) {
 	}
 	n := &Network{cfg: cfg, network: objfmt.TopicID(cfg.Topic), profile: stamp.Profile(),
 		icmpTokens: tooBigPerSecond, icmpAt: now, checks: make(chan struct{}, MaxChecks),
-		retired: map[string]uint64{}, leaving: map[*peer]struct{}{}}
+		retired: map[string]uint64{}, leaving: map[*peer]struct{}{}, endedAt: map[[33]byte]time.Time{}}
 	if cfg.Control.Take != nil {
 		if len(cfg.Control.Carry) < 1 || len(cfg.Control.Carry) > objfmt.BEEFMaxTopicLen || cfg.Control.MaxObject <= 0 {
 			return nil, fmt.Errorf("%w: the control topic needs a name of 1 to %d bytes and a bound", ErrConfig, objfmt.BEEFMaxTopicLen)
@@ -581,10 +588,17 @@ func (s Settings) Check(max int) error {
 // Apply puts the network's settings in force while it runs, and ends no
 // link. The size limit and the topic's permission hold from the next
 // packet. The period holds on each link from that link's next offer: a key
-// already offered keeps its end, so no link is cut inside a period. Settings
-// the gateway cannot run by change nothing and are the error.
+// already offered keeps its end, so no link is cut inside a period.
+//
+// Settings the gateway cannot run by are the error, and the size limit and
+// the period stay as they were. The owner's bar on the topic is taken all
+// the same: a record that closes the topic closes it here, whatever else in
+// it this gateway cannot run by. A refused record never opens the topic.
 func (n *Network) Apply(s Settings) error {
 	if err := s.Check(n.cfg.MaxMTU); err != nil {
+		if !s.ClearTopic {
+			n.clear.Store(false)
+		}
 		return err
 	}
 	n.runMu.Lock()
@@ -660,10 +674,30 @@ func (n *Network) retire(p *peer) {
 // new ones are used the next time the link is opened. A gateway only the
 // new table names gets a link. One only the old table named loses its
 // link, and its keys are destroyed.
+//
+// A gateway whose link ended that way gets no new link for Retry after: a
+// link costs the end that opens it a stamp, and a member that withdraws its
+// route and announces it again, over and over, would otherwise make every
+// other gateway pay one each time. Until then the table names the gateway
+// and no link to it is up, and a stream it opens is a stranger's.
 func (n *Network) Swap(t *fwd.Table) {
 	n.runMu.Lock()
 	defer n.runMu.Unlock()
+	n.Counters.TableSwaps.Add(1)
+	n.swap(t, true)
+}
+
+// swap is Swap, and what makes the links that waited (first not set): the
+// table in force put in force again. The caller holds runMu.
+func (n *Network) swap(t *fwd.Table, first bool) {
 	old := n.view.Load()
+	now := n.cfg.Now()
+	for k, at := range n.endedAt {
+		if d := now.Sub(at); d < 0 || d >= n.cfg.Retry {
+			delete(n.endedAt, k)
+		}
+	}
+	var wait time.Duration
 	nv := &view{table: t, peers: make(map[[33]byte]*peer, len(old.peers))}
 	var added []*peer
 	for _, tp := range t.Peers() {
@@ -673,6 +707,16 @@ func (n *Network) Swap(t *fwd.Table) {
 				p.locs.Store(&locs)
 			}
 			nv.peers[tp.Key] = p
+			continue
+		}
+		if at, held := n.endedAt[tp.Key]; held {
+			if left := n.cfg.Retry - now.Sub(at); wait == 0 || left < wait {
+				wait = left
+			}
+			if first {
+				n.Counters.LinksHeld.Add(1)
+				n.cfg.Logf("a link with %x waits: its last one ended less than %s ago", tp.Key[:8], n.cfg.Retry)
+			}
 			continue
 		}
 		p, err := n.newPeer(tp)
@@ -685,13 +729,24 @@ func (n *Network) Swap(t *fwd.Table) {
 		added = append(added, p)
 	}
 	n.view.Store(nv)
-	n.Counters.TableSwaps.Add(1)
 	for k, p := range old.peers {
 		if nv.peers[k] == nil {
 			n.Counters.LinksRemoved.Add(1)
 			n.cfg.Logf("the link with %x ends: the table no longer names it", k[:8])
+			n.endedAt[k] = now
 			n.retire(p)
 		}
+	}
+	if n.again != nil {
+		n.again.Stop()
+		n.again = nil
+	}
+	if wait > 0 {
+		n.again = time.AfterFunc(wait, func() {
+			n.runMu.Lock()
+			defer n.runMu.Unlock()
+			n.swap(n.table(), false)
+		})
 	}
 	for _, p := range added {
 		n.Counters.LinksAdded.Add(1)
@@ -792,6 +847,10 @@ func (n *Network) Run(ctx context.Context) error {
 	// view and starts nothing.
 	n.runMu.Lock()
 	n.spawn = nil
+	if n.again != nil {
+		n.again.Stop()
+		n.again = nil
+	}
 	n.runMu.Unlock()
 	wg.Wait()
 	n.unroute()
@@ -1325,8 +1384,42 @@ func (n *Network) batches(ctx context.Context, in <-chan []byte, send func([][]b
 	}
 }
 
+// routed keeps the packets of a batch that the table still routes to p:
+// those whose destination has a live route of p's, with no longer prefix
+// routed to other gateways only. The rest are counted and dropped.
+func (n *Network) routed(t *fwd.Table, p *peer, batch [][]byte) [][]byte {
+	now := n.cfg.Now()
+	only := func(k [33]byte) bool { return k == p.key }
+	kept := batch[:0]
+	for _, pkt := range batch {
+		in, err := packet.Parse(pkt)
+		if err == nil {
+			if gw, verdict := t.Next(in.Dst, t.FlowHash(in), now, only); verdict == fwd.Unicast && gw == p.key {
+				kept = append(kept, pkt)
+				continue
+			}
+		}
+		n.Counters.OutRouteEnded.Add(1)
+	}
+	return kept
+}
+
 func (n *Network) sendLoop(ctx context.Context, p *peer) {
+	// The packets in p's queue were routed by the table in force when they
+	// were queued. When the table changes under a link that stays, as many
+	// packets as were queued then are judged again by the new one: a
+	// gateway whose routes shrank is not sent what it no longer routes.
+	seen, doubt := n.view.Load(), 0
 	n.batches(ctx, p.q, func(batch [][]byte) {
+		if v := n.view.Load(); v != seen {
+			seen, doubt = v, len(p.q)+len(batch)
+		}
+		if doubt > 0 {
+			doubt -= len(batch)
+			if batch = n.routed(seen.table, p, batch); len(batch) == 0 {
+				return
+			}
+		}
 		err := p.g.Send(ctx, batch, 0)
 		switch {
 		case err == nil:
