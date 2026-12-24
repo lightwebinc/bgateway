@@ -1,0 +1,82 @@
+ "headers": "headers.txt",
+ "max_age": 0,
+ "plane": {
+  "deliver": "[2001:db8:ffff:10::36]:9171"
+ },
+ "networks": [
+  {
+   "name": "blue",
+   "topic": "tm_pt_7a380d8859a034d35262ac660eaba42a245ad97586e93c37a8ee9038efbb2c69_0",
+   "topic_proof": "blue.proof",
+   "records": {
+    "hosts": [
+     "http://[2001:db8:ffff:10::36]:8380",
+     "http://[2001:db8:ffff:10::31]:8380"
+    ]
+   },
+   "home": "/scratch/l97s6/home/blue",
+   "state": "/scratch/l97s6/state/blue",
+   "vrf": "l97s6vb",
+   "table": 1201,
+   "device": "l97s6tb",
+   "device_mtu": 1500,
+   "route_protocol": 201,
+   "address": "2001:db8:a:1::1",
+   "attachments": [
+    {
+     "kind": "tun",
+     "addresses": [
+      "2001:db8:a:1::10/128"
+     ]
+    }
+   ],
+   "link": {
+    "listen": "[::]:8750"
+   },
+   "plane": {
+    "topic": "tm_bgw_s6_blue",
+    "copies": [
+     "[2001:db8:ffff:10::27]:9171",
+     "[2001:db8:ffff:10::31]:9171"
+    ]
+   }
+  },
+  {
+   "name": "red",
+   "topic": "tm_pt_7d1dfb1780478f07177b2bda79c345c34cf9e986d415cc3d0ff62bd57b622ed3_0",
+   "topic_proof": "red.proof",
+   "records": {
+    "hosts": [
+     "http://[2001:db8:ffff:10::36]:8380",
+     "http://[2001:db8:ffff:10::31]:8380"
+    ]
+   },
+   "home": "/scratch/l97s6/home/red",
+   "state": "/scratch/l97s6/state/red",
+   "vrf": "l97s6vr",
+   "table": 1202,
+   "device": "l97s6tr",
+   "device_mtu": 1500,
+   "route_protocol": 201,
+   "address": "2001:db8:c:1::1",
+   "attachments": [
+    {
+     "kind": "tun",
+     "addresses": [
+      "2001:db8:c:1::10/128"
+     ]
+    }
+   ],
+   "link": {
+    "listen": "[::]:8751"
+   },
+   "plane": {
+    "topic": "tm_bgw_s6_red",
+    "copies": [
+     "[2001:db8:ffff:10::27]:9171",
+     "[2001:db8:ffff:10::31]:9171"
+    ]
+   }
+  }
+ ]
+}

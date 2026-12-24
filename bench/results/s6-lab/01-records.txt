@@ -1,0 +1,51 @@
+
+=== 17:15:51Z run 1: records, grant withdrawn under a steady stream
+host-a1 blue  links=1 links_up=1 network_up=1 records_generation=1 records_grants=3 records_last_answer=1.798132522e+09 records_names=7 records_network=1 records_polls_total=1 records_routes=3 records_same_host_total=14 records_taken_disk_total=7 stamps_left=13751
+host-a1 red  links=1 links_up=1 network_up=1 records_generation=1 records_grants=3 records_last_answer=1.798132522e+09 records_names=7 records_network=1 records_polls_total=1 records_routes=3 records_same_host_total=14 records_taken_disk_total=7 stamps_left=11467
+host-a2 blue  links=1 links_up=1 network_up=1 records_generation=1 records_grants=3 records_last_answer=1.798132523e+09 records_names=7 records_network=1 records_polls_total=1 records_routes=3 records_same_host_total=14 records_taken_disk_total=7 stamps_left=13791
+host-a2 red  links=1 links_up=1 network_up=1 records_generation=1 records_grants=3 records_last_answer=1.798132523e+09 records_names=7 records_network=1 records_polls_total=1 records_routes=3 records_same_host_total=14 records_taken_disk_total=7 stamps_left=14528
+host-b1 blue  links=2 links_up=2 network_up=1 records_generation=1 records_grants=3 records_last_answer=1.798132525e+09 records_names=7 records_network=1 records_polls_total=1 records_routes=3 records_same_host_total=14 records_taken_disk_total=7 stamps_left=20755
+host-b1 red  links=2 links_up=2 network_up=1 records_generation=1 records_grants=3 records_last_answer=1.798132525e+09 records_names=7 records_network=1 records_polls_total=1 records_routes=3 records_same_host_total=14 records_taken_disk_total=7 stamps_left=23266
+
+=== 17:16:41Z withdraw A1's grant (blue)
+withdraw at 1798132601.300348918
+$ bvpc grant withdraw [blue] -home bgw-site-a1/blue -member 03fbb3920815973d0130b558e67583aa0c0cda30a10ae02ff6d2e311f06fd56324
+grant to 03fbb3920815973d0130b558e67583aa0c0cda30a10ae02ff6d2e311f06fd56324: withdrawn by 03fbb3920815973d0130b558e67583aa0c0cda30a10ae02ff6d2e311f06fd56324, sequence 2, until 1970-01-01T00:00:01Z, on stamp 51c78be95a5149b9efa50c6da99ca45f3de8f527c72af35ed2cf64f84c21f9c3.5 (58 stamps left)
+  http://[2001:db8:ffff:10::36]:8380: taken
+  http://[2001:db8:ffff:10::31]:8380: taken
+rc=0
+B1 blue links=1 at 1798132615.944274597 (+14.648391554 s)
+host-a1 blue  in_delivered_total=26887 links_removed_total=1 records_floors=1 records_generation=2 records_grants=2 records_last_answer=1.798132612e+09 records_names=7 records_network=1 records_polls_total=4 records_routes=2 records_routes_waiting=1 records_same_host_total=15 records_taken_disk_total=7 records_taken_host_total=1 records_withdrawn_total=1
+host-a1 red  links=1 links_up=1 records_generation=1 records_grants=3 records_last_answer=1.798132612e+09 records_names=7 records_network=1 records_polls_total=4 records_routes=3 records_same_host_total=14 records_taken_disk_total=7
+host-a2 blue  links=1 links_up=1 records_floors=1 records_generation=2 records_grants=2 records_last_answer=1.798132613e+09 records_names=7 records_network=1 records_polls_total=4 records_routes=2 records_routes_waiting=1 records_same_host_total=15 records_taken_disk_total=7 records_taken_host_total=1 records_withdrawn_total=1
+host-a2 red  links=1 links_up=1 records_generation=1 records_grants=3 records_last_answer=1.798132613e+09 records_names=7 records_network=1 records_polls_total=4 records_routes=3 records_same_host_total=14 records_taken_disk_total=7
+host-b1 blue  links=1 links_removed_total=1 links_up=1 out_no_path_total=1278 out_unicast_total=26887 records_floors=1 records_generation=2 records_grants=2 records_last_answer=1.798132615e+09 records_names=7 records_network=1 records_polls_total=4 records_routes=2 records_routes_waiting=1 records_same_host_total=15 records_taken_disk_total=7 records_taken_host_total=1 records_withdrawn_total=1
+host-b1 red  links=2 links_up=2 records_generation=1 records_grants=3 records_last_answer=1.798132615e+09 records_names=7 records_network=1 records_polls_total=4 records_routes=3 records_same_host_total=14 records_taken_disk_total=7
+1798132699.969 sent 70000 datagrams of 1000 bytes in 140.000 s, 42432 send errors
+ready
+received 26287 datagrams, 26287 distinct, highest number 26286, missing below it 0, first 1798132559.978 last 1798132612.546
+$ [host-a1] awk -v tw=1798132601.300348918 '{if ($3>last) last=$3; n++} END {printf "last datagram at %.3f, %.3f s after the withdrawal; %d received\n", last, last-tw, n}' /scratch/l97s6/log/r1-rx.txt
+last datagram at 1798132612.546, 11.246 s after the withdrawal; 26287 received
+host-a1 blue  in_delivered_total=26887 links_removed_total=1 records_floors=1 records_generation=2 records_grants=2 records_last_answer=1.798132702e+09 records_names=7 records_network=1 records_polls_total=7 records_routes=2 records_routes_waiting=1 records_same_host_total=15 records_taken_disk_total=7 records_taken_host_total=1 records_withdrawn_total=1
+host-a1 red  links=1 links_up=1 records_generation=1 records_grants=3 records_last_answer=1.798132702e+09 records_names=7 records_network=1 records_polls_total=7 records_routes=3 records_same_host_total=14 records_taken_disk_total=7
+host-a2 blue  links=1 links_up=1 records_floors=1 records_generation=2 records_grants=2 records_last_answer=1.798132703e+09 records_names=7 records_network=1 records_polls_total=7 records_routes=2 records_routes_waiting=1 records_same_host_total=15 records_taken_disk_total=7 records_taken_host_total=1 records_withdrawn_total=1
+host-a2 red  links=1 links_up=1 records_generation=1 records_grants=3 records_last_answer=1.798132703e+09 records_names=7 records_network=1 records_polls_total=7 records_routes=3 records_same_host_total=14 records_taken_disk_total=7
+host-b1 blue  links=1 links_removed_total=1 links_up=1 out_no_path_total=1278 out_unicast_total=26887 records_floors=1 records_generation=2 records_grants=2 records_last_answer=1.798132705e+09 records_names=7 records_network=1 records_polls_total=7 records_routes=2 records_routes_waiting=1 records_same_host_total=15 records_taken_disk_total=7 records_taken_host_total=1 records_withdrawn_total=1
+host-b1 red  links=2 links_up=2 records_generation=1 records_grants=3 records_last_answer=1.798132705e+09 records_names=7 records_network=1 records_polls_total=7 records_routes=3 records_same_host_total=14 records_taken_disk_total=7
+$ [host-a1] grep -E 'grant|record|table|link' /scratch/l97s6/log/gw.err | tail -12
+$ [host-b1] grep -E 'grant|record|table|link' /scratch/l97s6/log/gw.err | tail -12
+
+=== 17:18:33Z grant A1 again
+grant at 1798132713.870022019
+$ bvpc grant [blue] -home bgw-site-a1/blue -member 03fbb3920815973d0130b558e67583aa0c0cda30a10ae02ff6d2e311f06fd56324 -prefix 2001:db8:a::/48,64 -site a
+grant to 03fbb3920815973d0130b558e67583aa0c0cda30a10ae02ff6d2e311f06fd56324: signed by 03fbb3920815973d0130b558e67583aa0c0cda30a10ae02ff6d2e311f06fd56324, sequence 3, until 2026-12-25T17:18:33Z, on stamp 51c78be95a5149b9efa50c6da99ca45f3de8f527c72af35ed2cf64f84c21f9c3.6 (57 stamps left)
+  http://[2001:db8:ffff:10::36]:8380: taken
+  http://[2001:db8:ffff:10::31]:8380: taken
+rc=0
+B1 blue links_up=2 at 1798132735.889636042 (+22.023921148 s)
+host-a1 blue  links=1 links_added_total=1 links_removed_total=1 links_up=1 network_up=1 records_generation=3 records_grants=3 records_last_answer=1.798132732e+09 records_names=7 records_network=1 records_polls_total=8 records_routes=3 records_same_host_total=16 records_taken_disk_total=7 records_taken_host_total=2 records_withdrawn_total=1
+host-a1 red  links=1 links_up=1 network_up=1 records_generation=1 records_grants=3 records_last_answer=1.798132732e+09 records_names=7 records_network=1 records_polls_total=8 records_routes=3 records_same_host_total=14 records_taken_disk_total=7
+host-a2 blue  links=1 links_up=1 network_up=1 records_generation=3 records_grants=3 records_last_answer=1.798132733e+09 records_names=7 records_network=1 records_polls_total=8 records_routes=3 records_same_host_total=16 records_taken_disk_total=7 records_taken_host_total=2 records_withdrawn_total=1
+host-a2 red  links=1 links_up=1 network_up=1 records_generation=1 records_grants=3 records_last_answer=1.798132733e+09 records_names=7 records_network=1 records_polls_total=8 records_routes=3 records_same_host_total=14 records_taken_disk_total=7
+host-b1 blue  links=2 links_added_total=1 links_removed_total=1 links_up=2 network_up=1 records_generation=3 records_grants=3 records_last_answer=1.798132735e+09 records_names=7 records_network=1 records_polls_total=8 records_routes=3 records_same_host_total=16 records_taken_disk_total=7 records_taken_host_total=2 records_withdrawn_total=1
+host-b1 red  links=2 links_up=2 network_up=1 records_generation=1 records_grants=3 records_last_answer=1.798132735e+09 records_names=7 records_network=1 records_polls_total=8 records_routes=3 records_same_host_total=14 records_taken_disk_total=7

@@ -138,8 +138,11 @@ Where each default comes from:
 | `bounds.deliver_queue` 64 | the number of openings that may wait for a check (`MaxChecksWaiting`). At 0.7 ms a check a full line is checked in about 45 ms; section 20.6 brought 200 records a second for each network |
 | `bounds.stamps_per_second` none | no figure is known. A steady stream on one link spends 799 to 881 stamps a second (section 20.3), so any figure under that lowers a measured rate, and no run says what a tenant should be held to. The operator sets it from what the tenant pays for |
 
-None of these figures was tuned. The run that sets them, with one tenant
-past its bounds beside another's steady stream, is still to be made.
+None of these figures was tuned. The run with one tenant past its stamp
+bound beside another's steady stream was made in the lab
+([measurements.md](measurements.md) section 23.5): the other tenant lost
+nothing and none of its saturation or error counters moved. It sets no
+default.
 
 ### Between tenants
 

@@ -1,0 +1,12 @@
+=== 18:03:11Z run 2b setup: network record period 2 min before the gateways start, so the keys are drawn at 2 min
+$ bvpc network create [blue] -home bgw-site-a1/blue -group-hall lab_lsixnetgrp -group-origin 000000000000000000000000000000000000000000000000000000000000000000000000 -group-id 00000000000000000000000000000001 -period 2m -lifetime 24h
+network record: signed by 03fbb3920815973d0130b558e67583aa0c0cda30a10ae02ff6d2e311f06fd56324, sequence 4, until 2026-12-25T18:03:11Z, on stamp 51c78be95a5149b9efa50c6da99ca45f3de8f527c72af35ed2cf64f84c21f9c3.5 (58 stamps left)
+  http://[2001:db8:ffff:10::36]:8380: refused: the host answered 400 Bad Request: "{\"error\":\"refused: bvpc: refused, stamp_fork: REFUSED-FORK: stamp 51c78be95a5149b9efa50c6da99ca45f3de8f527c72af35ed2cf64f84c21f9c3.5 was used here before, by another carrier a1710a0c81b98579526b948eee524a76b6edf8d9d9e5033b909fa3c7e6cc99ae: its minter signed two carriers on one stamp\"}"
+  http://[2001:db8:ffff:10::31]:8380: refused: the host answered 400 Bad Request: "{\"error\":\"refused: bvpc: refused, stamp_fork: REFUSED-FORK: stamp 51c78be95a5149b9efa50c6da99ca45f3de8f527c72af35ed2cf64f84c21f9c3.5 was used here before, by another carrier a1710a0c81b98579526b948eee524a76b6edf8d9d9e5033b909fa3c7e6cc99ae: its minter signed two carriers on one stamp\"}"
+bvpc network create: 2 of 2 hosts did not take the record: http://[2001:db8:ffff:10::36]:8380, http://[2001:db8:ffff:10::31]:8380. The carrier is in homes/bgw-site-a1/blue/unsent-network-4-51c78be95a5149b9efa50c6da99ca45f3de8f527c72af35ed2cf64f84c21f9c3.5.carrier; send it again with: bvpc submit -topic tm_pt_7a380d8859a034d35262ac660eaba42a245ad97586e93c37a8ee9038efbb2c69_0 -in homes/bgw-site-a1/blue/unsent-network-4-51c78be95a5149b9efa50c6da99ca45f3de8f527c72af35ed2cf64f84c21f9c3.5.carrier -host http://[2001:db8:ffff:10::36]:8380 -host http://[2001:db8:ffff:10::31]:8380
+rc=1
+$ bvpc network create [blue] -home bgw-site-a1/blue -group-hall lab_lsixnetgrp -group-origin 000000000000000000000000000000000000000000000000000000000000000000000000 -group-id 00000000000000000000000000000001 -period 2m -lifetime 24h
+network record: signed by 03fbb3920815973d0130b558e67583aa0c0cda30a10ae02ff6d2e311f06fd56324, sequence 5, until 2026-12-25T18:03:25Z, on stamp 51c78be95a5149b9efa50c6da99ca45f3de8f527c72af35ed2cf64f84c21f9c3.13 (50 stamps left)
+  http://[2001:db8:ffff:10::36]:8380: taken
+  http://[2001:db8:ffff:10::31]:8380: taken
+rc=0
