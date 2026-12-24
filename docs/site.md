@@ -233,7 +233,9 @@ from the file's own directory.
 
 | Field | Default | Meaning |
 |---|---|---|
-| `headers` | required | the blocks this gateway trusts (the headers file of [configuration.md](configuration.md#the-headers-file)) |
+| `headers` | one of the two | the blocks this gateway trusts, as a headers file read once at start ([configuration.md](configuration.md#the-headers-file)). One of `headers` and `header_sources` is required, and not both |
+| `header_sources` | one of the two | header sources that follow the chain, 1 to 8, for example `["chaintracks:http://127.0.0.1:8090/chaintracks/v2", "chaintracks:https://headers.example/v2"]` ([The gateway's headers](#the-gateways-headers)). Name more than one, from operators that are independent where there are any |
+| `header_network` | `main` | the network whose work floor the sources' headers are held to: `main`, `test` or `regtest`. Only with `header_sources` |
 | `min_value` | `1` | least face value of a stamp, in satoshis |
 | `max_age` | `144` | how many blocks below the tip a sheet may lie; 0 is any. At start the record of stamps used forgets stamps older than this, so it stays bounded; with 0 it is never pruned |
 | `networks` | required | 1 to 64 networks |
@@ -308,6 +310,37 @@ metered ([bflow-seam.md](bflow-seam.md#the-link-meter-flow5-v1)).
 `-pprof ADDR` serves Go's runtime profiles (heap, CPU, goroutines, trace) at
 `/debug/pprof/`, for measurement. It takes a loopback address only (a bare
 port is that port on 127.0.0.1) and is off by default.
+
+## The gateway's headers
+
+Everything the gateway checks a proof against uses one set of headers: a
+topic's ownership, every stamp, every record, and a network's group. They
+come from one of two places.
+
+| Source | What it is |
+|---|---|
+| `headers` | a file, read once at start. The gateway knows no block mined after the file was written, so a stamp from a newer sheet, a newer record and a change of a group are not proven until it is started again with a newer file. It suits tests and a network on a static file |
+| `header_sources` | services that follow the chain. A new block is known within moments where the source has a tip stream, and within 30 s otherwise |
+
+A source is named as bcommon's `headers` package names one:
+`chaintracks:URL`, `bhs:URL`, `arcade:URL`, `woc:main`, or a bare URL for a
+header daemon's own routes. Every header a source serves is checked: its
+fields must hash to its hash and the hash must carry the work its bits
+claim, at or above the floor of `header_network`. A bare URL serves no
+header fields, so nothing it says can be checked: it is taken only on this
+host (a loopback IP literal), and it cannot serve a network that reads its
+group.
+
+With several sources:
+
+| Question | Answer |
+|---|---|
+| Is this the root of that block? | the sources are asked in the order they are named. A yes from any is taken, since its header carried its work. A source that fails or does not hold the block yet is passed over |
+| What is the tip? | the highest any source reports. A source that is behind does not hold the gateway back |
+| No source answers | the question fails, and what asked it fails closed: a stamp or a record is not taken, a group is not read |
+
+At start at least one source must answer with a height above 0, or the
+gateway does not start.
 
 ## When the static file ends
 
@@ -487,7 +520,7 @@ gateway reads it with borg's own `reader`:
 
 | Step | What happens |
 |---|---|
-| The walk | the organization is followed from its origin, spend by spend, to its newest state. Each spend is answered by a node of `members.chain`, and every transaction on the way is checked against the gateway's own headers (`headers`) |
+| The walk | the organization is followed from its origin, spend by spend, to its newest state. Each spend is answered by a node of `members.chain`, and every transaction on the way is checked against the gateway's own headers |
 | The records | the group's records are asked of the borg hosts and checked from their bytes against what the organization's newest state commits. Every record of the group is needed: with one missing, the group does not read |
 | What a host can do | withhold. A host cannot make an older state of the group read as the current one, because the newest state comes from the walk and not from the host |
 | The hosts | every host is asked at the same time for the organization's chain, each with 30 s of its own, so a host that never answers costs its own answer and no other host's. A host that did not answer is asked nothing more in that read. The rest of the read has 30 s |
@@ -524,12 +557,11 @@ topic.
 **The headers must follow the chain.** A node's answer "unspent" counts
 only as of a block that is in the gateway's headers and at most 3 blocks
 below their tip, and a transaction counts only when its block is in them.
-The gateway reads `headers` once at start. Once a node's chain is past the
-last block of that file its answers name blocks the gateway does not have,
-and no read works: the state proven before goes on being used for one
-period, and then no key is a member. A network that
-sets `members.hosts` needs a headers file that is kept current and a
-restart to take it in; see [Limits today](#limits-today).
+A network that reads its group therefore needs `header_sources`
+([The gateway's headers](#the-gateways-headers)). On a headers file, once a
+node's chain is past the last block of the file its answers name blocks
+the gateway does not have, and no read works: the state proven before goes
+on being used for one period, and then no key is a member.
 
 **Removing a member.** The owner withdraws the key's grant, which takes
 effect at each gateway when the record arrives, and then takes the key out
@@ -728,7 +760,7 @@ whose last write to disk failed; anything but 0 needs an operator).
 | The static file is read once at start | a new file needs a restart; a network stops itself when its file or the gateway's grant ends. A network on [records](#records) follows them while it runs |
 | A network on records that is not granted at start is skipped | it starts again only with the gateway, on a restart |
 | The gateway does not announce its own interest in the data topic and the control topic | it still takes both from the consumer named by `plane.deliver`, which announces for it |
-| A network that reads its group needs headers that are current at start | `headers` is read once; when the chain moves past the file the group stops reading and, one period later, nobody is a member, until a restart with newer headers ([Members](#members)) |
+| A network that reads its group needs `header_sources` | on a headers file the group stops reading when the chain moves past the file and, one period later, nobody is a member ([Members](#members)) |
 | What is kept of the group has no marker | a lost `state/members.seen` is not noticed at start, as lost record floors are |
 | A network on records holds at most 8,192 record names, and never forgets one | no rule makes a floor safe to forget ([What is kept on disk](#what-is-kept-on-disk)); past the bound a new name is refused |
 | A host that never answers delays each round of asking by up to 30 s | every host is asked at once, but the answers are taken in the order the hosts are named, so the hosts after a stalled one wait for its time to run out. Nothing is lost, and expiry does not wait |
@@ -752,6 +784,6 @@ whose last write to disk failed; anything but 0 needs an operator).
 | A topic batch whose sheet is not held is dropped | it is not parked; `sheet_every` bounds the wait |
 | Two gateways of one site both deliver topic traffic | a group's receiver behind both sees a datagram twice; one forwarder per site belongs to the virtual network step |
 | A stranger can hold a place at `link.listen` for 10 s | as on the link: nothing is spent on a stream until its first offer verifies |
-| The headers file is read once at start | as on the link |
+| A headers file is read once at start | as on the link; `header_sources` follow the chain |
 | The gateway runs `ip` | it needs the rights to make devices, VRFs and routes |
 | One send loop a peer link | a link carries 62 to 69 Mbit/s of TCP on the lab hosts, in 8-packet batches; the loop mints a stamp for each batch and writes a reservation of stamps to disk every 16, and a stream past that rate fills the link's queue of 1,024 packets and loses what does not fit (`out_queue_full`). More streams to the same peer carry no more ([measurements.md](measurements.md), section 20) |

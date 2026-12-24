@@ -8,8 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/bsv-blockchain/go-sdk/chainhash"
-
+	"github.com/lightwebinc/bgateway/internal/chain"
 	"github.com/lightwebinc/bgateway/internal/lab"
 )
 
@@ -68,30 +67,58 @@ func TestMembersConfig(t *testing.T) {
 	}
 }
 
-// openGroup builds the group's reader from the block and asks nothing; the
-// gateway's headers answer a block's hash only where they hold the header.
+// openGroup builds the group's reader from the block and asks nothing.
 func TestOpenGroup(t *testing.T) {
 	n := &network{Name: "blue", State: t.TempDir()}
 	n.Members.Hosts = []string{"https://borg-a.example", "https://borg-b.example"}
 	n.Members.Chain = []string{"asset:http://node.example:8090"}
-	store := lab.NewHeaderStore()
-	h := lab.NewHeader(chainhash.Hash{}, chainhash.Hash{1}, 1)
-	store.RegisterHeader(7, h)
-	g, err := openGroup(n, store, true, t.Logf)
+	tracker := chain.File(lab.NewHeaderStore())
+	g, err := openGroup(n, tracker, true, t.Logf)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if g.Snapshot()["members_in_use"] != 0 {
 		t.Fatal("a group in use before any read")
 	}
-	if got, err := (ownChain{store}).HashAt(context.Background(), 7); err != nil || got != h.Hash() {
-		t.Fatalf("the hash at a header held: %v", err)
-	}
-	if _, err := (ownChain{store}).HashAt(context.Background(), 8); err == nil {
-		t.Fatal("a hash where no header is held")
-	}
 	n.Members.Chain = []string{"asset:not a url"}
-	if _, err := openGroup(n, store, true, t.Logf); err == nil {
+	if _, err := openGroup(n, tracker, true, t.Logf); err == nil {
 		t.Fatal("a chain view that does not parse opened")
+	}
+}
+
+// The headers come from a file or from sources that follow, never both.
+func TestHeadersConfig(t *testing.T) {
+	dir := t.TempDir()
+	net := m{"name": "blue", "topic": "tm_pt_" + strings.Repeat("ab", 32) + "_0", "topic_proof": "p", "grants": "g", "home": "h", "state": "s",
+		"vrf": "blue", "table": 1001, "device": "bgwblue", "address": "2001:db8:a::2", "attachments": []m{{"kind": "tun"}}}
+	load := func(top m) (*config, error) {
+		top["networks"] = []m{net}
+		p := filepath.Join(dir, "c.json")
+		b, _ := json.Marshal(top)
+		if err := os.WriteFile(p, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return loadConfig(p)
+	}
+	two := []string{"chaintracks:http://127.0.0.1:8090/chaintracks/v2", "chaintracks:https://headers.example/v2"}
+	if _, err := load(m{"header_sources": two, "header_network": "regtest"}); err != nil {
+		t.Fatal(err)
+	}
+	for name, top := range map[string]m{
+		"neither":                     {},
+		"both":                        {"headers": "h.txt", "header_sources": two},
+		"a network and a file":        {"headers": "h.txt", "header_network": "regtest"},
+		"a source that is none":       {"header_sources": []string{"ftp://x"}},
+		"a network that is none":      {"header_sources": two, "header_network": "dev"},
+		"bare routes on another host": {"header_sources": []string{"http://headers.example:8090"}},
+	} {
+		if _, err := load(top); err == nil {
+			t.Errorf("%s: loaded", name)
+		}
+	}
+	// Sources that do not answer fail the start.
+	c := &config{HeaderSources: []string{"chaintracks:http://127.0.0.1:1/v2"}, HeaderNetwork: "regtest"}
+	if _, _, err := openHeaders(context.Background(), c); err == nil {
+		t.Fatal("headers opened with no source answering")
 	}
 }

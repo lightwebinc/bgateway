@@ -51,7 +51,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/bsv-blockchain/go-sdk/chainhash"
+	"github.com/bsv-blockchain/go-sdk/transaction/chaintracker"
 	"github.com/lightwebinc/bcommon/bca"
 	"github.com/lightwebinc/bcommon/nodeapi"
 	"github.com/lightwebinc/bcommon/postage"
@@ -63,6 +63,7 @@ import (
 	"github.com/lightwebinc/shard-common/objfmt"
 
 	"github.com/lightwebinc/bgateway/internal/attach"
+	"github.com/lightwebinc/bgateway/internal/chain"
 	"github.com/lightwebinc/bgateway/internal/emit"
 	"github.com/lightwebinc/bgateway/internal/flowtap"
 	"github.com/lightwebinc/bgateway/internal/fwd"
@@ -187,10 +188,15 @@ func (n *network) fromRecords() bool { return len(n.Records.Hosts) > 0 }
 func (n *network) readsGroup() bool { return len(n.Members.Hosts) > 0 }
 
 type config struct {
-	Headers  string    `json:"headers"`
-	MinValue *uint64   `json:"min_value"`
-	MaxAge   *uint32   `json:"max_age"`
-	Networks []network `json:"networks"`
+	Headers string `json:"headers"`
+	// HeaderSources are header sources that follow the chain, in place of
+	// the headers file; HeaderNetwork is the network whose work floor
+	// they are held to ("main", "test" or "regtest"; empty is main).
+	HeaderSources []string  `json:"header_sources"`
+	HeaderNetwork string    `json:"header_network"`
+	MinValue      *uint64   `json:"min_value"`
+	MaxAge        *uint32   `json:"max_age"`
+	Networks      []network `json:"networks"`
 	// Plane is what the gateway's networks share: one delivery listener
 	// for every network that takes batches from its topic.
 	Plane struct {
@@ -244,10 +250,19 @@ func loadConfig(path string) (*config, error) {
 			*p = filepath.Join(dir, *p)
 		}
 	}
-	abs(&c.Headers)
+	if c.Headers != "" {
+		abs(&c.Headers)
+	}
+	if len(c.HeaderSources) > 0 {
+		if _, err := chain.Open(c.HeaderSources, c.HeaderNetwork); err != nil {
+			return nil, fmt.Errorf(`"header_sources": %w`, err)
+		}
+	}
 	switch {
-	case c.Headers == "":
-		return nil, errors.New(`"headers" is required`)
+	case (c.Headers == "") == (len(c.HeaderSources) == 0):
+		return nil, errors.New(`one of "headers" (a headers file, read once) and "header_sources" (sources that follow the chain) is required, and not both`)
+	case len(c.HeaderSources) == 0 && c.HeaderNetwork != "":
+		return nil, errors.New(`"header_network" is set without "header_sources"`)
 	case len(c.Networks) == 0 || len(c.Networks) > maxNetworks:
 		return nil, fmt.Errorf("%d networks: 1 to %d", len(c.Networks), maxNetworks)
 	case c.MaxAge != nil && *c.MaxAge > 1<<31:
@@ -522,22 +537,10 @@ func borgHosts(n *network) ([]*hostclient.Client, error) {
 	return hostclient.Clients(n.Members.Hosts, hostclient.Options{Min: least})
 }
 
-// ownChain is the gateway's headers as borg's reader asks for them.
-type ownChain struct{ *lab.HeaderStore }
-
-// HashAt is the hash of the block at height.
-func (c ownChain) HashAt(_ context.Context, height uint32) (chainhash.Hash, error) {
-	h, ok := c.Header(height)
-	if !ok {
-		return chainhash.Hash{}, fmt.Errorf("no header at height %d", height)
-	}
-	return h.Hash(), nil
-}
-
 // openGroup makes the reader of a network's group: borg's reader over the
 // borg hosts and the chain views the network names, and this gateway's
 // own headers. It asks nothing.
-func openGroup(n *network, tracker *lab.HeaderStore, check bool, logf func(string, ...any)) (*members.Group, error) {
+func openGroup(n *network, tracker chain.Headers, check bool, logf func(string, ...any)) (*members.Group, error) {
 	clients, err := borgHosts(n)
 	if err != nil {
 		return nil, err
@@ -563,7 +566,7 @@ func openGroup(n *network, tracker *lab.HeaderStore, check bool, logf func(strin
 			}
 			return out
 		},
-		Spends: spends, Headers: ownChain{tracker}, File: filepath.Join(n.State, membersFile), ReadOnly: check,
+		Spends: spends, Headers: tracker, File: filepath.Join(n.State, membersFile), ReadOnly: check,
 		Every: time.Duration(n.Members.Every), Logf: logf})
 }
 
@@ -581,7 +584,7 @@ func yesNo(b bool) string {
 }
 
 // proveTopic checks a topic's ownership proof against the headers.
-func proveTopic(ctx context.Context, tracker *lab.HeaderStore, name, proofPath string) (*postage.Topic, error) {
+func proveTopic(ctx context.Context, tracker chaintracker.ChainTracker, name, proofPath string) (*postage.Topic, error) {
 	proof, err := readBounded(proofPath, stamp.MaxProof)
 	if err != nil {
 		return nil, err
@@ -598,7 +601,7 @@ func proveTopic(ctx context.Context, tracker *lab.HeaderStore, name, proofPath s
 // and the network's grants and routes, from the static file under the
 // owner the proof names or from the records its overlay hosts hold. With
 // check set nothing is written. The caller closes the home.
-func prepare(ctx context.Context, c *config, n *network, tracker *lab.HeaderStore, now time.Time, check bool, stderr io.Writer) (r *ready, err error) {
+func prepare(ctx context.Context, c *config, n *network, tracker chain.Headers, now time.Time, check bool, stderr io.Writer) (r *ready, err error) {
 	topic, err := proveTopic(ctx, tracker, n.Topic, n.TopicProof)
 	if err != nil {
 		return nil, err
@@ -664,6 +667,9 @@ func prepare(ctx context.Context, c *config, n *network, tracker *lab.HeaderStor
 		}
 		n.MTU, n.Link.Period = r.settings.SizeLimit, dur(r.settings.Period)
 		if n.readsGroup() {
+			if h, ok := tracker.(*chain.Sources); ok && !h.Hashes() {
+				return nil, errors.New(`"members" is set and no header source serves header fields: a group is read against block hashes, which a header daemon's bare routes do not give (name a chaintracks:, bhs: or arcade: source)`)
+			}
 			if r.grp, err = openGroup(n, tracker, check, logf); err != nil {
 				return nil, err
 			}
@@ -737,11 +743,39 @@ func sourceLine(r *ready) string {
 	return fmt.Sprintf("static file sequence %d", r.table.Sequence)
 }
 
+// openHeaders is the gateway's own headers: the file, or the sources that
+// follow the chain, with what follows them while the gateway runs. Sources
+// must answer now: a source that is down or misnamed fails the start, not
+// the first proof.
+func openHeaders(ctx context.Context, c *config) (chain.Headers, func(context.Context), error) {
+	if len(c.HeaderSources) == 0 {
+		store, err := lab.LoadHeaders(c.Headers)
+		if err != nil {
+			return nil, nil, err
+		}
+		return chain.File(store), nil, nil
+	}
+	s, err := chain.Open(c.HeaderSources, c.HeaderNetwork)
+	if err != nil {
+		return nil, nil, err
+	}
+	actx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	tip, err := s.CurrentHeight(actx)
+	switch {
+	case err != nil:
+		return nil, nil, fmt.Errorf("no header source answers: %w", err)
+	case tip == 0:
+		return nil, nil, errors.New("the header sources report height 0: they have not started")
+	}
+	return s, s.Run, nil
+}
+
 // forget drops from the record of stamps used every stamp on a sheet older
 // than age blocks below the tip: such a stamp is refused for its age, so
 // its record is no longer needed, and the record's floor refuses it should
-// a later tip be lower. Age 0 (any age) keeps every record. The headers are
-// read once at start, so this is done once, at start.
+// a later tip be lower. Age 0 (any age) keeps every record. It is done once,
+// at start.
 func forget(ctx context.Context, l *postage.Log, headers interface {
 	CurrentHeight(context.Context) (uint32, error)
 }, age uint32) (int, error) {
@@ -964,7 +998,7 @@ func serve(ctx context.Context, path string, check bool, stats time.Duration, me
 	if err != nil {
 		return err
 	}
-	tracker, err := lab.LoadHeaders(c.Headers)
+	tracker, follow, err := openHeaders(ctx, c)
 	if err != nil {
 		return fmt.Errorf("headers: %w", err)
 	}
@@ -1017,6 +1051,10 @@ func serve(ctx context.Context, path string, check bool, stats time.Duration, me
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var wg sync.WaitGroup
+	if follow != nil {
+		wg.Add(1)
+		go func() { defer wg.Done(); follow(ctx) }()
+	}
 	var tap *flowtap.Tap
 	if c.Meter.Listen != "" {
 		if tap, err = flowtap.New(flowtap.Config{Period: time.Duration(c.Meter.Period), Ring: c.Meter.Ring}); err != nil {

@@ -514,6 +514,10 @@ overlay hosts and the control topic while it runs (`records.hosts`,
 [site.md](site.md#records).
 There is no flag for either: both are fields of the configuration.
 
+The gateway's headers are the headers file (`headers`) or header sources
+that follow the chain (`header_sources`, `header_network`), one of the two:
+[site.md](site.md#the-gateways-headers).
+
 A network on records reads the borg group its network record names when
 `members.hosts` is set (`members.hosts`, `members.allow_one_host`,
 `members.chain`, `members.every`): a key is then a member only with a live

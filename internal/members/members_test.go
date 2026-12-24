@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bsv-blockchain/go-sdk/chainhash"
 	"github.com/bsv-blockchain/go-sdk/transaction"
 	"github.com/lightwebinc/borg/borgrec"
 	"github.com/lightwebinc/borg/borgtest"
@@ -315,5 +316,66 @@ func TestMemoryFile(t *testing.T) {
 	}
 	if gseq, epoch, ok := m.Seen(borgtest.Hall, [borgrec.OriginLen]byte{1}, [borgrec.GroupIDLen]byte{2}); !ok || gseq != 3 || epoch != 4 {
 		t.Fatalf("read back: %d %d %v", gseq, epoch, ok)
+	}
+}
+
+// frozen is headers read once: the chain as it stood at tip, and nothing
+// after, as a headers file gives it.
+type frozen struct {
+	reader.Headers
+	tip uint32
+}
+
+func (f frozen) CurrentHeight(context.Context) (uint32, error) { return f.tip, nil }
+
+func (f frozen) IsValidRootForHeight(ctx context.Context, root *chainhash.Hash, height uint32) (bool, error) {
+	if height > f.tip {
+		return false, nil
+	}
+	return f.Headers.IsValidRootForHeight(ctx, root, height)
+}
+
+func (f frozen) HashAt(ctx context.Context, height uint32) (chainhash.Hash, error) {
+	if height > f.tip {
+		return chainhash.Hash{}, errors.New("no header")
+	}
+	return f.Headers.HashAt(ctx, height)
+}
+
+// A change of the group mined after the headers were read cannot be proven
+// against them, and is against headers that follow the chain.
+func TestHeadersMustFollow(t *testing.T) {
+	x := newWorld(t)
+	c := &clock{t: time.Unix(1_800_000_000, 0)}
+	open := func(h reader.Headers) *Group {
+		g, err := New(Config{Hosts: func(string) []reader.Host { return []reader.Host{x.w.Host()} }, Spends: x.w.Spends(),
+			Headers: h, Timeout: 200 * time.Millisecond, Now: c.now, Logf: t.Logf})
+		if err != nil {
+			t.Fatal(err)
+		}
+		g.Set(x.name, period)
+		return g
+	}
+	stale := open(frozen{x.w.Headers(), x.w.Tip})
+	if err := stale.Poll(ctx); err != nil {
+		t.Fatalf("headers that are current: %v", err)
+	}
+	x.remove(t)
+	if err := stale.Poll(ctx); err == nil {
+		t.Fatal("a block after the headers were read was proven against them")
+	}
+	if !stale.Holds(key(borgtest.Bob), c.t) {
+		t.Fatal("the state proven before was dropped")
+	}
+	c.t = c.t.Add(period + time.Second)
+	if stale.Holds(key(borgtest.Alice), c.t) {
+		t.Fatal("stale headers: a member past the bound")
+	}
+	follows := open(x.w.Headers())
+	if err := follows.Poll(ctx); err != nil {
+		t.Fatalf("headers that follow: %v", err)
+	}
+	if follows.Holds(key(borgtest.Bob), c.t) || !follows.Holds(key(borgtest.Alice), c.t) {
+		t.Fatal("headers that follow: not the new epoch")
 	}
 }
