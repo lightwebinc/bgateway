@@ -8,6 +8,7 @@ import (
 	"io"
 	"math"
 	"net/netip"
+	"os"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -231,6 +232,7 @@ const maxHanded = 4
 // Counters count what a gateway did with what arrived. Each is one cause.
 type Counters struct {
 	Forwarded  atomic.Uint64 // batches whose packets were delivered
+	Stalled    atomic.Uint64 // streams ended because a write took longer than WriteTimeout
 	Packets    atomic.Uint64 // packets delivered
 	Offers     atomic.Uint64 // offers of the peer's taken
 	OfferKept  atomic.Uint64 // offers of the peer's passed over: the one held ends no earlier
@@ -576,7 +578,7 @@ func (g *Gateway) run(ctx context.Context, rw io.ReadWriter, first []byte, openi
 	g.rmu.Unlock()
 	var w io.Writer = rw
 	if d, ok := rw.(interface{ SetWriteDeadline(time.Time) error }); ok && g.cfg.WriteTimeout > 0 {
-		w = &timed{w: rw, d: d, limit: g.cfg.WriteTimeout, end: func() {
+		w = &timed{w: rw, d: d, limit: g.cfg.WriteTimeout, stalled: &g.Counters.Stalled, end: func() {
 			if c, ok := rw.(io.Closer); ok {
 				_ = c.Close()
 			}
@@ -744,12 +746,18 @@ type timed struct {
 	d     interface{ SetWriteDeadline(time.Time) error }
 	limit time.Duration
 	end   func()
+	// stalled counts a write that ran past limit: a busy stream whose path
+	// was cut ends here, not by the want of a sign of life.
+	stalled *atomic.Uint64
 }
 
 func (t *timed) Write(b []byte) (int, error) {
 	_ = t.d.SetWriteDeadline(time.Now().Add(t.limit))
 	n, err := t.w.Write(b)
 	if err != nil {
+		if errors.Is(err, os.ErrDeadlineExceeded) && t.stalled != nil {
+			t.stalled.Add(1)
+		}
 		t.end()
 	}
 	return n, err

@@ -700,3 +700,26 @@ func TestPeeringExport(t *testing.T) {
 	f.m.n.Out(udp(mA, nC, 20, 100))
 	one(t, "the packet in Y once exported", f.n.dev)
 }
+
+// A gateway that runs both peered networks but is not a border of their
+// peering does not cross: its site's packets for the peer's prefix go by
+// the route record to the border, which crosses them (lab run 5: 600 of
+// 600 refused as cross_no_peering when the gateway crossed itself).
+func TestPeeringMemberOfBothForwards(t *testing.T) {
+	f := peering(t, bstate{}, nil)
+	// m (in X) and n (in Y) become one process: a member of both networks,
+	// named as a border by neither record.
+	Join(f.m.n, f.n.n)
+	const sent = 600
+	for i := range sent {
+		f.m.n.Out(udp(mA, nC, uint16(1+i), 100)) //nolint:gosec // a test's port
+	}
+	m := &f.m.n.Counters
+	if r := cnt(&m.CrossNoPeering); r != 0 {
+		t.Fatalf("the member of both crossed itself: cross_no_peering %d of %d", r, sent)
+	}
+	one(t, "the packet in Y, by the border", f.n.dev)
+	if cnt(&m.CrossOut) != 0 || cnt(&f.bx.n.Counters.CrossOut) == 0 {
+		t.Fatalf("cross_out: member %d, border %d", cnt(&m.CrossOut), cnt(&f.bx.n.Counters.CrossOut))
+	}
+}
