@@ -74,6 +74,9 @@ var (
 	ErrNoRecords = errors.New("records: no host answered and no record kept on disk is still in force")
 	// ErrNotMember is a start on records that grant this gateway nothing.
 	ErrNotMember = errors.New("records: no grant to this gateway is in force")
+	// ErrNoNetwork is a start with no network record in force: nothing
+	// says what the network's gateways agree on.
+	ErrNoNetwork = errors.New("records: no network record is in force")
 )
 
 // Config configures the records of one network at one gateway.
@@ -141,6 +144,7 @@ type Source struct {
 	peerings map[vrec.Name]*vrec.Peering
 	hosts    []host
 	built    [32]byte // what the table in force was built from
+	network  atomic.Pointer[vrec.Network]
 	onTable  func(*fwd.Table)
 	next     uint64        // the next expiry of a record in force, unix seconds; 0 is none
 	wake     chan struct{} // tells Run that next changed
@@ -197,6 +201,11 @@ func New(cfg Config) (*Source, error) {
 
 // Table is the table in force. Nil before Start.
 func (s *Source) Table() *fwd.Table { return s.table.Load() }
+
+// Network is the network record in force, or nil when none is: the size
+// limit, the period and the owner's word on the topic. A table handed to
+// OnTable was built with the record Network returns then.
+func (s *Source) Network() *vrec.Network { return s.network.Load() }
 
 // Owner is the network's owner, as its ownership proof names it.
 func (s *Source) Owner() [33]byte { return s.owner }
@@ -380,6 +389,8 @@ func (s *Source) rebuild() {
 		}
 	}
 	st := s.state(now)
+	var netRec *vrec.Network
+	var netHash [32]byte
 	var gs []*vrec.Grant
 	var rs []*vrec.Route
 	var hashes [][32]byte
@@ -405,14 +416,27 @@ func (s *Source) rebuild() {
 			}
 		case *vrec.Network:
 			g.network++
+			netRec, netHash = r, k.Hash
 		case *vrec.Peering:
 			g.peerings++
 		}
 	}
 	g.names = uint64(len(s.names))
 	s.stats.set(g)
+	if netRec == nil {
+		// The network record says what every gateway agrees on. With none
+		// in force nothing is carried: the table names no one.
+		gs, rs, hashes = nil, nil, nil
+		if s.network.Load() != nil || s.table.Load() == nil {
+			s.cfg.Logf("records: NO NETWORK RECORD IN FORCE: nothing is carried until the owner's next one arrives")
+		}
+	}
+	s.network.Store(netRec)
 	sort.Slice(hashes, func(i, j int) bool { return bytes.Compare(hashes[i][:], hashes[j][:]) < 0 })
 	sum := sha256.New()
+	// The network record is part of what a table is built by: a new one is
+	// handed on even when the grants and routes are the same.
+	sum.Write(netHash[:])
 	for _, h := range hashes {
 		sum.Write(h[:])
 	}
@@ -468,6 +492,9 @@ func (s *Source) Start(ctx context.Context) error {
 	g := s.stats.gauges()
 	if err != nil && g.grants+g.routes+g.network+g.peerings == 0 {
 		return fmt.Errorf("%w (%w)", ErrNoRecords, err)
+	}
+	if s.network.Load() == nil {
+		return ErrNoNetwork
 	}
 	if !s.table.Load().Member(s.cfg.Self, s.cfg.Now()) {
 		return ErrNotMember

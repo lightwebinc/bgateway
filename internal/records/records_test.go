@@ -55,9 +55,16 @@ func (r *rig) route(p *rectest.Party, site, prefix, loc string, seq uint64, exp 
 	return p.Carry(r.t, rectest.Route(r.net.ID, p.ID, site, prefix, loc, seq, exp))
 }
 
-// base is a's and b's grants and routes at sequence 1.
+// network is the owner's network record: 1400 bytes, an hour's period, the
+// topic closed.
+func (r *rig) network(seq uint64, exp time.Time) []byte {
+	return r.owner.Carry(r.t, rectest.Network(r.net.ID, 1400, 3600, false, seq, exp))
+}
+
+// base is the network record and a's and b's grants and routes, at
+// sequence 1.
 func (r *rig) base() [][]byte {
-	return [][]byte{r.grant(r.a, r.pa, 1, r.later), r.grant(r.b, r.pb, 1, r.later),
+	return [][]byte{r.network(1, r.later), r.grant(r.a, r.pa, 1, r.later), r.grant(r.b, r.pb, 1, r.later),
 		r.route(r.a, "a", "2001:db8:a::/64", "[2001:db8:ffff::a]:8750", 1, r.later), r.route(r.b, "b", "2001:db8:b::/64", r.locB, 1, r.later)}
 }
 
@@ -136,7 +143,7 @@ func TestStartFromHosts(t *testing.T) {
 	want(t, s, "records_generation", 1)
 	want(t, s, "records_grants", 2)
 	want(t, s, "records_routes", 2)
-	want(t, s, "records_taken_host", 4)
+	want(t, s, "records_taken_host", 5)
 	want(t, s, "records_host_errors", 0)
 	if s.Snapshot()["records_last_answer"] == 0 {
 		t.Fatal("no time of a host's answer")
@@ -149,8 +156,8 @@ func TestStartFromHosts(t *testing.T) {
 		}
 	}
 	files, _ := filepath.Glob(filepath.Join(dir, "*"+fileSuffix))
-	if len(files) != 4 {
-		t.Fatalf("%d files kept, want 4", len(files))
+	if len(files) != 5 {
+		t.Fatalf("%d files kept, want 5", len(files))
 	}
 	// One host named, and not allowed: refused.
 	if _, err := New(Config{Network: r.net.ID, OwnerProof: r.net.Proof, Hosts: []string{h1.URL}, Headers: r.tr}); !errors.Is(err, ErrConfig) {
@@ -185,7 +192,7 @@ func TestStartNoHost(t *testing.T) {
 	if tab := s.Table(); !has(tab, r.prefB) || peer(tab, r.b.ID) == nil {
 		t.Fatalf("the table from kept records: %v %v", tab.Prefixes(time.Now()), tab.Peers())
 	}
-	want(t, s, "records_taken_disk", 4)
+	want(t, s, "records_taken_disk", 5)
 	want(t, s, "records_host_errors", 2)
 	want(t, s, "records_last_answer", 0)
 	if !r.logged("NO HOST ANSWERED") {
@@ -289,7 +296,7 @@ func TestRollbackAndConflict(t *testing.T) {
 	}
 	want(t, s, "records_refused_host_lower_sequence", 1)
 	// The same from the topic.
-	s.Take(context.Background(), base[3])
+	s.Take(context.Background(), base[4])
 	want(t, s, "records_refused_topic_lower_sequence", 1)
 	want(t, s, "records_generation", 1)
 
@@ -330,8 +337,9 @@ func TestRollbackAndConflict(t *testing.T) {
 func TestExpiry(t *testing.T) {
 	r := newRig(t)
 	h1, h2 := r.host(), r.host()
-	soon := time.Now().Add(3 * time.Second)
-	recs := [][]byte{r.grant(r.a, r.pa, 1, r.later), r.grant(r.b, r.pb, 1, r.later), r.route(r.b, "b", r.prefB.String(), r.locB, 1, soon)}
+	recs := [][]byte{r.network(1, r.later), r.grant(r.a, r.pa, 1, r.later), r.grant(r.b, r.pb, 1, r.later)}
+	soon := time.Now().Add(10 * time.Second)
+	recs = append(recs, r.route(r.b, "b", r.prefB.String(), r.locB, 1, soon))
 	h1.Must(recs...)
 	h2.Must(recs...)
 	s := r.source(t.TempDir(), nil, h1.URL, h2.URL)
@@ -398,7 +406,7 @@ func TestTopicAndMend(t *testing.T) {
 	if len(got) != 2 || peer(got[1], r.c.ID) == nil || !has(got[1], r.prefC) || peer(got[1], r.b.ID) == nil {
 		t.Fatalf("after the hosts were asked again: %d tables", len(got))
 	}
-	want(t, s, "records_taken_host", 5)
+	want(t, s, "records_taken_host", 6)
 	want(t, s, "records_taken_topic", 1)
 
 	// c's route is withdrawn: a higher sequence that has already expired.
@@ -437,5 +445,76 @@ func TestTopicAndMend(t *testing.T) {
 	s.Take(ctx, []byte("not a carrier"))
 	if sn := s.Snapshot(); sn["records_refused_topic_stamp_decode"]+sn["records_refused_topic_form"]+sn["records_refused_topic_invalid_field"] != 1 {
 		t.Fatalf("junk on the topic is not counted once: %v", sn)
+	}
+}
+
+// The network record says what every gateway agrees on: a gateway does not
+// start without one in force, carries nothing once it expires with no
+// successor, and carries again, by the new one, when the next arrives.
+func TestNetworkRecord(t *testing.T) {
+	r := newRig(t)
+	h1, h2 := r.host(), r.host()
+	recs := r.base()[1:]
+	h1.Must(recs...)
+	h2.Must(recs...)
+	if err := r.source(t.TempDir(), nil, h1.URL, h2.URL).Start(context.Background()); !errors.Is(err, ErrNoNetwork) {
+		t.Fatalf("a start with no network record: %v", err)
+	}
+	soon := time.Now().Add(6 * time.Second)
+	first := r.network(1, soon)
+	h1.Must(first)
+	h2.Must(first)
+	s := r.source(t.TempDir(), nil, h1.URL, h2.URL)
+	if err := s.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if n := s.Network(); n == nil || n.SizeLimit != 1400 || n.Period != 3600 || n.ClearTopic || peer(s.Table(), r.b.ID) == nil {
+		t.Fatalf("at start: %+v, peers %v", n, s.Table().Peers())
+	}
+	type handed struct {
+		tab *fwd.Table
+		net *vrec.Network
+	}
+	tables := make(chan handed, 4)
+	s.OnTable(func(t *fwd.Table) { tables <- handed{t, s.Network()} })
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go s.Run(ctx)
+	select {
+	case h := <-tables:
+		if time.Now().Before(time.Unix(soon.Unix(), 0)) {
+			t.Fatal("the network record went before its expiry")
+		}
+		if h.net != nil || len(h.tab.Peers()) != 0 || len(h.tab.Prefixes(time.Now())) != 0 || h.tab.Member(r.a.ID, time.Now()) {
+			t.Fatalf("with no network record: %+v, peers %v, prefixes %v", h.net, h.tab.Peers(), h.tab.Prefixes(time.Now()))
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("no table after the network record's expiry")
+	}
+	if !r.logged("NO NETWORK RECORD IN FORCE") {
+		t.Fatal("the end of the network record is not logged")
+	}
+	want(t, s, "records_network", 0)
+	want(t, s, "records_grants", 2)
+	// The successor, with another size limit, period and word on the topic.
+	s.Take(ctx, r.owner.Carry(t, rectest.Network(r.net.ID, 1500, 600, true, 2, r.later)))
+	select {
+	case h := <-tables:
+		if h.net == nil || h.net.SizeLimit != 1500 || h.net.Period != 600 || !h.net.ClearTopic || peer(h.tab, r.b.ID) == nil || !has(h.tab, r.prefB) {
+			t.Fatalf("with the successor: %+v, peers %v", h.net, h.tab.Peers())
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("no table after the successor")
+	}
+	// A newer network record alone, with the same grants and routes, is
+	// handed on too.
+	s.Take(ctx, r.owner.Carry(t, rectest.Network(r.net.ID, 1500, 900, true, 3, r.later)))
+	select {
+	case h := <-tables:
+		if h.net == nil || h.net.Period != 900 || peer(h.tab, r.b.ID) == nil {
+			t.Fatalf("with the newer record: %+v", h.net)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("no table after a newer network record")
 	}
 }

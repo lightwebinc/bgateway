@@ -166,6 +166,13 @@ func Tracker(fixtures ...any) *goldentest.Tracker {
 	return tr
 }
 
+// Network is the owner's network record: the size limit, the period in
+// seconds, and whether the topic may carry packets unsealed.
+func Network(network [32]byte, size uint16, period uint32, clearTopic bool, seq uint64, expiry time.Time) *vrec.Network {
+	return &vrec.Network{Network: network, ControlTopic: postage.TopicName(chainhash.Hash{1}, 7), Group: vrec.Group{Hall: "bvpc_abcdefghij"},
+		SizeLimit: size, Period: period, ClearTopic: clearTopic, Expiry: uint64(expiry.Unix()), Sequence: seq} //nolint:gosec // a test's time
+}
+
 // Grant is the owner's grant of one prefix to a gateway.
 func Grant(network [32]byte, member [33]byte, prefix string, maxLen int, seq uint64, expiry time.Time) *vrec.Grant {
 	return &vrec.Grant{Network: network, Member: member, Prefixes: []vrec.Prefix{{Prefix: netip.MustParsePrefix(prefix), MaxLen: maxLen}},

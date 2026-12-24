@@ -257,17 +257,17 @@ Each network:
 | `state` | required | a directory this gateway alone holds: the highest static file sequence seen, or under `records/` the floor of every record name and the records in force, and the record of stamps used. Keep it across runs |
 | `vrf`, `table` | required | the VRF's name and table number (not 0 or 253 to 255) |
 | `device` | required | the data device, a TUN the gateway makes |
-| `mtu` | `1280` | the inner size limit |
+| `mtu` | `1280` | the inner size limit. On records the network record's size limit is used |
 | `device_mtu` | `mtu` | the data device's MTU. With the default the host's own stack answers an oversize packet; set it higher and the gateway does |
 | `address` | required | the gateway's address in the network, inside its grant: the source of its "packet too big" answers |
 | `route_protocol` | `201` | the mark on the routes it installs; a number a routing daemon holds is refused ([the table above](#routes-and-the-loop-rule)) |
 | `attachments` | required | at least one; see [Attachments](#attachments) |
 | `link.listen` | none | where gateways with a lower identity key open their links. Of two gateways, the lower key dials |
-| `link.period`, `link.retry` | `1h`, `5s` | how often a new one-time key is offered; how long before a failed dial is tried again |
-| `allow_clear_topic` | `false` | carry packets on the topic, unsealed |
+| `link.period`, `link.retry` | `1h`, `5s` | how often a new one-time key is offered (on records the network record's period is used); how long before a failed dial is tried again |
+| `allow_clear_topic` | `false` | carry packets on the topic, unsealed. On records the network record must allow it too |
 | `plane.topic` | none | the carry name: the name the plane carries the network under, 1 to 64 bytes, the same at every gateway of the network. Required with `allow_clear_topic` when `topic` is longer than 64 bytes, as a provable name is; a longer carry name is refused |
 | `plane.submit` | none | the plane's ingress: submission records are written here |
-| `plane.deliver` | none | accept delivery records here. A network on records may set it without `allow_clear_topic`: it then brings the control topic only |
+| `plane.deliver` | none | accept delivery records here. A network on records may set it without `allow_clear_topic`: it then takes the signed records of the control topic only, and no packet |
 | `plane.max_connections` | `256` | connections held at `plane.deliver`, 1 to 4096; one source holds at most a quarter of them, and at least 4 |
 | `plane.copies` | none | other gateways' `plane.deliver` addresses: each topic batch is also written to each (a lab without a plane) |
 | `batch_packets`, `batch_wait` | `8`, `5ms` | packets in a batch (1 to 64), and the longest one waits. A batch takes one stamp, so 64 cuts stamps and the record of stamps used by 8 and raised the rate 6.5 times on loopback ([measurements.md](measurements.md) section 22). The setting serves links and the topic alike, and on the topic a larger batch is lost whole more often under loss (sections 11 and 11.4), so 64 suits a site whose traffic is mostly to known gateways |
@@ -378,12 +378,44 @@ is kept, the other is refused, and the gateway says `CONFLICT` on stderr
 (`records_conflicts`). A file that does not read stops the network from
 starting until an operator has looked.
 
+### The network record
+
+On records, what every gateway of the network agrees on comes from the
+network record in force, signed by the network's owner.
+
+| Field | What the gateway does with it |
+|---|---|
+| Size limit | the inner size limit. It replaces `mtu`. When `device_mtu` is not set the data device takes this size at start |
+| Period | how often a new one-time key is offered. It replaces `link.period` |
+| Clear topic | the owner's permission for packets on the topic. The operator's is `allow_clear_topic`. Packets travel on the topic, out or in, only when both allow it. With either one off the topic carries no packets; a batch that arrives while only the owner's is off is counted (`topic_closed`) |
+
+When the configuration also sets `mtu` or `link.period` and the value is
+not the record's, the gateway says so once at start and uses the record's.
+
+A network on records does not start with no network record in force. When
+the network record expires while the gateway runs and no newer one has
+come, the gateway logs it, ends its links and carries nothing; it carries
+again when the owner's next network record arrives.
+
+A newer network record is put in force while the gateway runs, and no link
+ends:
+
+| Setting | When it holds |
+|---|---|
+| Size limit | from the next packet. It changes how packets are checked, and nothing about a link |
+| Period | on each link from that link's next offer. A key already offered keeps its end, so no link is cut inside a period. Gateways take a new record within one `records.every` of each other; until both have, a gateway still on a shorter period refuses an offer made by a longer one |
+| Clear topic | from the next packet |
+
+The data device's MTU is set once, at start. A newer record whose size
+limit is above it, or whose period is under 2 minutes, cannot be run by:
+the gateway logs it and keeps the earlier settings. Set `device_mtu` to
+the largest size limit the network may come to use.
+
 ### Not read yet
 
 | Record | Today |
 |---|---|
 | A route record whose authority is peering | kept and counted (`records_routes_by_peering`), not installed |
-| The network record | kept and counted. Its size limit, period and clear topic choice are not applied: `mtu`, `link.period` and `allow_clear_topic` are still set at each gateway |
 | A peering record | kept, so that a route by peering can be named |
 
 ## The static file
@@ -526,6 +558,7 @@ One JSON line per network. Each counter is one cause.
 | `link_double_use`, `topic_refused_double_use` | a stamp used before, on either path |
 | `link_*`, `topic_refused_*` | the link's and the topic checker's own refusals, summed over the network's links |
 | `topic_wrong_net`, `topic_framing` | a delivery record under another name, or one that did not parse |
+| `topic_closed` | a batch on the topic while the network's owner does not allow packets there |
 | `route_errors` | the table could not be set |
 | `records_refused_host_<reason>`, `records_refused_topic_<reason>`, `records_refused_disk_<reason>` | a record refused, by where it came from and why. The reasons are the check's own: `lower_sequence`, `different_record`, `bad_signature`, `wrong_signer`, `not_owner`, `no_authority`, `no_peering`, `other_network`, `signer_mismatch`, `unknown_kind`, `form`, `invalid_field`, `unavailable`, and `stamp_<reason>` for a stamp the verifier refuses. A host that is behind another shows as `records_refused_host_lower_sequence` |
 | `records_conflicts` | two different records under one name and one sequence |

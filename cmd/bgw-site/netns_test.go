@@ -435,13 +435,16 @@ func netnsInner(t *testing.T) {
 			done                func()
 		}
 		var opened []*signed
-		carriers := func(network [32]byte, port string, gws ...*signed) [][]byte {
+		carriers := func(network [32]byte, port string, clearTopic bool, gws ...*signed) [][]byte {
 			var out [][]byte
 			for _, g := range gws {
 				g.p, g.done = x.signer(g.home)
 				opened = append(opened, g)
 			}
 			owner := gws[0].p
+			// The network record: red's owner allows packets on the topic,
+			// blue's does not.
+			out = append(out, owner.Carry(t, rectest.Network(network, 1280, 3600, clearTopic, 1, later)))
 			for _, g := range gws {
 				out = append(out, owner.Carry(t, rectest.Grant(network, g.p.ID, "2001:db8:"+g.site+"::/48", 64, 1, later)),
 					g.p.Carry(t, rectest.Route(network, g.p.ID, g.site, "2001:db8:"+g.site+"::/64", "[2001:db8:ffff::"+g.locator+"]:"+port, 1, later)))
@@ -450,14 +453,14 @@ func netnsInner(t *testing.T) {
 		}
 		blueID = objfmt.TopicID(blue)
 		c := &signed{home: cBlue, site: "c", locator: "c"}
-		blueRecs := carriers(blueID, "8750", &signed{home: aBlue, site: "a", locator: "a"}, &signed{home: b1Blue, site: "b", locator: "b1"},
+		blueRecs := carriers(blueID, "8750", false, &signed{home: aBlue, site: "a", locator: "a"}, &signed{home: b1Blue, site: "b", locator: "b1"},
 			&signed{home: b2Blue, site: "b", locator: "b2"}, c)
 		// The third site's records are published later, and its route then
 		// withdrawn: a higher sequence that has already expired.
-		grantC, routeC = blueRecs[6], blueRecs[7]
-		blueRecs = blueRecs[:6]
+		grantC, routeC = blueRecs[7], blueRecs[8]
+		blueRecs = blueRecs[:7]
 		withdrawC = c.p.Carry(t, rectest.Route(blueID, c.p.ID, "c", "2001:db8:c::/64", "[2001:db8:ffff::c]:8750", 2, time.Now().Add(-time.Minute)))
-		redRecs := carriers(objfmt.TopicID(red), "8751", &signed{home: aRed, site: "a", locator: "a"}, &signed{home: b1Red, site: "b", locator: "b1"})
+		redRecs := carriers(objfmt.TopicID(red), "8751", true, &signed{home: aRed, site: "a", locator: "a"}, &signed{home: b1Red, site: "b", locator: "b1"})
 		for _, g := range opened {
 			g.done()
 		}

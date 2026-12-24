@@ -137,7 +137,11 @@ type network struct {
 	Address       netip.Addr   `json:"address"`
 	RouteProtocol int          `json:"route_protocol"`
 	Attachments   []attachment `json:"attachments"`
-	Link          struct {
+	// mtuSet and deviceSet say the configuration gave "mtu" and
+	// "device_mtu": a network on records reads its size limit from its
+	// network record, and sizes its device by it when not told.
+	mtuSet, deviceSet bool
+	Link              struct {
 		Listen string `json:"listen"`
 		Period dur    `json:"period"`
 		Retry  dur    `json:"retry"`
@@ -248,6 +252,7 @@ func loadConfig(path string) (*config, error) {
 			abs(p)
 		}
 		who := fmt.Sprintf("network %q", n.Name)
+		n.mtuSet, n.deviceSet = n.MTU != 0, n.DeviceMTU != 0
 		if n.MTU == 0 {
 			n.MTU = fwd.MinMTU
 		}
@@ -447,6 +452,23 @@ type ready struct {
 	id      [33]byte
 	network [32]byte
 	sum     []byte // the hash of the table taken
+	// settings is what the network record in force at start says; on
+	// records only.
+	settings site.Settings
+	netSeq   uint64 // that record's sequence
+}
+
+// settingsOf is what a network record says every gateway agrees on.
+func settingsOf(n *vrec.Network) site.Settings {
+	return site.Settings{SizeLimit: int(n.SizeLimit), Period: time.Duration(n.Period) * time.Second, ClearTopic: n.ClearTopic}
+}
+
+// yesNo is how a permission reads in a log line.
+func yesNo(b bool) string {
+	if b {
+		return "allowed"
+	}
+	return "not allowed"
 }
 
 // proveTopic checks a topic's ownership proof against the headers.
@@ -498,7 +520,9 @@ func prepare(ctx context.Context, c *config, n *network, tracker *lab.HeaderStor
 		r.src, err = records.New(records.Config{Network: topic.ID, OwnerProof: proof, Hosts: n.Records.Hosts, AllowOneHost: n.Records.AllowOneHost,
 			Headers: tracker, MinValue: minValue(c), Dir: filepath.Join(n.State, recordsDir), ReadOnly: check, Self: r.id,
 			Seed: binary.BigEndian.Uint64(seed[:]), Every: time.Duration(n.Records.Every),
-			Logf: func(format string, args ...any) { fmt.Fprintf(stderr, "bgw-site: "+name+": "+format+"\n", args...) }})
+			Logf: func(format string, args ...any) {
+				_, _ = fmt.Fprintf(stderr, "bgw-site: "+name+": "+format+"\n", args...)
+			}})
 		if err != nil {
 			return nil, err
 		}
@@ -509,6 +533,23 @@ func prepare(ctx context.Context, c *config, n *network, tracker *lab.HeaderStor
 			return nil, errors.New("the records' owner is not the owner the topic's proof names")
 		}
 		r.fwd = r.src.Table()
+		// What every gateway agrees on comes from the network record, and
+		// replaces what this gateway's configuration says of it.
+		nr := r.src.Network()
+		r.settings, r.netSeq = settingsOf(nr), nr.Sequence
+		if !n.deviceSet {
+			n.DeviceMTU = r.settings.SizeLimit
+		}
+		if err := r.settings.Check(n.DeviceMTU); err != nil {
+			return nil, fmt.Errorf(`the network record (sequence %d) cannot be run by here (the device's MTU is "device_mtu"): %w`, nr.Sequence, err)
+		}
+		if n.mtuSet && n.MTU != r.settings.SizeLimit {
+			_, _ = fmt.Fprintf(stderr, "bgw-site: %s: \"mtu\" %d is not the network record's size limit %d: the record's is used\n", n.Name, n.MTU, r.settings.SizeLimit)
+		}
+		if p := time.Duration(n.Link.Period); p != 0 && p != r.settings.Period {
+			_, _ = fmt.Fprintf(stderr, "bgw-site: %s: \"link.period\" %s is not the network record's period %s: the record's is used\n", n.Name, p, r.settings.Period)
+		}
+		n.MTU, n.Link.Period = r.settings.SizeLimit, dur(r.settings.Period)
 	} else {
 		file, err := readBounded(n.Grants, grants.MaxFile)
 		if err != nil {
@@ -560,7 +601,8 @@ const recordsDir = "records"
 func sourceLine(r *ready) string {
 	if r.src != nil {
 		s := r.src.Snapshot()
-		return fmt.Sprintf("records from %d hosts, %d grants and %d routes in force", len(r.cfg.Records.Hosts), s["records_grants"], s["records_routes"])
+		return fmt.Sprintf("records from %d hosts, %d grants and %d routes in force; network record %d: period %s, packets on the topic %s by the owner and %s here",
+			len(r.cfg.Records.Hosts), s["records_grants"], s["records_routes"], r.netSeq, r.settings.Period, yesNo(r.settings.ClearTopic), yesNo(r.cfg.AllowClearTopic))
 	}
 	return fmt.Sprintf("static file sequence %d", r.table.Sequence)
 }
@@ -609,7 +651,7 @@ func describe(w io.Writer, r *ready, now time.Time, meter bool) {
 	if r.src != nil {
 		until = r.fwd.End()
 	}
-	fmt.Fprintf(w, "  gateway %x, %d stamps; %s, good until %s\n",
+	_, _ = fmt.Fprintf(w, "  gateway %x, %d stamps; %s, good until %s\n",
 		r.id, r.stamps.Left(), sourceLine(r), until.UTC().Format(time.RFC3339))
 	fmt.Fprintf(w, "  table %d (vrf %s), device %s, inner size limit %d, address %s\n", r.cfg.Table, r.cfg.VRF, r.cfg.Device, r.cfg.MTU, r.cfg.Address)
 	for _, a := range r.cfg.Attachments {
@@ -883,8 +925,12 @@ func serve(ctx context.Context, path string, check bool, stats time.Duration, me
 			// a host compute from the network alone.
 			control = site.Control{Carry: vrec.CarryName(r.network), Take: r.src.Take, MaxObject: vrec.MaxProof}
 		}
+		maxMTU := 0
+		if r.src != nil {
+			maxMTU = n.DeviceMTU
+		}
 		r.net, err = site.New(site.Config{
-			Live: r.src != nil, Control: control,
+			Live: r.src != nil, Control: control, OwnerBarsClearTopic: r.src != nil && !r.settings.ClearTopic, MaxMTU: maxMTU,
 			Topic: n.Topic, Wallet: r.home.Wallet(), Originator: realtree.Originator, Identity: r.id, Table: r.fwd,
 			Verifier: &postage.Verifier{Headers: tracker, MaxBytes: stamp.MaxProof,
 				Policy: postage.Policy{MinValue: minValue(c), MaxAge: maxAge(c), MinConf: 1, Seen: r.seen}},
@@ -900,10 +946,26 @@ func serve(ctx context.Context, path string, check bool, stats time.Duration, me
 			return fmt.Errorf("network %s: %w", n.Name, err)
 		}
 		if r.src != nil {
-			// From here on every change of the records swaps the table in.
-			r.src.OnTable(r.net.Swap)
+			// From here on every change of the records swaps the table in,
+			// after what a newer network record says is put in force. With
+			// no network record in force the table names no one.
+			src, nw, seq, logf := r.src, r.net, r.netSeq, func(format string, args ...any) {
+				_, _ = fmt.Fprintf(stderr, "bgw-site: "+name+": "+format+"\n", args...)
+			}
+			src.OnTable(func(t *fwd.Table) {
+				if nr := src.Network(); nr != nil && nr.Sequence != seq {
+					seq = nr.Sequence
+					st := settingsOf(nr)
+					if err := nw.Apply(st); err != nil {
+						logf("THE NETWORK RECORD OF SEQUENCE %d CANNOT BE RUN BY HERE, AND THE EARLIER ONE'S SETTINGS STAY: %v", nr.Sequence, err)
+					} else {
+						logf("network record %d: size limit %d, period %s, packets on the topic %s by the owner", nr.Sequence, st.SizeLimit, st.Period, yesNo(st.ClearTopic))
+					}
+				}
+				nw.Swap(t)
+			})
 		}
-		fmt.Fprintf(stderr, "bgw-site: network %s: gateway %x, %d stamps, %d links, %s\n",
+		_, _ = fmt.Fprintf(stderr, "bgw-site: network %s: gateway %x, %d stamps, %d links, %s\n",
 			n.Name, r.id, r.stamps.Left(), len(r.fwd.Peers()), sourceLine(r.ready))
 		if tap != nil {
 			for _, p := range r.fwd.Peers() {

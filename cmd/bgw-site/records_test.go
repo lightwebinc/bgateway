@@ -69,7 +69,7 @@ func deliver(t *testing.T, addr string, recs ...[]byte) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer c.Close()
+	defer func() { _ = c.Close() }()
 	for _, r := range recs {
 		if _, err := c.Write(r); err != nil {
 			t.Fatal(err)
@@ -83,7 +83,7 @@ func metric(port, name string) float64 {
 	if err != nil {
 		return -1
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	b, _ := io.ReadAll(resp.Body)
 	for _, line := range strings.Split(string(b), "\n") {
 		if rest, ok := strings.CutPrefix(line, name+`{network="blue"} `); ok {
@@ -108,6 +108,14 @@ func until(t *testing.T, what string, d time.Duration, ok func() bool) {
 // another's, and reports whether it did within d.
 func crosses(from, to *gateway, src, dst string, d time.Duration) bool {
 	pkt := udp(src, dst, 100)
+	// A packet of an earlier call that came late is not this call's.
+	for drained := false; !drained; {
+		select {
+		case <-to.dev.out:
+		default:
+			drained = true
+		}
+	}
 	for end := time.Now().Add(d); time.Now().Before(end); {
 		from.dev.in <- pkt
 		select {
@@ -149,6 +157,9 @@ func TestRecordsGateways(t *testing.T) {
 	route := func(p *rectest.Party, site, loc string, seq uint64, exp time.Time) []byte {
 		return p.Carry(t, rectest.Route(id, p.ID, site, "2001:db8:"+site+"::/64", loc, seq, exp))
 	}
+	netRec := pa.Carry(t, rectest.Network(id, 1280, 3600, false, 1, later))
+	// The owner's next network record: another period, and the topic opened.
+	netRec2 := pa.Carry(t, rectest.Network(id, 1280, 7200, true, 2, later))
 	base := [][]byte{grant(pa, "a", 1, later), grant(pb, "b", 1, later), route(pa, "a", la, 1, later), route(pb, "b", lb, 1, later)}
 	grantC, routeC := grant(pc, "c", 1, later), route(pc, "c", lc, 1, later)
 	withdrawC := route(pc, "c", lc, 2, past)
@@ -164,6 +175,11 @@ func TestRecordsGateways(t *testing.T) {
 			"records": m{"hosts": []string{hs[0].URL, hs[1].URL}, "every": "1s"},
 			"vrf":     "blue", "table": 1001, "device": "bgwblue", "address": addr,
 			"attachments": []m{{"kind": "tun"}}, "link": m{"listen": listen, "retry": "1s"}}
+		if name == "b" {
+			// What b's configuration says of the size limit and the period
+			// is not what the network record says: the record's is used.
+			n["mtu"], n["link"] = 1400, m{"listen": listen, "retry": "1s", "period": "10m"}
+		}
 		if deliverAt != "" {
 			n["plane"] = m{"deliver": deliverAt}
 		}
@@ -172,9 +188,22 @@ func TestRecordsGateways(t *testing.T) {
 	cfgA, cfgB, cfgC := config("a", homeA, la, "2001:db8:a::2", da), config("b", homeB, lb, "2001:db8:b::2", ""), config("c", homeC, lc, "2001:db8:c::2", "")
 
 	var so, se bytes.Buffer
+	// With no network record in force a network on records does not start.
+	if code := run(context.Background(), []string{"-config", cfgB, "-check"}, &so, &se, env{}); code == 0 || !strings.Contains(se.String(), "no network record is in force") {
+		t.Fatalf("a check with no network record: %s %s", so.String(), se.String())
+	}
+	hs[0].Must(netRec)
+	hs[1].Must(netRec)
+	so.Reset()
+	se.Reset()
 	if code := run(context.Background(), []string{"-config", cfgB, "-check"}, &so, &se, env{}); code != 0 ||
 		!strings.Contains(so.String(), "route 2001:db8:a::/64") || !strings.Contains(so.String(), "records from 2 hosts, 2 grants and 2 routes in force") {
 		t.Fatalf("check: %s %s", so.String(), se.String())
+	}
+	if !strings.Contains(so.String(), "inner size limit 1280") || !strings.Contains(so.String(), "network record 1: period 1h0m0s, packets on the topic not allowed by the owner and not allowed here") ||
+		strings.Count(se.String(), `"mtu" 1400 is not the network record's size limit 1280: the record's is used`) != 1 ||
+		strings.Count(se.String(), `"link.period" 10m0s is not the network record's period 1h0m0s: the record's is used`) != 1 {
+		t.Fatalf("the network record's settings: %s %s", so.String(), se.String())
 	}
 	if m, _ := filepath.Glob(filepath.Join(x.dir, "b-state", "*")); len(m) != 0 {
 		t.Fatalf("a check wrote %v", m)
@@ -217,11 +246,16 @@ func TestRecordsGateways(t *testing.T) {
 	if !crosses(a, b, "2001:db8:a::10", "2001:db8:b::10", 5*time.Second) {
 		t.Fatal("the link with b did not go on")
 	}
-	for name, v := range map[string]float64{"bgw_site_control_records_total": 2, "bgw_site_records_taken_topic_total": 2, "bgw_site_links_added_total": 1,
+	for name, v := range map[string]float64{"bgw_site_control_records_total": 2, "bgw_site_links_added_total": 1,
 		"bgw_site_links_removed_total": 0, "bgw_site_records_grants": 3, "bgw_site_records_routes": 3, "bgw_site_links": 2} {
 		if got := metric(mport, name); got != v {
 			t.Errorf("%s is %v, want %v", name, got, v)
 		}
+	}
+	// Each of the two came on the topic; a host asked in between may have
+	// brought one first, and the topic's copy is then the same record.
+	if got := metric(mport, "bgw_site_records_taken_topic_total") + metric(mport, "bgw_site_records_same_topic_total"); got != 2 {
+		t.Errorf("%v records taken or known from the topic, want 2", got)
 	}
 	if metric(mport, "bgw_site_records_last_answer") < float64(joined.Unix()-5) || metric(mport, "bgw_site_records_refused_topic_lower_sequence_total") != 0 {
 		t.Error("no time of a host's answer, or no counter for a refusal from the topic")
@@ -251,12 +285,31 @@ func TestRecordsGateways(t *testing.T) {
 		t.Fatal("the link with b did not go on after the withdrawal")
 	}
 
+	// The owner's next network record comes to a on the topic and to b
+	// from its hosts: its settings are put in force and no link ends.
+	hs[0].Must(netRec2)
+	hs[1].Must(netRec2)
+	deliver(t, da, rectest.Delivery(t, id, netRec2))
+	const applied = "network record 2: size limit 1280, period 2h0m0s, packets on the topic allowed by the owner"
+	until(t, "a and b to take the next network record", 20*time.Second, func() bool {
+		return strings.Contains(a.errs.String(), applied) && strings.Contains(b.errs.String(), applied)
+	})
+	if !crosses(a, b, "2001:db8:a::10", "2001:db8:b::10", 5*time.Second) {
+		t.Fatal("the link with b did not go on after the next network record")
+	}
+	if got := metric(mport, "bgw_site_links_removed_total"); got != 1 {
+		t.Errorf("a removed %v links, want 1: a network record ended a link", got)
+	}
+
 	for name, g := range map[string]*gateway{"a": a, "b": b, "c": c} {
 		if code := g.stop(); code != 0 {
 			t.Fatalf("%s: exit %d: %s", name, code, g.errs.String())
 		}
 	}
 	ca := a.counters(t)
+	if ca["link_streams"].(float64) != 2 {
+		t.Fatalf("a opened %v streams, want 2 (b and c, once each): %v", ca["link_streams"], ca)
+	}
 	if ca["records_generation"].(float64) < 3 || ca["table_swaps"].(float64) < 2 || ca["records_withdrawn"].(float64) != 1 {
 		t.Fatalf("a's counters: %v", ca)
 	}
