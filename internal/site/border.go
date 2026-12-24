@@ -56,18 +56,33 @@ func Join(nets ...*Network) {
 
 // peerFor is the network of this gateway that a packet for dst would cross
 // to: one this network holds a peering record about whose import list has
-// dst. Nil is none: the packet is this network's alone.
+// dst, and whose peering names this gateway as a border by either of its
+// keys in either owner's record. Nil is none: the packet is this network's
+// alone, and a gateway that runs both networks without being a border of
+// their peering forwards it by the route record, to the border.
 func (n *Network) peerFor(dst netip.Addr) *Network {
 	others := n.others.Load()
 	if others == nil || dst.IsMulticast() {
 		return nil
 	}
 	for _, o := range *others {
-		if a := n.cfg.Agreement(o.network); a != nil && a.Accepts(dst) {
+		if a := n.cfg.Agreement(o.network); a != nil && a.Accepts(dst) && n.namedBorder(o, a) {
 			return o
 		}
 	}
 	return nil
+}
+
+// namedBorder reports whether a record of the peering between n and o
+// names one of this gateway's two keys as a border. Whether the crossing
+// is then allowed is cross's question; this one only picks who answers it.
+func (n *Network) namedBorder(o *Network, ax *fwd.Peering) bool {
+	x, y := n.cfg.Identity, o.cfg.Identity
+	if ax.Names(x) || ax.Names(y) {
+		return true
+	}
+	ay := o.cfg.Agreement(n.network)
+	return ay != nil && (ay.Names(x) || ay.Names(y))
 }
 
 // crossable reports whether packets may cross between n and o now, and if

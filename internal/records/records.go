@@ -749,6 +749,23 @@ func (s *Source) ask(ctx context.Context, h host) *answer {
 		defer close(a.pages)
 		defer cancel()
 		defer limit.Stop()
+		if s.cfg.PeerOf != nil {
+			// A peer network's records: only its owner's peering record
+			// about this gateway's network, asked for by name. It is checked
+			// here as any record is (take), and the host's mark stays.
+			a.last = vlook.Context{Mark: h.mark, Host: h.id}
+			kept, _, err := s.cl.PeerRecord(hctx, vlook.PeerRequest{Network: s.cfg.Network, OwnerProof: s.cfg.OwnerProof,
+				About: *s.cfg.PeerOf, Hosts: []string{h.base}})
+			if a.err = err; err != nil || kept == nil || len(kept.Proof) == 0 {
+				return
+			}
+			select {
+			case a.pages <- []vlook.Item{{Proof: kept.Proof}}:
+			case <-hctx.Done():
+				a.err = hctx.Err()
+			}
+			return
+		}
 		q := vlook.Question{Q: vlook.QChanges, Network: hex.EncodeToString(s.cfg.Network[:]), After: h.mark, Host: h.id, Limit: vlook.MaxLimit}
 		a.last, a.err = s.cl.Pages(hctx, h.base, q, func(items []vlook.Item) error {
 			limit.Stop()

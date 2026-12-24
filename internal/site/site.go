@@ -380,7 +380,11 @@ type Counters struct {
 	RunsStarted      atomic.Uint64 // runs of this gateway's own period keys started
 
 	LinksDead atomic.Uint64 // streams ended: no sign of life from the peer for two probe intervals, three at the end that answers
-	Failovers atomic.Uint64 // links opened again at once at another locator, after such an end
+	// LinksStalled is streams ended because a write to the peer took
+	// longer than the write timeout: a busy link whose path was cut ends
+	// this way before any want of a sign of life is noticed.
+	LinksStalled atomic.Uint64
+	Failovers    atomic.Uint64 // links opened again at once at another locator, after such an end
 
 	// The network's bounds (Bounds).
 	StampsSpent     atomic.Uint64 // stamps taken from the home, for anything sent
@@ -800,7 +804,11 @@ func (s Settings) Check(max int) error {
 	case max > 0 && s.SizeLimit > max:
 		return fmt.Errorf("%w: inner size limit %d is above the device's MTU %d", ErrConfig, s.SizeLimit, max)
 	case s.Period < 2*link.Skew:
-		return fmt.Errorf("%w: a period of %s, under %s", ErrConfig, s.Period, 2*link.Skew)
+		// The gateway's floor, above the record format's: vrec takes a
+		// period from 1 s, but a key handed over must reach every member
+		// within the clock skew either side, so the gateway runs no
+		// network whose record says less than twice that.
+		return fmt.Errorf("%w: the network record's period is %s; this gateway runs networks with a period of %s or more (a record may say less, the gateway does not run by it)", ErrConfig, s.Period, 2*link.Skew)
 	case s.Period > MaxPeriod:
 		return fmt.Errorf("%w: a period of %s, over %s: a period key would live too long", ErrConfig, s.Period, MaxPeriod)
 	}
@@ -1477,6 +1485,7 @@ func (n *Network) serve(ctx context.Context, p *peer, conn net.Conn, held [][2][
 		}
 	}()
 	var err error
+	stalled := p.g.Counters.Stalled.Load()
 	if opening != nil {
 		err = p.g.RunOpening(ctx, &stream{Reader: pr, Conn: conn}, opening)
 	} else {
@@ -1490,6 +1499,9 @@ func (n *Network) serve(ctx context.Context, p *peer, conn net.Conn, held [][2][
 	}
 	if errors.Is(err, link.ErrDead) {
 		n.Counters.LinksDead.Add(1)
+	}
+	if p.g.Counters.Stalled.Load() != stalled {
+		n.Counters.LinksStalled.Add(1)
 	}
 	return err
 }
