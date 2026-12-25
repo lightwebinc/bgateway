@@ -45,7 +45,7 @@ func TestMeter(t *testing.T) {
 
 	// -check names the two ids of each link.
 	var so, se bytes.Buffer
-	if code := run(context.Background(), []string{"-config", cfgA, "-check"}, &so, &se, env{}); code != 0 || !strings.Contains(so.String(), "    meter: out bgw-") {
+	if code := run(context.Background(), []string{"-config", cfgA, "-check"}, &so, &se, env{}); code != 0 || !strings.Contains(so.String(), "    meter: out gw-") {
 		t.Fatalf("check: %s %s", so.String(), se.String())
 	}
 	a, b := start(t, cfgA), start(t, cfgB)

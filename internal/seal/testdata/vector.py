@@ -12,7 +12,7 @@ def pub(k): return k.public_key().public_bytes(s.Encoding.X962, s.PublicFormat.C
 e, r, S, R = priv(0x11), priv(0x22), priv(0x51), priv(0x52)  # one-time keys, then identities
 N = hashlib.sha256(b"tm_lab_net").digest()
 x = e.exchange(ec.ECDH(), r.public_key())
-prk = hmac.new(b"bgateway seal v1", x, hashlib.sha256).digest()           # HKDF-Extract
+prk = hmac.new(b"ip gateway seal v1", x, hashlib.sha256).digest()           # HKDF-Extract
 info = bytes([1]) + pub(e) + pub(r) + pub(S) + pub(R) + N
 key = hmac.new(prk, info + b"\x01", hashlib.sha256).digest()              # HKDF-Expand, one block
 ref = pub(e) + hashlib.sha256(pub(r)).digest()[:16]

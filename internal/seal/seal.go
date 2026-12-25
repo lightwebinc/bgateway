@@ -25,7 +25,7 @@ import (
 const Suite byte = 1
 
 // Domain is the salt of the key derivation.
-const Domain = "bgateway seal v1"
+const Domain = "ip gateway seal v1"
 
 // KeyRefLen is the length of a key reference: the sender's one-time key, then
 // OfferRefLen bytes naming the receiver's offer.

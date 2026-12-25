@@ -1363,7 +1363,7 @@ Envelope:
 
 The signature is over SHA-256 of the envelope magic, the kind as two
 bytes, and the body. The key is the signer's, derived for protocol
-`[1, "bgateway"]`, key ID `grants`, counterparty anyone.
+`[1, "ip gateway"]`, key ID `grants`, counterparty anyone.
 
 Table (kind 1):
 

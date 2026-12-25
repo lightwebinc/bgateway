@@ -532,7 +532,7 @@ func New(c Config, cert CertChecker) (*Policy, error) {
 	return p, nil
 }
 
-// ID is the policy's identity in a usage leaf (bflow bgw-v1 "policy"):
+// ID is the policy's identity in a usage leaf (bflow gateway-v1 "policy"):
 // SHA-256 of the document as Parse read it, or of the configuration's JSON
 // for a policy built with New.
 func (p *Policy) ID() [32]byte { return p.id }

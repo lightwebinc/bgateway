@@ -17,7 +17,7 @@
 //
 // The tap's document is the one bflow's bgw tap reader takes (bflow
 // internal/meter bgw.go, format v 1), with flow5-v1 leaves in place of
-// bgw-v1 ones:
+// gateway-v1 ones:
 //
 //	GET /v1/bflow/usage?since=<seq>&limit=<n>
 //	 -> {"cursor":n,"epoch":n,"records":[{"leaves":[...],"period_end":"...",
@@ -28,7 +28,7 @@
 // The /v1/usage lines carry no period bounds: a reader that needs them
 // reads the tap document.
 //
-// bflow does not read flow5-v1 taps yet: its bgw tap reader takes bgw-v1
+// bflow does not read flow5-v1 taps yet: its bgw tap reader takes gateway-v1
 // leaves, and a flow5-v1 reader is coming in bflow. Until then the tap is
 // evidence a station can fetch, not one it settles from.
 //
@@ -94,16 +94,16 @@ var ErrLinks = errors.New("flowtap: the meter holds at most 2048 links")
 
 // LinkID is the id of the directed link (network, from, to): the leaf's
 // link, the subject a bflow contract names. Both ends compute it alone,
-// from what both hold: "bgw-" and the first 16 bytes of SHA-256 over a
+// from what both hold: "gw-" and the first 16 bytes of SHA-256 over a
 // label, the network's TopicID, the sender's identity key and the
 // receiver's, in hex.
 func LinkID(network [32]byte, from, to [33]byte) string {
 	h := sha256.New()
-	h.Write([]byte("bgateway site link v1"))
+	h.Write([]byte("ip gateway site link v1"))
 	h.Write(network[:])
 	h.Write(from[:])
 	h.Write(to[:])
-	return "bgw-" + hex.EncodeToString(h.Sum(nil)[:16])
+	return "gw-" + hex.EncodeToString(h.Sum(nil)[:16])
 }
 
 // Flow5 is one flow5-v1 leaf (bflow internal/leaf Flow5V1; pay-per-flow

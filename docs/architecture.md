@@ -71,7 +71,7 @@ bcommon's canonical CBOR (`bcommon/cbor`), behind the record's own bounds
 walk.
 
 The PushDrop tag, the record magic and the BRC-43 protocol
-`[1, "bgateway"]` in `internal/tags` are the ones bcommon's tag and
+`[1, "ip gateway"]` in `internal/tags` are the ones bcommon's tag and
 protocol registry assigns to bgateway. The registry marks them
 **provisional** until bgateway first commits them on chain. Nothing in
 this repository is frozen: every record and carrier it writes may change
@@ -372,7 +372,7 @@ bflow is the pay-per-flow proof of concept. The router touches its channel
 at two points, both HTTP/JSON on loopback, and imports nothing from it:
 
 - **the usage tap** (`-usage-listen`): the router's own exact counters of
-  what it forwarded, as canonical `bgw-v1` leaves per (publisher, topic,
+  what it forwarded, as canonical `gateway-v1` leaves per (publisher, topic,
   destination class) per period, read by bflow's meter. A batch whose keys
   the tap cannot hold is shed rather than carried free;
 - **the funded-state feed** (`-funded-feed`): bflow's gate, polled and read

@@ -1,7 +1,7 @@
 # The bflow seam
 
 bflow is a pay-per-flow proof of concept. A publisher pays the router for
-forwarding through a pay-per-flow channel whose leaf schema is `bgw-v1`. The router
+forwarding through a pay-per-flow channel whose leaf schema is `gateway-v1`. The router
 touches that channel at two points, and both are HTTP/JSON documents on
 loopback:
 
@@ -47,7 +47,7 @@ a packet to. Refused traffic is never counted.
 
 The router makes one record when a period closes (at the first read, tick or
 batch after its end). A period with no forwarded traffic makes no record.
-Each record holds one canonical `bgw-v1` leaf per key that forwarded in the
+Each record holds one canonical `gateway-v1` leaf per key that forwarded in the
 period, sorted by publisher, topic and class:
 
 ```json
@@ -56,7 +56,7 @@ period, sorted by publisher, topic and class:
  "period_end":"2026-09-28T00:01:00Z","period_start":"2026-09-28T00:00:00Z",
  "policy":"<64 hex: SHA-256 of the policy document>",
  "publisher":"<66 hex: the batch's checked publisher key>",
- "schema":"bgw-v1","topic":"tm_bgw_lab"}
+ "schema":"gateway-v1","topic":"tm_bgw_lab"}
 ```
 
 (values are examples; a real leaf is one line). Deltas are the period's.
@@ -126,7 +126,7 @@ gateway, receiving gateway). Its id is the leaf's `link`, the subject a
 contract names:
 
 ```text
-link id = "bgw-" + hex(first 16 bytes of SHA-256("bgateway site link v1" || TopicID || sender key || receiver key))
+link id = "gw-" + hex(first 16 bytes of SHA-256("ip gateway site link v1" || TopicID || sender key || receiver key))
 ```
 
 Both ends compute it from what both hold, so the two meters of one
@@ -178,7 +178,7 @@ contract that names both ids of a link pays for both directions.
 ```json
 {"bytes_ab":1000,"bytes_ab_cumulative":1000,"bytes_ba":0,"bytes_ba_cumulative":0,
  "dport":0,"dst":"::","first_seen":1797984005,"last_seen":1797984005,
- "link":"bgw-7ebe7cbf613f6549f0e4c611ec9938fa","packets_ab":10,
+ "link":"gw-7ebe7cbf613f6549f0e4c611ec9938fa","packets_ab":10,
  "packets_ab_cumulative":10,"packets_ba":0,"packets_ba_cumulative":0,
  "proto":0,"schema":"flow5-v1","sport":0,"src":"::"}
 ```
@@ -187,7 +187,7 @@ contract that names both ids of a link pays for both directions.
 Cumulatives run from the gateway's start, its epoch: an opaque number
 (unix nanoseconds at the start, never the same for two starts) that a
 reader only compares; a restart is a new epoch. `first_seen` and `last_seen` are the unix seconds of the first and
-last batch in the epoch. The encoding is canonical JSON as for `bgw-v1`,
+last batch in the epoch. The encoding is canonical JSON as for `gateway-v1`,
 and `internal/flowtap` checks it against bflow's own golden leaf
 (`internal/leaf/testdata/flow5-v1.json`, copied into
 `internal/flowtap/testdata/bflow-flow5-v1.json`).
@@ -348,7 +348,7 @@ channel id (`door.AdmitChannel`). The door asks its channel source, which
 is the feed's `channels` member as last applied: the registered channel's
 own `state`, `payer` and `schema`, never the payer's aggregate in `payers`
 (which an open second channel would lift over a closed one). The schema
-must be `bgw-v1`, the router's leaves: a channel of another schema pays for
+must be `gateway-v1`, the router's leaves: a channel of another schema pays for
 something else and admits nothing here. The answer stands for
 the credit window times the entry's `stale_windows` (the contract's term, 1
 to 4; an entry that names none, or a whole number outside that range, holds one

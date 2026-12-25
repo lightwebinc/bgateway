@@ -58,7 +58,7 @@ func tally(classes *dstClasses, class, n, size int) *batchTally {
 }
 
 // leafMap decodes a leaf, checking that its members are in byte order of
-// their keys (canonical JSON) and that it has exactly the bgw-v1 members.
+// their keys (canonical JSON) and that it has exactly the gateway-v1 members.
 func leafMap(t *testing.T, line []byte) map[string]any {
 	t.Helper()
 	dec := json.NewDecoder(bytes.NewReader(line))
@@ -131,7 +131,7 @@ func TestUsageTapPeriods(t *testing.T) {
 	}
 	if num(t, pa, "batches") != 2 || num(t, pa, "bytes") != 250 || num(t, pa, "packets") != 3 ||
 		num(t, pa, "bytes_cumulative") != 250 || pa["period_start"] != "2026-09-28T00:00:00Z" || pa["period_end"] != "2026-09-28T00:00:01Z" ||
-		pa["schema"] != "bgw-v1" || pa["topic"] != "tm_bgw_lab" || pa["policy"] != "ab"+strings.Repeat("00", 31) {
+		pa["schema"] != "gateway-v1" || pa["topic"] != "tm_bgw_lab" || pa["policy"] != "ab"+strings.Repeat("00", 31) {
 		t.Fatalf("leaf %v", pa)
 	}
 	// Idle periods make no record; the next record's cumulative carries on.

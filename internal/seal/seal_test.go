@@ -21,9 +21,9 @@ func fixed(b byte) (*ec.PrivateKey, [33]byte) {
 // against testdata/vector.py, which shares no code with this package.
 func TestVector(t *testing.T) {
 	const (
-		wantKey = "15c3a8766895154bfef8aab235ac0a8f37ed9496970e4ac1b4a6df7683a20cf1"
+		wantKey = "1b9cfd6c54a2bd4fe72ebb3d9496ee7d0761e0cfd3d60c9586ee8bb81a3b29ab"
 		wantRef = "034f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa4c98afd617dc61c12995e7cd96067f2c"
-		wantCT  = "f93d2f9958054d6c26099c0753786cafa8810b0058"
+		wantCT  = "ffd5d1e659b10517a574c837d700d67c52dbb1ab52"
 	)
 	e, ePub := fixed(0x11)
 	r, rPub := fixed(0x22)
