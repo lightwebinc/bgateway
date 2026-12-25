@@ -346,6 +346,25 @@ func transitPaidInner(t *testing.T) {
 	if f := feed(); f["b"] != "funded" || f["c"] != "funded" {
 		t.Fatalf("b and c not funded: %v", f)
 	}
+
+	// a stays stopped while quiet: its spend estimate decays, but only a
+	// new commitment lifts a stop (R249).
+	for end := time.Now().Add(20 * time.Second); time.Now().Before(end); time.Sleep(time.Second) {
+		if f := feed(); f["a"] != "dropped" {
+			t.Fatalf("a's stop lifted while quiet: %v\n%s", f, station.err.String())
+		}
+	}
+	use("during-quiet")
+	stillAt := time.Now()
+	// a pays again: its payer resumes from its state file, commits above
+	// the best held at the stop, and a crosses again.
+	pa := payers[0]
+	pays["a"] = l.spawn(gt, nil, filepath.Join(bflow, "bflow-payer"), "-key-file", filepath.Join(x.dir, "a.key"), "-contract", pa.contract,
+		"-payee", "127.0.0.1:9700", "-chain", "127.0.0.1:18332", "-state", filepath.Join(x.dir, "payer-a.json"), "-tick", "500ms", "-lab-mine",
+		"-meter", "flow5-tap:http://127.0.0.1:18790")
+	l.until("a lifted by a new commitment", 90*time.Second, func() bool { return feed()["a"] == "funded" })
+	liftedAt := time.Now()
+	l.until("a reaches b again", 60*time.Second, func() bool { got, _ := ping(ga, toB, 5, 1000); return got >= 4 })
 	time.Sleep(2 * time.Second)
 	use("after")
 	s := st()
@@ -354,7 +373,9 @@ func transitPaidInner(t *testing.T) {
 	}
 	t.Logf("t: %v", s)
 	t.Logf("a slowed %.1fs and stopped %.1fs after its payer stopped", slowAt.Sub(stopAt).Seconds(), stoppedAt.Sub(stopAt).Seconds())
-	keep("summary.txt", fmt.Sprintf("slowed_after_s %.1f\nstopped_after_s %.1f\nstation %v\n", slowAt.Sub(stopAt).Seconds(), stoppedAt.Sub(stopAt).Seconds(), s))
+	t.Logf("a stayed stopped 20 s quiet; lifted %.1fs after its payer restarted", liftedAt.Sub(stillAt).Seconds())
+	keep("summary.txt", fmt.Sprintf("slowed_after_s %.1f\nstopped_after_s %.1f\nstopped_quiet_s 20\nlifted_after_restart_s %.1f\nstation %v\n",
+		slowAt.Sub(stopAt).Seconds(), stoppedAt.Sub(stopAt).Seconds(), liftedAt.Sub(stillAt).Seconds(), s))
 	keep("bgw-site-t.log", pT.err.String())
 	keep("bflow-station.log", station.err.String())
 	for n, p := range pays {

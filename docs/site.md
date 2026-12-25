@@ -599,6 +599,10 @@ channels, as the router's door judges a channel sender
 | no fresh feed | slow | an outage never newly stops a neighbor |
 | no fresh feed, stopped before | stop | staleness never lifts a stop |
 
+A stop the bflow station escalated holds until the neighbor commits more
+than it had at the stop (a new payment, or a new channel): a spend
+estimate that decays while the neighbor is quiet never lifts it.
+
 The door is asked for the neighbor a hop carrier came from, as it is
 taken, and for the neighbor it goes to, before the origin's stamp is used
 here. A neighbor pays for its carriage both ways, so one that is stopped
