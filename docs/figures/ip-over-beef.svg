@@ -1,0 +1,85 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 400" width="960" height="400" role="img" aria-labelledby="t d" font-family="Inter, 'Segoe UI', system-ui, -apple-system, sans-serif">
+  <title id="t">bgateway: IP packets carried over the BEEF object plane</title>
+  <desc id="d">A publisher batches raw IP packets and signs one unmined carrier per batch on one stamp of a mined sheet. The BEEF object plane fans each carrier out to every subscribed router. A router checks each batch from block headers, applies its policy, strips the BEEF and emits the inner packets, with a usage tap and a funded-state feed shared with bflow.</desc>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0L10 5L0 10z" fill="#9aa3b5"/>
+    </marker>
+    <marker id="b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0L10 5L0 10z" fill="#5b93f5"/>
+    </marker>
+    <style>
+      .box { fill: #14171e; stroke: #4a5366; stroke-width: 1.5; }
+      .node { fill: #0b1426; stroke: #5b93f5; stroke-width: 1.5; }
+      .key { fill: #2f6fde; }
+      .h { font-size: 15px; font-weight: 650; fill: #eef1f7; }
+      .s { font-size: 12.5px; fill: #b4bccb; }
+      .w { font-size: 15px; font-weight: 650; fill: #ffffff; }
+      .wb { font-size: 12px; font-weight: 500; fill: #ffffff; }
+      .lab { font-size: 12px; fill: #b4bccb; }
+      .line { stroke: #9aa3b5; stroke-width: 1.6; fill: none; }
+      .plane { stroke: #5b93f5; stroke-width: 2.4; fill: none; }
+    </style>
+  </defs>
+  <rect width="960" height="400" fill="#000000"/>
+
+  <!-- packets in -->
+  <rect class="box" x="24" y="150" width="110" height="100" rx="12"/>
+  <text class="h" x="38" y="182">IP packets</text>
+  <text class="s" x="38" y="204">from a TUN</text>
+  <text class="s" x="38" y="221">or a capture</text>
+  <path class="line" d="M134 200H166" marker-end="url(#a)"/>
+
+  <!-- publisher -->
+  <rect class="key" x="170" y="150" width="180" height="100" rx="12"/>
+  <text class="w" x="186" y="180">Publisher</text>
+  <text class="wb" x="186" y="202">batches the packets,</text>
+  <text class="wb" x="186" y="219">signs one unmined</text>
+  <text class="wb" x="186" y="236">carrier for each batch</text>
+
+  <!-- sheet -->
+  <rect class="box" x="170" y="290" width="180" height="76" rx="12"/>
+  <text class="h" x="186" y="318">Mined sheet</text>
+  <text class="s" x="186" y="338">its outputs are stamps,</text>
+  <text class="s" x="186" y="354">one stamp for each batch</text>
+  <path class="line" d="M260 290V254" marker-end="url(#a)"/>
+
+  <!-- plane -->
+  <path class="plane" d="M350 200H388" marker-end="url(#b)"/>
+  <rect class="node" x="392" y="150" width="180" height="100" rx="14"/>
+  <text class="h" x="408" y="180">BEEF object plane</text>
+  <text class="s" x="408" y="202">takes each carrier once,</text>
+  <text class="s" x="408" y="219">fans it out to every</text>
+  <text class="s" x="408" y="236">subscribed router</text>
+  <path class="plane" d="M572 200H610" marker-end="url(#b)"/>
+
+  <!-- router -->
+  <rect class="key" x="614" y="150" width="180" height="100" rx="12"/>
+  <text class="w" x="630" y="180">Router</text>
+  <text class="wb" x="630" y="202">checks each batch,</text>
+  <text class="wb" x="630" y="219">applies its policy,</text>
+  <text class="wb" x="630" y="236">strips the BEEF</text>
+
+  <!-- bflow -->
+  <rect class="box" x="614" y="34" width="180" height="76" rx="12"/>
+  <text class="h" x="630" y="62">bflow</text>
+  <text class="s" x="630" y="82">meters the usage, says</text>
+  <text class="s" x="630" y="98">which flows are funded</text>
+  <path class="line" d="M704 146V114" marker-start="url(#a)" marker-end="url(#a)"/>
+
+  <!-- headers -->
+  <rect class="box" x="614" y="290" width="180" height="76" rx="12"/>
+  <text class="h" x="630" y="318">Block headers</text>
+  <text class="s" x="630" y="338">prove the sheet once;</text>
+  <text class="s" x="630" y="354">a stamp is used once ever</text>
+  <path class="line" d="M704 290V254" marker-end="url(#a)"/>
+
+  <!-- packets out -->
+  <path class="line" d="M794 200H826" marker-end="url(#a)"/>
+  <rect class="box" x="830" y="150" width="106" height="100" rx="12"/>
+  <text class="h" x="844" y="182">IP packets</text>
+  <text class="s" x="844" y="204">out to a TUN</text>
+  <text class="s" x="844" y="221">or over UDP</text>
+
+  <text class="lab" x="24" y="390">Private and experimental: sheets are minted on a regtest chain you run. No packet has been carried on mainnet or testnet.</text>
+</svg>

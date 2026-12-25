@@ -1,7 +1,7 @@
 # Examples
 
 Walkthroughs on one host over loopback (`::1` and `127.0.0.1`). bgateway is
-a research prototype: a publisher spends the stamps of sheets minted on a
+private and experimental: a publisher spends the stamps of sheets minted on a
 regtest chain you run (a Teranode regtest node), so every section but
 [the router bench](#the-router-bench) and [the container](#the-container)
 needs that node's JSON-RPC and asset API, and an arcade (or the node's
