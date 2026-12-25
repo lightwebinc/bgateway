@@ -14,6 +14,8 @@ github.com/lightwebinc/borg v0.17.0 h1:OoJRrH8LAMXsxvlhUN6gR1A/KHxGrVPggZngPoyOG
 github.com/lightwebinc/borg v0.17.0/go.mod h1:V1ChP4DmWEghCWR95ScTrMD94PMhJwTOkE5x/tF+q3o=
 github.com/lightwebinc/bvpc v0.7.0 h1:tbOltvv2Oq3MV0EYr0+tF32EAKwbOLtrTVd+mYNVx1s=
 github.com/lightwebinc/bvpc v0.7.0/go.mod h1:8LNt9+qZzTTxY9jvRLlXic633d7PDXkAS+tQjRBquXw=
+github.com/lightwebinc/bvpc v0.7.1-0.20261225145924-9200a10e12fc h1:W84woiBFpOZMnqDVZZzHWNXsxAfDsGg8oHY20PT4bpo=
+github.com/lightwebinc/bvpc v0.7.1-0.20261225145924-9200a10e12fc/go.mod h1:8LNt9+qZzTTxY9jvRLlXic633d7PDXkAS+tQjRBquXw=
 github.com/lightwebinc/shard-common v0.33.0 h1:QYR/EKFwgysYP3a2ku2wDdfLTOVYQl8nchH0fcD3ZWo=
 github.com/lightwebinc/shard-common v0.33.0/go.mod h1:Vgc53QrB3rgh7YKwZCRl92a7g0fizzRMm9wJ6v/fJCI=
 github.com/mrz1836/go-whatsonchain v1.4.0 h1:dUIQB8F8gwim8fUjdjdq6eSJ/ii0XAFVG32KEEyIUMc=

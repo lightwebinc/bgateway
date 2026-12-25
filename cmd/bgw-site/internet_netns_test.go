@@ -208,7 +208,10 @@ func internetInner(t *testing.T) {
 	gM.Evidence, gM.EvidenceData, gM.AS, gM.HasAS = vrec.EvidenceAttestation, evM, as, true
 	rB := rectest.Route(id, owner.ID, "b", "2001:db8:100::/64", "[2001:db8:ffff::b]:8750", 1, later)
 	rB.Prefixes = append(rB.Prefixes, vrec.Prefix{Prefix: netip.MustParsePrefix("::/0")})
-	recs := [][]byte{owner.Carry(t, rectest.Network(id, 1280, 3600, false, 1, later)), owner.Carry(t, gB), owner.Carry(t, gM),
+	// The network record declares the network's space: the two grants.
+	nr := rectest.Network(id, 1280, 3600, false, 1, later)
+	nr.Space = []vrec.Prefix{{Prefix: netip.MustParsePrefix(pB)}, {Prefix: netip.MustParsePrefix(pM)}}
+	recs := [][]byte{owner.Carry(t, nr), owner.Carry(t, gB), owner.Carry(t, gM),
 		owner.Carry(t, rB), pm.Carry(t, rectest.Route(id, pm.ID, "m", "2001:db8:200::/64", "[2001:db8:ffff::c]:8750", 1, later))}
 	doneB()
 	doneM()

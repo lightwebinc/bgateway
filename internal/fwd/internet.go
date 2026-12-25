@@ -9,13 +9,14 @@ import (
 // grant key 11) publishes a default route (::/0). Members send it what is
 // for addresses outside the network, and take sources outside the network
 // from it alone; it alone signs for such sources and takes packets for
-// such destinations.
+// such destinations. Outside is read against the space the network record
+// declares, not against the grants in force: a grant that ends, is
+// withdrawn or fails its evidence leaves its addresses inside. A network
+// that declares no space has no Internet border.
 
 // Internet reports whether key may sign for, or be sent, a packet from or
 // to a: key holds a live grant that marks it as the network's Internet
-// border, and a lies outside the network: no grant of the network, ended
-// or not, holds it, no route of the network names it, and no peering
-// imports it.
+// border, and a lies outside the network (Outside).
 func (t *Table) Internet(key [33]byte, a netip.Addr, now time.Time) bool {
 	if unix(now) >= t.internet[key] {
 		return false
@@ -27,11 +28,12 @@ func (t *Table) Internet(key [33]byte, a netip.Addr, now time.Time) bool {
 // the network's Internet border.
 func (t *Table) InternetBorder(key [33]byte, now time.Time) bool { return unix(now) < t.internet[key] }
 
-// Outside reports whether an address lies outside the network: no grant
-// of the network, ended or not, holds it, no route of the network names
-// it, and no peering imports it. A multicast address is never outside.
+// Outside reports whether an address lies outside the network: the
+// network declares a space and the address is not inside it, no grant in
+// the table holds it, and no peering imports it. A multicast address is
+// never outside, and with no declared space nothing is.
 func (t *Table) Outside(a netip.Addr) bool {
-	if a.IsMulticast() || t.Imported(a) {
+	if len(t.space) == 0 || a.IsMulticast() || t.InSpace(a) || t.Imported(a) {
 		return false
 	}
 	for _, n := range t.hbits {
@@ -42,15 +44,19 @@ func (t *Table) Outside(a netip.Addr) bool {
 			return false
 		}
 	}
-	for _, n := range t.bits {
-		if n > a.BitLen() {
-			continue
-		}
-		if p, err := a.Prefix(n); err == nil && len(t.routes[p]) > 0 {
-			return false
+	return true
+}
+
+// InSpace reports whether an address lies inside the space the network
+// record declares. An IPv4 address written as IPv6 is read as IPv4.
+func (t *Table) InSpace(a netip.Addr) bool {
+	a = a.Unmap()
+	for _, p := range t.space {
+		if p.Contains(a) {
+			return true
 		}
 	}
-	return true
+	return false
 }
 
 // pick chooses among routes for one prefix as Lookup does: a live local

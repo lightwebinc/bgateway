@@ -653,7 +653,11 @@ func (s *Source) rebuild() {
 	// The table is built in one order whatever order the records came in.
 	sort.Slice(gs, func(i, j int) bool { return bytes.Compare(gs[i].Member[:], gs[j].Member[:]) < 0 })
 	sort.Slice(rs, func(i, j int) bool { return bytes.Compare(rs[i].Gateway[:], rs[j].Gateway[:]) < 0 })
-	t := fwd.FromRecords(gs, rs, pairs, s.cfg.Self, s.cfg.Seed)
+	var space []vrec.Prefix
+	if netRec != nil {
+		space = netRec.Space
+	}
+	t := fwd.FromRecords(gs, rs, pairs, space, s.cfg.Self, s.cfg.Seed)
 	s.built, s.builtFrom, s.builtNet, s.builtAt = built, hashes, netHash, now
 	s.table.Store(t)
 	gen := s.stats.generation.Add(1)

@@ -2311,10 +2311,14 @@ func (n *Network) Out(pkt []byte) {
 	case in.Src.IsMulticast() || !carried(in.Src) || !carried(in.Dst):
 		c.OutScope.Add(1)
 		return
-	case !v.table.Granted(n.cfg.Identity, in.Src, now) && !v.table.Internet(n.cfg.Identity, in.Src, now):
+	case !v.table.Granted(n.cfg.Identity, in.Src, now) && (!v.table.Internet(n.cfg.Identity, in.Src, now) ||
+		!v.table.InSpace(in.Dst)):
 		// The loop rule's other half: the gateway signs only for sources
 		// inside its own grant, whatever the site routed to it. The
-		// Internet border also signs for sources outside the network.
+		// Internet border also signs for sources outside the network,
+		// and only for a destination inside the network's declared space
+		// (never a group, which no space holds): the Internet's packets
+		// never go to the topic, to a peer, or back out.
 		c.OutSource.Add(1)
 		return
 	case in.SourceRouted:
@@ -2330,6 +2334,7 @@ func (n *Network) Out(pkt []byte) {
 		return
 	}
 	if !v.table.Granted(n.cfg.Identity, in.Src, now) {
+		// Past every check above: an Internet source the border signs for.
 		c.OutInternet.Add(1)
 	}
 	if o := n.peerFor(in.Dst); o != nil {
