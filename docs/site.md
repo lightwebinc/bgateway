@@ -579,7 +579,10 @@ without opening the batch; the bytes are the origin carrier's. A link id
 is `LinkID(network, from, to)`, so a neighbor's contract names its two
 links per network: what it sends through the station and what the
 station sends it. A sheet rides with its first carrier and is not
-metered. Each neighbor names the networks the station carries for it
+metered; nor is any other hop kind, such as a gateway's request for a
+sheet it lacks, which the door still gates both ways. The networks named
+across all neighbors may need at most 2,048 links (two per neighbor and
+network): a configuration that names more is refused at start. Each neighbor names the networks the station carries for it
 (`networks`, the networks' topics), the networks its channel's contract
 bills: a carrier on a network not named for both the neighbor it came
 from and the one it goes to is refused before anything else

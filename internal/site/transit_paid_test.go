@@ -322,6 +322,7 @@ func transitPaidNetworks(t *testing.T, full bool) {
 		// carrier verifies.
 		n0 := len(tap.Links())
 		before := s.Counters.RefusedSheet.Load()
+		sheets0 := s.Counters.Sheets.Load()
 		for i := 1; i < len(allowed); i++ {
 			r := offer(other, b.id, time.Now())
 			r.Network = objfmt.TopicID(allowed[i])
@@ -334,6 +335,30 @@ func transitPaidNetworks(t *testing.T, full bool) {
 		wait(t, "the forged carriers refused", func() bool { return s.Counters.RefusedSheet.Load() >= before+uint64(len(allowed)-1) })
 		if n := len(tap.Links()); n != n0 {
 			t.Fatalf("forged carriers grew the meter: %d links, were %d", n, n0)
+		}
+		// other's sheet held first, then carriers on it whose signature
+		// does not verify (a byte of the transaction changed): the sheet
+		// is found, the origin's check refuses, and still no link.
+		sheet, _ := other.frames(t, offer(other, b.id, time.Now()))
+		if err := a.n.hops.Send(context.Background(), st.id, hopBody(t, &record.Hop{Limit: 4, Origin: other.id, Destination: b.id, Previous: a.id,
+			Stream: 200, Kind: record.HopSheet, Object: sheet})); err != nil {
+			t.Fatal(err)
+		}
+		wait(t, "other's sheet held", func() bool { return s.Counters.Sheets.Load() > 0 && s.Counters.Sheets.Load() >= sheets0+1 })
+		origin0 := s.Counters.RefusedOrigin.Load()
+		for i := 1; i < len(allowed); i++ {
+			r := offer(other, b.id, time.Now())
+			r.Network = objfmt.TopicID(allowed[i])
+			_, car := other.frames(t, r)
+			car[0] ^= 0xff // the version: every signature over it fails
+			body := hopBody(t, &record.Hop{Limit: 4, Origin: other.id, Destination: b.id, Previous: a.id, Stream: uint64(200 + i), Kind: record.HopCarrier, Object: car}) //nolint:gosec // small
+			if err := a.n.hops.Send(context.Background(), st.id, body); err != nil {
+				t.Fatal(err)
+			}
+		}
+		wait(t, "the badly signed carriers refused", func() bool { return s.Counters.RefusedOrigin.Load() >= origin0+uint64(len(allowed)-1) })
+		if n := len(tap.Links()); n != n0 {
+			t.Fatalf("badly signed carriers grew the meter: %d links, were %d", n, n0)
 		}
 		drain(b.dev)
 		send(a, b)

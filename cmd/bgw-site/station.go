@@ -228,6 +228,7 @@ func (s *stationConfig) channels() (map[[33]byte][32]byte, error) {
 func (s *stationConfig) neighbors() ([]transit.StationNeighbor, error) {
 	id := objfmt.TopicID(s.Topic)
 	once := map[[33]byte]bool{}
+	links := 0
 	out := make([]transit.StationNeighbor, 0, len(s.Neighbors))
 	for _, nb := range s.Neighbors {
 		k, err := parseKey(nb.Key)
@@ -264,7 +265,11 @@ func (s *stationConfig) neighbors() ([]transit.StationNeighbor, error) {
 			seen[n] = true
 			sn.Networks = append(sn.Networks, objfmt.TopicID(n))
 		}
+		links += 2 * len(nb.Networks)
 		out = append(out, sn)
+	}
+	if s.Meter != nil && links > flowtap.MaxLinks {
+		return nil, fmt.Errorf(`"transit": "neighbors": the networks named need %d meter links, more than %d (two per neighbor and network)`, links, flowtap.MaxLinks)
 	}
 	return out, nil
 }

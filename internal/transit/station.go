@@ -331,6 +331,8 @@ func (s *Station) check(ctx context.Context, from [33]byte, body []byte) {
 		s.send(from, next, h, out)
 		return
 	}
+	// Any other kind, such as a gateway's request for a sheet it lacks,
+	// is gated by the door both ways (above) and is not metered.
 	s.send(from, next, h, meterTo{})
 }
 
