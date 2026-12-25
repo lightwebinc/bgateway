@@ -79,7 +79,7 @@ func TestLinkID(t *testing.T) {
 	if ab == ba || ab != LinkID(n1, a, b) || ab == LinkID(n2, a, b) {
 		t.Fatalf("ids: %s %s", ab, ba)
 	}
-	if len(ab) != 36 || !strings.HasPrefix(ab, "bgw-") {
+	if len(ab) != 35 || !strings.HasPrefix(ab, "gw-") {
 		t.Fatalf("id %q", ab)
 	}
 	for _, c := range []byte(ab) {

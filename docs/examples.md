@@ -269,7 +269,7 @@ $BGW/bgw-router -policy certified.json -headers headers.txt -in /dev/null
 
 ## The bflow seam
 
-The router's usage tap serves what it forwarded as `bgw-v1` leaves on
+The router's usage tap serves what it forwarded as `gateway-v1` leaves on
 loopback, and its `funded` policy rule reads bflow's funded-state feed.
 `policy.json`, `headers.txt` and `$PUB` are the ones above.
 

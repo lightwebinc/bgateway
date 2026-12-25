@@ -17,13 +17,13 @@ import (
 // The usage tap (docs/bflow-seam.md): exact
 // per-period counters of what the router forwarded, keyed (publisher, topic,
 // destination class), served read-only on a loopback listener as bflow
-// bgw-v1 leaves. A leaf carries the period's delta and the cumulative since
+// gateway-v1 leaves. A leaf carries the period's delta and the cumulative since
 // the router started (its epoch) for batches, bytes and packets. Only
 // forwarded traffic is counted: inner packet bytes as the publisher sent
 // them, before any rewrite. A batch counts once in every class it forwarded
 // a packet to.
 //
-//	GET /v1/usage?since=<seq>&limit=<n>        JSON lines, one bgw-v1 leaf per line,
+//	GET /v1/usage?since=<seq>&limit=<n>        JSON lines, one gateway-v1 leaf per line,
 //	                                           headers Bgw-Usage-Epoch and Bgw-Usage-Cursor
 //	GET /v1/bflow/usage?since=<seq>&limit=<n>  the same records in bflow's tap v1 document
 //
@@ -285,7 +285,7 @@ func (u *usageTap) closeLocked(start, end time.Time) {
 	}
 }
 
-// leaf writes one bgw-v1 leaf in canonical JSON (bflow core/canon: members
+// leaf writes one gateway-v1 leaf in canonical JSON (bflow core/canon: members
 // in byte order of their keys, integers only, strings escaping only '"',
 // '\' and the controls below 0x20, as \u00xx in lowercase hex).
 func (u *usageTap) leaf(k usageKey, d, c usageCount, ps, pe string) []byte {
@@ -316,7 +316,7 @@ func (u *usageTap) leaf(k usageKey, d, c usageCount, ps, pe string) []byte {
 	str("period_start", ps)
 	str("policy", u.policy)
 	str("publisher", hex.EncodeToString(k.pub[:]))
-	str("schema", "bgw-v1")
+	str("schema", "gateway-v1")
 	str("topic", k.topic)
 	b.WriteByte('}')
 	return b.Bytes()

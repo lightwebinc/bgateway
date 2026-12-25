@@ -11,7 +11,7 @@
 //	grant    "gwg" 0x01: one member's authority over prefixes
 //	route    "gwo" 0x01: where one gateway's prefixes live
 //
-// The signature is the signer's key under [1, "bgateway"], key id "grants",
+// The signature is the signer's key under [1, "ip gateway"], key id "grants",
 // counterparty anyone, over SHA-256 of the envelope magic, the kind as two
 // bytes big-endian and the body. Anyone derives that key from the signer's
 // identity key; Verify takes the signer only when it is the network's

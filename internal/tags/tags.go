@@ -4,7 +4,7 @@
 //
 // The values are the ones bcommon's tag and protocol registry
 // (github.com/lightwebinc/bcommon, docs/registry.md) assigns to bgateway:
-// the protocol [1, "bgateway"] and the prefix "gw" with the type 0x01
+// the protocol [1, "ip gateway"] and the prefix "gw" with the type 0x01
 // (funding). The prefix "bg" is not used; it collides with another
 // application's. The key ids under the protocol are internal/stamp's:
 // "batch" for the record's key, and 32 hex characters, one per sheet, for a
@@ -24,10 +24,10 @@ const Funding = "gw\x01"
 var SecurityLevel = wallet.SecurityLevelEveryApp
 
 // ProtocolName is the BRC-43 protocol name. go-sdk refuses names under five
-// characters; "bgateway" is eight.
-const ProtocolName = "bgateway"
+// characters; "ip gateway" is ten.
+const ProtocolName = "ip gateway"
 
-// Protocol is the derivation protocol [1, "bgateway"].
+// Protocol is the derivation protocol [1, "ip gateway"].
 var Protocol = wallet.Protocol{SecurityLevel: SecurityLevel, Protocol: ProtocolName}
 
 // Counterparty is "anyone" (bcommon's pushdrop.Anyone): a reader derives the

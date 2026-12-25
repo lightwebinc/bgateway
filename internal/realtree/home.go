@@ -17,7 +17,7 @@ import (
 )
 
 // FundKeyID is the key id the home's funding key is derived under, inside
-// bgateway's own protocol ([1, "bgateway"], counterparty self). bcommon's
+// bgateway's own protocol ([1, "ip gateway"], counterparty self). bcommon's
 // registry assigns it to bgateway beside the protocol and the flow key id,
 // provisional like them until first committed on chain.
 const FundKeyID = "fund"

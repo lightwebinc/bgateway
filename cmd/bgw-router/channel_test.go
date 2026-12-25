@@ -49,7 +49,7 @@ func (f *fakeChannelFeed) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := time.Now().UTC().Format("2006-01-02T15:04:05Z")
-	fmt.Fprintf(w, `{"channels":{%q:{"gate":%q,"payer":%q,"schema":"bgw-v1","since":%q,"state":%q,"subjects":[]}},"credit_window_ms":60000,"generated_at":%q,"payers":{},"publishers":{},"subjects":{},"throttle":{"bytes_per_second":100000,"packets_per_second":1},"v":1}`,
+	_, _ = fmt.Fprintf(w, `{"channels":{%q:{"gate":%q,"payer":%q,"schema":"gateway-v1","since":%q,"state":%q,"subjects":[]}},"credit_window_ms":60000,"generated_at":%q,"payers":{},"publishers":{},"subjects":{},"throttle":{"bytes_per_second":100000,"packets_per_second":1},"v":1}`,
 		f.channel, f.gate, f.payer, now, f.state, now)
 }
 
@@ -240,7 +240,7 @@ func newJudgeRig(t *testing.T, windowMs int) *judgeRig {
 
 // chanEntry is a channels member entry.
 func chanEntry(id, payer, state string) string {
-	return chanEntrySchema(id, payer, "bgw-v1", state)
+	return chanEntrySchema(id, payer, "gateway-v1", state)
 }
 
 func chanEntrySchema(id, payer, schema, state string) string {
@@ -359,7 +359,7 @@ func TestChannelJudgeLongWindow(t *testing.T) {
 // or out of range holds one window.
 func TestChannelJudgeStaleWindows(t *testing.T) {
 	entry := func(j *judgeRig, sw string) string {
-		return fmt.Sprintf(`%q:{"gate":"x","payer":%q,"schema":"bgw-v1","since":"x",%s"state":"funded","subjects":[]}`, j.ch, j.pubHex, sw)
+		return fmt.Sprintf(`%q:{"gate":"x","payer":%q,"schema":"gateway-v1","since":"x",%s"state":"funded","subjects":[]}`, j.ch, j.pubHex, sw)
 	}
 	for _, c := range []struct {
 		name    string
@@ -389,7 +389,7 @@ func TestChannelJudgeStaleWindows(t *testing.T) {
 	// A stop is not lifted by the longer hold, and a channel the feed does
 	// not list holds one window.
 	j := newJudgeRig(t, 10_000)
-	j.apply(j.now, fmt.Sprintf(`%q:{"payer":%q,"schema":"bgw-v1","stale_windows":4,"state":"dropped"}`, j.ch, j.pubHex))
+	j.apply(j.now, fmt.Sprintf(`%q:{"payer":%q,"schema":"gateway-v1","stale_windows":4,"state":"dropped"}`, j.ch, j.pubHex))
 	j.now = j.now.Add(time.Minute)
 	if st := j.state(); st != policy.FeedDropped {
 		t.Errorf("stopped, stale: %v", st)

@@ -29,8 +29,8 @@ run = bytes(range(0xc0, 0xd0))
 h1 = bytes.fromhex("71a438c248b47899979f707a93cb1da87382fa72556cc3c6b6b4ad6e63597ae1")
 h2 = bytes.fromhex("b99f67e132f1eb4fc384af0a208719c3dbb713bf4e606e0fed14fb4c638b5b8d")
 def ctx(p): return b"\x02" + pub(S) + N + run + struct.pack(">I", p)
-k1 = expand(h1, b"bgateway topic seal v1" + ctx(1))
-k2 = expand(h2, b"bgateway topic seal v1" + ctx(2))
+k1 = expand(h1, b"ip gateway topic seal v1" + ctx(1))
+k2 = expand(h2, b"ip gateway topic seal v1" + ctx(2))
 ref1 = run + struct.pack(">I", 1)
 aad = b"gwr\x02" + pub(S) + N + bytes([1, 2]) + ref1
 plain = b"\x81\x41\x45\x00\x00"
@@ -40,7 +40,7 @@ ctl = AESGCM(k1).encrypt(nonce(long_seq), plain, aad)
 hand = b"\x01" + run + struct.pack(">I", 2) + h2 + struct.pack(">I", 1798765432)
 # The handover rides a link under suite 1, as vector.py builds it.
 x = e.exchange(ec.ECDH(), r.public_key())
-prk = hmac.new(b"bgateway seal v1", x, hashlib.sha256).digest()                        # HKDF-Extract
+prk = hmac.new(b"ip gateway seal v1", x, hashlib.sha256).digest()                        # HKDF-Extract
 key1 = expand(prk, bytes([1]) + pub(e) + pub(r) + pub(S) + pub(R) + N)
 ref_link = pub(e) + hashlib.sha256(pub(r)).digest()[:16]
 aad_link = b"gwr\x02" + pub(S) + N + bytes([3, 1]) + ref_link
