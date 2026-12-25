@@ -1,6 +1,6 @@
 #!/bin/bash
 # run.sh: program 39 S4 acceptance on the lab chain, on one lab host, all on loopback.
-# A bgw-v1 channel funded from lab wallet 3331 (bflow-payer, payer key = the bgw-pub home's identity key),
+# A gateway-v1 channel funded from lab wallet 3331 (bflow-payer, payer key = the bgw-pub home's identity key),
 # a bflow-payee (lab payee key) and a verify-only bflow-agent whose feed gates a bgw-router that registers
 # the channel in funded.channels; bgw-pub sends batches to the router (-deliver).
 # Phases: funded -> payer stopped (lapse: slow, delinquent: stop) -> payer back (funded) -> close.
@@ -53,7 +53,7 @@ use_snap before-start; sleep 30; use_snap before-end
 $B/bgw-pub chain headers -asset $A -from 27400 -out $C/headers.txt 2> $L/headers.log
 
 # The proposal and the router's policy registering the channel.
-$B/bflow-sim contract -schema bgw-v1 -subject $PUB -interval 10 -in 45s | $R/mkcontract.py $PUB > $C/proposal.json
+$B/bflow-sim contract -schema gateway-v1 -subject $PUB -interval 10 -in 45s | $R/mkcontract.py $PUB > $C/proposal.json
 CH=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["channel_id"])' $C/proposal.json)
 T "channel $CH"
 printf '{"publisher": {"allow": ["%s"]}, "topic": ["%s"],\n "inner_src": [{"prefix": "2001:db8::/64"}],\n "inner_dst": {"prefixes": ["2001:db8::/48"]},\n "funded": {"unknown": "dropped", "channels": {"%s": "%s"}}}\n' $PUB $TOPIC $PUB $CH > $C/policy.json
