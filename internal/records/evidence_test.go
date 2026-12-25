@@ -91,7 +91,8 @@ func TestEvidenceAtHost(t *testing.T) {
 }
 
 // flip is a checker whose answer the test sets, and which can be made to
-// hang until let go.
+// hang until let go. It says nothing of when its verdict was made: each is
+// taken as made when asked.
 type flip struct {
 	mu    sync.Mutex
 	err   error
@@ -116,7 +117,17 @@ func (f *flip) VerifyGrant(*vrec.Grant, time.Time) error {
 	return err
 }
 
-func (r *rig) evidenceSource(t *testing.T, ev vrec.GrantVerifier) (*Source, *atomic.Int64) {
+var (
+	errDown    = &evidence.Refusal{Reason: evidence.ReasonValidatorDown, Err: errors.New("exec: not found")}
+	errRevoked = &evidence.Refusal{Reason: evidence.ReasonRevoked, Err: errors.New("certificate has been revoked")}
+)
+
+// clock is a test's time: now plus what it was moved on.
+type clock struct{ ahead atomic.Int64 }
+
+func (c *clock) now() time.Time      { return time.Now().Add(time.Duration(c.ahead.Load())) }
+func (c *clock) set(d time.Duration) { c.ahead.Store(int64(d)) }
+func (r *rig) evidenceHosts(t *testing.T) []string {
 	t.Helper()
 	accept := &evidence.Checker{Validators: []evidence.Validator{&evidence.Fake{}}}
 	h1 := rectest.NewHostEvidence(t, r.net.Topic, r.net.Proof, r.tr, nil, accept)
@@ -125,90 +136,212 @@ func (r *rig) evidenceSource(t *testing.T, ev vrec.GrantVerifier) (*Source, *ato
 		r.route(r.a, "a", "2001:db8:a::/64", "[2001:db8:ffff::a]:8750", 1, r.later), r.route(r.b, "b", "2001:db8:b::/64", r.locB, 1, r.later)}
 	h1.Must(recs...)
 	h2.Must(recs...)
-	var ahead atomic.Int64
-	now := func() time.Time { return time.Now().Add(time.Duration(ahead.Load())) }
-	s := r.source(t.TempDir(), now, h1.URL, h2.URL)
+	return []string{h1.URL, h2.URL}
+}
+
+func (r *rig) evidenceSource(t *testing.T, ev vrec.GrantVerifier) (*Source, *clock) {
+	t.Helper()
+	c := &clock{}
+	s := r.source(t.TempDir(), c.now, r.evidenceHosts(t)...)
 	s.cfg.Evidence = ev
-	return s, &ahead
+	return s, c
+}
+
+func (r *rig) carries(s *Source) bool { return has(s.Table(), r.prefB) }
+
+// eventually waits up to 5 s for b's prefix to be carried, or not.
+func (r *rig) eventually(t *testing.T, s *Source, want bool, what string) {
+	t.Helper()
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+		if r.carries(s) == want {
+			return
+		}
+	}
+	t.Fatalf("%s: b carried %v, want %v", what, r.carries(s), want)
 }
 
 // TestEvidenceDownAtStart: the validator is down when the gateway starts,
 // so b's route waits (evidence_rsc, not yet). Once the validator answers
-// and the short verdict on its silence has run out, a poll brings b's
-// prefix in.
+// and the retry is due, a poll brings b's prefix in.
 func TestEvidenceDownAtStart(t *testing.T) {
 	r := newRig(t)
 	f := &flip{}
-	f.set(&evidence.Refusal{Reason: evidence.ReasonValidatorDown, Err: errors.New("exec: not found")}, nil)
-	s, ahead := r.evidenceSource(t, f)
+	f.set(errDown, nil)
+	s, c := r.evidenceSource(t, f)
 	ctx := context.Background()
 	if err := s.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if has(s.Table(), r.prefB) {
+	if r.carries(s) {
 		t.Fatal("b carried with the validator down")
 	}
 	f.set(nil, nil)
-	ahead.Store(int64(EvidenceDownTTL + time.Second))
+	c.set(EvidenceRetry + time.Second)
 	s.Poll(ctx)
-	if tab := s.Table(); !has(tab, r.prefB) {
-		t.Fatalf("b not carried once the validator answered: %v", tab.Prefixes(time.Now()))
+	if !r.carries(s) {
+		t.Fatalf("b not carried once the validator answered: %v", s.Table().Prefixes(time.Now()))
 	}
 }
 
 // TestEvidenceRevoked: b's evidence is accepted, then revoked. With no
 // record changed, b's prefix is gone once the acceptance has run out,
-// whether a poll or Run's timer gets there first.
+// whether a poll or Run gets there first.
 func TestEvidenceRevoked(t *testing.T) {
 	for _, by := range []string{"poll", "run"} {
 		t.Run(by, func(t *testing.T) {
 			r := newRig(t)
 			f := &flip{}
-			s, ahead := r.evidenceSource(t, f)
+			s, c := r.evidenceSource(t, f)
 			s.cfg.EvidenceTTL = time.Minute
-			ctx := context.Background()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
 			if err := s.Start(ctx); err != nil {
 				t.Fatal(err)
 			}
-			if !has(s.Table(), r.prefB) {
+			if !r.carries(s) {
 				t.Fatal("b not carried")
 			}
-			f.set(&evidence.Refusal{Reason: evidence.ReasonRevoked, Err: errors.New("revoked")}, nil)
+			f.set(errRevoked, nil)
 			s.Poll(ctx)
-			s.recheck(ctx)
-			if !has(s.Table(), r.prefB) {
+			if !r.carries(s) {
 				t.Fatal("b dropped before its acceptance ran out")
 			}
-			ahead.Store(int64(time.Minute + time.Second))
+			if by == "run" {
+				done := make(chan struct{})
+				go func() { s.Run(ctx); close(done) }()
+				defer func() { cancel(); <-done }()
+				time.Sleep(50 * time.Millisecond)
+				if !r.carries(s) {
+					t.Fatal("b dropped by Run before its acceptance ran out")
+				}
+			}
+			c.set(time.Minute + time.Second)
 			if by == "poll" {
 				s.Poll(ctx)
-			} else {
-				s.recheck(ctx)
 			}
-			if tab := s.Table(); has(tab, r.prefB) {
-				t.Fatalf("b carried after its evidence was revoked: %v", tab.Prefixes(time.Now()))
-			}
+			r.eventually(t, s, false, "after the revocation and the TTL")
 		})
 	}
 }
 
-// TestEvidenceHung: a validator that hangs holds up the one asking, never
-// the lock: the table, Peering and Expire answer at once, and each grant
+// TestEvidenceShared: two sources share one checker, the second started
+// 30 s after the first, so its first verdict comes from the checker's
+// cache. Revoked at 61 s, the evidence leaves the second within the TTL
+// of the validators' acceptance, not of its own asking.
+func TestEvidenceShared(t *testing.T) {
+	r := newRig(t)
+	v := &evidence.Fake{}
+	chk := &evidence.Checker{Validators: []evidence.Validator{v}}
+	c := &clock{}
+	hosts := r.evidenceHosts(t)
+	a := r.source(t.TempDir(), c.now, hosts...)
+	b := r.source(t.TempDir(), c.now, hosts...)
+	for _, s := range []*Source{a, b} {
+		s.cfg.Evidence, s.cfg.EvidenceTTL = chk, time.Minute
+	}
+	ctx := context.Background()
+	if err := a.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	c.set(30 * time.Second)
+	if err := b.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if v.Calls() != 1 || !r.carries(a) || !r.carries(b) {
+		t.Fatalf("validator asked %d times, a %v, b %v", v.Calls(), r.carries(a), r.carries(b))
+	}
+	v.Err = errRevoked
+	c.set(61 * time.Second)
+	b.Poll(ctx)
+	if r.carries(b) {
+		t.Fatal("b's source carries revoked evidence past the TTL of the acceptance it holds")
+	}
+	a.Poll(ctx)
+	if r.carries(a) {
+		t.Fatal("a's source carries revoked evidence past the TTL")
+	}
+}
+
+// TestEvidenceGrace: an acceptance stands while the validators do not
+// answer for the grace past its TTL, and is dropped after it; it comes
+// back once a validator answers.
+func TestEvidenceGrace(t *testing.T) {
+	r := newRig(t)
+	f := &flip{}
+	s, c := r.evidenceSource(t, f)
+	s.cfg.EvidenceTTL, s.cfg.EvidenceGrace = time.Minute, time.Minute
+	ctx := context.Background()
+	if err := s.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	f.set(errDown, nil)
+	for _, at := range []time.Duration{61 * time.Second, 90 * time.Second, 119 * time.Second} {
+		c.set(at)
+		s.Poll(ctx)
+		if !r.carries(s) {
+			t.Fatalf("dropped at %v, within the grace", at)
+		}
+	}
+	asked := f.asked.Load()
+	c.set(121 * time.Second)
+	s.Poll(ctx)
+	if r.carries(s) {
+		t.Fatal("carried past the TTL and grace with no fresh acceptance")
+	}
+	if f.asked.Load() == asked {
+		t.Fatal("not asked again")
+	}
+	f.set(nil, nil)
+	c.set(121*time.Second + EvidenceRetry)
+	s.Poll(ctx)
+	if !r.carries(s) {
+		t.Fatal("not back once the validator answered")
+	}
+}
+
+// TestEvidenceLapse: with the validator hung, the memo alone refuses an
+// acceptance past its TTL and grace.
+func TestEvidenceLapse(t *testing.T) {
+	r := newRig(t)
+	f := &flip{}
+	s, c := r.evidenceSource(t, f)
+	s.cfg.EvidenceTTL, s.cfg.EvidenceGrace = time.Minute, time.Minute
+	ctx := context.Background()
+	if err := s.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	hang := make(chan struct{})
+	defer close(hang)
+	f.set(nil, hang)
+	c.set(2*time.Minute + time.Second)
+	go s.Poll(ctx)
+	for f.asked.Load() < 2 {
+		time.Sleep(time.Millisecond)
+	}
+	s.Expire()
+	if r.carries(s) {
+		t.Fatal("carried past the TTL and grace while the validator hangs")
+	}
+}
+
+// TestEvidenceHung: a validator that hangs holds up only the one asking:
+// the table, Peering, Expire and Run's housekeeping go on, and each grant
 // is asked about once.
 func TestEvidenceHung(t *testing.T) {
 	r := newRig(t)
 	f := &flip{}
-	s, ahead := r.evidenceSource(t, f)
-	ctx := context.Background()
+	s, c := r.evidenceSource(t, f)
+	ctx, cancel := context.WithCancel(context.Background())
 	if err := s.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
 	asked := f.asked.Load()
 	hang := make(chan struct{})
 	f.set(nil, hang)
-	ahead.Store(int64(DefaultEvidenceTTL + time.Second))
 	done := make(chan struct{})
-	go func() { s.Poll(ctx); close(done) }()
+	go func() { s.Run(ctx); close(done) }()
+	defer func() { close(hang); cancel(); <-done }()
+	c.set(DefaultEvidenceTTL + time.Second)
 	for f.asked.Load() == asked {
 		time.Sleep(time.Millisecond)
 	}
@@ -216,16 +349,19 @@ func TestEvidenceHung(t *testing.T) {
 	s.Expire()
 	s.Peering([32]byte{})
 	_ = s.Table()
+	s.Poll(ctx) // finds the settle under way and does not wait for it
 	if d := time.Since(began); d > time.Second {
 		t.Fatalf("held up %v behind a hung validator", d)
 	}
-	close(hang)
-	<-done
 	if n := f.asked.Load() - asked; n != 1 {
-		t.Fatalf("the grant was asked about %d times in a round, want 1", n)
+		t.Fatalf("the grant was asked about %d times, want 1", n)
 	}
-	if !has(s.Table(), r.prefB) {
-		t.Fatal("b not carried")
+	// Run's housekeeping goes on: the records expire on time.
+	c.set(time.Until(r.later) + time.Minute)
+	for end := time.Now().Add(5 * time.Second); s.Network() != nil; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("the records did not expire while the validator hung")
+		}
 	}
 }
 
@@ -244,7 +380,7 @@ func TestEvidenceRestart(t *testing.T) {
 	if err := again.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if tab := again.Table(); !has(tab, r.prefB) {
-		t.Fatalf("b not carried after a restart: %v", tab.Prefixes(time.Now()))
+	if !r.carries(again) {
+		t.Fatalf("b not carried after a restart: %v", again.Table().Prefixes(time.Now()))
 	}
 }

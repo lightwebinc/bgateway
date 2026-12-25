@@ -157,6 +157,10 @@ type Config struct {
 	// certificate takes the grant out of the table within it. Zero is
 	// DefaultEvidenceTTL.
 	EvidenceTTL time.Duration
+	// EvidenceGrace is how long an acceptance stands past EvidenceTTL
+	// while the validators do not answer; past it the grant is refused.
+	// Zero is DefaultEvidenceGrace.
+	EvidenceGrace time.Duration
 	// PeerOf, when set, makes this the records of a network this gateway
 	// only peers with: Network is that network, and the one record kept is
 	// its owner's peering record about *PeerOf. Nothing else is checked or
@@ -228,7 +232,8 @@ type Source struct {
 	verdicts map[[32]byte]verdict
 	evDue    time.Time
 	evMiss   atomic.Bool
-	unasked  bool // the last check met a grant with no verdict (mu)
+	unasked  bool       // the last check met a grant with no verdict (mu)
+	settling sync.Mutex // one settle at a time
 
 	stats stats
 }
@@ -554,10 +559,7 @@ func (s *Source) rebuild() {
 		s.next = next
 		s.nudge()
 	}
-	if due := s.pruneVerdicts(); !due.Equal(s.evDue) {
-		s.evDue = due
-		s.nudge()
-	}
+	s.pruneVerdicts()
 	st := s.state(now)
 	pairs, usable, pairHashes, clashes := s.pairs(st, now)
 	var netRec *vrec.Network
@@ -962,20 +964,6 @@ func (s *Source) tick() {
 	}
 }
 
-// recheck is Run's part in evidence: when a check met a grant with no
-// verdict, or a verdict is due, the checker is asked with mu not held, and
-// a new table is built from what it said.
-func (s *Source) recheck(ctx context.Context) {
-	s.mu.Lock()
-	due := !s.evDue.IsZero() && !s.cfg.Now().Before(s.evDue)
-	s.mu.Unlock()
-	if !s.evMiss.Swap(false) && !due {
-		return
-	}
-	s.settle(ctx)
-	s.Expire()
-}
-
 // Run asks the hosts again every Every, and drops each record at its own
 // expiry, until ctx ends. The two do not wait for each other: the hosts are
 // asked on a goroutine of their own, so a host that is slow to answer
@@ -996,6 +984,10 @@ func (s *Source) Run(ctx context.Context) {
 		}
 	}()
 	defer func() { <-polled }()
+	kick := make(chan struct{}, 1)
+	settled := make(chan struct{})
+	go func() { defer close(settled); s.settler(ctx, kick) }()
+	defer func() { <-settled }()
 	tick := time.NewTicker(tickEvery)
 	defer tick.Stop()
 	expiry := time.NewTimer(time.Hour)
@@ -1006,7 +998,7 @@ func (s *Source) Run(ctx context.Context) {
 		if s.stale.Swap(false) {
 			s.Expire()
 		}
-		s.recheck(ctx)
+		s.recheck(kick)
 		// The next thing due: a record's expiry, or a table that was put
 		// off.
 		s.mu.Lock()
@@ -1036,7 +1028,7 @@ func (s *Source) Run(ctx context.Context) {
 			return
 		case <-s.wake:
 		case <-expiry.C:
-			s.recheck(ctx)
+			s.recheck(kick)
 			s.Expire()
 		case <-tick.C:
 			s.tick()

@@ -656,7 +656,7 @@ from the file's own directory.
 | `interest.deliver_to` | none | where the hop above should send each topic's delivery records, as it reaches this gateway: the address and port of `plane.deliver`. The gateway warns at start and at `-check` when it names a place where no `plane.deliver` listens (another port, or another address than a listener bound to one address); it does not refuse, since the address may be mapped on the way |
 | `interest.lifetime` | the hop's own | the lifetime asked for, up to `24h` |
 | `meter.ring` | `256` | period records the meter holds, 1 to 65,536 |
-| `evidence` | none | the RPKI validators every network on records asks about a grant by evidence kind 2: `routinator` with `routinator_tals` (and `routinator_cache`, `routinator_args`), `rpki_client` with `rpki_client_tals` (and `rpki_client_cache`, `rpki_client_args`), `work_dir`, `timeout` (default `30s`). With none, every grant by kind 2 or 3 gives nothing and its routes are refused; the start says so on stderr, and it warns too when one validator is named ([Evidence kinds 2 and 3](#evidence-kinds-2-and-3)) |
+| `evidence` | none | the RPKI validators every network on records asks about a grant by evidence kind 2: `routinator` with `routinator_tals` (and `routinator_cache`, `routinator_args`), `rpki_client` with `rpki_client_tals` (and `rpki_client_cache`, `rpki_client_args`), `work_dir`, `timeout` (default `30s`), `grace` (default `60s`: how long an acceptance stands past its 10 minutes while the validators do not answer). With none, every grant by kind 2 or 3 gives nothing and its routes are refused; the start says so on stderr, and it warns too when one validator is named ([Evidence kinds 2 and 3](#evidence-kinds-2-and-3)) |
 
 Each network:
 
@@ -873,17 +873,26 @@ something else: a Routinator `update` and an rpki-client sync on a timer.
 |---|---|
 | accepted | the grant gives what an owner's grant gives; its member's routes are in force. A border's part in a peering still needs kind 1 |
 | refused, or no validator named | the grant gives nothing (`records_grants_unchecked`); its member's routes are refused (`evidence_rsc`) |
-| a validator did not answer | refused for now: the route waits, as one whose grant has not come yet, and the host's mark is held. The validators are asked again 5 s later and the route is taken then, at the next poll at the latest |
+| a validator did not answer | with no acceptance standing: refused for now; the route waits, as one whose grant has not come yet, and the host's mark is held. The validators are asked again every 5 s and the route is taken then, at the next poll at the latest. With an acceptance standing: see below |
 
-The gateway asks the validators with no lock held, once per grant, and
-keeps each answer for itself: an acceptance for 10 minutes, a refusal for
-1 minute, a validator's silence for 5 s. A route is checked against the
-answer kept and never waits on a validator; a grant with no answer yet is
-asked about at once, and its routes wait. When an answer runs out the
-grant is asked again and a new table is built from what it says, with no
-record changed: a revoked certificate takes the member's prefixes out
-within 10 minutes. Until the new answer is in, the old one stands. A hung
-validator holds up the next poll, never the table or peering.
+The gateway asks the validators with no lock held, once per grant, one
+round of asking at a time, on a goroutine of its own beside Run's
+housekeeping. A route is checked against the answer kept and never waits
+on a validator; a grant with no answer yet is asked about at once, and its
+routes wait.
+
+| Answer kept | Used until |
+|---|---|
+| accepted | 10 minutes after the validators made it, even when the checker's own cache answered for them: a verdict 10 minutes old is never taken from that cache |
+| refused | 1 minute, then asked again |
+| validator did not answer, no acceptance standing | 5 s, then asked again |
+| validator did not answer, an acceptance standing | the acceptance stands for a grace past its 10 minutes (`evidence.grace`, default 60 s), asked again every 5 s. Past 10 minutes plus the grace with no fresh acceptance, the grant is refused: it fails closed |
+
+When an answer runs out the grant is asked again and a new table is built
+from what it says, with no record changed. A revoked certificate takes the
+member's prefixes out within 10 minutes of the acceptance it revokes (plus
+the grace, when the validators do not answer). A hung validator holds up
+only the asking: the table, peering, polls and expiry go on.
 
 Kind 3 is refused at every holder: no policy for it is read yet. The lab
 path (bvpc `test/rsc/holder.sh`) makes a lab trust anchor, syncs both

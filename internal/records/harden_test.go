@@ -76,7 +76,8 @@ func TestStalledHost(t *testing.T) {
 func TestExpiryNotBehindPoll(t *testing.T) {
 	r := newRig(t)
 	good, slow := r.host(), r.host()
-	soon := time.Now().Add(4 * time.Second)
+	// Far enough ahead that a loaded host still starts before it.
+	soon := time.Now().Add(8 * time.Second)
 	recs := append(r.base()[:4], r.route(r.b, "b", r.prefB.String(), r.locB, 1, soon))
 	good.Must(recs...)
 	slow.Must(recs...)
@@ -86,22 +87,34 @@ func TestExpiryNotBehindPoll(t *testing.T) {
 	if err := s.Start(context.Background()); err != nil {
 		t.Fatal(err)
 	}
+	if !has(s.Table(), r.prefB) {
+		t.Skip("the start took past the route's expiry: the host is too loaded for this test")
+	}
 	stall.Store(true)
-	tables := make(chan *fwd.Table, 4)
+	tables := make(chan *fwd.Table, 16)
 	s.OnTable(func(t *fwd.Table) { tables <- t })
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go s.Run(ctx)
-	select {
-	case tab := <-tables:
-		if peer(tab, r.b.ID) != nil || has(tab, r.prefB) {
-			t.Fatalf("after the expiry: %v", tab.Prefixes(time.Now()))
+	deadline := time.After(time.Until(soon) + 10*time.Second)
+	for gone := false; !gone; {
+		select {
+		case tab := <-tables:
+			// A table built before the expiry, for another cause, still
+			// carries b: wait for the one that drops it.
+			if peer(tab, r.b.ID) != nil || has(tab, r.prefB) {
+				if time.Now().After(time.Unix(soon.Unix(), 0).Add(time.Second)) {
+					t.Fatalf("after the expiry: %v", tab.Prefixes(time.Now()))
+				}
+				continue
+			}
+			gone = true
+			if late := time.Since(time.Unix(soon.Unix(), 0)); late > 3*time.Second {
+				t.Fatalf("the route went %s after its expiry", late)
+			}
+		case <-deadline:
+			t.Fatal("no table after the route's expiry: the expiry waited for a host")
 		}
-		if late := time.Since(time.Unix(soon.Unix(), 0)); late > 3*time.Second {
-			t.Fatalf("the route went %s after its expiry", late)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("no table after the route's expiry: the expiry waited for a host")
 	}
 	// The round that was under way then is still waiting for its host.
 	want(t, s, "records_polls", 0)

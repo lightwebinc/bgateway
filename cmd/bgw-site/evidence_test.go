@@ -68,6 +68,7 @@ func TestEvidenceConfig(t *testing.T) {
 		"rpki-client without TALs": {"rpki_client": "/c"},
 		"TALs without a validator": {"rpki_client_tals": []string{"/t"}},
 		"a negative timeout":       {"routinator": "/r", "routinator_tals": "/t", "timeout": "-1s"},
+		"a negative grace":         {"routinator": "/r", "routinator_tals": "/t", "grace": "-1s"},
 		"an unknown key":           {"validators": []string{"/r"}},
 	} {
 		if _, err := load(ev); err == nil {
