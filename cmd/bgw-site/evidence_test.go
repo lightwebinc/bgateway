@@ -1,7 +1,9 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"io"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -15,6 +17,7 @@ import (
 	"github.com/lightwebinc/shard-common/objfmt"
 
 	"github.com/lightwebinc/bgateway/internal/lab"
+	"github.com/lightwebinc/bgateway/internal/records"
 	"github.com/lightwebinc/bgateway/internal/records/rectest"
 )
 
@@ -137,6 +140,35 @@ func TestRecordsEvidence(t *testing.T) {
 			top["evidence"] = m{"routinator": script, "routinator_tals": tals}
 		}
 		return x.write(name+".json", top)
+	}
+	// The grace the "evidence" block names reaches the records.
+	gpath := config("g", homeB, lb, "2001:db8:b::2", true)
+	gc, err := loadConfig(gpath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, grace := range []time.Duration{0, 90 * time.Second} {
+		gc.Evidence.Grace = dur(grace)
+		hdr, stopHeaders, err := openHeaders(context.Background(), gc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if stopHeaders != nil {
+			defer stopHeaders(context.Background())
+		}
+		rd, err := prepare(context.Background(), gc, &gc.Networks[0], hdr, time.Now(), true, io.Discard)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := grace
+		if want == 0 {
+			want = records.DefaultEvidenceGrace
+		}
+		if got := rd.src.EvidenceGrace(); got != want {
+			t.Fatalf("grace %v reached the records as %v", grace, got)
+		}
+		rd.home.Close()
+		gc.book.remove(rd.network)
 	}
 	b := start(t, config("b", homeB, lb, "2001:db8:b::2", true))
 	a := start(t, config("a", homeA, la, "2001:db8:a::2", false))

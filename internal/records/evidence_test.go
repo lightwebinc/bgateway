@@ -384,3 +384,32 @@ func TestEvidenceRestart(t *testing.T) {
 		t.Fatalf("b not carried after a restart: %v", again.Table().Prefixes(time.Now()))
 	}
 }
+
+// TestEvidenceLapseRun: under Run, with the validator hung, the grant is
+// dropped at its TTL and grace with nothing else done: Run's own timer
+// gets there.
+func TestEvidenceLapseRun(t *testing.T) {
+	r := newRig(t)
+	f := &flip{}
+	s, c := r.evidenceSource(t, f)
+	s.cfg.EvidenceTTL, s.cfg.EvidenceGrace = time.Minute, time.Minute
+	ctx, cancel := context.WithCancel(context.Background())
+	if err := s.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	hang := make(chan struct{})
+	f.set(nil, hang)
+	done := make(chan struct{})
+	go func() { s.Run(ctx); close(done) }()
+	defer func() { close(hang); cancel(); <-done }()
+	asked := f.asked.Load()
+	c.set(time.Minute + time.Second)
+	for f.asked.Load() == asked {
+		time.Sleep(time.Millisecond)
+	}
+	if !r.carries(s) {
+		t.Fatal("dropped within the grace")
+	}
+	c.set(2*time.Minute + time.Second)
+	r.eventually(t, s, false, "past the TTL and grace, under Run")
+}
