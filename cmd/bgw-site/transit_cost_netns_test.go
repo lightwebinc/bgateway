@@ -276,6 +276,7 @@ func transitCostInner(t *testing.T) {
 		batches                      float64
 		before, during, after        window
 		aTicks, bTicks, tTicks, sent float64
+		queues                       string
 	}
 	var results []result
 	for i, phase := range []string{"direct", "transit"} {
@@ -315,6 +316,23 @@ func transitCostInner(t *testing.T) {
 		s3 := l.sample(procs, all)
 		r := result{phase: phase, batches: b1 - b0, before: between(s0, s1), during: between(s1, s2), after: between(s2, s3), sent: float64(n)}
 		r.aTicks, r.bTicks, r.tTicks = r.during.ticks["a"], r.during.ticks["b"], r.during.ticks["t"]
+		// The queue counters from each gateway's last stats line: totals
+		// over the whole phase, warm-up included.
+		get := func(m map[string]float64, who, k string) float64 {
+			v, ok := m[k]
+			if !ok {
+				t.Fatalf("%s: %s has no counter %s", phase, who, k)
+			}
+			return v
+		}
+		sum := func(k string) float64 { return get(of(procs["a"]), "a", k) + get(of(procs["b"]), "b", k) }
+		r.queues = fmt.Sprintf("a+b out_queue_full %.0f, in_queue_full %.0f, stamp_waits %.0f, check_waits %.0f",
+			sum("out_queue_full"), sum("in_queue_full"), sum("stamp_waits"), sum("check_waits"))
+		if phase == "transit" {
+			st := station()
+			r.queues += fmt.Sprintf("; t transit_queue_full %.0f, transit_send_errors %.0f, hop_send_errs %.0f",
+				get(st, "t", "transit_queue_full"), get(st, "t", "transit_send_errors"), get(st, "t", "hop_send_errs"))
+		}
 		results = append(results, r)
 		fmt.Fprintf(&report, "%s: %.1f s of load; %s", phase, r.during.secs, lastLines(out, 2))
 		if phase == "transit" {
@@ -361,6 +379,7 @@ func transitCostInner(t *testing.T) {
 		row("CPU saturation (load average)", func(w window) string { return w.load })
 		row("NIC up0, every namespace (errors; drops)", func(w window) string { return fmt.Sprintf("%.0f; %.0f", w.nicErr, w.nicDrp) })
 		row("TCP (retransmitted segments; listen drops)", func(w window) string { return fmt.Sprintf("%.0f; %.0f", w.retrans, w.drops) })
+		fmt.Fprintf(&report, "| %s | Queues, whole phase (last stats line) | %s | | |\n", r.phase, r.queues)
 	}
 	t.Log("\n" + report.String())
 	if p := os.Getenv("BGW_MEASURE_OUT"); p != "" {

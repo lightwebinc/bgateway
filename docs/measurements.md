@@ -2641,14 +2641,14 @@ USE (32 cores; before and after are 5 s quiet windows around the load):
 | direct | Memory, resident a; b | 31.6; 32.2 MB | 30.2; 31.0 MB | 30.2; 30.9 MB |
 | direct | NIC `up0`, every namespace: errors; drops | 0; 0 | 0; 0 | 0; 0 |
 | direct | TCP: retransmitted segments; listen drops | 0; 0 | 0; 0 | 0; 0 |
-| direct | Queues: `out_queue_full`, `in_queue_full`, `stamp_waits`, `check_waits` | 0 | 0 | 0 |
+| direct | Queues, a and b: `out_queue_full`, `in_queue_full`, `stamp_waits`, `check_waits` (totals for the whole phase, from each gateway's last stats line) | 0 | | |
 | through t | CPU, `bgw-site` a; b; t | 0.4%; 0.2%; 0.0% | 41.7%; 40.8%; 56.7% | 0.1%; 0.3%; 0.1% |
 | through t | CPU, host: all cores; busiest core | 7.8%; 20.0% | 12.6%; 19.5% | 8.0%; 20.7% |
 | through t | CPU saturation: load average (1 min); involuntary switches of a, b, t | 2.55; 0, 0, 0 | 4.87; 0, 0, 0 | 4.35; 0, 0, 0 |
 | through t | Memory, resident a; b; t | 31.0; 34.5; 24.4 MB | 37.2; 36.9; 43.4 MB | 37.3; 36.9; 43.4 MB |
 | through t | NIC `up0`, every namespace: errors; drops | 0; 0 | 0; 0 | 0; 0 |
 | through t | TCP: retransmitted segments; listen drops | 0; 0 | 16; 0 | 0; 0 |
-| through t | Queues at t: `transit_queue_full`, `transit_send_errors`, `hop_send_errs`; at a and b as above | 0 | 0 | 0 |
+| through t | Queues at t: `transit_queue_full`, `transit_send_errors`, `hop_send_errs`; at a and b as above (totals for the whole phase, from the last stats lines) | 0 | | |
 
 Nothing was saturated: no process was switched out involuntarily, no
 queue filled, no NIC counted an error or a drop, and the busiest core
