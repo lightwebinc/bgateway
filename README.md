@@ -1,155 +1,162 @@
 # bgateway
 
 [![CI](https://github.com/lightwebinc/bgateway/actions/workflows/ci.yml/badge.svg)](https://github.com/lightwebinc/bgateway/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/lightwebinc/bgateway)](https://github.com/lightwebinc/bgateway/releases)
-[![Go version](https://img.shields.io/github/go-mod/go-version/lightwebinc/bgateway)](go.mod)
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 
+**IP packets carried in BSV transactions that prove themselves.** A gateway
+puts IP packets in batches, each batch in one unmined carrier transaction on
+a stamp of a mined sheet. Whoever receives a batch checks it from block
+headers before a packet leaves.
+
 > [!WARNING]
-> **Experimental software: research prototype.** bgateway builds on [bstack](https://github.com/lightwebinc/bstack) and [BSV Layered Multicast](https://github.com/lightwebinc/bsv-multicast). It is published to be built on and improved. Interfaces, formats and behavior may change rapidly between releases; pin an exact version.
+> **Private and experimental.** This repository is private, and nothing in
+> it is frozen: every record, carrier and file may change before it is first
+> committed on chain. Sheets of stamps are minted only on a regtest chain
+> you run; the benchmark and the tests use a synthetic chain built in
+> process. It has been run on lab hosts on a lab regtest chain, through a
+> private test fabric, and in network namespaces on one host. It has
+> carried no packet on mainnet or testnet. One command is made for a real
+> chain: `bgw-pub register`, which has a BRC-100 wallet pay a station's
+> certified-address registration, and that has been done once on mainnet.
 
-> [!NOTE]
-> **Restarted 2026-12-21.** After a deferral from 2026-10-10 this prototype is under active work again, as the data path of the BEEF over IP program. What it does not do yet is listed under Status.
+![IP packets batched by a publisher, carried once over the BEEF object plane, then checked and emitted by each router](docs/figures/ip-over-beef.svg)
 
-bgateway is a research prototype that carries **IP packets in batches inside
-unmined BSV carrier transactions, delivered over the BEEF object plane.** A
-publisher batches raw IP packets, signs one carrier per batch on one stamp
-of a mined sheet, and publishes it once; the plane fans it out to every
-subscribed router. A router checks each batch from headers (the sheet once,
-the stamp once ever), applies its policy, strips the BEEF and emits the
-inner packets.
+The figure shows the one-to-many path. `bgw-site`, the site gateway, is
+both ends in one process: it sends to a network's topic and checks what
+arrives from it, and it sends a known destination straight to the gateway
+that holds its route, over a sealed link.
 
-```text
-   publish (up)
-   IP packets ─▶ batcher ─▶ carrier (one unmined tx per batch, on one stamp
-                            of a mined sheet)
-              ─▶ BRC-149 submission record ══▶ plane ingress
+## Why bgateway
 
-   deliver (down)
-   plane ══push══▶ bgw-router
-       delivery record ─▶ check ─▶ policy B ─▶ rewrite ─▶ emit ─▶ TUN or UDP
-                          │  the sheet once, the stamp used once,
-                          │  the record of stamps used kept on disk
-                          └─ sheet miss ─▶ park ◀── sheet fetch (GET /tree/<txid>)
-       usage tap ──▶ bflow meter          bflow funded-state feed ──▶ policy B
-```
-
-## Install
-
-| | |
+| What you get | How bgateway does it |
 | --- | --- |
-| Go | `go install github.com/lightwebinc/bgateway/cmd/bgw-router@latest` (and likewise `bgw-pub`, `bgw-link`, `bgw-dissect`, `bgw-bench`; Go 1.27.2 or later) |
-| Binary | [Releases](https://github.com/lightwebinc/bgateway/releases): `bgateway_<version>_<os>_<arch>.tar.gz` for Linux and macOS, amd64 and arm64, each with all five commands, `LICENSE`, `NOTICE`, `LICENSE-THIRD-PARTY` and this README, plus `SHA256SUMS` |
-| Container | `docker run --rm ghcr.io/lightwebinc/bgateway:<version> bgw-router -h` (every command under `/usr/local/bin`; [configuration](docs/configuration.md#the-container-image)) |
-| Source | `make test`, then `go build -o bin/ ./cmd/...` |
+| Batches that prove themselves | A sheet is checked once against block headers. Each stamp is used once, and the record of stamps used is kept on disk |
+| One publish, every router | A carrier is published once to a topic; the BEEF object plane delivers it to every router that asked for the topic |
+| Packets only the two ends read | A link between two gateways is sealed with one-time keys. A network's topic is sealed under a key only its members hold |
+| Names and addresses that are owned | A network is named by a provable topic and its /48 is derived from the name. A source can be held to an address its sender certified in a mined registration |
+| Routes only the owner allowed | The network's owner signs a grant for each member. A source outside its sender's grant is refused at both doors |
+| Many networks on one gateway | One Linux VRF for each network, so two networks may use the same prefixes on one host |
+| Peering between networks | Each owner signs what it accepts from the other and what it opens to it. A border gateway holds each packet that crosses to those lists |
+| Transit that is trusted with nothing it could read | A transit station checks the origin's carrier and the last hop's and sends the batch on. It holds no key of the end-to-end link |
+| Carriage that can be paid for | The router, the site gateway and the transit station meter what they carried. The router and the station read from [bflow](https://github.com/lightwebinc/bflow) which senders are funded, and slow or stop the rest |
 
-## Quick start
+## How it works
 
-With no node, `bgw-bench` runs the whole path on one host: it mints a
-sheet on a synthetic chain in process, publishes batches on its stamps
-over loopback, and checks, polices and discards them in the router stage.
+1. A home mints a sheet: one mined transaction whose outputs are stamps, at
+   most 1,023 of them.
+2. A sender puts up to 256 IP packets in a batch record and signs one
+   carrier for it that spends one stamp. The carrier is never mined.
+3. The carrier travels one of two ways: as BEEF, once, to a topic of the
+   BEEF object plane, which fans it out; or on a stream between two
+   gateways, directly or through a transit station.
+4. The receiver checks the sheet against its own headers, the signature,
+   and that the stamp was not used before. It then applies its policy or
+   the network's grants, and writes the packets out.
+
+The parts, the check step by step and what is trusted:
+[docs/architecture.md](docs/architecture.md).
+
+## What is built
+
+| Piece | What | Where |
+| --- | --- | --- |
+| `bgw-router` | The router: BRC-149 delivery records in, checked packets out to a TUN device or UDP, with policy, parking, sheet fetch, certified sources and the bflow seams | `cmd/bgw-router`, [docs/architecture.md](docs/architecture.md) |
+| `bgw-pub` | The publisher: made, pcap or TUN packets, batched and written to a plane ingress. `bgw-pub chain` keeps the home (`init`, `fund`, `mint`, `register`, `cert`, `topic`, `prove`, `status`, `headers`). `bgw-pub register` pays a registration from a BRC-100 wallet | `cmd/bgw-pub`, [docs/configuration.md](docs/configuration.md#bgw-pub) |
+| `bgw-link` | One end of a unicast link between two gateways: sealed batches on stamps, no fabric | `cmd/bgw-link`, [docs/link.md](docs/link.md) |
+| `bgw-site` | The site gateway: a VRF for each network, TUN and 802.1Q attachments, grants and routes from a signed file or from records, links, the sealed topic, peering, an Internet border. With a `transit` block it is a transit station. `bgw-site grants` signs, shows and verifies a static file | `cmd/bgw-site`, [docs/site.md](docs/site.md) |
+| `bgw-dissect` | A capture of a BEEF lane taken apart layer by layer; it checks nothing | `cmd/bgw-dissect` |
+| `bgw-bench` | The publisher and the router end to end on one host, on a synthetic chain | `cmd/bgw-bench` |
+| Batch record | The record `gwr` version 2, the one record of the fabric path and the link; version 1 is removed | `internal/record`, `internal/tags` |
+| Stamps and carriers | The stamp profile, the sheet's layout, the BEEF and BRC-149 framing | `internal/stamp`, `internal/carrier` |
+| Fabric path | Making and checking batches on a topic, the park for a batch whose sheet is not held yet, the sheet fetch, the publisher's side | `internal/fabric`, `internal/park`, `internal/treesource`, `internal/pubsink` |
+| Policy and emit | The router's policy document, the inner packet parse, rewrite (NPTv6, DSCP, hop limit) and emit | `internal/policy`, `internal/emit`, `internal/pktinfo` |
+| Link and sealing | The link's frames, offers and keys; sealing suite 1 (between two gateways) and suite 2 (the topic) | `internal/link`, `internal/seal`, [docs/topic-sealing.md](docs/topic-sealing.md) |
+| Site gateway | The static file, records read from overlay hosts and the control topic, members, the forwarding table, attachments, one network at a gateway | `internal/grants`, `internal/records`, `internal/members`, `internal/fwd`, `internal/attach`, `internal/site` |
+| Transit | Hop links and the transit station | `internal/transit`, [docs/site.md](docs/site.md#transit) |
+| Headers and interest | The gateway's own headers, from a file or the header daemon on the host; signed topic interest (BRC-223) | `internal/chain`, `internal/announce` |
+| Link meter | What each link carried, both ways, as bflow `flow5-v1` leaves on loopback | `internal/flowtap`, [docs/bflow-seam.md](docs/bflow-seam.md) |
+| The home | Wallet, coin pool, sheets, registration and stamp reservations on a regtest chain you run | `internal/realtree` |
+| ECDSA backends | go-sdk's default, decred, and the BSV node's native library (`-tags bdk`, cgo) | `internal/backends` |
+| Test support | A synthetic chain, a node and an arcade in process, a check that cited benchmark files exist | `internal/lab`, `internal/fakenode`, `internal/docscheck` |
+
+A grant and a route record in the static file have the same form as the
+single records [bvpc](https://github.com/lightwebinc/bvpc) publishes
+(`gwg` and `gwo` version 1), and every record a gateway reads goes through
+bvpc's own check (`vrec.CheckCarrier`), the one an overlay host runs.
+
+## What it runs with
+
+| Part | What |
+| --- | --- |
+| A regtest chain you run | a Teranode regtest node with its JSON-RPC and asset API, and an arcade or the node's `sendrawtransaction`, to fund a home and mint its sheets |
+| Block headers | a headers file (`bgw-pub chain headers` writes one), or for `bgw-site` the header daemon on the same host |
+| The BEEF object plane | [BSV Layered Multicast](https://github.com/lightwebinc/bsv-multicast), for the one-to-many path. A link needs no fabric |
+| [bcommon](https://github.com/lightwebinc/bcommon) v0.69.0 | postage, carriers, certified addresses, provable topics, the home's wallet; go-sdk is pinned at v1.7.11 |
+| [bvpc](https://github.com/lightwebinc/bvpc) v0.8.0 | the records, their check, the lookup client and the evidence check, for a network on records; its overlay hosts hold the records |
+| [borg](https://github.com/lightwebinc/borg) v0.17.0 | reading the group that says who is a member of a network |
+| [shard-common](https://github.com/lightwebinc/shard-common) v0.33.0 | the topic interest client |
+| [bflow](https://github.com/lightwebinc/bflow) | optional: payment by channel. Nothing is imported from it; the seam is HTTP and JSON on loopback |
+| Linux | `bgw-site` makes devices, VRFs and routes with `ip`; TUN devices are Linux only |
+
+## Build and try
 
 ```sh
-BGW=$(go env GOPATH)/bin                    # or wherever the binaries are
-$BGW/bgw-bench -duration 2s -warmup 1s -runs 1 -cpus 1 -shapes 16x1280 -backends default
+make test                                             # go test ./...
+GOWORK=off CGO_ENABLED=0 go build -o bin/ ./cmd/...   # the six commands
+bin/bgw-bench -duration 2s -warmup 1s -runs 1 -cpus 1 -shapes 16x1280 -backends default
 ```
 
-A publisher into a router needs a sheet mined on a regtest chain you run
-(a Teranode regtest node):
+`bgw-bench` needs no node: it mints a sheet on a synthetic chain, publishes
+batches over loopback, and checks and discards them. Go 1.27.2 or later.
 
-```sh
-$BGW/bgw-pub chain init -home $LABHOME
-$BGW/bgw-pub chain fund -home $LABHOME -rpc $RPC -asset $ASSET -blocks 101
-$BGW/bgw-pub chain mint -home $LABHOME -asset $ASSET -settle arcade:$ARCADE -outputs 1023
-$BGW/bgw-pub chain headers -asset $ASSET -from $FROM -out headers.txt
-$BGW/bgw-router -policy policy.json -headers headers.txt -stamps-log stamps.log -listen '[::1]:8740' &
-$BGW/bgw-pub -chain-home $LABHOME -deliver -addr '[::1]:8740' -count 1000
-```
+Everything else needs a home and a sheet on a regtest chain you run.
+[docs/examples.md](docs/examples.md) has each step: a home and a sheet,
+publisher to router, parking, certified sources, the bflow seam, a live
+ping and web page, and a site gateway.
 
-[docs/examples.md](docs/examples.md) has each step with its policy, and
-continues with parking and sheet fetch, certified sources, the bflow seam,
-and a live ping and web page carried both ways.
-
-## Commands
-
-| Command | What it is |
-| --- | --- |
-| `bgw-router` | The router: BRC-149 delivery records in, checked inner packets out (TUN, UDP or discard), with policy B, parking, sheet fetch, certified sources and the bflow seams |
-| `bgw-pub` | The publisher: synthetic, pcap or TUN packets, batched, each batch on a stamp of a sheet mined on a regtest chain you run, written to a plane ingress; can serve its own sheets. `bgw-pub chain` funds the home, mints and keeps the sheets, registers certified addresses and exports the router's headers |
-| `bgw-link` | One end of a unicast link between two gateways: IP packets in sealed batches, each on a stamp the other end checks from headers with bcommon's postage verifier. Needs no fabric. Lab only |
-| `bgw-site` | A site gateway: one routing domain per network, TUN and VLAN attachments, routes from the network owner's signed file, sealed links to the gateways that hold a route and the topic for the rest. Lab only |
-| `bgw-dissect` | A lane capture taken apart layer by layer: outer TCP/IP, BRC-149 records, BEEF, the carrier transaction, the batch record, the inner packets |
-| `bgw-bench` | The router end to end on one host, publisher process to router over loopback, swept over backends, batch shapes and core counts |
+Tagged releases stop at v0.1.15, which is older than record version 2, the
+link and the site gateway. Build from `main` for what this page describes.
 
 ## Documentation
 
 | If you want to | Read |
 | --- | --- |
-| Understand the components, the data flow, the check, parking, policy, emit and certified addresses | [docs/architecture.md](docs/architecture.md) |
+| Understand the parts, the check, parking, policy, emit, certified addresses and the home | [docs/architecture.md](docs/architecture.md) |
 | Look up a flag of any command, the policy document, the headers file, the container image or a metric | [docs/configuration.md](docs/configuration.md) |
-| Copy a working command (a home and a sheet, publisher to router, parking, certified sources, the bflow seam, a live ping) | [docs/examples.md](docs/examples.md) |
-| See what was measured | [docs/measurements.md](docs/measurements.md) |
-| Connect the router to bflow's pay-per-flow channel | [docs/bflow-seam.md](docs/bflow-seam.md) |
-| Run a sealed link between two gateways | [docs/link.md](docs/link.md) |
-| Join a site to a network, or two networks with the same prefix | [docs/site.md](docs/site.md) |
+| Copy a working command | [docs/examples.md](docs/examples.md) |
+| Run a sealed link between two gateways, with a provable name and certified sources | [docs/link.md](docs/link.md) |
+| Join a site to a network: tenants, attachments, routes, records, members, peering, transit, the Internet border, every counter and limit | [docs/site.md](docs/site.md) |
+| Read how a network's topic is sealed | [docs/topic-sealing.md](docs/topic-sealing.md) |
+| Connect the router, a site gateway or a transit station to bflow | [docs/bflow-seam.md](docs/bflow-seam.md) |
+| See what was measured, with the host's state for each run | [docs/measurements.md](docs/measurements.md) |
 
-## Supported networks
+## Test
 
-bgateway runs on neither mainnet nor testnet:
+```sh
+make test-race
+make test-bdk                 # the native secp256k1 backend (cgo)
+make fuzz                     # every fuzz target, 30 s each
+make bench-quick              # the recorded benchmark run, quick mode
+make licenses                 # LICENSE-THIRD-PARTY matches what is linked
+make docker-build docker-smoke
+```
 
-- **A regtest chain you run** (a Teranode regtest node with its JSON-RPC and
-  asset API, and an arcade or the node's `sendrawtransaction`): `bgw-pub
-  chain` mints bgateway's sheets on it, and `bgw-pub -chain-home` and
-  `bgw-link` spend their stamps, into a router that trusts exactly that
-  chain's exported headers. The home's coin pool is funded by `bgw-pub
-  chain fund`: from a wallet on that chain (`-from-wallet`), or by mining
-  (coinbase: only on a regtest chain you run (development and tests)). Its
-  address is the testnet and regtest form and a mainnet form is refused; a
-  wallet is asked to pay only when the node is a regtest chain and the
-  wallet and the header source both hold the node's own block.
-- **The synthetic lab chain**, built in process (`internal/lab`):
-  `bgw-bench` and the tests mint their sheets on it. Its headers are known
-  to no node.
+The namespace tests of `cmd/bgw-site` run real routing tables, TUN devices
+and VLAN sub-interfaces in network namespaces of their own, and only with
+`BGW_NETNS=1`. The recorded runs the documents cite are kept in
+`bench/results/`. The TPNIL plans for this work and their evidence are kept
+with the program's records, not in this repository.
 
-The router itself reads whatever headers its `-headers` file names, but no
-tool here mints a sheet on mainnet or testnet.
+## Not built
 
-## Status
-
-This is a research prototype. What it demonstrates:
-
-- The router core: a sheet checked once, each stamp used once and
-  recorded on disk, strip-and-emit with NPTv6, policy B, and certified
-  inner sources from the publishers' certificates.
-- Parking and sheet fetch: a batch whose sheet has not arrived is parked,
-  bounded, while the sheet is fetched with bounded retries.
-- A unicast link between two gateways with sealed batches.
-- A site gateway: two networks with the same prefixes between three lab
-  hosts, on sealed links and on the plane's topic, with two gateways at one
-  site ([docs/measurements.md](docs/measurements.md), section 18), and a
-  steady 62 to 69 Mbit/s a link, bound by the sending gateway's per-peer
-  send loop (section 20).
-- The bflow seam over loopback: a usage tap of `bgw-v1` leaves and a
-  `funded` policy rule that reads bflow's funded-state feed.
-
-What it does not: any mainnet or testnet use, BEEF-through forwarding, and
-pruning of the record of stamps used. Nothing is frozen: the tags and
-protocol come from bcommon's registry and stay provisional until first
-committed on chain, and every record and carrier bgateway writes may
-change before then.
-
-bgateway builds on [bcommon](https://github.com/lightwebinc/bcommon) v0.68.0
-for what the overlay applications share, with go-sdk pinned at exactly
-v1.7.11 ([docs/architecture.md](docs/architecture.md#what-comes-from-bcommon)).
+BEEF-through forwarding at the router. The router and `bgw-link` never
+prune their record of stamps used. The site gateway carries IPv6 only. [docs/link.md](docs/link.md#limits-today)
+and [docs/site.md](docs/site.md#limits-today) list the limits of today.
 
 ## License
 
-Apache-2.0 (see `LICENSE`). Third-party dependencies and the attribution
-their licenses require are in `NOTICE`; every linked module's license text
-is in `LICENSE-THIRD-PARTY` (generated by `make licenses-update`; release
-tarballs and the image carry all three). go-sdk is under the Apache
-License 2.0 from v1.7.5, and bgateway builds on v1.7.11; `NOTICE` carries
-the attribution notices that requires. The certified-address construction may be subject to
-third-party patent rights; this software grants none. Check before any
-production use. There is no license check in this software and no call
-home.
+Apache 2.0; see [LICENSE](LICENSE). Third-party attributions are in
+[NOTICE](NOTICE) and every linked module's license text in
+[LICENSE-THIRD-PARTY](LICENSE-THIRD-PARTY) (`make licenses-update` writes
+it). The certified-address construction may be subject to third-party
+patent rights; this software grants none.

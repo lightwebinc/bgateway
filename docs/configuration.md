@@ -9,7 +9,7 @@ The files a router reads (the policy document, the headers file,
 certificates, the funded-state feed) are described after the flags, and the
 container image at the end.
 
-**Supported networks.** bgateway is a research prototype. A publisher's
+**Supported networks.** bgateway is private and experimental. A publisher's
 sheets are minted on a regtest chain you run (`bgw-pub chain`), and
 `bgw-pub -chain-home` and `bgw-link` spend their stamps. `bgw-bench` and
 the tests use a synthetic lab chain built in process. Neither mainnet nor
