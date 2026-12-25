@@ -91,6 +91,11 @@ func TestInternetBorder(t *testing.T) {
 	if !tab.InternetBorder(border, now) || tab.InternetBorder(plain, now) {
 		t.Fatal("InternetBorder")
 	}
+	// An IPv4 address written as IPv6 is read as IPv4.
+	v4 := FromRecords(nil, nil, nil, []vrec.Prefix{{Prefix: netip.MustParsePrefix("192.0.2.0/24")}}, me, 7)
+	if !v4.InSpace(netip.MustParseAddr("::ffff:192.0.2.1")) || !v4.InSpace(netip.MustParseAddr("192.0.2.1")) || v4.InSpace(netip.MustParseAddr("::ffff:192.0.3.1")) {
+		t.Fatal("InSpace: an IPv4-mapped address")
+	}
 	if !tab.InSpace(lapsed) || tab.InSpace(out) || !tab.InSpace(netip.MustParseAddr("2001:db8::1")) {
 		t.Fatal("InSpace")
 	}
