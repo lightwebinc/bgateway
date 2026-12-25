@@ -408,7 +408,9 @@ neighbor on the one channel the neighbor pays it on, read from the
 `channels` member of its bflow station's feed (`bflow-station` `http`)
 for a channel of schema `flow5-v1` whose payer is the neighbor's key. The
 verdicts are the door's above; the station asks for both the neighbor a
-batch came from and the one it goes to. `bflow-station` feeds each
+batch came from and the one it goes to. It carries only the networks
+each neighbor's `networks` names, so every link it meters is on a
+network a contract bills, and it takes links only for verified carriers. `bflow-station` feeds each
 channel with a neighbor from that neighbor's `meter` (`flow5-tap:` and the
 station's tap URL), so one tap serves every neighbor and each channel
 keeps only its contract's link ids: [site.md](site.md#transit-paid).

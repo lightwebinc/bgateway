@@ -554,7 +554,10 @@ writes its counters as one JSON line:
 [site.md](site.md#transit). With `transit.meter` and `transit.funded` the
 station meters what it carries per neighbor and network and gates each
 neighbor on its channel with it, read from its bflow station's
-funded-state feed: [site.md](site.md#transit-paid).
+funded-state feed. With `transit.meter` each neighbor names `networks`,
+the topics of the networks its channel bills; a carrier on a network not
+named for both its neighbors is refused before it is metered:
+[site.md](site.md#transit-paid).
 
 Each network of a gateway that several tenants share is held to bounds of
 its own (`bounds.queue`, `bounds.checks`, `bounds.deliver_queue`,

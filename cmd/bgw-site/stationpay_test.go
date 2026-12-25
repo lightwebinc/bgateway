@@ -25,7 +25,7 @@ func TestStationPayConfig(t *testing.T) {
 	ch := func(c byte) string { return strings.Repeat(string("0123456789abcdef"[c]), 64) }
 	base := func() *stationConfig {
 		return &stationConfig{Topic: "tm_pt_" + strings.Repeat("ab", 32) + "_0", TopicProof: "p", Home: "h", State: "s", Listen: "[::1]:8770",
-			Neighbors: []stationNeighbor{{Key: a, Channel: ch(1)}, {Key: b, Channel: ch(2)}},
+			Neighbors: []stationNeighbor{{Key: a, Channel: ch(1), Networks: []string{"tm_x"}}, {Key: b, Channel: ch(2), Networks: []string{"tm_x"}}},
 			Meter:     &stationMeter{Listen: "127.0.0.1:0"},
 			Funded:    &stationFunded{Feed: "http://127.0.0.1:9601/v1/funded"}}
 	}
@@ -54,6 +54,9 @@ func TestStationPayConfig(t *testing.T) {
 		"a channel twice":      {func(c *stationConfig) { c.Neighbors[1].Channel = ch(1) }, "named twice"},
 		"a channel not hex":    {func(c *stationConfig) { c.Neighbors[1].Channel = strings.Repeat("A", 64) }, "channel"},
 		"channel without door": {func(c *stationConfig) { c.Funded = nil }, `"channel" without "funded"`},
+		"no networks":          {func(c *stationConfig) { c.Neighbors[1].Networks = nil }, `each neighbor's "networks"`},
+		"a network twice":      {func(c *stationConfig) { c.Neighbors[1].Networks = []string{"tm_x", "tm_x"} }, "named twice"},
+		"a network empty":      {func(c *stationConfig) { c.Neighbors[1].Networks = []string{""} }, "empty"},
 	} {
 		c := base()
 		tc.mut(c)

@@ -92,6 +92,11 @@ type stationNeighbor struct {
 	// Channel is the channel id (64 lowercase hex) the neighbor pays the
 	// station on; with "funded", every neighbor names one.
 	Channel string `json:"channel"`
+	// Networks names the networks (their topics) the station carries for
+	// the neighbor, from it or to it; with "meter", every neighbor names
+	// one at least, and a carrier on a network not named for both its
+	// neighbors is refused before it is metered.
+	Networks []string `json:"networks"`
 }
 
 func parseKey(s string) ([33]byte, error) {
@@ -247,6 +252,17 @@ func (s *stationConfig) neighbors() ([]transit.StationNeighbor, error) {
 				return nil, fmt.Errorf(`"transit": "neighbors": %s: "reach": %w`, nb.Key, err)
 			}
 			sn.Reach = append(sn.Reach, rk)
+		}
+		if s.Meter != nil && len(nb.Networks) == 0 {
+			return nil, fmt.Errorf(`"transit": "neighbors": %s: "meter" needs each neighbor's "networks"`, nb.Key)
+		}
+		seen := map[string]bool{}
+		for _, n := range nb.Networks {
+			if n == "" || seen[n] {
+				return nil, fmt.Errorf(`"transit": "neighbors": %s: "networks": %q is empty or named twice`, nb.Key, n)
+			}
+			seen[n] = true
+			sn.Networks = append(sn.Networks, objfmt.TopicID(n))
 		}
 		out = append(out, sn)
 	}

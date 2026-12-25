@@ -40,10 +40,24 @@ func paidFeed(t *testing.T, states map[*gw]string, chans map[*gw][32]byte) *poli
 // paidStation runs a transit station on g with a door over f and a meter.
 func (w *world) paidStation(g *gw, d *transit.Door, tap *flowtap.Tap, ns ...*gw) *transit.Station {
 	w.t.Helper()
+	nets := map[*gw][]string{}
+	for _, n := range ns {
+		nets[n] = []string{"tm_site_e2e"}
+	}
+	return w.paidStationOn(g, d, tap, nets, ns...)
+}
+
+// paidStationOn is paidStation with the networks carried for each neighbor.
+func (w *world) paidStationOn(g *gw, d *transit.Door, tap *flowtap.Tap, nets map[*gw][]string, ns ...*gw) *transit.Station {
+	w.t.Helper()
 	id := objfmt.TopicID(transitTopic)
 	var sn []transit.StationNeighbor
 	for _, n := range ns {
-		sn = append(sn, transit.StationNeighbor{Neighbor: transit.Neighbor{Key: n.id, Network: id}})
+		var ids [][32]byte
+		for _, name := range nets[n] {
+			ids = append(ids, objfmt.TopicID(name))
+		}
+		sn = append(sn, transit.StationNeighbor{Neighbor: transit.Neighbor{Key: n.id, Network: id}, Networks: ids})
 	}
 	s, err := transit.NewStation(transit.StationConfig{
 		Links: transit.Config{Wallet: g.w, Originator: orig, Identity: g.id, Verifier: w.verifier(g), Stamps: g.st, Retry: time.Second},
@@ -200,4 +214,116 @@ func addrOf(g *gw, gs ...*gw) string {
 		}
 	}
 	panic("not a gateway")
+}
+
+// A metered station carries only the networks named for both neighbors,
+// and makes links only for verified carriers: a carrier on a network not
+// named for its next neighbor is refused and makes no link, so it is never
+// carried unbilled and cannot fill the meter. A full meter refuses what it
+// has no link for, and what it has links for still crosses.
+func TestTransitPaidNetworks(t *testing.T) {
+	t.Run("networks", func(t *testing.T) { transitPaidNetworks(t, false) })
+	t.Run("meter full", func(t *testing.T) { transitPaidNetworks(t, true) })
+}
+
+// transitPaidNetworks runs the station with a, b, c (on a network not its
+// own) and, with full, d and a meter with no room for d's links.
+func transitPaidNetworks(t *testing.T, full bool) {
+	w := &world{t: t, tr: &goldentest.Tracker{Roots: map[uint32]string{}, Tip: 1000}, height: 900}
+	const e2e = "tm_site_e2e"
+	a, b, c, st := w.gateway(0x81, e2e), w.gateway(0x82, e2e), w.gateway(0x83, e2e), w.gateway(0x84, transitTopic)
+	d := w.gateway(0x85, e2e)
+	c.addr, d.addr = "2001:db8:c::2", "2001:db8:d::2"
+	net := objfmt.TopicID(e2e)
+	tab := &grants.Table{Network: net, Sequence: 1, Issued: 1, Expiry: 1 << 40}
+	for i, g := range []*gw{a, b, c, d} {
+		tag := string(rune('a' + i))
+		tab.Grants = append(tab.Grants, grantOf(net, g, "2001:db8:"+tag+"::/48"))
+		r := routeOf(net, g, tag, "2001:db8:"+tag+"::/64")
+		r.Locators = []grants.Locator{{Addr: st.locator(), Priority: 1, Weight: 1, Transport: grants.TransportLink, Via: st.id}}
+		tab.Routes = append(tab.Routes, r)
+	}
+	tap, err := flowtap.New(flowtap.Config{Period: time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// With full, the meter is full before the station starts: it holds
+	// a's and b's links with the station, and no room for d's.
+	gs := []*gw{a, b, c}
+	for _, l := range [][2][33]byte{{a.id, st.id}, {st.id, b.id}, {b.id, st.id}, {st.id, a.id}} {
+		if !full {
+			break
+		}
+		if _, err := tap.Link(net, l[0], l[1]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := len(tap.Links()); full && i < flowtap.MaxLinks; i++ {
+		var id [32]byte
+		id[0], id[1] = byte(i>>8), byte(i)
+		if _, err := tap.Link(id, a.id, b.id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if full {
+		gs = append(gs, d)
+	}
+	// c's channel bills another network only.
+	s := w.paidStationOn(st, nil, tap, map[*gw][]string{a: {e2e}, b: {e2e}, c: {"tm_other"}, d: {e2e}}, gs...)
+	for _, g := range gs {
+		w.startVia(g, tab, st, 0)
+	}
+	wait(t, "the hop links", func() bool {
+		up := true
+		for _, g := range gs {
+			up = up && s.Up(g.id)
+		}
+		return up
+	})
+	// a and b link through the station; c's link with them is on the
+	// network the station does not carry for c, and never comes up.
+	wait(t, "a and b linked", func() bool {
+		pa, pb := a.n.view.Load().peers[b.id], b.n.view.Load().peers[a.id]
+		return pa != nil && pb != nil && pa.up() && pb.up()
+	})
+	send := func(from, to *gw) {
+		from.dev.in <- udp(addrOf(from, a, b, c, d)+"1", addrOf(to, a, b, c, d)+"10", 1000, 100)
+	}
+	send(a, b)
+	one(t, "a to b", b.dev)
+
+	// To c, on a network c's channel does not bill: what a and b send c
+	// (their link's offers, then packets) is refused, and makes no link.
+	send(a, c)
+	wait(t, "a to c refused", func() bool { return s.Counters.RefusedNetwork.Load() > 0 })
+	quiet(t, "a to c", c.dev)
+	for _, l := range tap.Links() {
+		if l.From == c.id || l.To == c.id {
+			t.Fatalf("a link with c: %s", l.ID)
+		}
+	}
+	if !full {
+		if n := s.Counters.RefusedUnmetered.Load(); n != 0 {
+			t.Fatalf("%d refused unmetered: the network was not checked first", n)
+		}
+		return
+	}
+
+	// d's carriers need links the full meter has no room for: refused,
+	// so d never links; a to b has its links and still crosses.
+	wait(t, "d unmetered", func() bool {
+		send(d, a)
+		return s.Counters.RefusedUnmetered.Load() > 0
+	})
+	quiet(t, "d to a", a.dev)
+	send(a, b)
+	one(t, "a to b with the meter full", b.dev)
+	if len(tap.Links()) != flowtap.MaxLinks {
+		t.Fatalf("links %d", len(tap.Links()))
+	}
+	for _, l := range tap.Links() {
+		if l.From == c.id || l.To == c.id || l.From == d.id || l.To == d.id {
+			t.Fatalf("a link with c or d: %s", l.ID)
+		}
+	}
 }

@@ -46,6 +46,14 @@ const sendWait = 5 * time.Second
 type StationNeighbor struct {
 	Neighbor
 	Reach [][33]byte
+	// Networks are the networks (record network ids) the station carries
+	// for the neighbor, from it or to it. With a meter each neighbor names
+	// one at least: a carrier on a network not named for both the neighbor
+	// it came from and the one it goes to is refused before the meter is
+	// asked, so carriers that name networks of their own make no links,
+	// and nothing is carried on a network the neighbor's channel does not
+	// bill.
+	Networks [][record.NetworkSize]byte
 }
 
 // StationConfig configures a transit station.
@@ -89,7 +97,8 @@ type StationCounters struct {
 	SendErrors       atomic.Uint64 // not sent for another cause
 	RefusedUnfunded  atomic.Uint64 // the door stopped the neighbor it came from or goes to (transit_unfunded)
 	RefusedSlow      atomic.Uint64 // the door slowed that neighbor and its bucket was empty
-	RefusedUnmetered atomic.Uint64 // the meter has no room for the carrier's links
+	RefusedUnmetered atomic.Uint64 // the meter has no room for the carrier's links (its stamp is spent)
+	RefusedNetwork   atomic.Uint64 // the carrier's network is not named for the neighbor it came from or goes to
 	MeteredIn        atomic.Uint64 // origin carriers metered in from a neighbor
 	MeteredInBytes   atomic.Uint64 // their bytes
 	MeteredOut       atomic.Uint64 // origin carriers metered out to a neighbor, once sent
@@ -100,7 +109,8 @@ type StationCounters struct {
 type Station struct {
 	cfg   StationConfig
 	links *Links
-	reach map[[33]byte][][33]byte // destination: the neighbors that reach it
+	reach map[[33]byte][][33]byte                        // destination: the neighbors that reach it
+	nets  map[[33]byte]map[[record.NetworkSize]byte]bool // neighbor: the networks carried for it, read only
 	ctx   atomic.Pointer[context.Context]
 
 	Counters StationCounters
@@ -161,9 +171,17 @@ func NewStation(cfg StationConfig) (*Station, error) {
 	}
 	link.Guard(cfg.Origin)
 	s := &Station{cfg: cfg, reach: map[[33]byte][][33]byte{}, shelves: map[[33]byte]*shelf{},
-		inq: map[[33]byte]chan []byte{}, outq: map[[33]byte]*outbox{}}
+		inq: map[[33]byte]chan []byte{}, outq: map[[33]byte]*outbox{}, nets: map[[33]byte]map[[record.NetworkSize]byte]bool{}}
 	ns := make([]Neighbor, 0, len(cfg.Neighbors))
 	for _, n := range cfg.Neighbors {
+		if cfg.Meter != nil && len(n.Networks) == 0 {
+			return nil, fmt.Errorf("%w: with a meter, neighbor %x names no network", link.ErrConfig, n.Key)
+		}
+		m := map[[record.NetworkSize]byte]bool{}
+		for _, id := range n.Networks {
+			m[id] = true
+		}
+		s.nets[n.Key] = m
 		ns = append(ns, n.Neighbor)
 		for _, d := range n.Reach {
 			s.reach[d] = append(s.reach[d], n.Key)
@@ -415,19 +433,11 @@ func (s *Station) carrier(ctx context.Context, from, next [33]byte, h *record.Ho
 		s.Counters.RefusedOrigin.Add(1)
 		return nil, meterTo{}, false
 	}
-	// Both links are taken before the stamp is used: what the meter cannot
-	// hold is refused, never carried free.
-	var in, out *flowtap.Link
-	if s.cfg.Meter != nil {
-		self := s.cfg.Links.Identity
-		in, err = s.cfg.Meter.Link(network, from, self)
-		if err == nil {
-			out, err = s.cfg.Meter.Link(network, self, next)
-		}
-		if err != nil {
-			s.Counters.RefusedUnmetered.Add(1)
-			return nil, meterTo{}, false
-		}
+	// A metered station carries only the networks named for both
+	// neighbors, checked before anything is spent or held.
+	if s.cfg.Meter != nil && (!s.nets[from][network] || !s.nets[next][network]) {
+		s.Counters.RefusedNetwork.Add(1)
+		return nil, meterTo{}, false
 	}
 	s.smu.Lock()
 	var e *heldSheet
@@ -451,6 +461,21 @@ func (s *Station) carrier(ctx context.Context, from, next [33]byte, h *record.Ho
 	default:
 		s.Counters.RefusedOrigin.Add(1)
 		return nil, meterTo{}, false
+	}
+	// The links are taken only for a verified carrier, so a forged one
+	// makes none. What the meter cannot hold is refused, never carried
+	// free; its stamp is spent.
+	var in, out *flowtap.Link
+	if s.cfg.Meter != nil {
+		self := s.cfg.Links.Identity
+		in, err = s.cfg.Meter.Link(network, from, self)
+		if err == nil {
+			out, err = s.cfg.Meter.Link(network, self, next)
+		}
+		if err != nil {
+			s.Counters.RefusedUnmetered.Add(1)
+			return nil, meterTo{}, false
+		}
 	}
 	n := uint64(len(h.Object))
 	mt := meterTo{l: out, n: n}
