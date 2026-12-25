@@ -14,6 +14,7 @@ import (
 	"github.com/lightwebinc/bgateway/internal/flowtap"
 	"github.com/lightwebinc/bgateway/internal/grants"
 	"github.com/lightwebinc/bgateway/internal/policy"
+	"github.com/lightwebinc/bgateway/internal/record"
 	"github.com/lightwebinc/bgateway/internal/stamp"
 	"github.com/lightwebinc/bgateway/internal/transit"
 )
@@ -233,6 +234,9 @@ func transitPaidNetworks(t *testing.T, full bool) {
 	const e2e = "tm_site_e2e"
 	a, b, c, st := w.gateway(0x81, e2e), w.gateway(0x82, e2e), w.gateway(0x83, e2e), w.gateway(0x84, transitTopic)
 	d := w.gateway(0x85, e2e)
+	// other forges: its carriers come over a's link, under its own sheet,
+	// which the station never holds. Made before anything runs.
+	other := w.gateway(0x86, e2e)
 	c.addr, d.addr = "2001:db8:c::2", "2001:db8:d::2"
 	net := objfmt.TopicID(e2e)
 	tab := &grants.Table{Network: net, Sequence: 1, Issued: 1, Expiry: 1 << 40}
@@ -268,8 +272,14 @@ func transitPaidNetworks(t *testing.T, full bool) {
 	if full {
 		gs = append(gs, d)
 	}
+	// a and b are carried on e2e and on eight more networks, which the
+	// forged carriers below name.
+	allowed := []string{e2e}
+	for i := range 8 {
+		allowed = append(allowed, fmt.Sprintf("tm_forged_%d", i))
+	}
 	// c's channel bills another network only.
-	s := w.paidStationOn(st, nil, tap, map[*gw][]string{a: {e2e}, b: {e2e}, c: {"tm_other"}, d: {e2e}}, gs...)
+	s := w.paidStationOn(st, nil, tap, map[*gw][]string{a: allowed, b: allowed, c: {"tm_other"}, d: {e2e}}, gs...)
 	for _, g := range gs {
 		w.startVia(g, tab, st, 0)
 	}
@@ -306,6 +316,28 @@ func transitPaidNetworks(t *testing.T, full bool) {
 		if n := s.Counters.RefusedUnmetered.Load(); n != 0 {
 			t.Fatalf("%d refused unmetered: the network was not checked first", n)
 		}
+		// Carriers on the allowed networks, one each, that never verify:
+		// other's, sent over a's link with no sheet the station holds.
+		// They make no link: the meter is asked only once the origin's
+		// carrier verifies.
+		n0 := len(tap.Links())
+		before := s.Counters.RefusedSheet.Load()
+		for i := 1; i < len(allowed); i++ {
+			r := offer(other, b.id, time.Now())
+			r.Network = objfmt.TopicID(allowed[i])
+			_, car := other.frames(t, r)
+			body := hopBody(t, &record.Hop{Limit: 4, Origin: other.id, Destination: b.id, Previous: a.id, Stream: uint64(100 + i), Kind: record.HopCarrier, Object: car}) //nolint:gosec // small
+			if err := a.n.hops.Send(context.Background(), st.id, body); err != nil {
+				t.Fatal(err)
+			}
+		}
+		wait(t, "the forged carriers refused", func() bool { return s.Counters.RefusedSheet.Load() >= before+uint64(len(allowed)-1) })
+		if n := len(tap.Links()); n != n0 {
+			t.Fatalf("forged carriers grew the meter: %d links, were %d", n, n0)
+		}
+		drain(b.dev)
+		send(a, b)
+		one(t, "a to b after the forged carriers", b.dev)
 		return
 	}
 
