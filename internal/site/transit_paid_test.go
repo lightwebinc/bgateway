@@ -350,7 +350,7 @@ func transitPaidNetworks(t *testing.T, full bool) {
 			r := offer(other, b.id, time.Now())
 			r.Network = objfmt.TopicID(allowed[i])
 			_, car := other.frames(t, r)
-			car[0] ^= 0xff // the version: every signature over it fails
+			car[0] ^= 0xff                                                                                                                                                // the version: every signature over it fails
 			body := hopBody(t, &record.Hop{Limit: 4, Origin: other.id, Destination: b.id, Previous: a.id, Stream: uint64(200 + i), Kind: record.HopCarrier, Object: car}) //nolint:gosec // small
 			if err := a.n.hops.Send(context.Background(), st.id, body); err != nil {
 				t.Fatal(err)
