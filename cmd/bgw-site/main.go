@@ -366,6 +366,10 @@ type config struct {
 		// Grace is how long an acceptance stands past its 10 minutes while
 		// the validators do not answer (records.DefaultEvidenceGrace).
 		Grace dur `json:"grace"`
+		// TTL is how long an acceptance is used before the validators are
+		// asked again (records.DefaultEvidenceTTL): a revoked certificate
+		// takes a grant out within it.
+		TTL dur `json:"ttl"`
 	} `json:"evidence"`
 	// book is where the gateway's networks find each other's peering
 	// records.
@@ -454,10 +458,14 @@ func loadConfig(path string) (*config, error) {
 	if c.Evidence.Grace < 0 {
 		return nil, errors.New(`"evidence.grace" is negative`)
 	}
+	if c.Evidence.TTL < 0 {
+		return nil, errors.New(`"evidence.ttl" is negative`)
+	}
 	if err := ev.Check(); err != nil {
 		return nil, fmt.Errorf(`"evidence": %w`, err)
 	}
 	c.checker = ev.Checker()
+	c.checker.TTL = time.Duration(c.Evidence.TTL)
 	if len(c.Interest.Upstreams) > 0 {
 		if c.Interest.KeyFile == "" {
 			return nil, errors.New(`"interest.key_file" is required with "interest.upstreams": the interest is signed`)
@@ -1044,7 +1052,7 @@ func prepare(ctx context.Context, c *config, n *network, tracker chain.Headers, 
 		r.src, err = records.New(records.Config{Network: topic.ID, OwnerProof: proof, Hosts: n.Records.Hosts, AllowOneHost: n.Records.AllowOneHost,
 			Headers: tracker, MinValue: minValue(c), Dir: filepath.Join(n.State, recordsDir), ReadOnly: check, Self: r.id,
 			Marker: filepath.Join(n.State, recordsMarker), ResetFloors: n.Records.ResetFloors,
-			Seed: binary.BigEndian.Uint64(seed[:]), Every: time.Duration(n.Records.Every), Evidence: c.evidenceChecker(), EvidenceGrace: time.Duration(c.Evidence.Grace),
+			Seed: binary.BigEndian.Uint64(seed[:]), Every: time.Duration(n.Records.Every), Evidence: c.evidenceChecker(), EvidenceGrace: time.Duration(c.Evidence.Grace), EvidenceTTL: time.Duration(c.Evidence.TTL),
 			Theirs: func(peer [32]byte) *vrec.Peering {
 				if w := watched[peer]; w != nil {
 					return w.Peering(self)

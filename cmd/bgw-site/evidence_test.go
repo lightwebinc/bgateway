@@ -48,12 +48,12 @@ func TestEvidenceConfig(t *testing.T) {
 		t.Fatalf("no validator: %v", w)
 	}
 	c, err = load(m{"routinator": "bin/routinator", "routinator_tals": "tals", "routinator_cache": "rt",
-		"rpki_client": "/usr/sbin/rpki-client", "rpki_client_tals": []string{"tals/lab.tal"}, "rpki_client_cache": "rc", "timeout": "5s"})
+		"rpki_client": "/usr/sbin/rpki-client", "rpki_client_tals": []string{"tals/lab.tal"}, "rpki_client_cache": "rc", "timeout": "5s", "ttl": "30s"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	ck := c.evidenceChecker()
-	if w := evidenceWarnings(c); len(w) != 0 || len(ck.Validators) != 2 || ck.Timeout != 5*time.Second {
+	if w := evidenceWarnings(c); len(w) != 0 || len(ck.Validators) != 2 || ck.Timeout != 5*time.Second || ck.TTL != 30*time.Second {
 		t.Fatalf("two validators: %v %+v", w, ck)
 	}
 	if rt := ck.Validators[0].(*evidence.Routinator); rt.Path != filepath.Join(dir, "bin/routinator") || rt.TALDir != filepath.Join(dir, "tals") {
@@ -72,6 +72,7 @@ func TestEvidenceConfig(t *testing.T) {
 		"TALs without a validator": {"rpki_client_tals": []string{"/t"}},
 		"a negative timeout":       {"routinator": "/r", "routinator_tals": "/t", "timeout": "-1s"},
 		"a negative grace":         {"routinator": "/r", "routinator_tals": "/t", "grace": "-1s"},
+		"a negative ttl":           {"routinator": "/r", "routinator_tals": "/t", "ttl": "-1s"},
 		"an unknown key":           {"validators": []string{"/r"}},
 	} {
 		if _, err := load(ev); err == nil {
@@ -148,7 +149,7 @@ func TestRecordsEvidence(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, grace := range []time.Duration{0, 90 * time.Second} {
-		gc.Evidence.Grace = dur(grace)
+		gc.Evidence.Grace, gc.Evidence.TTL = dur(grace), dur(grace/3)
 		hdr, stopHeaders, err := openHeaders(context.Background(), gc)
 		if err != nil {
 			t.Fatal(err)
@@ -166,6 +167,13 @@ func TestRecordsEvidence(t *testing.T) {
 		}
 		if got := rd.src.EvidenceGrace(); got != want {
 			t.Fatalf("grace %v reached the records as %v", grace, got)
+		}
+		wantTTL := grace / 3
+		if wantTTL == 0 {
+			wantTTL = records.DefaultEvidenceTTL
+		}
+		if got := rd.src.EvidenceTTL(); got != wantTTL {
+			t.Fatalf("ttl %v reached the records as %v", grace/3, got)
 		}
 		rd.home.Close()
 		gc.book.remove(rd.network)

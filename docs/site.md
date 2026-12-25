@@ -656,7 +656,7 @@ from the file's own directory.
 | `interest.deliver_to` | none | where the hop above should send each topic's delivery records, as it reaches this gateway: the address and port of `plane.deliver`. The gateway warns at start and at `-check` when it names a place where no `plane.deliver` listens (another port, or another address than a listener bound to one address); it does not refuse, since the address may be mapped on the way |
 | `interest.lifetime` | the hop's own | the lifetime asked for, up to `24h` |
 | `meter.ring` | `256` | period records the meter holds, 1 to 65,536 |
-| `evidence` | none | the RPKI validators every network on records asks about a grant by evidence kind 2: `routinator` with `routinator_tals` (and `routinator_cache`, `routinator_args`), `rpki_client` with `rpki_client_tals` (and `rpki_client_cache`, `rpki_client_args`), `work_dir`, `timeout` (default `30s`), `grace` (default `60s`: how long an acceptance stands past its 10 minutes while the validators do not answer). With none, every grant by kind 2 or 3 gives nothing and its routes are refused; the start says so on stderr, and it warns too when one validator is named ([Evidence kinds 2 and 3](#evidence-kinds-2-and-3)) |
+| `evidence` | none | the RPKI validators every network on records asks about a grant by evidence kind 2: `routinator` with `routinator_tals` (and `routinator_cache`, `routinator_args`), `rpki_client` with `rpki_client_tals` (and `rpki_client_cache`, `rpki_client_args`), `work_dir`, `timeout` (default `30s`), `ttl` (default `10m`: how long an acceptance is used before the validators are asked again), `grace` (default `60s`: how long an acceptance stands past its TTL while the validators do not answer). With none, every grant by kind 2 or 3 gives nothing and its routes are refused; the start says so on stderr, and it warns too when one validator is named ([Evidence kinds 2 and 3](#evidence-kinds-2-and-3)) |
 
 Each network:
 
@@ -1437,13 +1437,56 @@ table; it does not say the signer owns the network. `verify` runs every
 check above, and adds a `note:` line for each pair of grants to different
 members that overlap (two gateways of one site, or a mistake).
 
+## The Internet border
+
+Records only. The owner marks one or more members' grants as Internet
+borders (bvpc `grant -internet`, grant key 11). A marked gateway publishes
+a route record holding `::/0` beside its own prefixes (`route publish
+-prefix ::/0`). A gateway takes `::/0` from a marked gateway only; a
+default route from any other, or by peering, never enters the table, and
+`0.0.0.0/0` never does. A grant by evidence kind 2 or 3 gives its mark only
+while its evidence is accepted ([Evidence kinds 2 and 3](#evidence-kinds-2-and-3)):
+a revoked border loses the mark within the evidence TTL and grace.
+
+"Outside the network" is read against the address space the owner
+declares in the network record (bvpc `network create -space`, network
+record key 10), not against the grants in force: an address outside that
+space, that no grant in force holds and no peering imports. Only those
+addresses use the default route. An address inside the space never does,
+held by a grant or not: a member whose grant ends, is withdrawn or fails
+its evidence (a validator outage past the grace included) leaves an
+address with no path (`no_path`), never one for the border. A network
+whose record declares no space has no Internet border: no gateway
+installs `::/0`, and the border signs for no outside source.
+
+| Where | What changes |
+|---|---|
+| A member | a packet from its site for an address outside the network goes to a marked border, chosen as for any prefix (preference, then the flow). The member installs `::/0` in the network's table. A source outside the network is taken only from a marked border, on a link (`in_source` otherwise) |
+| A marked border | it signs for sources outside the network as for its own grant (`out_internet`), only for a unicast destination inside the declared space (`out_source` otherwise: never to a group, a peer's prefix or back out), and a member's packet for an address outside the network, on a link, is written to its device (`in_internet`). It does not install `::/0`: the host's own routes to its upstream go in the network's table, and a route in the host's main table leads the network's space into the VRF |
+| Anyone else | as before: a source outside its grant is `out_source`, a destination outside it `in_not_ours` |
+
+At the border's host, for example:
+
+```sh
+ip -6 route add default via 2001:db8:ffff:1::2 dev eth1 table 1301   # the VRF's way out
+ip -6 route add 2001:db8:200::/48 dev bgw-vrf                         # the network's space, back in
+```
+
+The border's routing daemon announces only what `bvpc export bgp` permits.
+`TestNetnsInternet` (`BGW_NETNS=1 BGW_INTERNET=1 BGW_BVPC_DIR=<bvpc
+checkout>`) runs it all: a host behind an FRR upstream, the border's FRR
+announcing the export, the border's and a member's `bgw-site` with kind 2
+evidence from bvpc's `test/rsc/holder.sh` checked by Routinator and
+rpki-client, and a member host. Data passes both ways, and stops both ways
+once the border's evidence is revoked.
+
 ## What is refused, and the counters
 
 One JSON line per network. Each counter is one cause.
 
 | Counter | A packet or batch that |
 |---|---|
-| `out_source` | came from the site with a source outside this gateway's grant |
+| `out_source` | came from the site with a source outside this gateway's grant, and, at an Internet border, not outside the network or not for a unicast address inside the declared space ([The Internet border](#the-internet-border)) |
 | `out_scope` | is link-local or narrower: never carried |
 | `out_source_routed` | carries a routing header with segments left |
 | `out_too_big`, `out_too_big_quiet` | is over the limit: answered, or not (rate, or a packet that must not be answered) |
@@ -1452,7 +1495,8 @@ One JSON line per network. Each counter is one cause.
 | `out_malformed`, `out_not_ipv6` | is not a whole IPv6 packet |
 | `out_queue_full`, `out_no_offer`, `out_send_errors`, `topic_write_errs` | could not be sent |
 | `out_route_ended` | was waiting on a link for a route that a new table took from that gateway |
-| `in_source` | arrived with a source outside the grant of the gateway that signed its batch, and not one a border gateway may sign for ([Peering](#the-source-rule-on-the-far-side)) |
+| `in_source` | arrived with a source outside the grant of the gateway that signed its batch, and not one a border gateway may sign for ([Peering](#the-source-rule-on-the-far-side)) or an Internet border may ([The Internet border](#the-internet-border)) |
+| `out_internet`, `in_internet` | at an Internet border, not refusals: packets from outside the network signed for members, counted once every check has passed; members' packets for outside the network sent out through the site |
 | `in_not_ours` | arrived for a destination outside this gateway's grant, and not one that crosses to a peer network here |
 | `cross_no_peering` | would cross to a peer network and the two peering records are not both in force naming this gateway's two keys, or it holds no live grant as a border in both ([Peering](#a-packet-that-crosses)) |
 | `cross_clash` | would cross under a peering whose prefixes clash |

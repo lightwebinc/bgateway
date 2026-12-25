@@ -166,6 +166,14 @@ type Table struct {
 	// holds a grant with the role border (peering.go).
 	peerings []Peering
 	border   map[[33]byte]uint64
+	// internet is until when each key holds a grant that marks it as the
+	// network's Internet border, and out the default routes such keys
+	// publish: the way to addresses outside the network (internet.go).
+	internet map[[33]byte]uint64
+	out      []route
+	// space is the address space the network record declares: inside it
+	// nothing is ever outside the network. Empty: no Internet border.
+	space []netip.Prefix
 	// stations are the transit stations the routes name in via locators,
 	// this gateway's own routes included, and where each is reached.
 	stations map[[33]byte][]Locator
@@ -193,10 +201,13 @@ func New(t *grants.Table, self [33]byte, seed uint64, now time.Time) (*Table, er
 // a grant may still come; Member says which it is. A grant by evidence
 // kind 2 or 3 in gs is one whose evidence the caller's checker accepted:
 // it gives what an owner's grant gives, but never a border's part in a
-// peering, which needs kind 1.
-func FromRecords(gs []*vrec.Grant, rs []*vrec.Route, ps []Peering, self [33]byte, seed uint64) *Table {
+// peering, which needs kind 1. space is the address space the network
+// record declares (vrec.Network.Space): with none the network has no
+// Internet border, and no grant's Internet mark counts.
+func FromRecords(gs []*vrec.Grant, rs []*vrec.Route, ps []Peering, space []vrec.Prefix, self [33]byte, seed uint64) *Table {
 	t := &grants.Table{Expiry: math.MaxUint64}
 	border := map[[33]byte]uint64{}
+	internet := map[[33]byte]uint64{}
 	prefixes := func(ps []vrec.Prefix) []grants.Prefix {
 		out := make([]grants.Prefix, len(ps))
 		for i, p := range ps {
@@ -208,6 +219,9 @@ func FromRecords(gs []*vrec.Grant, rs []*vrec.Route, ps []Peering, self [33]byte
 		role, ev := g.Role, g.Evidence
 		if ev == vrec.EvidenceAttestation || ev == vrec.EvidenceOrigin {
 			ev = grants.EvidenceGrant // checked by the caller: authority as the owner's word
+		}
+		if g.Internet && len(space) > 0 && (g.Role == vrec.RoleGateway || g.Role == vrec.RoleBorder) {
+			internet[g.Member] = max(internet[g.Member], g.Expiry)
 		}
 		if role == vrec.RoleBorder {
 			role = grants.RoleGateway
@@ -230,7 +244,11 @@ func FromRecords(gs []*vrec.Grant, rs []*vrec.Route, ps []Peering, self [33]byte
 		t.Routes = append(t.Routes, grants.Route{Network: r.Network, Gateway: r.Gateway, Prefixes: prefixes(r.Prefixes), Locators: ls,
 			Site: r.Site, Preference: r.Preference, Authority: as, Expiry: r.Expiry, Sequence: r.Sequence})
 	}
-	return buildPeered(t, self, seed, ps, border)
+	tab := buildPeered(t, self, seed, ps, border, internet)
+	for _, p := range space {
+		tab.space = append(tab.space, p.Prefix)
+	}
+	return tab
 }
 
 // peerOf is the network a route's prefixes belong to when the route is by
@@ -244,14 +262,14 @@ func peerOf(r *grants.Route) (peer [32]byte, ok bool) {
 }
 
 func build(t *grants.Table, self [33]byte, seed uint64) *Table {
-	return buildPeered(t, self, seed, nil, nil)
+	return buildPeered(t, self, seed, nil, nil, nil)
 }
 
 // buildPeered is build with the peerings a table is made with, and until
 // when each key holds a grant with the role border.
-func buildPeered(t *grants.Table, self [33]byte, seed uint64, ps []Peering, border map[[33]byte]uint64) *Table {
+func buildPeered(t *grants.Table, self [33]byte, seed uint64, ps []Peering, border, internet map[[33]byte]uint64) *Table {
 	tab := &Table{self: self, expiry: t.Expiry, grants: map[[33]byte][]held{}, routes: map[netip.Prefix][]route{}, seed: seed,
-		peerings: ps, border: border, stations: map[[33]byte][]Locator{}}
+		peerings: ps, border: border, internet: internet, stations: map[[33]byte][]Locator{}}
 	for i := range t.Grants {
 		g := &t.Grants[i]
 		if g.Role != grants.RoleGateway || g.Evidence != grants.EvidenceGrant {
@@ -319,6 +337,17 @@ func buildPeered(t *grants.Table, self [33]byte, seed uint64, ps []Peering, bord
 			}
 		}
 		for _, p := range r.Prefixes {
+			if vrec.IsDefault(p.Prefix) {
+				// A default route: only from a gateway marked as the
+				// Internet border, and no longer than that mark; never by
+				// peering. It is looked at only for what the network does
+				// not hold (Lookup).
+				if !peered && p.Prefix.Addr().Is6() && internet[r.Gateway] != 0 {
+					tab.out = append(tab.out, route{gateway: r.Gateway, salt: binary.BigEndian.Uint64(h[:8]),
+						pref: r.Preference, local: local, expiry: min(r.Expiry, t.Expiry, internet[r.Gateway])})
+				}
+				continue
+			}
 			// A route lives no longer than the grant under it.
 			exp := min(r.Expiry, t.Expiry, tab.cover(r.Gateway, p.Prefix))
 			if peered {
@@ -555,6 +584,9 @@ func (t *Table) Prefixes(now time.Time) []netip.Prefix {
 			out = append(out, p)
 		}
 	}
+	if def := netip.MustParsePrefix("::/0"); t.defaultLive(at) && !t.defaultLocal(at) {
+		out = append(out, def)
+	}
 	sort.Slice(out, func(i, j int) bool { return out[i].String() < out[j].String() })
 	return out
 }
@@ -643,6 +675,16 @@ func (t *Table) Lookup(dst netip.Addr, flow uint64, now time.Time, up func([33]b
 		return none, Local, false
 	case who&heldOther != 0:
 		return none, NoPath, false
+	}
+	// Inside the declared space and held by no one: the network's, with no
+	// path. It never goes to the default route.
+	if t.InSpace(dst) {
+		return none, NoPath, false
+	}
+	// Outside the network: to the Internet border, by its default route.
+	if len(t.out) > 0 && t.Outside(dst) {
+		gw, verdict = t.pick(t.out, flow, at, up)
+		return gw, verdict, false
 	}
 	return none, Topic, false
 }

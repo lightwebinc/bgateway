@@ -331,6 +331,7 @@ type Counters struct {
 	OutMalformed    atomic.Uint64 // not a whole IP packet
 	OutNotIPv6      atomic.Uint64 // not IPv6
 	OutSource       atomic.Uint64 // source outside this gateway's grant
+	OutInternet     atomic.Uint64 // at the Internet border: packets from addresses outside the network, signed for members
 	OutScope        atomic.Uint64 // link-local or narrower: never carried
 	OutSourceRouted atomic.Uint64 // names a later destination than its header's
 	OutTooBig       atomic.Uint64 // larger than the inner size limit: answered
@@ -351,6 +352,7 @@ type Counters struct {
 	InMalformed    atomic.Uint64
 	InNotIPv6      atomic.Uint64
 	InSource       atomic.Uint64 // source outside the signing gateway's grant
+	InInternet     atomic.Uint64 // at the Internet border: a member's packets for addresses outside the network, out through the site
 	InNotOurs      atomic.Uint64 // destination outside this gateway's grant
 	InOversize     atomic.Uint64 // larger than the inner size limit
 	InSourceRouted atomic.Uint64
@@ -2205,8 +2207,10 @@ func (n *Network) deliverFrom(signer [33]byte, pkts [][]byte, from *flowtap.Link
 	var took, sz uint64
 	// signs reports whether the signer may sign for a source: its own
 	// grant, or on a link what it carried in as a border.
+	// A source outside the network is taken only on a link, and only from
+	// the network's Internet border (fwd internet.go).
 	signs := func(src netip.Addr) bool {
-		return tab.Granted(signer, src, now) || (onLink && tab.Carries(signer, src, now))
+		return tab.Granted(signer, src, now) || (onLink && (tab.Carries(signer, src, now) || tab.Internet(signer, src, now)))
 	}
 	for _, p := range pkts {
 		in, err := packet.Parse(p)
@@ -2221,6 +2225,17 @@ func (n *Network) deliverFrom(signer [33]byte, pkts [][]byte, from *flowtap.Link
 			c.InSourceRouted.Add(1)
 		case in.Src.IsMulticast() || !carried(in.Src) || !signs(in.Src):
 			c.InSource.Add(1)
+		case onLink && carried(in.Dst) && !in.Dst.IsMulticast() && tab.Internet(n.cfg.Identity, in.Dst, now):
+			// At the Internet border: a member's packet for an address
+			// outside the network goes out through the site.
+			took++
+			sz += uint64(len(p))
+			c.InInternet.Add(1)
+			if err := n.cfg.Device.Emit(p); err != nil {
+				c.InEmitErrors.Add(1)
+			} else {
+				c.InDelivered.Add(1)
+			}
 		case !carried(in.Dst) || (!in.Dst.IsMulticast() && !tab.Granted(n.cfg.Identity, in.Dst, now)):
 			// Only an address the network carries, off a link, may cross.
 			if carried(in.Dst) && onLink {
@@ -2296,9 +2311,14 @@ func (n *Network) Out(pkt []byte) {
 	case in.Src.IsMulticast() || !carried(in.Src) || !carried(in.Dst):
 		c.OutScope.Add(1)
 		return
-	case !v.table.Granted(n.cfg.Identity, in.Src, now):
+	case !v.table.Granted(n.cfg.Identity, in.Src, now) && (!v.table.Internet(n.cfg.Identity, in.Src, now) ||
+		!v.table.InSpace(in.Dst)):
 		// The loop rule's other half: the gateway signs only for sources
-		// inside its own grant, whatever the site routed to it.
+		// inside its own grant, whatever the site routed to it. The
+		// Internet border also signs for sources outside the network,
+		// and only for a destination inside the network's declared space
+		// (never a group, which no space holds): the Internet's packets
+		// never go to the topic, to a peer, or back out.
 		c.OutSource.Add(1)
 		return
 	case in.SourceRouted:
@@ -2312,6 +2332,10 @@ func (n *Network) Out(pkt []byte) {
 			c.OutTooBigQuiet.Add(1)
 		}
 		return
+	}
+	if !v.table.Granted(n.cfg.Identity, in.Src, now) {
+		// Past every check above: an Internet source the border signs for.
+		c.OutInternet.Add(1)
 	}
 	if o := n.peerFor(in.Dst); o != nil {
 		// For a prefix this network imports from a network this gateway

@@ -53,6 +53,10 @@ func (s *Source) evTTL() time.Duration {
 	return DefaultEvidenceTTL
 }
 
+// EvidenceTTL is how long an acceptance is used before the validators are
+// asked again.
+func (s *Source) EvidenceTTL() time.Duration { return s.evTTL() }
+
 // EvidenceGrace is how long an acceptance stands past its TTL while the
 // validators do not answer.
 func (s *Source) EvidenceGrace() time.Duration { return s.evGrace() }

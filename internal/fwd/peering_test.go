@@ -52,7 +52,7 @@ func TestPeeringRoutes(t *testing.T) {
 		return []Peering{{Peer: peer, Import: []netip.Prefix{imp}, Borders: borders, Expiry: exp}}
 	}
 
-	tab := FromRecords(grants(vrec.RoleBorder), routes(border, "2001:db8:c::/64", &peer), pair(far, border), me, 7)
+	tab := FromRecords(grants(vrec.RoleBorder), routes(border, "2001:db8:c::/64", &peer), pair(far, border), nil, me, 7)
 	if gw, v, peered := tab.Lookup(dst, 1, now, up); v != Unicast || gw != border || !peered {
 		t.Fatalf("a route by peering in force: verdict %d, peered %v", v, peered)
 	}
@@ -71,20 +71,20 @@ func TestPeeringRoutes(t *testing.T) {
 		tab     *Table
 		carries bool // whether the border may still sign for the import list
 	}{
-		"no grant as a border": {FromRecords(grants(vrec.RoleGateway), routes(border, "2001:db8:c::/64", &peer), pair(far, border), me, 7), false},
+		"no grant as a border": {FromRecords(grants(vrec.RoleGateway), routes(border, "2001:db8:c::/64", &peer), pair(far, border), nil, me, 7), false},
 		"a border grant by other evidence": {FromRecords(func() []*vrec.Grant {
 			gs := grants(vrec.RoleBorder)
 			gs[1].Evidence = vrec.EvidenceAttestation
 			return gs
-		}(), routes(border, "2001:db8:c::/64", &peer), pair(far, border), me, 7), false},
-		"no peering":                  {FromRecords(grants(vrec.RoleBorder), routes(border, "2001:db8:c::/64", &peer), nil, me, 7), false},
-		"a peering with another":      {FromRecords(grants(vrec.RoleBorder), routes(border, "2001:db8:c::/64", &other), pair(far, border), me, 7), true},
-		"not named as a border":       {FromRecords(grants(vrec.RoleBorder), routes(border, "2001:db8:c::/64", &peer), pair(far, plain), me, 7), false},
-		"a gateway that is no border": {FromRecords(grants(vrec.RoleBorder), routes(plain, "2001:db8:c::/64", &peer), pair(far, border), me, 7), true},
-		"outside the import list":     {FromRecords(grants(vrec.RoleBorder), routes(border, "2001:db8:e::/64", &peer), pair(far, border), me, 7), true},
-		"the peering has ended":       {FromRecords(grants(vrec.RoleBorder), routes(border, "2001:db8:c::/64", &peer), pair(999, border), me, 7), false},
+		}(), routes(border, "2001:db8:c::/64", &peer), pair(far, border), nil, me, 7), false},
+		"no peering":                  {FromRecords(grants(vrec.RoleBorder), routes(border, "2001:db8:c::/64", &peer), nil, nil, me, 7), false},
+		"a peering with another":      {FromRecords(grants(vrec.RoleBorder), routes(border, "2001:db8:c::/64", &other), pair(far, border), nil, me, 7), true},
+		"not named as a border":       {FromRecords(grants(vrec.RoleBorder), routes(border, "2001:db8:c::/64", &peer), pair(far, plain), nil, me, 7), false},
+		"a gateway that is no border": {FromRecords(grants(vrec.RoleBorder), routes(plain, "2001:db8:c::/64", &peer), pair(far, border), nil, me, 7), true},
+		"outside the import list":     {FromRecords(grants(vrec.RoleBorder), routes(border, "2001:db8:e::/64", &peer), pair(far, border), nil, me, 7), true},
+		"the peering has ended":       {FromRecords(grants(vrec.RoleBorder), routes(border, "2001:db8:c::/64", &peer), pair(999, border), nil, me, 7), false},
 		"the prefixes clash": {FromRecords(grants(vrec.RoleBorder), routes(border, "2001:db8:c::/64", &peer),
-			[]Peering{{Peer: peer, Import: []netip.Prefix{imp}, Borders: [][33]byte{border}, Expiry: far, Clash: true}}, me, 7), false},
+			[]Peering{{Peer: peer, Import: []netip.Prefix{imp}, Borders: [][33]byte{border}, Expiry: far, Clash: true}}, nil, me, 7), false},
 	} {
 		d := dst
 		if name == "outside the import list" {
@@ -97,13 +97,13 @@ func TestPeeringRoutes(t *testing.T) {
 			t.Errorf("%s: the border may sign for an imported source: %v, want %v", name, got, c.carries)
 		}
 	}
-	if c := FromRecords(grants(vrec.RoleBorder), nil, []Peering{{Peer: peer, Import: []netip.Prefix{imp}, Borders: [][33]byte{border}, Expiry: far, Clash: true}}, me, 7); !c.Clashes(peer, now) || c.Peering(peer, now) != nil || c.Peerings() != 0 {
+	if c := FromRecords(grants(vrec.RoleBorder), nil, []Peering{{Peer: peer, Import: []netip.Prefix{imp}, Borders: [][33]byte{border}, Expiry: far, Clash: true}}, nil, me, 7); !c.Clashes(peer, now) || c.Peering(peer, now) != nil || c.Peerings() != 0 {
 		t.Fatal("a peering that clashes is acted on")
 	}
 
 	// At the border itself the route is its own: the prefix is installed,
 	// so the site sends it here, and it is never the site's to keep.
-	own := FromRecords(grants(vrec.RoleBorder), routes(border, "2001:db8:c::/64", &peer), pair(far, border), border, 7)
+	own := FromRecords(grants(vrec.RoleBorder), routes(border, "2001:db8:c::/64", &peer), pair(far, border), nil, border, 7)
 	if _, v, peered := own.Lookup(dst, 1, now, up); v != Local || !peered {
 		t.Fatalf("the border's own route by peering: verdict %d, peered %v", v, peered)
 	}
@@ -167,7 +167,7 @@ func TestVia(t *testing.T) {
 	}
 	direct := vroute(net, far, "2001:db8:b:1::/64", at.String(), nil, exp)
 	tab := FromRecords([]*vrec.Grant{vgrant(net, me, "2001:db8:a::/48", vrec.RoleGateway, exp), vgrant(net, far, "2001:db8:b::/48", vrec.RoleGateway, exp)},
-		[]*vrec.Route{viaRoute(me, "2001:db8:a::/64"), viaRoute(far, "2001:db8:b::/64"), direct}, nil, me, 7)
+		[]*vrec.Route{viaRoute(me, "2001:db8:a::/64"), viaRoute(far, "2001:db8:b::/64"), direct}, nil, nil, me, 7)
 	ps := tab.Peers()
 	if len(ps) != 1 || ps[0].Key != far || len(ps[0].Locators) != 2 {
 		t.Fatalf("peers: %+v", ps)
