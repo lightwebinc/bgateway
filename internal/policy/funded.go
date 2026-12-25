@@ -175,8 +175,13 @@ type FeedChannel struct {
 // contract.MaxStaleWindows).
 const MaxStaleWindows = 4
 
-// ChannelSchema is the leaf schema of a channel that pays a router.
-const ChannelSchema = "bgw-v1"
+// ChannelSchema is the leaf schema of a channel that pays a router;
+// LinkSchema that of a channel that pays for a link's carriage (a site's
+// link meter, a transit station's).
+const (
+	ChannelSchema = "bgw-v1"
+	LinkSchema    = "flow5-v1"
+)
 
 type feedDoc struct {
 	CreditWindowMS uint64                     `json:"credit_window_ms"`
@@ -430,6 +435,11 @@ type Funded struct {
 	judge    func(pub [33]byte, channel [32]byte) FeedState
 }
 
+// NewFunded makes a funded rule standing alone, for a component that judges
+// by the feed outside a policy document (a transit station's door). mtu
+// sizes the throttle bucket's burst.
+func NewFunded(r FundedRule, mtu int) (*Funded, error) { return newFunded(r, mtu) }
+
 func newFunded(r FundedRule, mtu int) (*Funded, error) {
 	f := &Funded{mtu: mtu, unknown: FeedDropped}
 	if r.Unknown != "" {
@@ -591,6 +601,10 @@ func (f *Funded) take(pub [33]byte, n int, now time.Time) bool {
 	return lim != nil && lim.take(pub, n, now)
 }
 
+// Take spends n bytes and one packet of key's share of the throttle bucket
+// in force at now; false when the bucket has none left (or passes nothing).
+func (f *Funded) Take(key [33]byte, n int, now time.Time) bool { return f.take(key, n, now) }
+
 // takeObject spends a whole object's packets and bytes from pub's throttle
 // bucket at once (BEEF-through forwards the object whole).
 func (f *Funded) takeObject(pub [33]byte, packets, n int, now time.Time) bool {
@@ -637,6 +651,11 @@ type PayerAnswer struct {
 // another schema or payer is not listed. The answer dates from the last
 // feed whose channels could be read. It never reads the network.
 func (f *Funded) Payer(payer [33]byte, channel [32]byte) PayerAnswer {
+	return f.PayerOf(payer, channel, ChannelSchema)
+}
+
+// PayerOf is Payer for a channel of the given leaf schema.
+func (f *Funded) PayerOf(payer [33]byte, channel [32]byte, schema string) PayerAnswer {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.feed == nil || f.feed.channelsAt.IsZero() {
@@ -650,7 +669,7 @@ func (f *Funded) Payer(payer [33]byte, channel [32]byte) PayerAnswer {
 		w = DefaultCreditWindow
 	}
 	a := PayerAnswer{Have: true, GeneratedAt: f.feed.channelsAt, Window: w + feedRounding}
-	if e, ok := f.feed.Channels[channel]; ok && e.Payer == payer && e.Schema == ChannelSchema {
+	if e, ok := f.feed.Channels[channel]; ok && e.Payer == payer && e.Schema == schema {
 		a.Listed, a.State = true, e.State
 		a.Window = time.Duration(e.StaleWindows)*w + feedRounding
 	}

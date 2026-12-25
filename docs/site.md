@@ -561,6 +561,77 @@ At the destination, the hop link's carrier is checked first, then:
 What passes is a frame of the end-to-end stream, which the link checks in
 full: the origin's signature, stamp, grant and offer.
 
+### Transit paid
+
+A station may charge its neighbors for what it carries: each neighbor
+pays it on a channel of its own, a bflow `flow5-v1` channel whose payer is
+the neighbor's identity key, served by the station's bflow station
+(`bflow-station`). Two parts of the `transit` block turn it on:
+`meter`, the station's link meter, and `funded`, its door.
+
+**The meter.** Each origin carrier the station takes is metered in on the
+directed link (network, neighbor, station), and once sent on, out on
+(network, station, next neighbor), as one `flow5-v1` leaf per link on a
+loopback tap (`/v1/bflow/usage`), in the format of the gateway's link
+meter ([bflow-seam.md](bflow-seam.md#the-link-meter-flow5-v1)). The
+network is the origin's record's (its key 2), which a station reads
+without opening the batch; the bytes are the origin carrier's. A link id
+is `LinkID(network, from, to)`, so a neighbor's contract names its two
+links per network: what it sends through the station and what the
+station sends it. A sheet rides with its first carrier and is not
+metered; nor is any other hop kind, such as a gateway's request for a
+sheet it lacks, which the door still gates both ways. The networks named
+across all neighbors may need at most 2,048 links (two per neighbor and
+network): a configuration that names more is refused at start. Each neighbor names the networks the station carries for it
+(`networks`, the networks' topics), the networks its channel's contract
+bills: a carrier on a network not named for both the neighbor it came
+from and the one it goes to is refused before anything else
+(`transit_refused_network`), so nothing crosses on a network no channel
+bills, and carriers that name networks of their own make no links. The
+links are taken only once the origin's carrier verifies, so a forged
+carrier makes none; a verified carrier the meter has no room for (2,048
+links) is refused (`transit_refused_unmetered`, its stamp spent here),
+never carried free. What the leaves hold
+equals the station's own counters, `transit_metered_in_bytes` and
+`transit_metered_out_bytes`; the stats line carries both
+(`leaves_in_bytes`, `leaves_out_bytes`).
+
+**The door.** The station reads the bflow station's funded-state feed
+and judges each neighbor on its one channel, never on the payer's other
+channels, as the router's door judges a channel sender
+([bflow-seam.md](bflow-seam.md#channel-senders-the-door)):
+
+| The channel in the feed | Verdict | The station |
+|---|---|---|
+| funded | pass | carries |
+| throttled (lapsed) | slow | the feed's bucket, one for each neighbor, both ways |
+| dropped, not listed, or listed under another payer or schema | stop | refuses (`transit_refused_unfunded`) |
+| no fresh feed | slow | an outage never newly stops a neighbor |
+| no fresh feed, stopped before | stop | staleness never lifts a stop |
+
+A stop the bflow station escalated holds until the neighbor commits more
+than it had at the stop (a new payment, or a new channel): a spend
+estimate that decays while the neighbor is quiet never lifts it.
+
+The door is asked for the neighbor a hop carrier came from, as it is
+taken, and for the neighbor it goes to, before the origin's stamp is used
+here. A neighbor pays for its carriage both ways, so one that is stopped
+neither sends through the station nor is sent to; the others go on. A
+slowed neighbor's bucket that is empty refuses the carrier
+(`transit_refused_slow`). Its channel's lapse and stop are the bflow
+station's: a prepay neighbor whose payment falls behind its meter lapses
+(the contract's `lapse_action`), and after `max_unsettled_periods`
+periods in lapse is escalated to `delinquency_action` (bflow-station
+`escalations`).
+
+A neighbor's channel is billed for what the station sends it as well as
+for what it sends: a funded neighbor that sends another neighbor more
+than that neighbor paid for drives the receiver's channel into lapse,
+and then a stop, though the receiver sent nothing. The station has no
+receiver-side protection yet (no per-receiver cap, no receiver consent);
+a neighbor that only receives should hold headroom for what others may
+send it, and an operator watches `transit_metered_out_bytes` per link.
+
 ## The configuration file
 
 `bgw-site -config FILE`. JSON; an unknown field is refused. Paths are taken
@@ -574,7 +645,7 @@ from the file's own directory.
 | `min_value` | `1` | least face value of a stamp, in satoshis |
 | `max_age` | `144` | how many blocks below the tip a sheet may lie; 0 is any. At start the record of stamps used forgets stamps older than this, so it stays bounded; with 0 it is never pruned |
 | `networks` | required | 1 to 64 networks; none with `transit` |
-| `transit` | none | runs this host as a transit station and no network: `topic` and `topic_proof` (the transit topic, owned by the home's identity), `home`, `state`, `listen` (where neighbors open hop links), `neighbors` (1 to 64: `key`; `address` where the station opens the link itself, to another station; `reach`, the gateways beyond that neighbor), and `period`, `retry`, `probe` as under `link`. Not with `plane`, `meter` or `interest` ([Transit](#transit)) |
+| `transit` | none | runs this host as a transit station and no network: `topic` and `topic_proof` (the transit topic, owned by the home's identity), `home`, `state`, `listen` (where neighbors open hop links), `neighbors` (1 to 64: `key`; `address` where the station opens the link itself, to another station; `reach`, the gateways beyond that neighbor; `channel`, the channel id the neighbor pays on, with `funded`; `networks`, the topics of the networks carried for the neighbor, at least one each with `meter`), and `period`, `retry`, `probe` as under `link`. `meter` (`listen`, a loopback address; `period`; `ring`, as the top-level `meter`) meters what it carries; `funded` (`feed`, the bflow station's `/v1/funded` at a loopback address, or a file; `poll`, default `1s`, at most `1m`; `credit_window_ms` and `throttle` as the router's funded rule) gates each neighbor on its channel and needs `meter` and a `channel` for every neighbor. Not with the top-level `plane`, `meter` or `interest` ([Transit](#transit), [Transit paid](#transit-paid)) |
 | `plane.deliver` | none | one delivery listener for the whole gateway: each record goes to the network whose `plane.topic` (or `topic`) it names, or whose control topic it names. For a plane that brings every topic down one connection |
 | `plane.max_connections` | `256` | connections held at the gateway's `plane.deliver`, 1 to 4096, with the same share for one source as a network's own |
 | `meter.listen` | none | the link meter's loopback address (an IP literal and a port): what each link carried, both ways, per network, as bflow `flow5-v1` leaves ([bflow-seam.md](bflow-seam.md#the-link-meter-flow5-v1)) |
