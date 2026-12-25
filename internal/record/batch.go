@@ -373,38 +373,47 @@ func IsBatch(b []byte) (version byte, ok bool) {
 // without decoding it. It is for a record DecodeBatch has accepted: on any
 // other bytes it returns an error or fields that mean nothing.
 func Peek(b []byte) (publisher [PublisherSize]byte, sheetKey [SheetKeySize]byte, err error) {
+	publisher, _, sheetKey, err = PeekNetwork(b)
+	return publisher, sheetKey, err
+}
+
+// PeekNetwork is Peek with the record's network (its TopicID), which a
+// transit station meters by.
+func PeekNetwork(b []byte) (publisher [PublisherSize]byte, network [NetworkSize]byte, sheetKey [SheetKeySize]byte, err error) {
 	bad := fmt.Errorf("%w: not a version 2 record", ErrShape)
 	if v, ok := IsBatch(b); !ok || v != 2 {
-		return publisher, sheetKey, bad
+		return publisher, network, sheetKey, bad
 	}
 	off := mapHead(b) + len(batchPrefix) + 1
 	// Keys 1 to 4 follow in order: each is one key byte, then its value.
 	for k := byte(K2Publisher); k <= K2SheetKey; k++ {
 		if off >= len(b) || b[off] != k {
-			return publisher, sheetKey, bad
+			return publisher, network, sheetKey, bad
 		}
 		major, arg, next, herr := head(b, off+1)
 		if herr != nil {
-			return publisher, sheetKey, bad
+			return publisher, network, sheetKey, bad
 		}
 		end := next
 		if major == 2 {
 			if arg > uint64(len(b)-next) {
-				return publisher, sheetKey, bad
+				return publisher, network, sheetKey, bad
 			}
 			end = next + int(arg)
 		} else if major != 0 {
-			return publisher, sheetKey, bad
+			return publisher, network, sheetKey, bad
 		}
 		switch {
 		case k == K2Publisher && end-next == PublisherSize:
 			copy(publisher[:], b[next:end])
+		case k == K2Network && end-next == NetworkSize:
+			copy(network[:], b[next:end])
 		case k == K2SheetKey && end-next == SheetKeySize:
 			copy(sheetKey[:], b[next:end])
-		case k == K2Publisher || k == K2SheetKey:
-			return publisher, sheetKey, bad
+		case k == K2Publisher || k == K2Network || k == K2SheetKey:
+			return publisher, network, sheetKey, bad
 		}
 		off = end
 	}
-	return publisher, sheetKey, nil
+	return publisher, network, sheetKey, nil
 }

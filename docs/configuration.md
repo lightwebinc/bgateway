@@ -551,7 +551,15 @@ transit stations its `transit` list names, with the hop limit `hop_limit`
 as a transit station instead: it takes hop carriers from its neighbors,
 checks them and the origin's carrier inside, and sends them on. `-stats`
 writes its counters as one JSON line:
-[site.md](site.md#transit).
+[site.md](site.md#transit). With `transit.meter` and `transit.funded` the
+station meters what it carries per neighbor and network and gates each
+neighbor on its channel with it, read from its bflow station's
+funded-state feed. With `transit.meter` each neighbor names `networks`,
+the topics of the networks its channel bills; a carrier on a network not
+named for both its neighbors is refused before it is metered, and the
+networks named may need at most 2,048 meter links in all (two per
+neighbor and network):
+[site.md](site.md#transit-paid).
 
 Each network of a gateway that several tenants share is held to bounds of
 its own (`bounds.queue`, `bounds.checks`, `bounds.deliver_queue`,

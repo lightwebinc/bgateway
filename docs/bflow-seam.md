@@ -399,6 +399,22 @@ lapsed (slowed), delinquent (stopped), paid again (resumed), and an outage
 held for the credit window and then slowed, and a hold of several windows
 (`TestChannelJudgeStaleWindows`).
 
+## A transit station's channels
+
+A transit station (`bgw-site` with a `transit` block) meters each directed
+link it carries on, per network, with the link meter's tap and leaf
+(`flow5-v1`, link ids `LinkID(network, from, to)`), and gates each
+neighbor on the one channel the neighbor pays it on, read from the
+`channels` member of its bflow station's feed (`bflow-station` `http`)
+for a channel of schema `flow5-v1` whose payer is the neighbor's key. The
+verdicts are the door's above; the station asks for both the neighbor a
+batch came from and the one it goes to. It carries only the networks
+each neighbor's `networks` names, so every link it meters is on a
+network a contract bills, and it takes links only for verified carriers. `bflow-station` feeds each
+channel with a neighbor from that neighbor's `meter` (`flow5-tap:` and the
+station's tap URL), so one tap serves every neighbor and each channel
+keeps only its contract's link ids: [site.md](site.md#transit-paid).
+
 ## Running it over loopback
 
 `bgw-pub -deliver` writes each submission as the delivery record the plane
