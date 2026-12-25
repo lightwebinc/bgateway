@@ -2606,3 +2606,74 @@ Findings:
   `funded` 7 s after the stop with no payment, its spend estimate decayed
   (the first run of this section). bflow now holds an escalated stop until
   a commitment above the one held at the escalation.
+
+## 25. The cost of a batch at a transit station, against a direct link (2026-12-25)
+
+Program 39 S7 item 3, the measurement that forwarding with proof (#78)
+left. Gateways a and b on one underlay bridge, on one development host in
+network namespaces (`TestNetnsTransitCost`, `BGW_NETNS=1 BGW_COST=1`;
+`BGW_COST_RATE`, `BGW_COST_SECONDS`, `BGW_COST_SIZE` set the load,
+`BGW_MEASURE_OUT` keeps the tables). The same load twice: first over a
+link of their own (route locators name each other), then with routes that
+name only via locators, through the transit station t. Each phase has
+homes of its own, so both start with the same stamps. The load is 5,000
+pings of 1,000 bytes from a's host to b's, asked at 500 a second; ping sent
+them at 133 a second (direct) and 120 (transit), 0% loss in both. CPU is
+each `bgw-site` process's user and system time from `/proc/<pid>/stat`,
+divided by the batches carried both ways in the window: `link_forwarded`
+at a and b on the direct link, `transit_forwarded` at t.
+
+| Phase | Batches, both ways | a, CPU a batch | b, CPU a batch | t, CPU a batch | All, CPU a batch | Round trip, mean |
+|---|---|---|---|---|---|---|
+| direct | 6,768 | 1.17 ms | 1.13 ms | none | 2.30 ms | 14.1 ms |
+| through t | 8,066 | 2.15 ms | 2.11 ms | 2.93 ms | 7.19 ms | 25.5 ms |
+
+Two earlier runs of the same test gave the same shape (direct 1.16 and
+1.14 ms an end; through t 2.19 and 2.15 ms an end, 2.90 ms at t).
+
+USE (32 cores; before and after are 5 s quiet windows around the load):
+
+| Phase | Resource | Before | During | After |
+|---|---|---|---|---|
+| direct | CPU, `bgw-site` a; b | 0.2%; 0.2% of one core | 21.1%; 20.3% | 0.1%; 0.1% |
+| direct | CPU, host: all cores; busiest core | 6.5%; 15.7% | 8.6%; 14.6% | 7.1%; 15.7% |
+| direct | CPU saturation: load average (1 min); involuntary switches of a and b | 2.93; 0, 0 | 2.72; 0, 0 | 2.66; 0, 0 |
+| direct | Memory, resident a; b | 31.6; 32.2 MB | 30.2; 31.0 MB | 30.2; 30.9 MB |
+| direct | NIC `up0`, every namespace: errors; drops | 0; 0 | 0; 0 | 0; 0 |
+| direct | TCP: retransmitted segments; listen drops | 0; 0 | 0; 0 | 0; 0 |
+| direct | Queues: `out_queue_full`, `in_queue_full`, `stamp_waits`, `check_waits` | 0 | 0 | 0 |
+| through t | CPU, `bgw-site` a; b; t | 0.4%; 0.2%; 0.0% | 41.7%; 40.8%; 56.7% | 0.1%; 0.3%; 0.1% |
+| through t | CPU, host: all cores; busiest core | 7.8%; 20.0% | 12.6%; 19.5% | 8.0%; 20.7% |
+| through t | CPU saturation: load average (1 min); involuntary switches of a, b, t | 2.55; 0, 0, 0 | 4.87; 0, 0, 0 | 4.35; 0, 0, 0 |
+| through t | Memory, resident a; b; t | 31.0; 34.5; 24.4 MB | 37.2; 36.9; 43.4 MB | 37.3; 36.9; 43.4 MB |
+| through t | NIC `up0`, every namespace: errors; drops | 0; 0 | 0; 0 | 0; 0 |
+| through t | TCP: retransmitted segments; listen drops | 0; 0 | 16; 0 | 0; 0 |
+| through t | Queues at t: `transit_queue_full`, `transit_send_errors`, `hop_send_errs`; at a and b as above | 0 | 0 | 0 |
+
+Nothing was saturated: no process was switched out involuntarily, no
+queue filled, no NIC counted an error or a drop, and the busiest core
+stayed near 20%. The limit of the load was ping's own sending rate, not
+the gateways. Through t the round trip rose from 14.1 to 25.5 ms on
+the mean, one more hop with its check each way.
+
+Findings:
+
+- A batch costs t 2.9 ms of CPU, 2.5 times what one end of a direct link
+  pays (1.15 ms). t checks the hop carrier below it and the origin's stamp
+  and signature, then signs a hop carrier of its own on a stamp of its
+  own.
+- Each end pays about twice as much on the transit path as on a direct
+  link (2.1 against 1.15 ms): the sender makes the origin's carrier and a
+  hop carrier, on two stamps (a spent about two stamps a batch), and the
+  receiver checks both.
+- All told a batch through one station costs 3.1 times a direct one (7.2
+  against 2.3 ms), and two stamps more. At 2.9 ms a batch, one core of a
+  station forwards about 340 batches a second; whether its work spreads
+  over more cores was not measured.
+- t held 19 MB more while it carried (two hop links, 17 sheets kept).
+- The 16 TCP retransmissions through t, against none direct, were on the
+  namespaces' veth bridge with no loss configured; not followed up.
+
+Not measured: lab hosts, rates above what ping sends (section 20's tools
+reach them), batches of more than one or two packets (the load filled a
+batch with 1.2 packets on the mean), a station with more neighbors.
