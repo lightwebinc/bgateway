@@ -2563,33 +2563,35 @@ gateway pays t on a prepay `flow5-v1` channel of its own (period 5 s,
 throttle, `delinquency_action` suspend), settled on bflow's synthetic lab
 chain. t's bflow station reads t's link meter and serves the feed t's door
 reads every 500 ms. Each payer reads t's tap too: a gateway does not meter
-its hop links yet. bflow with the R249 rule: an escalated stop holds until
-a new commitment.
+its hop links yet. bflow with the R249 rule (an escalated prepay stop
+holds until a new commitment); t carries only the network each
+neighbor's `networks` names and takes meter links only for verified
+carriers.
 
 | Phase | What happened |
 |---|---|
 | before | all three channels funded; 20 s of a to b (40 pings of 1,000 bytes a round) and b to c (5 a round) |
 | a stops paying | a's payer is stopped; a keeps sending |
-| slow | 44.7 s later a's channel lapsed (its prepaid headroom, three periods of spend, ran out): `throttled` in the feed, t's door slowed a (130 carriers over its bucket, `transit_refused_slow`) |
-| stop | 56.1 s after the payer stopped, two periods in lapse, the bflow station escalated a's channel to `dropped`: t refused a both ways (60 in the run, `transit_refused_unfunded`); no ping from a to b or from c to a crossed |
+| slow | 44.7 s later a's channel lapsed (its prepaid headroom, three periods of spend, ran out): `throttled` in the feed, t's door slowed a (151 carriers over its bucket, `transit_refused_slow`) |
+| stop | 55.9 s after the payer stopped, two periods in lapse, the bflow station escalated a's channel to `dropped`: t refused a both ways (52 in the run, `transit_refused_unfunded`); no ping from a to b or from c to a crossed |
 | quiet | 20 s with a quiet: its spend estimate decayed, and a stayed `dropped` |
-| pays again | a's payer restarted from its state file and committed above the best held at the stop (7,900 sat against 3,750): `funded` 17.7 s later, and a crossed again |
+| pays again | a's payer restarted from its state file and committed above the best held at the stop (above the best held at the stop): `funded` 16.6 s later, and a crossed again |
 | the others | b to c and c to b crossed throughout (38 of 40 or better in each check); b and c stayed funded and settled their legs on the lab chain (SPV verified to depth 1) |
-| the meter | at the end the leaves of t's tap held 3,021 carriers and 4,463,238 bytes in and the same out, equal to `transit_metered_in`, `transit_metered_in_bytes` and their `out` pair |
+| the meter | at the end the leaves of t's tap held 3,007 carriers and 4,443,520 bytes in and the same out, equal to `transit_metered_in`, `transit_metered_in_bytes` and their `out` pair |
 
 USE at t (32 cores; CPU from `/proc/<pid>/stat`, deltas over each phase).
-bflow's own test suite ran on the host at the same time, which is the load
-average below; t was not short of CPU.
+The host was otherwise quiet (load average 3 to 6.5 on 32 cores); t was
+not short of CPU.
 
 | Resource | Before (45 s to the slow) | Slow (11 s) | Stopped and quiet (27 s) | Paying again (20 s) |
 |---|---|---|---|---|
-| CPU, `bgw-site` t | 13.2% of one core | 4.8% | 3.1% | 1.0% |
-| CPU, `bflow-station` | 1.6% | 2.9% | 2.5% | 4.0% |
-| CPU saturation | load average 12 to 32 on 32 cores (the concurrent tests); t's involuntary switches flat at 27 | same | same | same |
-| Memory, `bgw-site` t | 29.2 to 33.1 MB resident | 33.2 MB | 33.5 MB | 33.8 MB |
+| CPU, `bgw-site` t | 12.6% of one core | 4.1% | 2.5% | 0.8% |
+| CPU, `bflow-station` | 1.6% | 2.0% | 1.7% | 3.0% |
+| CPU saturation | load average 3 to 6.5 on 32 cores; t's involuntary switches flat at 15 | same | same | same |
+| Memory, `bgw-site` t | 28.9 to 34.1 MB resident | 33.7 MB | 34.2 MB | 35.0 MB |
 | NIC t `up0` | about 100 KB/s each way; 0 errors, 0 drops | 0, 0 | 0, 0 | 0, 0 |
-| TCP at t | Recv-Q and Send-Q 0; 4 retransmitted segments in the whole run, 0 listen or backlog drops | same | same | same |
-| Station queues | `transit_queue_full` 0, `transit_send_errors` 0 | 0 | 0 | 0 |
+| TCP at t | Recv-Q and Send-Q 0; 2 retransmitted segments in the run (4 host-wide at the end), 0 listen or backlog drops | same | same | same |
+| Station queues | `transit_queue_full` 0, `transit_send_errors` 0, `transit_refused_network` 0, `transit_refused_unmetered` 0 | 0 | 0 | 0 |
 
 Nothing was saturated; the door and the meter add no measurable cost at
 these rates. Not measured: rate (sections 20 and 22 do), a gateway's own
