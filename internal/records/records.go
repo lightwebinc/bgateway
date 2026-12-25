@@ -148,6 +148,10 @@ type Config struct {
 	// no peering is in force here, and every route by peering waits. It is
 	// called with the records locked and must not wait.
 	Theirs func(peer [32]byte) *vrec.Peering
+	// Evidence checks a grant by evidence kind 2 or 3 (bvpc evidence). nil,
+	// or a checker with no validator, refuses every such grant: its
+	// routes wait and it gives its member nothing in the table.
+	Evidence vrec.GrantVerifier
 	// PeerOf, when set, makes this the records of a network this gateway
 	// only peers with: Network is that network, and the one record kept is
 	// its owner's peering record about *PeerOf. Nothing else is checked or
@@ -295,7 +299,8 @@ func (s *Source) held(n vrec.Name) *vrec.Held {
 
 // state is what vrec's check is given. The caller holds mu.
 func (s *Source) state(now time.Time) *vrec.State {
-	return &vrec.State{Network: s.cfg.Network, Owner: s.owner, Now: now, Held: s.held, Grants: s.grants, Peerings: s.bothSides()}
+	return &vrec.State{Network: s.cfg.Network, Owner: s.owner, Now: now, Held: s.held, Grants: s.grants, Peerings: s.bothSides(),
+		Evidence: s.cfg.Evidence}
 }
 
 // isRoute reports whether a proof carries a route record, unchecked: the
@@ -544,6 +549,12 @@ func (s *Source) rebuild() {
 		switch r := k.rec.(type) {
 		case *vrec.Grant:
 			g.grants++
+			if r.Evidence != vrec.EvidenceGrant && (st.Evidence == nil || st.Evidence.VerifyGrant(r, now) != nil) {
+				// Evidence kind 2 or 3 that does not check: the grant
+				// gives nothing, and its routes wait (vrec.Authorized).
+				g.unchecked++
+				continue
+			}
 			gs = append(gs, r)
 			hashes = append(hashes, k.Hash)
 		case *vrec.Route:

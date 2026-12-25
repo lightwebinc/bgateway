@@ -190,7 +190,10 @@ func New(t *grants.Table, self [33]byte, seed uint64, now time.Time) (*Table, er
 // whose peering is not among ps is left out. Nothing ends the table as a
 // whole: each grant, each route and each peering ends at its own expiry. A
 // gateway the records grant nothing gets a table that carries nothing, for
-// a grant may still come; Member says which it is.
+// a grant may still come; Member says which it is. A grant by evidence
+// kind 2 or 3 in gs is one whose evidence the caller's checker accepted:
+// it gives what an owner's grant gives, but never a border's part in a
+// peering, which needs kind 1.
 func FromRecords(gs []*vrec.Grant, rs []*vrec.Route, ps []Peering, self [33]byte, seed uint64) *Table {
 	t := &grants.Table{Expiry: math.MaxUint64}
 	border := map[[33]byte]uint64{}
@@ -202,7 +205,10 @@ func FromRecords(gs []*vrec.Grant, rs []*vrec.Route, ps []Peering, self [33]byte
 		return out
 	}
 	for _, g := range gs {
-		role := g.Role
+		role, ev := g.Role, g.Evidence
+		if ev == vrec.EvidenceAttestation || ev == vrec.EvidenceOrigin {
+			ev = grants.EvidenceGrant // checked by the caller: authority as the owner's word
+		}
 		if role == vrec.RoleBorder {
 			role = grants.RoleGateway
 			if g.Evidence == vrec.EvidenceGrant {
@@ -210,7 +216,7 @@ func FromRecords(gs []*vrec.Grant, rs []*vrec.Route, ps []Peering, self [33]byte
 			}
 		}
 		t.Grants = append(t.Grants, grants.Grant{Network: g.Network, Member: g.Member, Prefixes: prefixes(g.Prefixes), Role: role,
-			Evidence: g.Evidence, Expiry: g.Expiry, Sequence: g.Sequence})
+			Evidence: ev, Expiry: g.Expiry, Sequence: g.Sequence})
 	}
 	for _, r := range rs {
 		ls := make([]grants.Locator, len(r.Locators))
