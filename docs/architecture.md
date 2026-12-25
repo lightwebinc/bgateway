@@ -7,9 +7,10 @@ whose consumer elected the topic; each router checks the batch and emits
 its inner packets. A router keeps one piece of state across a restart: the
 record of stamps used. Everything else it holds is a bounded cache.
 
-bgateway is a research prototype. Its sheets are minted on a regtest chain
-you run; it has no mainnet or testnet path
-([Supported networks](#supported-networks)).
+bgateway is private and experimental. Its sheets are minted on a regtest
+chain you run; it has no mainnet or testnet path for packets
+([Supported networks](#supported-networks)). The site gateway, the link
+and transit have pages of their own ([site.md](site.md), [link.md](link.md)).
 
 ## Components
 
@@ -18,7 +19,7 @@ you run; it has no mainnet or testnet path
 | `bgw-router` | The router: reads BRC-149 delivery records from a TCP listener or a file, checks each batch, applies policy B, rewrites and emits; serves Prometheus text and the bflow usage tap, and reads bflow's funded-state feed | `cmd/bgw-router` over `internal/fabric`, `internal/park`, `internal/treesource`, `internal/policy`, `internal/emit` |
 | `bgw-pub` | The publisher: synthetic IPv6/UDP, pcap or TUN packets, batched under the batch window, one carrier per batch on a stamp of the home's sheets, written as BRC-149 submission records to a plane ingress; optionally serves its own sheets over HTTP. `bgw-pub chain` funds the home, mints and keeps the sheets, registers certified addresses and exports the headers a router trusts | `internal/pubsink` (publisher, batcher, packet sources, sheet store), `internal/fabric`, `internal/realtree` (the home) |
 | `bgw-link` | One end of a unicast link: sealed batches of IP packets on stamps, checked from headers ([link.md](link.md)) | `internal/link`, `internal/record`, `internal/seal`, `internal/stamp`, `internal/realtree` |
-| `bgw-site` | A site gateway: one VRF per network, TUN and 802.1Q attachments, routes from the owner's signed static file, each packet to the gateway that holds its route over a sealed link or to the network's topic, a source check at both doors ([site.md](site.md)) | `cmd/bgw-site` over `internal/grants`, `internal/fwd`, `internal/attach`, `internal/site`, `internal/link`, `internal/fabric` |
+| `bgw-site` | A site gateway: one VRF per network, TUN and 802.1Q attachments, routes from the owner's signed static file or from records, each packet to the gateway that holds its route over a sealed link or to the network's topic, a source check at both doors ([site.md](site.md)) | `cmd/bgw-site` over `internal/grants`, `internal/fwd`, `internal/attach`, `internal/site`, `internal/link`, `internal/fabric` |
 | `bgw-dissect` | A capture of a consumer's BEEF lane taken apart layer by layer: outer TCP/IP, the BRC-149 records, the BEEF, the carrier transaction, the batch record and the inner packets; it decodes and checks nothing | `cmd/bgw-dissect` over `internal/carrier`, `internal/record` |
 | `bgw-bench` | The router end to end on one host: a publisher process writing delivery records over loopback into a router stage, swept over ECDSA backends, batch shapes and core counts | `cmd/bgw-bench` |
 
@@ -406,7 +407,7 @@ grant ([site.md](site.md#transit)).
 
 ## What comes from bcommon
 
-bgateway builds on bcommon v0.68.0 (`github.com/lightwebinc/bcommon`, the
+bgateway builds on bcommon v0.69.0 (`github.com/lightwebinc/bcommon`, the
 overlay applications' common library) for what the two share:
 
 | From bcommon | Used for |
@@ -430,7 +431,7 @@ BEEF guard a fetched sheet is walked with before go-sdk parses it
 (`internal/treesource`), and the whole-header reads and the headers
 export, because a certificate binds the whole header byte for byte.
 
-go-sdk is pinned at exactly v1.7.11, the version bcommon v0.68.0 requires.
+go-sdk is pinned at exactly v1.7.11, the version bcommon v0.69.0 requires.
 
 ## Package map
 
@@ -452,10 +453,12 @@ go-sdk is pinned at exactly v1.7.11, the version bcommon v0.68.0 requires.
 | `internal/realtree` | The home on a regtest chain you run: wallet, pool, sheets, registration, lock, funding, minting through `producer.Payer`, the stamp source that never hands a stamp out twice, and the headers export |
 | `internal/link`, `internal/seal` | The unicast link and its sealing ([link.md](link.md)) |
 | `internal/grants`, `internal/fwd`, `internal/attach`, `internal/site` | The site gateway: the signed static file, the forwarding table, the VRF and its attachments, one network at a gateway ([site.md](site.md)) |
+| `internal/records`, `internal/members` | A network's grants and routes read as signed records (bvpc `vrec`), and who is a member, from the group the network record names ([site.md](site.md#records)) |
+| `internal/chain`, `internal/announce`, `internal/flowtap` | The site gateway's own headers, its signed topic interest, and its link meter ([site.md](site.md#the-gateways-headers), [bflow-seam.md](bflow-seam.md#the-link-meter-flow5-v1)) |
 | `internal/transit` | Hop links and the transit station: frames of an end-to-end link carried in hop carriers, checked and sent on ([site.md](site.md#transit)) |
 | `internal/lab` | A synthetic chain for tests and `bgw-bench`: header store, Merkle proofs, keys |
 | `internal/fakenode` | Tests only: a node and an arcade in process, mining real headers over real Merkle trees |
 | `internal/docscheck` | Tests only: every `bench/` file the documents cite exists and is not gitignored |
-| `cmd/*` | The five commands above |
+| `cmd/*` | The six commands above |
 | `bench/` | `bench/run.sh` (every benchmark and the end-to-end loop), `bench/summarize.py`, the GoBDK comparison module `bench/gobdkraw/`, and the recorded runs the documents cite in `bench/results/` |
 | `scripts/` | `docker-smoke.sh` (the image's commands), `gen-third-party-licenses.py` (`LICENSE-THIRD-PARTY`) |

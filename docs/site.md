@@ -1601,7 +1601,7 @@ whose evidence the checker refused: they give nothing.
 | A network on records holds at most 8,192 record names, and never forgets one | no rule makes a floor safe to forget ([What is kept on disk](#what-is-kept-on-disk)); past the bound a new name is refused |
 | A host that never answers delays each round of asking by up to 30 s | every host is asked at once, but the answers are taken in the order the hosts are named, so the hosts after a stalled one wait for its time to run out. Nothing is lost, and expiry does not wait |
 | A station holds 1,024 sheets, and at most 64 MiB of them, of each neighbor's bringing | a neighbor pushes out only its own. A station's neighbors are fixed at start, so its shelves and queues are bounded by their number; an origin whose sheet was pushed out sends it again on its next stream; a carrier before its sheet is refused (`transit_refused_sheet`) |
-| A transit station has no network and no meter | its counters are one JSON line, `transit_*` and `hop_*`; settlement between neighbors is not built |
+| A transit station has no network | its counters are one JSON line, `transit_*` and `hop_*`; it meters and is paid only with `meter` and `funded`, each neighbor paying the station ([Transit paid](#transit-paid)); settlement between neighbors is not built |
 | A link past the meter's bound is not made | with `meter.listen`, a gateway a new table names gets no link when the meter already holds its most (`link_errors`) |
 | A network that cannot be attached at start ends the gateway | only files that do not check are skipped; a device, VRF or listener that cannot be opened is an error for the whole start |
 | Topic traffic does not cross a border | only unicast crosses between peered networks; a group stays in its network |

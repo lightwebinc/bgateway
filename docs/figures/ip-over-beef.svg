@@ -81,5 +81,5 @@
   <text class="s" x="844" y="204">out to a TUN</text>
   <text class="s" x="844" y="221">or over UDP</text>
 
-  <text class="lab" x="24" y="390">A research prototype: the sheets are minted on a regtest chain you run. No mainnet or testnet use.</text>
+  <text class="lab" x="24" y="390">Private and experimental: sheets are minted on a regtest chain you run. No packet has been carried on mainnet or testnet.</text>
 </svg>

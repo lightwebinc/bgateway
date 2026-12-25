@@ -17,7 +17,9 @@ postage economics, section 20 the site gateway at a steady rate and its
 shared delivery listener, section 21 a channel sender on the lab chain,
 section 22 the site gateway's memory and send path on loopback, and
 section 23 the virtual network (records, sealed topic, locators, tenants,
-peering) between three lab hosts.
+peering) between three lab hosts, section 24 transit paid in network
+namespaces, and section 25 the cost of a batch at a transit station
+against a direct link.
 
 
 Measured: 2026-09-28. The first pass ran from 17:10 to 18:19 UTC. After
