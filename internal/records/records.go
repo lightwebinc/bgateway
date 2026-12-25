@@ -152,6 +152,11 @@ type Config struct {
 	// or a checker with no validator, refuses every such grant: its
 	// routes wait and it gives its member nothing in the table.
 	Evidence vrec.GrantVerifier
+	// EvidenceTTL is how long the checker's acceptance of a grant's
+	// evidence is used before the checker is asked again: a revoked
+	// certificate takes the grant out of the table within it. Zero is
+	// DefaultEvidenceTTL.
+	EvidenceTTL time.Duration
 	// PeerOf, when set, makes this the records of a network this gateway
 	// only peers with: Network is that network, and the one record kept is
 	// its owner's peering record about *PeerOf. Nothing else is checked or
@@ -217,6 +222,13 @@ type Source struct {
 	onPeerings func()
 	stale      atomic.Bool
 	saidClash  string
+	// verdicts are the checker's answers on the evidence of the grants by
+	// kind 2 or 3 held, evDue when the soonest is to be asked again, and
+	// evMiss that a check met a grant with no answer yet (evidence.go).
+	verdicts map[[32]byte]verdict
+	evDue    time.Time
+	evMiss   atomic.Bool
+	unasked  bool // the last check met a grant with no verdict (mu)
 
 	stats stats
 }
@@ -258,7 +270,7 @@ func New(cfg Config) (*Source, error) {
 		cfg.Logf = func(string, ...any) {}
 	}
 	s := &Source{cfg: cfg, names: map[vrec.Name]*kept{}, grants: map[vrec.Name]*vrec.Grant{}, peerings: map[vrec.Name]*vrec.Peering{},
-		wake: make(chan struct{}, 1), cl: cfg.Client, unwritten: map[vrec.Name]struct{}{}, check: vrec.CheckCarrier,
+		wake: make(chan struct{}, 1), cl: cfg.Client, verdicts: map[[32]byte]verdict{}, unwritten: map[vrec.Name]struct{}{}, check: vrec.CheckCarrier,
 		ver: &postage.Verifier{Headers: cfg.Headers, Policy: postage.Policy{MinValue: cfg.MinValue}, MaxBytes: vrec.MaxProof}}
 	if s.cl == nil {
 		s.cl = &vlook.Client{Headers: cfg.Headers, MinValue: cfg.MinValue, Now: cfg.Now}
@@ -300,7 +312,7 @@ func (s *Source) held(n vrec.Name) *vrec.Held {
 // state is what vrec's check is given. The caller holds mu.
 func (s *Source) state(now time.Time) *vrec.State {
 	return &vrec.State{Network: s.cfg.Network, Owner: s.owner, Now: now, Held: s.held, Grants: s.grants, Peerings: s.bothSides(),
-		Evidence: s.cfg.Evidence}
+		Evidence: s.verifier()}
 }
 
 // isRoute reports whether a proof carries a route record, unchecked: the
@@ -349,6 +361,7 @@ func (s *Source) take(ctx context.Context, proof []byte, from string) (changed b
 		s.stats.same[from].Add(1)
 		return false, "", false
 	}
+	s.unasked = false
 	c, err := s.check(ctx, s.ver, proof, s.state(now))
 	if err != nil {
 		var ref *vrec.Refusal
@@ -356,7 +369,11 @@ func (s *Source) take(ctx context.Context, proof []byte, from string) (changed b
 			s.stats.refuse(from, reasonError)
 			return false, reasonError, false
 		}
-		s.stats.refuse(from, ref.Reason)
+		if ref.Reason != vrec.ReasonEvidence || !s.unasked {
+			// A grant whose evidence was not asked about yet is not
+			// counted: the round asks, then tries the route again.
+			s.stats.refuse(from, ref.Reason)
+		}
 		if ref.Reason == vrec.ReasonDifferent {
 			s.conflict(proof, from)
 		}
@@ -537,6 +554,10 @@ func (s *Source) rebuild() {
 		s.next = next
 		s.nudge()
 	}
+	if due := s.pruneVerdicts(); !due.Equal(s.evDue) {
+		s.evDue = due
+		s.nudge()
+	}
 	st := s.state(now)
 	pairs, usable, pairHashes, clashes := s.pairs(st, now)
 	var netRec *vrec.Network
@@ -549,7 +570,7 @@ func (s *Source) rebuild() {
 		switch r := k.rec.(type) {
 		case *vrec.Grant:
 			g.grants++
-			if r.Evidence != vrec.EvidenceGrant && (st.Evidence == nil || st.Evidence.VerifyGrant(r, now) != nil) {
+			if r.Evidence != vrec.EvidenceGrant && (st.Evidence == nil || st.Evidence.VerifyGrant(r, now) != nil) { // the memo: no validator is asked here
 				// Evidence kind 2 or 3 that does not check: the grant
 				// gives nothing, and its routes wait (vrec.Authorized).
 				g.unchecked++
@@ -698,6 +719,15 @@ func (s *Source) Start(ctx context.Context) error {
 		s.take(ctx, p, FromDisk)
 	}
 	s.mu.Unlock()
+	// The evidence of the grants kept is checked with nothing locked, and
+	// the routes it held back are taken again.
+	if s.settle(ctx) {
+		s.mu.Lock()
+		for _, p := range proofs {
+			s.take(ctx, p, FromDisk)
+		}
+		s.mu.Unlock()
+	}
 	// Nothing is locked while the hosts are asked. The first table is
 	// built once, from all of them.
 	answered, errs := s.round(ctx, false)
@@ -807,7 +837,11 @@ func (s *Source) ask(ctx context.Context, h host) *answer {
 func (s *Source) round(ctx context.Context, build bool) (answered bool, errs []error) {
 	// The hosts are asked with nothing locked: a slow host holds no record
 	// of the topic back.
+	settled := s.settle(ctx)
 	s.mu.Lock()
+	if settled {
+		s.rebuild() // a verdict changed: a grant comes into or out of force
+	}
 	s.flush()
 	hosts := slices.Clone(s.hosts)
 	epoch := s.epoch
@@ -836,7 +870,7 @@ func (s *Source) round(ctx context.Context, build bool) (answered bool, errs []e
 			for _, p := range proofs {
 				ch, reason, notYet := s.take(ctx, p, FromHost)
 				changed = changed || ch
-				if !notYet || (reason != vrec.ReasonAuthority && reason != vrec.ReasonPeering) {
+				if !notYet || (reason != vrec.ReasonAuthority && reason != vrec.ReasonPeering && reason != vrec.ReasonEvidence) {
 					continue
 				}
 				if len(waiting) < maxWaiting {
@@ -853,6 +887,9 @@ func (s *Source) round(ctx context.Context, build bool) (answered bool, errs []e
 			s.mu.Unlock()
 		}
 	}
+	// Evidence first met in this round is checked with nothing locked,
+	// before the routes that waited for it are tried again.
+	s.settle(ctx)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	changed := false
@@ -925,6 +962,20 @@ func (s *Source) tick() {
 	}
 }
 
+// recheck is Run's part in evidence: when a check met a grant with no
+// verdict, or a verdict is due, the checker is asked with mu not held, and
+// a new table is built from what it said.
+func (s *Source) recheck(ctx context.Context) {
+	s.mu.Lock()
+	due := !s.evDue.IsZero() && !s.cfg.Now().Before(s.evDue)
+	s.mu.Unlock()
+	if !s.evMiss.Swap(false) && !due {
+		return
+	}
+	s.settle(ctx)
+	s.Expire()
+}
+
 // Run asks the hosts again every Every, and drops each record at its own
 // expiry, until ctx ends. The two do not wait for each other: the hosts are
 // asked on a goroutine of their own, so a host that is slow to answer
@@ -955,6 +1006,7 @@ func (s *Source) Run(ctx context.Context) {
 		if s.stale.Swap(false) {
 			s.Expire()
 		}
+		s.recheck(ctx)
 		// The next thing due: a record's expiry, or a table that was put
 		// off.
 		s.mu.Lock()
@@ -965,6 +1017,9 @@ func (s *Source) Run(ctx context.Context) {
 		}
 		if !s.due.IsZero() && (at.IsZero() || s.due.Before(at)) {
 			at = s.due
+		}
+		if !s.evDue.IsZero() && (at.IsZero() || s.evDue.Before(at)) {
+			at = s.evDue
 		}
 		s.mu.Unlock()
 		if !expiry.Stop() {
@@ -981,6 +1036,7 @@ func (s *Source) Run(ctx context.Context) {
 			return
 		case <-s.wake:
 		case <-expiry.C:
+			s.recheck(ctx)
 			s.Expire()
 		case <-tick.C:
 			s.tick()

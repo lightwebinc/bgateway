@@ -873,7 +873,17 @@ something else: a Routinator `update` and an rpki-client sync on a timer.
 |---|---|
 | accepted | the grant gives what an owner's grant gives; its member's routes are in force. A border's part in a peering still needs kind 1 |
 | refused, or no validator named | the grant gives nothing (`records_grants_unchecked`); its member's routes are refused (`evidence_rsc`) |
-| a validator did not answer | refused for now: the route is asked again at the next poll |
+| a validator did not answer | refused for now: the route waits, as one whose grant has not come yet, and the host's mark is held. The validators are asked again 5 s later and the route is taken then, at the next poll at the latest |
+
+The gateway asks the validators with no lock held, once per grant, and
+keeps each answer for itself: an acceptance for 10 minutes, a refusal for
+1 minute, a validator's silence for 5 s. A route is checked against the
+answer kept and never waits on a validator; a grant with no answer yet is
+asked about at once, and its routes wait. When an answer runs out the
+grant is asked again and a new table is built from what it says, with no
+record changed: a revoked certificate takes the member's prefixes out
+within 10 minutes. Until the new answer is in, the old one stands. A hung
+validator holds up the next poll, never the table or peering.
 
 Kind 3 is refused at every holder: no policy for it is read yet. The lab
 path (bvpc `test/rsc/holder.sh`) makes a lab trust anchor, syncs both
