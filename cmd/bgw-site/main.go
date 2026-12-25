@@ -61,6 +61,7 @@ import (
 	"github.com/lightwebinc/borg/hostclient"
 	"github.com/lightwebinc/borg/nodespend"
 	"github.com/lightwebinc/borg/reader"
+	"github.com/lightwebinc/bvpc/evidence"
 	"github.com/lightwebinc/bvpc/vrec"
 	"github.com/lightwebinc/shard-common/objfmt"
 
@@ -356,9 +357,47 @@ type config struct {
 		Period dur    `json:"period"`
 		Ring   int    `json:"ring"`
 	} `json:"meter"`
+	// Evidence names the RPKI validators that check a grant by evidence
+	// kind 2 or 3 (bvpc evidence), for every network on records. With
+	// none, every such grant is refused: its routes wait.
+	Evidence struct {
+		evidence.Settings
+		Timeout dur `json:"timeout"`
+		// Grace is how long an acceptance stands past its 10 minutes while
+		// the validators do not answer (records.DefaultEvidenceGrace).
+		Grace dur `json:"grace"`
+	} `json:"evidence"`
 	// book is where the gateway's networks find each other's peering
 	// records.
 	book peerBook
+	// checker is the one evidence checker of every network, and its
+	// verdict cache.
+	checker *evidence.Checker
+}
+
+// evidenceChecker is the checker of every network: one made from the
+// settings when loadConfig did not make one (a configuration built in a
+// test), never nil, so a network on records never runs without one.
+func (c *config) evidenceChecker() *evidence.Checker {
+	if c.checker == nil {
+		c.checker = c.Evidence.Checker()
+	}
+	return c.checker
+}
+
+// evidenceWarnings says what an operator should know of the validators
+// when a network reads records: none (every grant by kind 2 or 3 refused)
+// or one (two independent validators must agree in production).
+func evidenceWarnings(c *config) []string {
+	for i := range c.Networks {
+		if c.Networks[i].fromRecords() {
+			if w := c.Evidence.Warning(); w != "" {
+				return []string{"evidence: warning: " + w + " (validators: " + c.Evidence.Names() + ")"}
+			}
+			return nil
+		}
+	}
+	return nil
 }
 
 func readBounded(path string, limit int64) ([]byte, error) {
@@ -402,6 +441,23 @@ func loadConfig(path string) (*config, error) {
 	if c.Headers != "" {
 		abs(&c.Headers)
 	}
+	ev := &c.Evidence.Settings
+	for _, p := range []*string{&ev.Routinator, &ev.RoutinatorTALs, &ev.RoutinatorCache, &ev.RPKIClient, &ev.RPKIClientCache, &ev.WorkDir} {
+		abs(p)
+	}
+	for i := range ev.RPKIClientTALs {
+		abs(&ev.RPKIClientTALs[i])
+	}
+	if ev.Timeout = time.Duration(c.Evidence.Timeout); ev.Timeout < 0 {
+		return nil, errors.New(`"evidence.timeout" is negative`)
+	}
+	if c.Evidence.Grace < 0 {
+		return nil, errors.New(`"evidence.grace" is negative`)
+	}
+	if err := ev.Check(); err != nil {
+		return nil, fmt.Errorf(`"evidence": %w`, err)
+	}
+	c.checker = ev.Checker()
 	if len(c.Interest.Upstreams) > 0 {
 		if c.Interest.KeyFile == "" {
 			return nil, errors.New(`"interest.key_file" is required with "interest.upstreams": the interest is signed`)
@@ -988,7 +1044,7 @@ func prepare(ctx context.Context, c *config, n *network, tracker chain.Headers, 
 		r.src, err = records.New(records.Config{Network: topic.ID, OwnerProof: proof, Hosts: n.Records.Hosts, AllowOneHost: n.Records.AllowOneHost,
 			Headers: tracker, MinValue: minValue(c), Dir: filepath.Join(n.State, recordsDir), ReadOnly: check, Self: r.id,
 			Marker: filepath.Join(n.State, recordsMarker), ResetFloors: n.Records.ResetFloors,
-			Seed: binary.BigEndian.Uint64(seed[:]), Every: time.Duration(n.Records.Every),
+			Seed: binary.BigEndian.Uint64(seed[:]), Every: time.Duration(n.Records.Every), Evidence: c.evidenceChecker(), EvidenceGrace: time.Duration(c.Evidence.Grace),
 			Theirs: func(peer [32]byte) *vrec.Peering {
 				if w := watched[peer]; w != nil {
 					return w.Peering(self)
@@ -1408,7 +1464,7 @@ func serve(ctx context.Context, path string, check bool, stats time.Duration, me
 	if c.Transit != nil {
 		return serveStation(ctx, c, check, stats, stdout, stderr)
 	}
-	for _, w := range topicWarnings(c) {
+	for _, w := range append(topicWarnings(c), evidenceWarnings(c)...) {
 		_, _ = fmt.Fprintln(stderr, "bgw-site:", w)
 	}
 	tracker, follow, err := openHeaders(ctx, c)

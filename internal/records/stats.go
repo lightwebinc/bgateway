@@ -20,13 +20,14 @@ var Reasons = append(append([]string{}, vrec.Reasons...), reasonError, reasonFul
 // Gauges are the names of Snapshot that go up and down.
 var Gauges = []string{"records_generation", "records_last_answer", "records_names", "records_grants", "records_routes",
 	"records_routes_waiting", "records_routes_by_peering", "records_network", "records_peerings", "records_floors", "records_unwritten",
-	"records_peerings_in_force", "records_peerings_clash"}
+	"records_peerings_in_force", "records_peerings_clash", "records_grants_unchecked"}
 
 // gauges are the records held, by kind, as the last table was built.
 type gauges struct {
 	names, grants, routes, waiting, peeringRoutes, network, peerings uint64
 	floors                                                           uint64 // names held with no record in force: a floor alone
 	pairs, clashes                                                   uint64 // peerings in force both ways and acted on; and not acted on: the prefixes clash
+	unchecked                                                        uint64 // grants by evidence kind 2 or 3 whose evidence the checker refused
 }
 
 type stats struct {
@@ -97,6 +98,7 @@ func (s *Source) Snapshot() map[string]uint64 {
 	out["records_network"], out["records_peerings"] = g.network, g.peerings
 	out["records_floors"], out["records_unwritten"] = g.floors, st.unwritten.Load()
 	out["records_peerings_in_force"], out["records_peerings_clash"] = g.pairs, g.clashes
+	out["records_grants_unchecked"] = g.unchecked
 	out["records_skipped"] = st.skipped.Load()
 	return out
 }
