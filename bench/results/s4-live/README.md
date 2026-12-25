@@ -4,6 +4,8 @@ The raw of `docs/measurements.md` section 21, with lab addresses replaced by
 documentation addresses and paths by `HOMES`, `RUN` and `LAB`. Transactions
 are on the lab chain only.
 
+The recorded outputs (logs, `proposal.json`, `policy.json`) predate the wire rename and show the old names (`bgw-v1`); `run.sh` and `mkcontract.py` use the new ones (`gateway-v1`).
+
 | File | What |
 |---|---|
 | `run.sh` | the run: USE collectors, router, payee, agent, payer, `bgw-pub`, phases, close |
