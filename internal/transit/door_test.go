@@ -41,7 +41,7 @@ func TestDoorVerdicts(t *testing.T) {
 		{"throttled", a, "flow5-v1", "throttled", true, Slow},
 		{"dropped", a, "flow5-v1", "dropped", true, Stop},
 		{"another payer", other, "flow5-v1", "funded", true, Stop},
-		{"a router's channel", a, "bgw-v1", "funded", true, Stop},
+		{"a router's channel", a, "gateway-v1", "funded", true, Stop},
 		{"no channel named", a, "flow5-v1", "funded", false, Stop},
 	} {
 		f, err := policy.NewFunded(policy.FundedRule{}, 1500)

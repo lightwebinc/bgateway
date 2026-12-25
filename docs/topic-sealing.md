@@ -15,7 +15,7 @@ before this construction was built.
 
 | # | Fact | Where |
 |---|---|---|
-| A1 | Two sealing suites exist: suite 1 seals a link (`internal/seal/seal.go`), suite 2 the topic (`internal/seal/topic.go`). Suite 1's salt is `bgateway seal v1`; its key is one HKDF-Expand block over suite, both one-time keys, both identities and the network | `internal/record/batch.go:83-86`, `internal/seal/topic.go:28`, `internal/seal/seal.go:25`, `:28`, `:143`, `:148-155` |
+| A1 | Two sealing suites exist: suite 1 seals a link (`internal/seal/seal.go`), suite 2 the topic (`internal/seal/topic.go`). Suite 1's salt is `ip gateway seal v1`; its key is one HKDF-Expand block over suite, both one-time keys, both identities and the network | `internal/record/batch.go:83-86`, `internal/seal/topic.go:28`, `internal/seal/seal.go:25`, `:28`, `:143`, `:148-155` |
 | A2 | The cipher is AES-256-GCM with the standard 12-byte nonce and 16-byte tag | `internal/seal/seal.go:161-166`, `internal/record/batch.go:65` |
 | A3 | The nonce is 4 zero bytes, then `seq` as 8 bytes | `internal/seal/seal.go:187-191` |
 | A4 | The associated data is magic, publisher, network, payload type, suite, key reference. `seq` is not in it: it is the nonce | `internal/seal/seal.go:178-185` |
@@ -84,7 +84,7 @@ There is no chain. A sender draws a fresh secret for every period.
 ```text
 ctx(p)  = suite (1 byte, 0x02) | publisher (33) | network (32) | run id (16) | p (4)      86 bytes
 H(p)    = 32 bytes from the system's random source
-K(p)    = HKDF-Expand(PRK = H(p), info = "bgateway topic seal v1" | ctx(p), 32)
+K(p)    = HKDF-Expand(PRK = H(p), info = "ip gateway topic seal v1" | ctx(p), 32)
 ```
 
 | Name | What it is | Who ever holds it |
@@ -96,7 +96,7 @@ K(p)    = HKDF-Expand(PRK = H(p), info = "bgateway topic seal v1" | ctx(p), 32)
 
 | Point | Value |
 |---|---|
-| Label | ASCII, 22 bytes, no terminator: `bgateway topic seal v1` |
+| Label | ASCII, 24 bytes, no terminator: `ip gateway topic seal v1` |
 | `info` | always 108 bytes: the label, then `ctx` |
 | Expand | one block: `HMAC-SHA-256(PRK, info | 0x01)`. No Extract step: the PRK is 32 uniform bytes (RFC 5869 section 3.3) |
 | Run id | drawn apart from every `H`: 16 more random bytes. Nothing public is computed from a secret |
@@ -483,7 +483,7 @@ suite 1, built as follows:
 | The sender's one-time key `e` | scalar `0x11` repeated: `034f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa` |
 | The receiver's one-time key `r` (its offer) | scalar `0x22` repeated: `02466d7fcae563e5cb09a0d1870bb580344804617879a14949cf22285f1bae3f27` |
 | Shared point | ECDH on secp256k1 of `e` private and `r` public; `x` is its 32-byte x coordinate |
-| PRK | `HKDF-Extract(salt = "bgateway seal v1", input = x)`, which is `HMAC-SHA-256(key = salt, message = x)` |
+| PRK | `HKDF-Extract(salt = "ip gateway seal v1", input = x)`, which is `HMAC-SHA-256(key = salt, message = x)` |
 | `info` | `0x01 | e public | r public | S | R | N`, 165 bytes |
 | Suite 1 key | `HMAC-SHA-256(PRK, info | 0x01)`: `15c3a8766895154bfef8aab235ac0a8f37ed9496970e4ac1b4a6df7683a20cf1` |
 | Suite 1 key reference | `e public | first 16 bytes of SHA-256(r public)`: `034f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa4c98afd617dc61c12995e7cd96067f2c` |
@@ -611,7 +611,7 @@ Replacement text for the design documents in 1bsv-ops, row for row.
 | 8, row "A key taken later" | chain secrets and period keys are in memory only and destroyed behind; earlier periods stay closed | `\| A key taken later \| period secrets and keys are in memory only and destroyed behind. Memory taken at one moment opens nothing of a period that ended more than two periods earlier, and nothing of a period whose secret was not yet drawn \|` |
 | 9, Q7, answer | suite 2; the chain secret never leaves the sender; what is handed over is a key for one period derived from it; the handover is payload type 3, sealed under suite 1; ... | `suite 2; no chain: a fresh random secret for each period, handed over as payload type 3, sealed under suite 1; the receiver derives the period key from it with the sender's proven key; the code sits in bgateway \`internal/seal\` beside suite 1 and moves to bcommon with it by step S8` |
 | 9, Q9, answer | every member of another site that has a route record in force. A locator exists only in a route record... | `every member of another site that has a route record in force with a locator of the link transport. A locator exists only in a route record, and a route record names at least one prefix, so a member without one is linked to by nobody and receives no sealed topic traffic. A link is made on the grant and the route alone, so the sender asks the group before each handover` |
-| 11, row "The sealing suite, its derivation strings and key reference" | suite 2 (Q7) | `\| The sealing suite, its derivation string and key reference \| suite 2: \`bgateway topic seal v1\`; run id (16 bytes) and period (4 bytes) (Q7) \|` |
+| 11, row "The sealing suite, its derivation strings and key reference" | suite 2 (Q7) | `\| The sealing suite, its derivation string and key reference \| suite 2: \`ip gateway topic seal v1\`; run id (16 bytes) and period (4 bytes) (Q7) \|` |
 
 ### `docs/design/service/ip-over-beef.md` (document E)
 

@@ -28,7 +28,7 @@ import (
 const SuiteTopic byte = 2
 
 // TopicLabel opens the info of the period key's derivation.
-const TopicLabel = "bgateway topic seal v1"
+const TopicLabel = "ip gateway topic seal v1"
 
 // Sizes of suite 2.
 const (

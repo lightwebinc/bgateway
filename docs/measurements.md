@@ -2102,7 +2102,7 @@ SPV check and the USE table, with lab addresses and paths replaced.
 | Item | Value |
 |---|---|
 | Publisher | `bgw-pub -deliver` from its own home: 32 packets a second of 1,024 bytes in batches of 32, one stamp a batch; two sheets of 1,023 stamps of 1 sat minted for it from the lab wallet |
-| Channel | `bgw-v1`, bound mode, 10 s periods, `max_unsettled_periods` 2, `lapse_action` throttle, `delinquency_action` suspend, prepay cap 2,000 sat, deposit 15,000 sat a leg (labeled examples) |
+| Channel | `gateway-v1`, bound mode, 10 s periods, `max_unsettled_periods` 2, `lapse_action` throttle, `delinquency_action` suspend, prepay cap 2,000 sat, deposit 15,000 sat a leg (labeled examples) |
 | Payer | `bflow-payer` with the home's identity key, so the channel's payer key is the key of every batch; each leg funded from a BRC-100 lab wallet within a budget of three legs (48,300 sat); metered by the router's usage tap |
 | Payee | `bflow-payee` (a lab key) on the same tap; settles through the lab's broadcaster, reads the chain view, checks proofs against the host's header daemon (bheaderd) |
 | Agent | `bflow-agent`, verify-only, following the payee's tee; its feed is the router's `-funded-feed` (polled every second, credit window 10 s) |

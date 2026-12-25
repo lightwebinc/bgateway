@@ -569,7 +569,7 @@ func TestFundedKeptChannelsWindow(t *testing.T) {
 	}
 	t0 := time.Date(2026, 9, 28, 0, 0, 0, 0, time.UTC)
 	first := strings.Replace(feedDocFor(t0, 10_000, 1, 1, nil), `"payers":{}`,
-		fmt.Sprintf(`"channels":{%q:{"payer":%q,"schema":"bgw-v1","stale_windows":4,"state":"funded"}},"payers":{}`, ch, hexKey(pubA)), 1)
+		fmt.Sprintf(`"channels":{%q:{"payer":%q,"schema":"gateway-v1","stale_windows":4,"state":"funded"}},"payers":{}`, ch, hexKey(pubA)), 1)
 	fa, err := ParseFeed([]byte(first))
 	if err != nil {
 		t.Fatal(err)
@@ -582,7 +582,7 @@ func TestFundedKeptChannelsWindow(t *testing.T) {
 		if i > 0 {
 			b.WriteByte(',')
 		}
-		fmt.Fprintf(&b, `"%064x":{"payer":%q,"schema":"bgw-v1","state":"funded"}`, i, hexKey(pubA))
+		fmt.Fprintf(&b, `"%064x":{"payer":%q,"schema":"gateway-v1","state":"funded"}`, i, hexKey(pubA))
 	}
 	t1 := t0.Add(time.Second)
 	over := strings.Replace(feedDocFor(t1, 86_400_000, 1, 1, nil), `"payers":{}`, `"channels":{`+b.String()+`},"payers":{}`, 1)

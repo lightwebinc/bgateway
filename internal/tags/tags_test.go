@@ -9,7 +9,7 @@ import (
 // TestRegistryValues pins the identifiers bcommon's registry assigns to
 // bgateway.
 func TestRegistryValues(t *testing.T) {
-	if Protocol != (wallet.Protocol{SecurityLevel: wallet.SecurityLevelEveryApp, Protocol: "bgateway"}) {
+	if Protocol != (wallet.Protocol{SecurityLevel: wallet.SecurityLevelEveryApp, Protocol: "ip gateway"}) {
 		t.Fatalf("protocol %+v", Protocol)
 	}
 	if Funding != "gw\x01" {

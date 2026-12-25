@@ -209,7 +209,7 @@ func parseArgs(args []string, stderr io.Writer) (config, error) {
 	fs.Var(&c.certs, "cert", "a certificate of an inner address of a publisher's (bgw-pub chain cert -out), checked at start, for certified inner_src rules; repeat for more (needs -headers with whole headers)")
 	fs.StringVar(&c.stampsLog, "stamps-log", "", "the file that records the stamps used, so a restart does not take a batch twice; required with -listen")
 	fs.DurationVar(&c.stampsSync, "stamps-sync", DefaultStampsSync, "how often the record of stamps used is written through to disk; a stop forgets the stamps used since the last write")
-	fs.StringVar(&c.usageListen, "usage-listen", "", "loopback address to serve the bflow usage tap on: GET /v1/usage (JSON lines of bgw-v1 leaves) and /v1/bflow/usage (bflow's tap document); empty = off")
+	fs.StringVar(&c.usageListen, "usage-listen", "", "loopback address to serve the bflow usage tap on: GET /v1/usage (JSON lines of gateway-v1 leaves) and /v1/bflow/usage (bflow's tap document); empty = off")
 	fs.DurationVar(&c.usagePeriod, "usage-period", DefaultUsagePeriod, "usage tap period: whole seconds, aligned to the unix epoch (match the bflow contract's interval_sec)")
 	fs.IntVar(&c.usageRing, "usage-ring", DefaultUsageRing, fmt.Sprintf("usage tap records held (at most %d)", capUsageRing))
 	fs.IntVar(&c.usageRingBytes, "usage-ring-bytes", DefaultUsageRingByte, "bytes the usage tap's records may hold (the newest record is always kept)")

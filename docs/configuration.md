@@ -138,7 +138,7 @@ does so when the policy's `mode` allows it.
 
 | Flag | Default | Notes |
 | --- | --- | --- |
-| `-usage-listen` | none (off) | a loopback IP literal and port to serve the usage tap on: `GET /v1/usage` (JSON lines of `bgw-v1` leaves) and `/v1/bflow/usage` (bflow's tap document); anything not loopback is refused |
+| `-usage-listen` | none (off) | a loopback IP literal and port to serve the usage tap on: `GET /v1/usage` (JSON lines of `gateway-v1` leaves) and `/v1/bflow/usage` (bflow's tap document); anything not loopback is refused |
 | `-usage-period` | `1m0s` | tap period, whole seconds, aligned to the unix epoch (match the bflow contract's `interval_sec`) |
 | `-usage-ring` | `256` | tap records held (at most 65536) |
 | `-usage-ring-bytes` | `16777216` (16 MiB) | bytes the tap's records may hold (the newest record is always kept) |

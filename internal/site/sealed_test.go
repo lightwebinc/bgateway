@@ -318,7 +318,7 @@ func TestSealedMemberRemoved(t *testing.T) {
 
 // keyOf derives a period key outside the seal package, as the note gives it.
 func keyOf(hand [32]byte, pub [33]byte, network [32]byte, run [16]byte, period uint32) []byte {
-	info := append([]byte("bgateway topic seal v1"), 2)
+	info := append([]byte("ip gateway topic seal v1"), 2)
 	info = append(info, pub[:]...)
 	info = append(info, network[:]...)
 	info = append(info, run[:]...)

@@ -7,7 +7,7 @@ require (
 	github.com/decred/dcrd/dcrec/secp256k1/v4 v4.4.1
 	github.com/lightwebinc/bcommon v0.69.0
 	github.com/lightwebinc/borg v0.17.0
-	github.com/lightwebinc/bvpc v0.8.0
+	github.com/lightwebinc/bvpc v0.9.0
 	github.com/lightwebinc/shard-common v0.33.0
 )
 

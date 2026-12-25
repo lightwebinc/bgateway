@@ -179,7 +179,7 @@ const MaxStaleWindows = 4
 // LinkSchema that of a channel that pays for a link's carriage (a site's
 // link meter, a transit station's).
 const (
-	ChannelSchema = "bgw-v1"
+	ChannelSchema = "gateway-v1"
 	LinkSchema    = "flow5-v1"
 )
 

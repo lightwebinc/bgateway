@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# mkcontract.py PUB < bflow-sim contract output > proposal: a bgw-v1 bound-mode channel the publisher
+# mkcontract.py PUB < bflow-sim contract output > proposal: a gateway-v1 bound-mode channel the publisher
 # PUB pays for itself (payer key = publisher key), 10 s periods, delinquent after 2 unsettled periods,
 # a 2,000 sat prepay cap. Canonical JSON (sorted keys, no spaces). LABELED EXAMPLE values.
 import json, sys
