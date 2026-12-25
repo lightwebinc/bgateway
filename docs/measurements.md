@@ -2551,3 +2551,54 @@ to cause.
 - Rates: every stream here was 10 to 500 datagrams a second; sections 20
   and 22 measure rate.
 - A wire between sites, or a site LAN behind its gateways.
+
+## 24. Transit paid, in namespaces (2026-12-25)
+
+Program 39 S7 item 4. Gateways a, b and c reach each other only through
+the transit station t (`TestNetnsTransitPaid`, `BGW_NETNS=1`,
+`BGW_BFLOW_BIN` naming bflow's `bflow-sim`, `bflow-station` and
+`bflow-payer`), on one development host in network namespaces. Each
+gateway pays t on a prepay `flow5-v1` channel of its own (period 5 s,
+`lookahead_periods` 1, `max_unsettled_periods` 2, `lapse_action`
+throttle, `delinquency_action` suspend), settled on bflow's synthetic lab
+chain. t's bflow station reads t's link meter and serves the feed t's door
+reads every 500 ms. Each payer reads t's tap too: a gateway does not meter
+its hop links yet.
+
+| Phase | What happened |
+|---|---|
+| before | all three channels funded; 20 s of a to b (40 pings of 1,000 bytes a round) and b to c (5 a round) |
+| a stops paying | a's payer is stopped; a keeps sending |
+| slow | 44.7 s later a's channel lapsed (its prepaid headroom, three periods of spend, ran out): `throttled` in the feed, t's door slowed a (151 carriers over its bucket, `transit_refused_slow`) |
+| stop | 55.9 s after the payer stopped, two periods in lapse, the bflow station escalated a's channel to `dropped`: t refused a both ways (30, `transit_refused_unfunded`); no ping from a to b or from c to a crossed |
+| the others | b to c and c to b crossed throughout (38 of 40 or better in each check); b and c stayed funded and settled their legs on the lab chain (SPV verified to depth 1) |
+| the meter | at the end the leaves of t's tap held 3,014 carriers and 4,454,950 bytes in and the same out, equal to `transit_metered_in`, `transit_metered_in_bytes` and their `out` pair |
+
+USE at t (32 cores; CPU from `/proc/<pid>/stat`, deltas over each phase):
+
+| Resource | Before (45 s to the slow) | Slow (11 s) | Stopped (9 s) |
+|---|---|---|---|
+| CPU, `bgw-site` t | 12.6% of one core | 4.0% | 6.4% |
+| CPU, `bflow-station` | 1.6% of one core | 2.1% | 1.9% |
+| CPU saturation | load average 3.4 to 4.0 on 32 cores; t's involuntary switches flat at 15 | same | same |
+| Memory, `bgw-site` t | 28.9 to 33.7 MB resident | 33.7 MB | 34.6 MB |
+| NIC t `up0` | about 100 KB/s each way; 0 errors, 0 drops | 0, 0 | 0, 0 |
+| TCP at t | Recv-Q and Send-Q 0 on every socket; 2 retransmitted segments in the whole run, 0 listen or backlog drops | same | same |
+| Station queues | `transit_queue_full` 0, `transit_send_errors` 0 | 0 | 0 |
+| The feed | read 182 times, 0 errors, age at most 1.2 s | same | same |
+
+Nothing was saturated; the door and the meter add no measurable cost at
+these rates. Not measured: rate (sections 20 and 22 do), a gateway's own
+meter of its hop links, lab hosts.
+
+Findings:
+
+- A stop does not hold. Once a stopped neighbor sends nothing, its spend
+  estimate decays, and the bflow gate goes from `delinquent/dropped` back
+  to `funded` with no new payment (here 7 s after the stop: best 3,750
+  sat, owed 3,608, lookahead 27). The neighbor had prepaid what it used;
+  it lapsed on the lookahead alone. It can then send until it lapses
+  again.
+- A neighbor's channel pays for both ways, so what a sends to b is billed
+  to b as well as a. b's payer must keep its headroom over what others send
+  it.

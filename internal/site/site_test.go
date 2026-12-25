@@ -166,6 +166,7 @@ type gw struct {
 	network string
 	tap     *flowtap.Tap // the link meter, when the test sets one
 	disk    postage.Seen // the record of stamps used, when it is not seen
+	addr    string       // the gateway's address, when not a::2 or b::2
 }
 
 func (w *world) gateway(seed byte, topic string) *gw {
@@ -247,6 +248,9 @@ func (w *world) network(g *gw, t *grants.Table, clearTopic bool, copies ...strin
 	addr := netip.MustParseAddr("2001:db8:a::2")
 	if !tab.Granted(g.id, addr, time.Now()) {
 		addr = netip.MustParseAddr("2001:db8:b::2")
+	}
+	if g.addr != "" {
+		addr = netip.MustParseAddr(g.addr)
 	}
 	retry := w.retry
 	if retry == 0 {

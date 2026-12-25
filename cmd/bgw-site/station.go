@@ -17,8 +17,10 @@ import (
 	"github.com/lightwebinc/bcommon/postage"
 	"github.com/lightwebinc/shard-common/objfmt"
 
+	"github.com/lightwebinc/bgateway/internal/flowtap"
 	"github.com/lightwebinc/bgateway/internal/fwd"
 	"github.com/lightwebinc/bgateway/internal/link"
+	"github.com/lightwebinc/bgateway/internal/policy"
 	"github.com/lightwebinc/bgateway/internal/realtree"
 	"github.com/lightwebinc/bgateway/internal/site"
 	"github.com/lightwebinc/bgateway/internal/stamp"
@@ -53,6 +55,30 @@ type stationConfig struct {
 	Period     dur               `json:"period"`
 	Retry      dur               `json:"retry"`
 	Probe      dur               `json:"probe"`
+	// Meter meters each directed link the station carries on, per network
+	// (flow5-v1 leaves on a loopback tap, read by the bflow station).
+	Meter *stationMeter `json:"meter"`
+	// Funded gates each neighbor on its channel with the station, from the
+	// bflow station's funded-state feed: transit paid.
+	Funded *stationFunded `json:"funded"`
+	// selfKey is the station's identity, once its home is open.
+	selfKey [33]byte
+}
+
+// stationMeter is a station's link meter.
+type stationMeter struct {
+	Listen string `json:"listen"`
+	Period dur    `json:"period"`
+	Ring   int    `json:"ring"`
+}
+
+// stationFunded is a station's door: the feed, how often it is read, and
+// the rule's credit window and throttle before the first feed.
+type stationFunded struct {
+	Feed           string               `json:"feed"`
+	Poll           dur                  `json:"poll"`
+	CreditWindowMs uint64               `json:"credit_window_ms"`
+	Throttle       *policy.FeedThrottle `json:"throttle"`
 }
 
 // stationNeighbor is a gateway or another station the station has a hop
@@ -63,6 +89,9 @@ type stationNeighbor struct {
 	Key     string   `json:"key"`
 	Address string   `json:"address"`
 	Reach   []string `json:"reach"`
+	// Channel is the channel id (64 lowercase hex) the neighbor pays the
+	// station on; with "funded", every neighbor names one.
+	Channel string `json:"channel"`
 }
 
 func parseKey(s string) ([33]byte, error) {
@@ -133,8 +162,61 @@ func (s *stationConfig) check(abs func(*string)) error {
 	if _, err := netip.ParseAddrPort(s.Listen); err != nil {
 		return fmt.Errorf(`"transit": "listen": %w`, err)
 	}
+	if m := s.Meter; m != nil {
+		if err := flowtap.CheckLoopback(m.Listen); err != nil {
+			return fmt.Errorf(`"transit": "meter.listen": %w: the meter carries billing evidence and never leaves the host`, err)
+		}
+		if _, err := flowtap.New(flowtap.Config{Period: time.Duration(m.Period), Ring: m.Ring}); err != nil {
+			return fmt.Errorf(`"transit": "meter": %w`, err)
+		}
+	}
+	if f := s.Funded; f != nil {
+		if s.Meter == nil {
+			return errors.New(`"transit": "funded" needs "meter": a paid station bills what it meters`)
+		}
+		if _, err := newFeedSource(f.Feed); err != nil {
+			return fmt.Errorf(`"transit": "funded.feed": %w`, err)
+		}
+		if time.Duration(f.Poll) < 0 || time.Duration(f.Poll) > time.Minute {
+			return errors.New(`"transit": "funded.poll" is 0 (1s) to 1m`)
+		}
+		if _, err := policy.NewFunded(policy.FundedRule{CreditWindowMs: f.CreditWindowMs, Throttle: f.Throttle}, bucketMTU); err != nil {
+			return fmt.Errorf(`"transit": "funded": %w`, err)
+		}
+	}
 	_, err := s.neighbors()
+	if err == nil {
+		_, err = s.channels()
+	}
 	return err
+}
+
+// channels is each neighbor's channel, checked: with "funded" every
+// neighbor names one, and no two the same; without it none does.
+func (s *stationConfig) channels() (map[[33]byte][32]byte, error) {
+	out := map[[33]byte][32]byte{}
+	used := map[[32]byte]bool{}
+	for _, nb := range s.Neighbors {
+		k, _ := parseKey(nb.Key)
+		switch {
+		case s.Funded == nil && nb.Channel != "":
+			return nil, fmt.Errorf(`"transit": "neighbors": %s: "channel" without "funded"`, nb.Key)
+		case s.Funded == nil:
+			continue
+		case nb.Channel == "":
+			return nil, fmt.Errorf(`"transit": "neighbors": %s: "funded" needs each neighbor's "channel"`, nb.Key)
+		}
+		id, err := policy.ParseChannelID(nb.Channel)
+		if err != nil {
+			return nil, fmt.Errorf(`"transit": "neighbors": %s: "channel": %w`, nb.Key, err)
+		}
+		if used[id] {
+			return nil, fmt.Errorf(`"transit": "neighbors": channel %s is named twice`, nb.Channel)
+		}
+		used[id] = true
+		out[k] = id
+	}
+	return out, nil
 }
 
 // neighbors is the station's neighbors, checked.
@@ -196,6 +278,7 @@ func serveStation(ctx context.Context, c *config, check bool, stats time.Duratio
 		// its hop links are opened under.
 		return fmt.Errorf(`"transit": the home's identity %x is not the owner of %s`, id, s.Topic)
 	}
+	s.selfKey = id
 	ns, err := s.neighbors()
 	if err != nil {
 		return err
@@ -228,17 +311,21 @@ func serveStation(ctx context.Context, c *config, check bool, stats time.Duratio
 			return fmt.Errorf("the record of stamps used: %w", err)
 		}
 	}
-	policy := func(seen postage.Seen) *postage.Verifier {
+	verifier := func(seen postage.Seen) *postage.Verifier {
 		return &postage.Verifier{Headers: tracker, MaxBytes: stamp.MaxProof,
 			Policy: postage.Policy{MinValue: minValue(c), MaxAge: maxAge(c), MinConf: 1, Seen: seen}}
 	}
 	logf := func(format string, args ...any) {
 		_, _ = fmt.Fprintf(stderr, "bgw-site: transit: "+format+"\n", args...)
 	}
+	pay, err := s.pay(logf)
+	if err != nil {
+		return err
+	}
 	st, err := transit.NewStation(transit.StationConfig{
-		Links: transit.Config{Wallet: h.Wallet(), Originator: realtree.Originator, Identity: id, Verifier: policy(hopSeen), Stamps: stamps,
+		Links: transit.Config{Wallet: h.Wallet(), Originator: realtree.Originator, Identity: id, Verifier: verifier(hopSeen), Stamps: stamps,
 			Period: time.Duration(s.Period), Retry: time.Duration(s.Retry), Probe: time.Duration(s.Probe), Logf: logf},
-		Origin: policy(originSeen), Neighbors: ns})
+		Origin: verifier(originSeen), Neighbors: ns, Door: pay.door, Meter: pay.tap})
 	if err != nil {
 		return err
 	}
@@ -253,11 +340,17 @@ func serveStation(ctx context.Context, c *config, check bool, stats time.Duratio
 	}
 	_, _ = fmt.Fprintf(stderr, "bgw-site: transit station %x on %s (%x) at %s: %d neighbors, %d stamps\n",
 		id, s.Topic, topic.ID, ln.Addr(), len(ns), stamps.Left())
+	stopPay, err := pay.run(ctx, stderr)
+	if err != nil {
+		return err
+	}
+	defer stopPay()
 	report := func(w io.Writer) {
 		line := map[string]any{"transit": s.Topic}
 		for k, v := range st.Snapshot() {
 			line[k] = v
 		}
+		pay.report(line)
 		_ = json.NewEncoder(w).Encode(line)
 	}
 	if stats > 0 {

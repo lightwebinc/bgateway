@@ -110,22 +110,22 @@ func TestStationFairQueues(t *testing.T) {
 		return k
 	}
 	next, x, y, o, d := key(7), key(8), key(9), key(1), key(2)
-	ob := &outbox{queues: map[[33]byte]chan []byte{}, wake: make(chan struct{}, 1)}
+	ob := &outbox{queues: map[[33]byte]chan outItem{}, wake: make(chan struct{}, 1)}
 	s := &Station{outq: map[[33]byte]*outbox{next: ob}}
 	h := func(from [33]byte) record.Hop {
 		return record.Hop{Limit: 4, Origin: o, Destination: d, Previous: o, Stream: 1, Kind: record.HopCarrier, Object: from[:2]}
 	}
 	for range QueueLen + 5 {
-		s.send(x, next, h(x))
+		s.send(x, next, h(x), meterTo{})
 	}
-	s.send(y, next, h(y))
+	s.send(y, next, h(y), meterTo{})
 	if s.Counters.QueueFull.Load() != 5 {
 		t.Fatalf("dropped %d, want x's 5 only", s.Counters.QueueFull.Load())
 	}
 	turn, fromY := -1, false
 	for range 2 {
-		b := s.take(ob, &turn)
-		hp, err := record.ParseHop(b)
+		it, _ := s.take(ob, &turn)
+		hp, err := record.ParseHop(it.b)
 		if err != nil {
 			t.Fatal(err)
 		}

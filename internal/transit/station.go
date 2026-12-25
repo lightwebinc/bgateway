@@ -17,6 +17,7 @@ import (
 	"github.com/lightwebinc/bcommon/postage"
 	"github.com/lightwebinc/bcommon/verify"
 
+	"github.com/lightwebinc/bgateway/internal/flowtap"
 	"github.com/lightwebinc/bgateway/internal/link"
 	"github.com/lightwebinc/bgateway/internal/record"
 	"github.com/lightwebinc/bgateway/internal/stamp"
@@ -58,6 +59,15 @@ type StationConfig struct {
 	// Tap, when set, is shown every hop carrier the station opened and
 	// parsed: all the station can read of a batch. Tests use it.
 	Tap func(h record.Hop)
+	// Door, when set, is asked for the neighbor a hop carrier came from and
+	// the one it goes to (door.go): transit paid.
+	Door *Door
+	// Meter, when set, meters each origin carrier the station took and sent
+	// on, per directed link (network, from, to): the network is the origin's
+	// record's, the bytes the origin carrier's. A carrier the meter has no
+	// room for is refused, never carried free. Sheets ride with their first
+	// carrier and are not metered.
+	Meter *flowtap.Tap
 }
 
 // StationCounters count what a station did with the hop carriers it took.
@@ -77,6 +87,13 @@ type StationCounters struct {
 	RefusedNoPath    atomic.Uint64 // no neighbor up toward the destination
 	QueueFull        atomic.Uint64 // dropped: the queue from that neighbor, or to the next, was full
 	SendErrors       atomic.Uint64 // not sent for another cause
+	RefusedUnfunded  atomic.Uint64 // the door stopped the neighbor it came from or goes to (transit_unfunded)
+	RefusedSlow      atomic.Uint64 // the door slowed that neighbor and its bucket was empty
+	RefusedUnmetered atomic.Uint64 // the meter has no room for the carrier's links
+	MeteredIn        atomic.Uint64 // origin carriers metered in from a neighbor
+	MeteredInBytes   atomic.Uint64 // their bytes
+	MeteredOut       atomic.Uint64 // origin carriers metered out to a neighbor, once sent
+	MeteredOutBytes  atomic.Uint64 // their bytes
 }
 
 // Station is a transit station.
@@ -94,6 +111,19 @@ type Station struct {
 	qmu  sync.Mutex
 	inq  map[[33]byte]chan []byte // bodies from a neighbor, to be checked
 	outq map[[33]byte]*outbox     // bodies to a neighbor, to be sent
+}
+
+// outItem is one body to send, and the link it is metered on once sent.
+type outItem struct {
+	b []byte
+	l *flowtap.Link
+	n uint64
+}
+
+// meterTo is where an origin carrier is metered out.
+type meterTo struct {
+	l *flowtap.Link
+	n uint64
 }
 
 // originStream is one origin's stream.
@@ -181,6 +211,9 @@ func (s *Station) Snapshot() map[string]uint64 {
 // or a next hop that is slow to take, holds up no other.
 func (s *Station) hop(from [33]byte, body []byte) {
 	s.Counters.Taken.Add(1)
+	if !s.admit(from, len(body)) {
+		return
+	}
 	s.qmu.Lock()
 	q := s.inq[from]
 	if q == nil {
@@ -255,6 +288,10 @@ func (s *Station) check(ctx context.Context, from [33]byte, body []byte) {
 		// Back where it came from.
 		s.Counters.RefusedLoop.Add(1)
 		return
+	case !s.admit(next, len(body)):
+		// Judged before the origin's stamp is used here, so a batch
+		// refused for the next neighbor's channel can come again.
+		return
 	}
 	switch h.Kind {
 	case record.HopSheet:
@@ -264,17 +301,37 @@ func (s *Station) check(ctx context.Context, from [33]byte, body []byte) {
 		s.holdSheet(ctx, from, &h)
 		return
 	case record.HopCarrier:
-		sheet, ok := s.carrier(ctx, from, &h)
+		sheet, out, ok := s.carrier(ctx, from, next, &h)
 		if !ok {
 			return
 		}
 		if sheet != nil {
 			sh := h
 			sh.Kind, sh.Object = record.HopSheet, sheet
-			s.send(from, next, sh)
+			s.send(from, next, sh, meterTo{})
 		}
+		s.send(from, next, h, out)
+		return
 	}
-	s.send(from, next, h)
+	s.send(from, next, h, meterTo{})
+}
+
+// admit asks the door, when there is one, whether n bytes may cross to or
+// from a neighbor.
+func (s *Station) admit(key [33]byte, n int) bool {
+	if s.cfg.Door == nil {
+		return true
+	}
+	ok, v := s.cfg.Door.Admit(key, n)
+	switch {
+	case ok:
+		return true
+	case v == Stop:
+		s.Counters.RefusedUnfunded.Add(1)
+	default:
+		s.Counters.RefusedSlow.Add(1)
+	}
+	return false
 }
 
 // holdSheet checks a sheet from headers and holds it in the neighbor's
@@ -344,18 +401,33 @@ func (sf *shelf) put(id chainhash.Hash, sh *postage.Sheet, raw []byte, sum [32]b
 // carrier checks an origin's carrier: its record is a batch record of the
 // origin's, and its stamp and signature verify on a sheet this neighbor
 // showed. It returns the sheet to send on first, when the origin's stream
-// has not had it.
-func (s *Station) carrier(ctx context.Context, from [33]byte, h *record.Hop) ([]byte, bool) {
+// has not had it, and where to meter the carrier once sent to next; it
+// meters the carrier in from from.
+func (s *Station) carrier(ctx context.Context, from, next [33]byte, h *record.Hop) ([]byte, meterTo, bool) {
 	p := stamp.Profile()
 	pk, err := postage.PeekCarrier(h.Object, stamp.MaxProof, p)
 	if err != nil {
 		s.Counters.RefusedOrigin.Add(1)
-		return nil, false
+		return nil, meterTo{}, false
 	}
-	pub, _, err := record.Peek(pk.Payload)
+	pub, network, _, err := record.PeekNetwork(pk.Payload)
 	if err != nil || pub != h.Origin {
 		s.Counters.RefusedOrigin.Add(1)
-		return nil, false
+		return nil, meterTo{}, false
+	}
+	// Both links are taken before the stamp is used: what the meter cannot
+	// hold is refused, never carried free.
+	var in, out *flowtap.Link
+	if s.cfg.Meter != nil {
+		self := s.cfg.Links.Identity
+		in, err = s.cfg.Meter.Link(network, from, self)
+		if err == nil {
+			out, err = s.cfg.Meter.Link(network, self, next)
+		}
+		if err != nil {
+			s.Counters.RefusedUnmetered.Add(1)
+			return nil, meterTo{}, false
+		}
 	}
 	s.smu.Lock()
 	var e *heldSheet
@@ -365,36 +437,43 @@ func (s *Station) carrier(ctx context.Context, from [33]byte, h *record.Hop) ([]
 	s.smu.Unlock()
 	if e == nil {
 		s.Counters.RefusedSheet.Add(1)
-		return nil, false
+		return nil, meterTo{}, false
 	}
 	_, code, _ := s.cfg.Origin.CheckOn(ctx, e.sh, h.Object, p)
 	switch code {
 	case verify.Verified:
 	case verify.RefusedReplay:
 		s.Counters.RefusedDuplicate.Add(1)
-		return nil, false
+		return nil, meterTo{}, false
 	case verify.RefusedFork:
 		s.Counters.RefusedDoubleUse.Add(1)
-		return nil, false
+		return nil, meterTo{}, false
 	default:
 		s.Counters.RefusedOrigin.Add(1)
-		return nil, false
+		return nil, meterTo{}, false
+	}
+	n := uint64(len(h.Object))
+	mt := meterTo{l: out, n: n}
+	if in != nil {
+		s.cfg.Meter.Add(in, n, 1)
+		s.Counters.MeteredIn.Add(1)
+		s.Counters.MeteredInBytes.Add(n)
 	}
 	s.smu.Lock()
 	defer s.smu.Unlock()
 	o := originStream{origin: h.Origin, stream: h.Stream}
 	if _, ok := e.streams[o]; ok {
 		delete(e.streams, o)
-		return e.raw, true
+		return e.raw, mt, true
 	}
-	return nil, true
+	return nil, mt, true
 }
 
 // send queues h for next, in a hop carrier of the station's own: the hop
 // limit one less, and the neighbor it came from as the one before. Each
 // neighbor has a queue of its own toward next, taken in turn: one that
 // fills its queue drops only its own.
-func (s *Station) send(from, next [33]byte, h record.Hop) {
+func (s *Station) send(from, next [33]byte, h record.Hop, mt meterTo) {
 	h.Limit--
 	h.Previous = from
 	out, err := h.Bytes()
@@ -405,19 +484,19 @@ func (s *Station) send(from, next [33]byte, h record.Hop) {
 	s.qmu.Lock()
 	ob := s.outq[next]
 	if ob == nil {
-		ob = &outbox{queues: map[[33]byte]chan []byte{}, wake: make(chan struct{}, 1)}
+		ob = &outbox{queues: map[[33]byte]chan outItem{}, wake: make(chan struct{}, 1)}
 		s.outq[next] = ob
 		go s.sender(next, ob)
 	}
 	q := ob.queues[from]
 	if q == nil {
-		q = make(chan []byte, QueueLen)
+		q = make(chan outItem, QueueLen)
 		ob.queues[from] = q
 		ob.ring = append(ob.ring, from)
 	}
 	s.qmu.Unlock()
 	select {
-	case q <- out:
+	case q <- outItem{b: out, l: mt.l, n: mt.n}:
 		select {
 		case ob.wake <- struct{}{}:
 		default:
@@ -430,33 +509,33 @@ func (s *Station) send(from, next [33]byte, h record.Hop) {
 // outbox is what waits to be sent to one neighbor: a queue for each
 // neighbor it came from.
 type outbox struct {
-	queues map[[33]byte]chan []byte // under the station's qmu
-	ring   [][33]byte               // under qmu
+	queues map[[33]byte]chan outItem // under the station's qmu
+	ring   [][33]byte                // under qmu
 	wake   chan struct{}
 }
 
 // take is the next body to send, from the queues in turn after the one at
-// *turn, or nil.
-func (s *Station) take(ob *outbox, turn *int) []byte {
+// *turn; ok false when there is none.
+func (s *Station) take(ob *outbox, turn *int) (outItem, bool) {
 	s.qmu.Lock()
 	defer s.qmu.Unlock()
 	for range ob.ring {
 		*turn = (*turn + 1) % len(ob.ring)
 		select {
-		case b := <-ob.queues[ob.ring[*turn]]:
-			return b
+		case it := <-ob.queues[ob.ring[*turn]]:
+			return it, true
 		default:
 		}
 	}
-	return nil
+	return outItem{}, false
 }
 
 func (s *Station) sender(next [33]byte, ob *outbox) {
 	ctx := s.runCtx()
 	turn := -1
 	for {
-		out := s.take(ob, &turn)
-		if out == nil {
+		it, ok := s.take(ob, &turn)
+		if !ok {
 			select {
 			case <-ctx.Done():
 				return
@@ -465,12 +544,17 @@ func (s *Station) sender(next [33]byte, ob *outbox) {
 			continue
 		}
 		sctx, cancel := context.WithTimeout(ctx, sendWait)
-		err := s.links.Send(sctx, next, out)
+		err := s.links.Send(sctx, next, it.b)
 		cancel()
 		switch {
 		case err == nil:
 			s.Counters.Forwarded.Add(1)
-			s.Counters.ForwardedBytes.Add(uint64(len(out) - record.HopHeader)) //nolint:gosec // a parsed body
+			s.Counters.ForwardedBytes.Add(uint64(len(it.b) - record.HopHeader)) //nolint:gosec // a parsed body
+			if it.l != nil {
+				s.cfg.Meter.Add(it.l, it.n, 1)
+				s.Counters.MeteredOut.Add(1)
+				s.Counters.MeteredOutBytes.Add(it.n)
+			}
 		case errors.Is(err, ErrNoPath):
 			s.Counters.RefusedNoPath.Add(1)
 		default:
