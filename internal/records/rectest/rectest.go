@@ -252,11 +252,19 @@ type Host struct {
 // its lookup on ln, or on a loopback port when ln is nil.
 func NewHost(t testing.TB, topic string, proof []byte, hdrs chaintracker.ChainTracker, ln net.Listener) *Host {
 	t.Helper()
+	return NewHostEvidence(t, topic, proof, hdrs, ln, nil)
+}
+
+// NewHostEvidence is NewHost with the host's evidence checker: nil is the
+// module's own from its settings, which names no validator and refuses
+// every route under a grant by evidence kind 2 or 3.
+func NewHostEvidence(t testing.TB, topic string, proof []byte, hdrs chaintracker.ChainTracker, ln net.Listener, ev vrec.GrantVerifier) *Host {
+	t.Helper()
 	n, err := vmod.NewNetwork(topic, proof)
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := &vmod.Config{Networks: []vmod.Network{n}, StateDir: t.TempDir(), MinStamp: 1, Listen: "127.0.0.1:0"}
+	cfg := &vmod.Config{Networks: []vmod.Network{n}, StateDir: t.TempDir(), MinStamp: 1, Listen: "127.0.0.1:0", Verifier: ev}
 	m, err := vmod.Mount(quiet{}, cfg, []string{n.Carry}, &vmod.MemoryJournal{}, nil, hdrs, time.Now)
 	if err != nil {
 		t.Fatal(err)

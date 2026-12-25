@@ -656,6 +656,7 @@ from the file's own directory.
 | `interest.deliver_to` | none | where the hop above should send each topic's delivery records, as it reaches this gateway: the address and port of `plane.deliver`. The gateway warns at start and at `-check` when it names a place where no `plane.deliver` listens (another port, or another address than a listener bound to one address); it does not refuse, since the address may be mapped on the way |
 | `interest.lifetime` | the hop's own | the lifetime asked for, up to `24h` |
 | `meter.ring` | `256` | period records the meter holds, 1 to 65,536 |
+| `evidence` | none | the RPKI validators every network on records asks about a grant by evidence kind 2: `routinator` with `routinator_tals` (and `routinator_cache`, `routinator_args`), `rpki_client` with `rpki_client_tals` (and `rpki_client_cache`, `rpki_client_args`), `work_dir`, `timeout` (default `30s`), `grace` (default `60s`: how long an acceptance stands past its 10 minutes while the validators do not answer). With none, every grant by kind 2 or 3 gives nothing and its routes are refused; the start says so on stderr, and it warns too when one validator is named ([Evidence kinds 2 and 3](#evidence-kinds-2-and-3)) |
 
 Each network:
 
@@ -855,6 +856,48 @@ A record is replaced by one of a higher sequence under the same name (the
 member for a grant, the gateway for a route record, the gateway and the
 peer for a route record by peering, the peer for a peering record) and
 withdrawn by one of a higher sequence that has already expired.
+
+### Evidence kinds 2 and 3
+
+A grant by evidence kind 2 says a registry vouches for the member: a
+binding of the member's key to an AS number and prefixes, listed by an RPKI
+Signed Checklist. The gateway checks it through bvpc `evidence`, the one
+check an overlay host runs too, with the validators the `evidence` block
+names: Routinator and rpki-client on this host, against their own trust
+anchors, every one of them accepting. One checker serves every network of
+the gateway, with one verdict cache (an accepted verdict kept up to 10
+minutes, a refusal 1 minute). The validators' caches are kept current by
+something else: a Routinator `update` and an rpki-client sync on a timer.
+
+| The evidence | What the gateway does |
+|---|---|
+| accepted | the grant gives what an owner's grant gives; its member's routes are in force. A border's part in a peering still needs kind 1 |
+| refused, or no validator named | the grant gives nothing (`records_grants_unchecked`); its member's routes are refused (`evidence_rsc`) |
+| a validator did not answer | with no acceptance standing: refused for now; the route waits, as one whose grant has not come yet, and the host's mark is held. The validators are asked again every 5 s and the route is taken then, at the next poll at the latest. With an acceptance standing: see below |
+
+The gateway asks the validators with no lock held, once per grant, one
+round of asking at a time, on a goroutine of its own beside Run's
+housekeeping. A route is checked against the answer kept and never waits
+on a validator; a grant with no answer yet is asked about at once, and its
+routes wait.
+
+| Answer kept | Used until |
+|---|---|
+| accepted | 10 minutes after the validators made it, even when the checker's own cache answered for them: a verdict 10 minutes old is never taken from that cache |
+| refused | 1 minute, then asked again |
+| validator did not answer, no acceptance standing | 5 s, then asked again |
+| validator did not answer, an acceptance standing | the acceptance stands for a grace past its 10 minutes (`evidence.grace`, default 60 s), asked again every 5 s. Past 10 minutes plus the grace with no fresh acceptance, the grant is refused: it fails closed |
+
+When an answer runs out the grant is asked again and a new table is built
+from what it says, with no record changed. A revoked certificate takes the
+member's prefixes out within 10 minutes of the acceptance it revokes (plus
+the grace, when the validators do not answer). A hung validator holds up
+only the asking: the table, peering, polls and expiry go on.
+
+Kind 3 is refused at every holder: no policy for it is read yet. The lab
+path (bvpc `test/rsc/holder.sh`) makes a lab trust anchor, syncs both
+validators and writes an `evidence` block for this file
+([bvpc docs/evidence.md](https://github.com/lightwebinc/bvpc/blob/main/docs/evidence.md)).
 
 ### The table swap
 
@@ -1500,6 +1543,8 @@ acted on because the prefixes clash; anything but 0 needs the owners),
 `records_names` (names held, floors included), `records_floors` (names
 held as a floor alone: withdrawn or expired) and `records_unwritten` (names
 whose last write to disk failed; anything but 0 needs an operator).
+`records_grants_unchecked` counts the grants by evidence kind 2 or 3 held
+whose evidence the checker refused: they give nothing.
 
 ## Limits today
 
@@ -1539,7 +1584,7 @@ whose last write to disk failed; anything but 0 needs an operator).
 | A silent `plane.deliver` connection is closed after 10 minutes | the sender opens a new one; this gateway's own `plane.copies` do so before they write |
 | A killed gateway leaves its VRF and, until it starts again, its VLAN sub-interface | the next start takes both over; the VRF then stays after a clean stop |
 | In a static file the owner signs the whole table | single grants and route records are read by a network on [records](#records) only |
-| Only evidence kind 1 gives anything | kinds 2 and 3 are carried in the format and checked by nothing |
+| Only evidence kind 1 gives anything in a static file | on records kind 2 is checked by the validators of `evidence`; kind 3 is refused everywhere |
 | A group sent by a host behind a VLAN sub-interface does not reach the network | the kernel forwards a group only where multicast routing is set up between the sub-interface and the data device, and the gateway sets none up. Hosts on the TUN attachment send groups; a site that needs groups from a VLAN runs its own multicast routing there |
 | A site with several gateways sees topic traffic more than once | every gateway of the site delivers it, so a receiver behind several must drop duplicates ([A site with several gateways](#a-site-with-several-gateways)) |
 | IPv6 only | an IPv4 prefix is good in the file and carries nothing |
