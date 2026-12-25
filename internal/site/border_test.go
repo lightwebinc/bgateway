@@ -49,6 +49,8 @@ type bstate struct {
 	yzClash   bool     // Y's table holds the peering with Z as one that clashes
 	yExport   []string // when set, Y's record about X exports only these
 	yClosed   bool     // Y's record about X has no export list
+	internet  bool     // by's grant in Y marks it as the Internet border, and its route holds ::/0
+	noSpace   bool     // Y's network record declares no address space
 }
 
 const (
@@ -168,6 +170,10 @@ func (f *borders) table(g *gw, st bstate) *fwd.Table {
 		if st.yz {
 			rs = append(rs, broute(f.y, f.cy, "yc", &f.z, "2001:db8:e::/64"))
 		}
+		if st.internet {
+			gs[0].Internet = true
+			rs[0].Prefixes = append(rs[0].Prefixes, vrec.Prefix{Prefix: netip.MustParsePrefix("::/0")})
+		}
 		pair(f.y, f.x)
 		pair(f.y, f.z)
 		if st.yz && st.yzClash {
@@ -181,7 +187,15 @@ func (f *borders) table(g *gw, st bstate) *fwd.Table {
 		}
 		pair(f.z, f.y)
 	}
-	return fwd.FromRecords(gs, rs, ps, g.id, 7)
+	var space []vrec.Prefix
+	if f.netOf(g) == f.y && !st.noSpace {
+		// Y's declared space: what its members hold, and 2001:db8:9::/48,
+		// which no grant holds now (a lapsed member's).
+		for _, p := range []string{"2001:db8:b1::/48", "2001:db8:c::/48", "2001:db8:c1::/48", "2001:db8:d0::/48", "2001:db8:9::/48"} {
+			space = append(space, vrec.Prefix{Prefix: netip.MustParsePrefix(p)})
+		}
+	}
+	return fwd.FromRecords(gs, rs, ps, space, g.id, 7)
 }
 
 // held sets one owner's record as it is held now; nil is withdrawn.
@@ -510,12 +524,12 @@ func tableWithout(f *borders, g *gw, st bstate) *fwd.Table {
 	switch f.netOf(g) {
 	case f.x:
 		return fwd.FromRecords([]*vrec.Grant{bgrant(f.x, f.m, "xm", vrec.RoleGateway, "2001:db8:a::/48"), bgrant(f.x, f.bx, "xb", role, "2001:db8:b0::/48")},
-			[]*vrec.Route{broute(f.x, f.m, "xm", nil, "2001:db8:a::/64"), broute(f.x, f.bx, "xb", nil, "2001:db8:b0::/64")}, nil, g.id, 7)
+			[]*vrec.Route{broute(f.x, f.m, "xm", nil, "2001:db8:a::/64"), broute(f.x, f.bx, "xb", nil, "2001:db8:b0::/64")}, nil, nil, g.id, 7)
 	default:
 		return fwd.FromRecords([]*vrec.Grant{bgrant(f.y, f.by, "yb", role, "2001:db8:b1::/48"), bgrant(f.y, f.n, "yn", vrec.RoleGateway, "2001:db8:c::/48", "2001:db8:c1::/48"),
 			bgrant(f.y, f.cy, "yc", role, "2001:db8:d0::/48")},
 			[]*vrec.Route{broute(f.y, f.by, "yb", nil, "2001:db8:b1::/64"), broute(f.y, f.n, "yn", nil, "2001:db8:c::/64", "2001:db8:c1::/64"),
-				broute(f.y, f.cy, "yc", nil, "2001:db8:d0::/64")}, nil, g.id, 7)
+				broute(f.y, f.cy, "yc", nil, "2001:db8:d0::/64")}, nil, nil, g.id, 7)
 	}
 }
 
@@ -722,4 +736,111 @@ func TestPeeringMemberOfBothForwards(t *testing.T) {
 	if cnt(&m.CrossOut) != 0 || cnt(&f.bx.n.Counters.CrossOut) == 0 {
 		t.Fatalf("cross_out: member %d, border %d", cnt(&m.CrossOut), cnt(&f.bx.n.Counters.CrossOut))
 	}
+}
+
+// The Internet border: by, marked in its grant and publishing ::/0, signs
+// for sources outside Y and takes Y's packets for destinations outside it;
+// n takes such sources from by alone, on a link. Nobody else may, and no
+// address Y holds or imports counts as outside.
+func TestInternetBorderSite(t *testing.T) {
+	const outside = "2001:db8:ee::1"
+	f := peering(t, bstate{internet: true}, nil)
+	y, n, cy := &f.by.n.Counters, &f.n.n.Counters, &f.cy.n.Counters
+	// At the border: a source outside Y is signed for; one Y holds is not.
+	f.by.n.Out(udp(outside, nC, 1, 100))
+	if cnt(&y.OutSource) != 0 || cnt(&y.OutInternet) != 1 {
+		t.Fatalf("the border refused an outside source: out_source %d, out_internet %d", cnt(&y.OutSource), cnt(&y.OutInternet))
+	}
+	one(t, "the border's Internet packet, over the link", f.n.dev)
+	f.by.n.Out(udp("2001:db8:d0::9", nC, 2, 100)) // cy's
+	f.by.n.Out(udp(mA, nC, 3, 100))               // imported from X
+	if cnt(&y.OutSource) != 2 || cnt(&y.OutInternet) != 1 {
+		t.Fatalf("the border signed for an address of the network: out_source %d", cnt(&y.OutSource))
+	}
+	// A member never signs for an outside source.
+	f.n.n.Out(udp(outside, mA, 4, 100))
+	f.cy.n.Out(udp(outside, nC, 5, 100))
+	if cnt(&n.OutSource) != 1 || cnt(&cy.OutSource) != 1 {
+		t.Fatalf("a member signed for an outside source: n %d, cy %d", cnt(&n.OutSource), cnt(&cy.OutSource))
+	}
+	pkt := func(src, dst string, port uint16) [][]byte { return [][]byte{udp(src, dst, port, 100)} }
+	// At a member: an outside source from the border, on a link: taken.
+	f.n.n.deliverFrom(f.by.id, pkt(outside, nC, 6), nil, true)
+	one(t, "the border's Internet packet", f.n.dev)
+	// From another gateway, or from the border off a link: refused.
+	f.n.n.deliverFrom(f.cy.id, pkt(outside, nC, 7), nil, true)
+	f.n.n.deliverFrom(f.by.id, pkt(outside, nC, 8), nil, false)
+	if cnt(&n.InSource) != 2 {
+		t.Fatalf("in_source %d", cnt(&n.InSource))
+	}
+	quiet(t, "outside sources no border signed for", f.n.dev)
+	// At the border: a member's packet for an outside address goes out.
+	f.by.n.deliverFrom(f.n.id, pkt(nC, outside, 9), nil, true)
+	one(t, "the member's Internet packet at the border", f.by.dev)
+	if cnt(&y.InInternet) != 1 {
+		t.Fatalf("in_internet %d", cnt(&y.InInternet))
+	}
+	// Off a link, or for an address of the network the border does not
+	// hold, or at another gateway: not taken.
+	f.by.n.deliverFrom(f.n.id, pkt(nC, outside, 10), nil, false)
+	f.by.n.deliverFrom(f.n.id, pkt(nC, "2001:db8:d0::9", 11), nil, true)
+	f.cy.n.deliverFrom(f.n.id, pkt(nC, outside, 12), nil, true)
+	if cnt(&y.InInternet) != 1 || cnt(&cy.InInternet) != 0 {
+		t.Fatalf("in_internet: border %d, cy %d", cnt(&y.InInternet), cnt(&cy.InInternet))
+	}
+	quiet(t, "packets no border takes out", f.by.dev, f.cy.dev)
+	// End to end: n's packet for an outside address goes over the link to
+	// the border, and out there.
+	f.n.n.Out(udp(nC, outside, 16, 100))
+	one(t, "n's Internet packet, over the link, at the border", f.by.dev)
+	if cnt(&y.InInternet) != 2 {
+		t.Fatalf("in_internet %d", cnt(&y.InInternet))
+	}
+
+	// Without the mark nothing of this holds.
+	g := peering(t, bstate{}, nil)
+	g.by.n.Out(udp(outside, nC, 13, 100))
+	g.n.n.deliverFrom(g.by.id, pkt(outside, nC, 14), nil, true)
+	g.by.n.deliverFrom(g.n.id, pkt(nC, outside, 15), nil, true)
+	if cnt(&g.by.n.Counters.OutSource) != 1 || cnt(&g.n.n.Counters.InSource) != 1 || cnt(&g.by.n.Counters.InInternet) != 0 {
+		t.Fatal("an unmarked border carried the Internet")
+	}
+	quiet(t, "no Internet without the mark", g.n.dev, g.by.dev)
+
+	// A lapsed member's address, inside Y's space and held by no grant, is
+	// never outside: the border does not sign for it, a member does not
+	// take it from the border, and a member's packet for it has no path.
+	const lapsed = "2001:db8:9::1"
+	src0, in0 := cnt(&y.OutSource), cnt(&n.InSource)
+	f.by.n.Out(udp(lapsed, nC, 17, 100))
+	f.n.n.deliverFrom(f.by.id, pkt(lapsed, nC, 18), nil, true)
+	if cnt(&y.OutSource) != src0+1 || cnt(&n.InSource) != in0+1 || cnt(&y.OutInternet) != 1 {
+		t.Fatalf("a lapsed address as an Internet source: out_source %d, in_source %d", cnt(&y.OutSource)-src0, cnt(&n.InSource)-in0)
+	}
+	f.n.n.Out(udp(nC, lapsed, 19, 100))
+	f.by.n.deliverFrom(f.n.id, pkt(nC, lapsed, 20), nil, true)
+	if cnt(&y.InInternet) != 2 {
+		t.Fatalf("a lapsed address went out at the border: in_internet %d", cnt(&y.InInternet))
+	}
+	quiet(t, "packets for a lapsed address", f.by.dev, f.n.dev)
+	// An Internet source only for a unicast destination inside the space:
+	// never to a group, a peer's prefix, or back out.
+	src0 = cnt(&y.OutSource)
+	f.by.n.Out(udp(outside, "ff0e::1", 21, 100))
+	f.by.n.Out(udp(outside, mA, 22, 100))
+	f.by.n.Out(udp(outside, "2001:db8:ef::1", 23, 100))
+	if cnt(&y.OutSource) != src0+3 || cnt(&y.OutInternet) != 1 {
+		t.Fatalf("an Internet source to a group, a peer or the Internet: out_source %d, out_internet %d", cnt(&y.OutSource)-src0, cnt(&y.OutInternet))
+	}
+	quiet(t, "Internet sources to nowhere inside", f.n.dev)
+
+	// A network that declares no space has no Internet border.
+	h := peering(t, bstate{internet: true, noSpace: true}, nil)
+	h.by.n.Out(udp(outside, nC, 24, 100))
+	h.n.n.deliverFrom(h.by.id, pkt(outside, nC, 25), nil, true)
+	h.by.n.deliverFrom(h.n.id, pkt(nC, outside, 26), nil, true)
+	if cnt(&h.by.n.Counters.OutSource) != 1 || cnt(&h.by.n.Counters.OutInternet) != 0 || cnt(&h.n.n.Counters.InSource) != 1 || cnt(&h.by.n.Counters.InInternet) != 0 {
+		t.Fatal("a network with no declared space carried the Internet")
+	}
+	quiet(t, "no Internet without a declared space", h.n.dev, h.by.dev)
 }
