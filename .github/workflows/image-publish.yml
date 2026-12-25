@@ -24,7 +24,7 @@ jobs:
       # the shared workflow signs with the job's OIDC identity; the run is
       # refused at startup without this, on a dry run too
       id-token: write
-    uses: lightwebinc/ci/.github/workflows/image-publish.yml@5de03747eaeb8385fde504087a3e78c0e221d2df # v0.8.1
+    uses: lightwebinc/ci/.github/workflows/image-publish.yml@79e8ece57d806077ce2d10042563a689647405a5 # v0.8.2
     with:
       runs-on: '["self-hosted", "lax"]'
       tag: ${{ inputs.tag }}
