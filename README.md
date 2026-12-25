@@ -19,6 +19,8 @@ subscribed router. A router checks each batch from headers (the sheet once,
 the stamp once ever), applies its policy, strips the BEEF and emits the
 inner packets.
 
+![IP packets batched by a publisher, carried once over the BEEF object plane, then checked and emitted by each router](docs/figures/ip-over-beef.svg)
+
 ```text
    publish (up)
    IP packets ─▶ batcher ─▶ carrier (one unmined tx per batch, on one stamp
