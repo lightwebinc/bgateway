@@ -420,7 +420,7 @@ one count for each reason something was dropped or put off:
 | `certificates_taken`, `certificates_refused`, `certificates_early` | the peer's certificates that verified; that did not, or came after the 16th; that came before its first offer and were not looked at |
 | `not_ipv6`, `outside_prefix`, `forged_source` | packets dropped where sources are checked (a provable name, or `-certified`): not IPv6; source outside the network's prefix; source not certified by the peer |
 | `sync_failed`, `replies_dropped`, `emit_errors` | the record of stamps used did not reach the disk; replies not written; delivered packets the device refused |
-| `stamps_pruned`, `prune_errors` | records dropped from `-seen` as older than `-max-age`, at start and every 10 minutes; prunes that failed (each also said on stderr) |
+| `stamps_pruned`, `stamps_prune_errors` | records dropped from `-seen` as older than `-max-age`, at start and every 10 minutes; prunes that failed (each also said on stderr) |
 
 The exit status is 0 on a clean end (a signal included). It is 2 for a flag
 that does not parse or a stray argument, and 1 when a flag's value is
