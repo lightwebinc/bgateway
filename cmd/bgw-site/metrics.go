@@ -108,6 +108,8 @@ func writeMetrics(w io.Writer, up []*running, skipped []string, lane *site.Lane,
 		add("bgw_site_bound_deliver_queue", "gauge", name, float64(b.Inbox))
 		add("bgw_site_bound_stamps_per_second", "gauge", name, b.StampsPerSecond)
 		add("bgw_site_stamps_left", "gauge", name, float64(r.stamps.Left()))
+		add("bgw_site_stamps_pruned_total", "counter", name, float64(r.pruned.Load()))
+		add("bgw_site_stamps_prune_errors_total", "counter", name, float64(r.pruneErrs.Load()))
 		add("bgw_site_table_expiry_seconds", "gauge", name, r.net.Expires().Sub(now).Seconds())
 		if r.table != nil {
 			add("bgw_site_table_sequence", "gauge", name, float64(r.table.Sequence))
