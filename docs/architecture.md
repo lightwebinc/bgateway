@@ -162,7 +162,8 @@ once. It is a file one router holds at a time, written through every
 `-stamps-sync`; a stop between two writes forgets the stamps used since
 the last one, and those batches could be taken once more after the
 restart, which IP allows. With `-in` and no `-stamps-log` it lives in
-memory.
+memory. Stamps on sheets older than `-stamps-max-age` are refused and
+their records pruned, so the file stays bounded.
 
 The ECDSA backend is go-sdk's default, the decred verifier (`-backend
 decred`), or the BSV node's native secp256k1 through GoBDK (`-backend bdk`,

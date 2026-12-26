@@ -80,6 +80,7 @@ import (
 	"github.com/lightwebinc/bgateway/internal/records"
 	"github.com/lightwebinc/bgateway/internal/site"
 	"github.com/lightwebinc/bgateway/internal/stamp"
+	"github.com/lightwebinc/bgateway/internal/stampslog"
 )
 
 func main() {
@@ -1231,21 +1232,10 @@ func openHeaders(ctx context.Context, c *config) (chain.Headers, func(context.Co
 }
 
 // forget drops from the record of stamps used every stamp on a sheet older
-// than age blocks below the tip: such a stamp is refused for its age, so
-// its record is no longer needed, and the record's floor refuses it should
-// a later tip be lower. Age 0 (any age) keeps every record. It is done once,
-// at start.
-func forget(ctx context.Context, l *postage.Log, headers interface {
-	CurrentHeight(context.Context) (uint32, error)
-}, age uint32) (int, error) {
-	if age == 0 {
-		return 0, nil
-	}
-	tip, err := headers.CurrentHeight(ctx)
-	if err != nil || tip <= age {
-		return 0, nil //nolint:nilerr // no tip: the record stays as it is
-	}
-	return l.Prune(tip - age)
+// than age blocks below the tip (stampslog.Forget). It is done at start, and
+// stampslog.Start repeats it while the network runs.
+func forget(ctx context.Context, l *postage.Log, headers stampslog.Headers, age uint32) (int, error) {
+	return stampslog.Forget(ctx, l, headers, age)
 }
 
 func maxAge(c *config) uint32 {
@@ -1387,6 +1377,7 @@ func forwarding() bool {
 type running struct {
 	*ready
 	seen    *postage.Log
+	prune   func() // stops the periodic prune of seen; nil when none
 	dev     site.Device
 	binding *attach.Binding
 	net     *site.Network
@@ -1456,6 +1447,9 @@ func (r *running) close(stderr io.Writer, release bool) {
 		if err := r.stamps.Release(); err != nil {
 			fmt.Fprintf(stderr, "bgw-site: %s: %v\n", r.cfg.Name, err)
 		}
+	}
+	if r.prune != nil {
+		r.prune()
 	}
 	if r.seen != nil {
 		_ = r.seen.Close()
@@ -1574,6 +1568,14 @@ func serve(ctx context.Context, path string, check bool, stats time.Duration, me
 			} else if k > 0 {
 				_, _ = fmt.Fprintf(stderr, "bgw-site: network %s: forgot %d stamps used on sheets older than max_age; %d kept\n", n.Name, k, r.seen.Len())
 			}
+			seen, name := r.seen, n.Name
+			r.prune = stampslog.Start(ctx, seen, tracker, maxAge(c), 0, func(k int, err error) {
+				if err != nil {
+					_, _ = fmt.Fprintf(stderr, "bgw-site: network %s: the record of stamps used: %v\n", name, err)
+					return
+				}
+				_, _ = fmt.Fprintf(stderr, "bgw-site: network %s: forgot %d stamps used on sheets older than max_age; %d kept\n", name, k, seen.Len())
+			})
 			if r.dev, err = e.device(n.Device); err != nil {
 				return fmt.Errorf("network %s: %w", n.Name, err)
 			}

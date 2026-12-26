@@ -24,6 +24,7 @@ import (
 	"github.com/lightwebinc/bgateway/internal/realtree"
 	"github.com/lightwebinc/bgateway/internal/site"
 	"github.com/lightwebinc/bgateway/internal/stamp"
+	"github.com/lightwebinc/bgateway/internal/stampslog"
 	"github.com/lightwebinc/bgateway/internal/transit"
 )
 
@@ -331,6 +332,12 @@ func serveStation(ctx context.Context, c *config, check bool, stats time.Duratio
 		if _, err := forget(ctx, l, tracker, maxAge(c)); err != nil {
 			return fmt.Errorf("the record of stamps used: %w", err)
 		}
+		stop := stampslog.Start(ctx, l, tracker, maxAge(c), 0, func(_ int, err error) {
+			if err != nil {
+				_, _ = fmt.Fprintf(stderr, "bgw-site: transit: the record of stamps used: %v\n", err)
+			}
+		})
+		defer stop() // before the log closes
 	}
 	verifier := func(seen postage.Seen) *postage.Verifier {
 		return &postage.Verifier{Headers: tracker, MaxBytes: stamp.MaxProof,
