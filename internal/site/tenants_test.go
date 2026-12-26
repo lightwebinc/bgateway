@@ -364,11 +364,19 @@ func TestTenantStampBound(t *testing.T) {
 	before, began := red.g.st.used(), time.Now()
 	done := make(chan struct{})
 	go func() { defer close(done); flow(blue.g, atA, atB, 200, time.Millisecond) }()
-	const flood = 3000
-	flow(red.g, atA, atB, flood, 0)
+	// Red floods until its batches wait for stamps. One burst is not
+	// enough: what its queue holds may make too few batches to spend a
+	// second's worth before the bucket fills again, on a slow host.
+	flood := 0
+	for deadline := time.Now().Add(10 * time.Second); flood == 0 || rc.StampWaits.Load() == 0; flood += 500 {
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for red's batches to wait for stamps")
+		}
+		flow(red.g, atA, atB, 500, 0)
+		time.Sleep(time.Millisecond)
+	}
 	<-done
 	wait(t, "blue's stream", func() bool { return blue.far.n.Counters.InDelivered.Load() == 200 })
-	wait(t, "red's batches to wait for stamps", func() bool { return rc.StampWaits.Load() > 0 })
 	// While the batches wait, the link's upkeep is still paid for.
 	if _, err := red.g.n.stamps.Next(context.Background()); err != nil {
 		t.Fatalf("an offer could not be paid for while batches waited: %v", err)
@@ -384,7 +392,7 @@ func TestTenantStampBound(t *testing.T) {
 	if spent < rate {
 		t.Fatalf("red spent %v stamps: its bound of %d a second was not used", spent, rate)
 	}
-	if rc.OutQueueFull.Load() == 0 || rc.OutQueueFull.Load()+rc.OutUnicast.Load() > flood {
+	if rc.OutQueueFull.Load() == 0 || rc.OutQueueFull.Load()+rc.OutUnicast.Load() > uint64(flood) { //nolint:gosec // a test count
 		t.Fatalf("red: out_queue_full %d, out_unicast %d", rc.OutQueueFull.Load(), rc.OutUnicast.Load())
 	}
 	if !red.g.n.view.Load().peers[red.far.id].up() || rc.OutSendErrors.Load() != 0 {
