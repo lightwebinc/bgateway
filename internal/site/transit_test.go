@@ -592,9 +592,12 @@ func TestTransitTwoPaths(t *testing.T) {
 	if b.n.Counters.TransitStreams.Load() != 1 {
 		t.Fatalf("%d streams from one opening", b.n.Counters.TransitStreams.Load())
 	}
-	if s1.Counters.Forwarded.Load() != 2 || s2.Counters.Forwarded.Load() != 2 {
-		t.Fatal("a station did not send the opening on")
-	}
+	// A station counts a frame sent once its send has returned, which may
+	// be after the destination took it; and the station of the copy taken
+	// also carries the destination's answers back, so it may count more.
+	wait(t, "both stations to send the opening on", func() bool {
+		return s1.Counters.Forwarded.Load() >= 2 && s2.Counters.Forwarded.Load() >= 2
+	})
 }
 
 // A sheet is held for the neighbor that brought it: an origin's carrier
