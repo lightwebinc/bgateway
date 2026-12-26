@@ -196,12 +196,15 @@ func wait(t *testing.T, what string, ok func() bool) {
 	t.Fatalf("timed out waiting for %s", what)
 }
 
-func pair(t *testing.T, clear bool) (a, b *end, ck *clock, network [32]byte, ctx context.Context) {
+func pair(t *testing.T, clear bool, tune ...func(*Config)) (a, b *end, ck *clock, network [32]byte, ctx context.Context) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	c := newChain()
 	a, b = newEnd(t, c, 0x61, 12), newEnd(t, c, 0x62, 12)
+	for _, f := range tune {
+		a.tune, b.tune = f, f
+	}
 	network = sha256.Sum256([]byte("tm_lab_net"))
 	ck = &clock{t: time.Unix(1_800_000_000, 0)}
 	a.start(t, b.id, network, ck, clear)
@@ -412,8 +415,12 @@ func TestParkedThenAsked(t *testing.T) {
 // TestKeyLife: a newer offer replaces the older one and its key; what was
 // sealed to the older offer still opens until that offer ends; after two
 // periods with no new offer nothing is left to seal to or open with.
+//
+// The test moves the clock by hand and counts the offers it made: the
+// housekeeping, which would make an offer of its own once a period has
+// passed on the moved clock, runs only once an hour of real time.
 func TestKeyLife(t *testing.T) {
-	a, b, ck, _, ctx := pair(t, false)
+	a, b, ck, _, ctx := pair(t, false, func(c *Config) { c.keepEvery = time.Hour })
 	rec := &tap{}
 	a.g.wmu.Lock()
 	rec.w = a.g.w

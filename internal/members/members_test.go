@@ -244,10 +244,15 @@ func TestAnotherGroupNamed(t *testing.T) {
 type stalled struct{ at *stalls }
 
 // stalls counts the asks of stalled hosts: all of them, and the most that
-// waited at once.
+// waited at once. With want set, an ask does not give up on its time limit
+// until want asks are waiting together (or a guard of real time passes): a
+// slow machine that starts one ask after another's limit ran out does not
+// count as asking one at a time, and asking one at a time still shows.
 type stalls struct {
 	mu               sync.Mutex
 	calls, now, most int
+	want             int
+	all              chan struct{}
 }
 
 func (s stalled) wait(ctx context.Context) error {
@@ -256,7 +261,16 @@ func (s stalled) wait(ctx context.Context) error {
 		a.calls++
 		a.now++
 		a.most = max(a.most, a.now)
+		if a.want > 0 && a.now == a.want {
+			close(a.all)
+		}
 		a.mu.Unlock()
+		if a.want > 0 {
+			select {
+			case <-a.all:
+			case <-time.After(10 * time.Second):
+			}
+		}
 		defer func() { a.mu.Lock(); a.now--; a.mu.Unlock() }()
 	}
 	<-ctx.Done()
@@ -282,7 +296,7 @@ func (s stalled) Carrier(ctx context.Context, _ string, _ [borgrec.OriginLen]byt
 func TestStalledHost(t *testing.T) {
 	x := newWorld(t)
 	c := &clock{t: time.Unix(1_800_000_000, 0)}
-	at := &stalls{}
+	at := &stalls{want: 2, all: make(chan struct{})}
 	g := x.group(t, "", c, stalled{at}, x.w.Host(), stalled{at})
 	if err := g.Poll(ctx); err != nil {
 		t.Fatal(err)
@@ -646,7 +660,6 @@ func TestEveryFitsPeriod(t *testing.T) {
 	if g.interval() != MinEvery {
 		t.Fatalf("every %s under a period of 1.5 s", g.interval())
 	}
-	began := time.Now()
 	reads := func(n uint64, what string) {
 		t.Helper()
 		for end := time.Now().Add(10 * time.Second); g.Snapshot()["members_reads"] < n; time.Sleep(10 * time.Millisecond) {
@@ -655,10 +668,8 @@ func TestEveryFitsPeriod(t *testing.T) {
 			}
 		}
 	}
+	// The wait in hand is an hour: a read at all is the wake, not the timer.
 	reads(1, "a shorter period did not wake the reading")
-	if d := time.Since(began); d > 500*time.Millisecond {
-		t.Fatalf("the new interval applied after %s", d)
-	}
 	reads(2, "the group was not read again at the interval the period needs")
 	cancel()
 	<-done

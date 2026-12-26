@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
-	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -95,12 +94,6 @@ func TestProvableNetwork(t *testing.T) {
 	if err := os.WriteFile(headers, []byte(lines), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	listen := ln.Addr().String()
-	ln.Close()
 
 	inside := subnet.Addr().Next().String()
 	for _, tc := range []struct {
@@ -116,14 +109,9 @@ func TestProvableNetwork(t *testing.T) {
 		doneB := make(chan int, 1)
 		go func() {
 			doneB <- run(ctx, []string{"-home", dirB, "-peer", idA, "-headers", headers, "-seen", filepath.Join(work, "seen-b"),
-				"-topic", name, "-topic-proof", proofFile, "-certified", "-lab-bits", "1", "-listen", listen, "-retry", "1s"}, &outB, &errB)
+				"-topic", name, "-topic-proof", proofFile, "-certified", "-lab-bits", "1", "-listen", "127.0.0.1:0", "-retry", "1s"}, &outB, &errB)
 		}()
-		for i := 0; !strings.Contains(errB.String(), "listening"); i++ {
-			if i > 500 {
-				t.Fatalf("%s: the listener did not start: %s", tc.name, errB.String())
-			}
-			time.Sleep(10 * time.Millisecond)
-		}
+		listen := listening(t, &errB, doneB)
 		args := []string{"-home", dirA, "-peer", idB, "-headers", headers, "-seen", filepath.Join(work, "seen-a"),
 			"-topic", name, "-topic-proof", proofFile, "-cert", certFile,
 			"-dial", listen, "-count", "16", "-rate", "0", "-batch-packets", "8", "-linger", "1s", "-retry", "1s"}
@@ -164,7 +152,7 @@ func TestProvableNetwork(t *testing.T) {
 		ctx, cancel := context.WithTimeout(ctx0, 20*time.Second)
 		var out, errw syncBuf
 		all := append([]string{"-home", dirB, "-headers", headers, "-seen", filepath.Join(work, "seen-x"),
-			"-listen", listen, "-retry", "1s"}, tc.args...)
+			"-listen", "127.0.0.1:0", "-retry", "1s"}, tc.args...)
 		code := run(ctx, all, &out, &errw)
 		cancel()
 		if code != 1 || !strings.Contains(errw.String(), tc.say) {
