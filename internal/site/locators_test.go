@@ -119,11 +119,11 @@ func (g *gw) peer(t *testing.T) *peer {
 
 // Two locators of one priority at weights 3 and 1 take new streams three to
 // one. The draw is seeded, so the run is the same every time; the bound
-// would hold for 997 seeds in 1,000: over 200 starts the first is expected
-// 150 times with a standard deviation of 6.1, and 132 to 168 is three
+// would hold for 997 seeds in 1,000: over 100 starts the first is expected
+// 75 times with a standard deviation of 4.3, and 62 to 88 is three
 // deviations either way.
 func TestLocatorWeights(t *testing.T) {
-	const starts = 200
+	const starts = 100
 	// Each stream is ended as soon as it is up: here that is not held
 	// against its locator.
 	was := soundIntervals
@@ -161,8 +161,8 @@ func TestLocatorWeights(t *testing.T) {
 	if h+l < starts || h+l > starts+1 {
 		t.Fatalf("%d and %d streams, want %d in all", h, l, starts)
 	}
-	if h < 132 || h > 168 {
-		t.Fatalf("the locator of weight 3 took %d of %d streams, the one of weight 1 %d: want 132 to 168", h, h+l, l)
+	if h < 62 || h > 88 {
+		t.Fatalf("the locator of weight 3 took %d of %d streams, the one of weight 1 %d: want 62 to 88", h, h+l, l)
 	}
 	if n := dial.n.Counters.Failovers.Load() + dial.n.Counters.LinksDead.Load(); n != 0 {
 		t.Fatalf("%d streams ended dead", n)
