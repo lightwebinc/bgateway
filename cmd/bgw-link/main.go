@@ -78,42 +78,42 @@ func (c *certFiles) Set(s string) error { *c = append(*c, s); return nil }
 
 // summary is the one line written on exit.
 type summary struct {
-	Sent          uint64 `json:"batches_sent"`
-	SentPackets   uint64 `json:"packets_sent"`
-	NoOffer       uint64 `json:"sends_without_offer"`
-	TunDropped    uint64 `json:"tun_dropped"`
-	SendErrors    uint64 `json:"send_errors"`
-	StampsLeft    int    `json:"stamps_left"`
-	Forwarded     uint64 `json:"batches_delivered"`
-	Packets       uint64 `json:"packets_delivered"`
-	Offers        uint64 `json:"offers_taken"`
-	OfferKept     uint64 `json:"offers_passed_over"`
-	Duplicates    uint64 `json:"duplicates"`
-	DoubleUse     uint64 `json:"double_use"`
-	Stale         uint64 `json:"stale"`
-	Refused       uint64 `json:"refused"`
-	NotAllowed    uint64 `json:"not_allowed"`
-	WrongNet      uint64 `json:"wrong_network"`
-	Clear         uint64 `json:"clear_refused"`
-	Unopened      uint64 `json:"unopened"`
-	BadBody       uint64 `json:"bad_body"`
-	BadOffer      uint64 `json:"bad_offer"`
-	OtherOffer    uint64 `json:"other_offer"`
-	Parked        uint64 `json:"parked"`
-	ParkFull      uint64 `json:"park_full"`
-	ParkAged      uint64 `json:"park_aged"`
-	Skipped       uint64 `json:"skipped"`
-	SyncFailed    uint64 `json:"sync_failed"`
-	AskDropped    uint64 `json:"replies_dropped"`
-	EmitErrors    uint64 `json:"emit_errors"`
-	Certs         uint64 `json:"certificates_taken"`
-	CertRefused   uint64 `json:"certificates_refused"`
-	StampsPruned  uint64 `json:"stamps_pruned"`
-	PruneErrors   uint64 `json:"prune_errors"`
-	CertEarly     uint64 `json:"certificates_early"`
-	NotIPv6       uint64 `json:"not_ipv6"`
-	OutsidePrefix uint64 `json:"outside_prefix"`
-	ForgedSource  uint64 `json:"forged_source"`
+	Sent              uint64 `json:"batches_sent"`
+	SentPackets       uint64 `json:"packets_sent"`
+	NoOffer           uint64 `json:"sends_without_offer"`
+	TunDropped        uint64 `json:"tun_dropped"`
+	SendErrors        uint64 `json:"send_errors"`
+	StampsLeft        int    `json:"stamps_left"`
+	Forwarded         uint64 `json:"batches_delivered"`
+	Packets           uint64 `json:"packets_delivered"`
+	Offers            uint64 `json:"offers_taken"`
+	OfferKept         uint64 `json:"offers_passed_over"`
+	Duplicates        uint64 `json:"duplicates"`
+	DoubleUse         uint64 `json:"double_use"`
+	Stale             uint64 `json:"stale"`
+	Refused           uint64 `json:"refused"`
+	NotAllowed        uint64 `json:"not_allowed"`
+	WrongNet          uint64 `json:"wrong_network"`
+	Clear             uint64 `json:"clear_refused"`
+	Unopened          uint64 `json:"unopened"`
+	BadBody           uint64 `json:"bad_body"`
+	BadOffer          uint64 `json:"bad_offer"`
+	OtherOffer        uint64 `json:"other_offer"`
+	Parked            uint64 `json:"parked"`
+	ParkFull          uint64 `json:"park_full"`
+	ParkAged          uint64 `json:"park_aged"`
+	Skipped           uint64 `json:"skipped"`
+	SyncFailed        uint64 `json:"sync_failed"`
+	AskDropped        uint64 `json:"replies_dropped"`
+	EmitErrors        uint64 `json:"emit_errors"`
+	Certs             uint64 `json:"certificates_taken"`
+	CertRefused       uint64 `json:"certificates_refused"`
+	StampsPruned      uint64 `json:"stamps_pruned"`
+	StampsPruneErrors uint64 `json:"stamps_prune_errors"`
+	CertEarly         uint64 `json:"certificates_early"`
+	NotIPv6           uint64 `json:"not_ipv6"`
+	OutsidePrefix     uint64 `json:"outside_prefix"`
+	ForgedSource      uint64 `json:"forged_source"`
 }
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
@@ -227,7 +227,7 @@ func serve(ctx context.Context, c config, stdout, stderr io.Writer) error {
 	defer seen.Close()
 	// The record keeps no stamp older than -max-age: it is pruned at start
 	// and on a period, so it does not grow for the life of the link.
-	// Counted in the summary: stamps_pruned, prune_errors.
+	// Counted in the summary: stamps_pruned, stamps_prune_errors.
 	var pruned, pruneErrors atomic.Uint64
 	if n, err := stampslog.Forget(ctx, seen, tracker, uint32(c.maxAge)); err != nil { //nolint:gosec // bounded above
 		return fmt.Errorf("-seen: %w", err)
@@ -371,7 +371,7 @@ func serve(ctx context.Context, c config, stdout, stderr io.Writer) error {
 		s.EmitErrors = emitErrors.Load()
 		s.Certs, s.CertRefused, s.CertEarly = k.Certs.Load(), k.CertRefused.Load(), k.CertEarly.Load()
 		s.NotIPv6, s.OutsidePrefix, s.ForgedSource = k.NotIPv6.Load(), k.OutsidePrefix.Load(), k.ForgedSource.Load()
-		s.StampsPruned, s.PruneErrors = pruned.Load(), pruneErrors.Load()
+		s.StampsPruned, s.StampsPruneErrors = pruned.Load(), pruneErrors.Load()
 		return s
 	}
 	if c.stats > 0 {

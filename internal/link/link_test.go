@@ -185,6 +185,18 @@ func connect(t *testing.T, ctx context.Context, a, b *Gateway) {
 	go func() { _ = b.Run(ctx, cb) }()
 }
 
+// firstRead closes read at the first Read on the connection.
+type firstRead struct {
+	net.Conn
+	once sync.Once
+	read chan struct{}
+}
+
+func (c *firstRead) Read(p []byte) (int, error) {
+	c.once.Do(func() { close(c.read) })
+	return c.Conn.Read(p)
+}
+
 func wait(t *testing.T, what string, ok func() bool) {
 	t.Helper()
 	for i := 0; i < 500; i++ {
@@ -851,8 +863,31 @@ func TestAnswer(t *testing.T) {
 	}
 
 	// The peer: its offer first, then ours, and packets both ways; the
-	// stream outlives the wait for the first offer.
-	connect(t, ctx, a.g, b.g)
+	// stream outlives the wait for the first offer. b starts once a's
+	// offer is written (a reads only after its offer), so b's 200 ms wait
+	// for a first frame measures nothing of a's signing under load.
+	ln2, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln2.Close() }()
+	ca, err := net.Dial("tcp", ln2.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cb, err := ln2.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = ca.Close(), cb.Close() })
+	offered := &firstRead{Conn: ca, read: make(chan struct{})}
+	go func() { _ = a.g.Run(ctx, offered) }()
+	select {
+	case <-offered.read:
+	case <-time.After(time.Minute):
+		t.Fatal("a never read: its offer was not written")
+	}
+	go func() { _ = b.g.Run(ctx, cb) }()
 	wait(t, "both offers", func() bool { return a.g.Counters.Offers.Load() == 1 && b.g.Counters.Offers.Load() == 1 })
 	time.Sleep(300 * time.Millisecond)
 	pk := [][]byte{bytes.Repeat([]byte{0x60}, 60)}
