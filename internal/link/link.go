@@ -408,6 +408,10 @@ type Gateway struct {
 	life   time.Time
 	answer bool
 	out    atomic.Int64
+	// keeping serializes keep: its quiet check and the probe or answer it
+	// sends are one step, so two runs (the housekeeping and a direct call)
+	// never both find the link quiet and spend two stamps in an interval.
+	keeping sync.Mutex
 	// theirs is the probe interval the peer's last offer on this stream
 	// stated, or zero; noted that a stream without one was counted, and
 	// told that Logf was told of it. Under mu. tried is when a probe was
@@ -791,6 +795,8 @@ func (g *Gateway) Proven() bool {
 // when this gateway has written no batch for an interval, so the answer
 // and the probe of one interval are one stamp at most.
 func (g *Gateway) keep(ctx context.Context) error {
+	g.keeping.Lock()
+	defer g.keeping.Unlock()
 	now := g.cfg.Now()
 	g.mu.Lock()
 	g.expire(now)
