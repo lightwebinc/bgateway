@@ -2,9 +2,10 @@
 // growing for the life of a gateway: it drops the records of stamps on
 // sheets older than the age limit, at start and then on a period.
 //
-// A stamp on a sheet mined more than age blocks below the tip is refused
-// for its age, so its record is no longer needed; the record's floor
-// (postage.Log.Prune) refuses it should a later tip be lower. Prune takes
+// A stamp on a sheet mined more than age blocks below the lowest tip (Low)
+// is refused for its age, so its record is no longer needed; the record's
+// floor (postage.Log.Prune) refuses it should a later tip be lower, and the
+// floor never falls. Prune takes
 // the log's own lock, so it is safe beside the verifier's Add and the
 // door's Sync, and the file lock taken by postage.OpenLog keeps a second
 // process off the file.
@@ -29,14 +30,36 @@ type Headers interface {
 	CurrentHeight(ctx context.Context) (uint32, error)
 }
 
+// tipRange is a header source that reports more than one tip, as
+// postage.TipRange.
+type tipRange interface {
+	TipRange(ctx context.Context) (lo, hi uint32, err error)
+}
+
+// Low is the lowest tip the header sources report: the TipRange low of a
+// source that has one, else its CurrentHeight. The verifier refuses a stamp
+// for its age only when the sheet is too old at this tip; at the highest
+// tip it only declines to answer. So the floor is taken from the lowest
+// tip: one source that reports a high tip cannot raise it, and the floor,
+// which never falls, does not refuse for good a stamp the verifier would
+// still take.
+func Low(ctx context.Context, headers Headers) (uint32, error) {
+	if r, ok := headers.(tipRange); ok {
+		lo, _, err := r.TipRange(ctx)
+		return lo, err
+	}
+	return headers.CurrentHeight(ctx)
+}
+
 // Forget drops from l every record of a stamp on a sheet mined more than
-// age blocks below the tip, and returns how many it dropped. Age 0 (any
-// age) keeps every record. No tip, or a tip not above age, keeps them too.
+// age blocks below the lowest tip (Low), and returns how many it dropped.
+// Age 0 (any age) keeps every record. No tip, or a tip not above age, keeps
+// them too.
 func Forget(ctx context.Context, l Log, headers Headers, age uint32) (int, error) {
 	if age == 0 {
 		return 0, nil
 	}
-	tip, err := headers.CurrentHeight(ctx)
+	tip, err := Low(ctx, headers)
 	if err != nil || tip <= age {
 		return 0, nil //nolint:nilerr // no tip: the record stays as it is
 	}

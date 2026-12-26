@@ -111,3 +111,42 @@ func TestStartAgeZero(t *testing.T) {
 	stop := Start(context.Background(), nil, noTip{}, 0, time.Millisecond, nil)
 	stop()
 }
+
+// ranged reports tips from several sources: lo and hi.
+type ranged struct{ lo, hi uint32 }
+
+func (r ranged) CurrentHeight(context.Context) (uint32, error) { return r.hi, nil }
+func (r ranged) TipRange(context.Context) (uint32, uint32, error) {
+	return r.lo, r.hi, nil
+}
+
+// TestForgetLowestTip: the floor comes from the lowest tip. One source that
+// reports a high tip does not raise it, so a stamp the verifier would still
+// take (old only at the high tip) keeps its record and is not refused for
+// good; and the floor never falls when the tips do.
+func TestForgetLowestTip(t *testing.T) {
+	l := open(t)
+	for i, h := range []uint32{100, 150, 200} {
+		if err := l.Add(op(byte(i+1)), [32]byte{1}, h); err != nil {
+			t.Fatal(err)
+		}
+	}
+	n, err := Forget(context.Background(), l, ranged{lo: 300, hi: 10_000}, 140) // floor 160, not 9860
+	if err != nil || n != 2 || l.Len() != 1 || l.Floor() != 160 {
+		t.Fatalf("got %d %v len %d floor %d", n, err, l.Len(), l.Floor())
+	}
+	if err := l.Add(op(9), [32]byte{1}, 170); err != nil {
+		t.Fatalf("a stamp above the lowest tip's floor: %v", err)
+	}
+	if n, _ := Forget(context.Background(), l, ranged{lo: 250, hi: 20_000}, 140); n != 0 || l.Floor() != 160 {
+		t.Fatalf("a lower low tip: %d floor %d", n, l.Floor())
+	}
+	if lo, err := Low(context.Background(), ranged{lo: 7, hi: 9}); lo != 7 || err != nil {
+		t.Fatalf("low %d %v", lo, err)
+	}
+	tp := &tip{}
+	tp.h.Store(42)
+	if lo, err := Low(context.Background(), tp); lo != 42 || err != nil {
+		t.Fatalf("one source: %d %v", lo, err)
+	}
+}

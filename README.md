@@ -129,6 +129,7 @@ link and the site gateway. Build from `main` for what this page describes.
 | Read how a network's topic is sealed | [docs/topic-sealing.md](docs/topic-sealing.md) |
 | Connect the router, a site gateway or a transit station to bflow | [docs/bflow-seam.md](docs/bflow-seam.md) |
 | See what was measured, with the host's state for each run | [docs/measurements.md](docs/measurements.md) |
+| See what changed on `main` since the last tag | [docs/release-notes.md](docs/release-notes.md) |
 
 ## Test
 

@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -22,6 +23,7 @@ import (
 	ec "github.com/bsv-blockchain/go-sdk/primitives/ec"
 	"github.com/bsv-blockchain/go-sdk/script"
 	"github.com/bsv-blockchain/go-sdk/transaction"
+	"github.com/bsv-blockchain/go-sdk/transaction/chaintracker"
 	"github.com/bsv-blockchain/go-sdk/wallet"
 	cbca "github.com/lightwebinc/bcommon/bca"
 	bcarrier "github.com/lightwebinc/bcommon/carrier"
@@ -832,4 +834,79 @@ func TestStampsLogPruned(t *testing.T) {
 	if lg.Len() != 1 || lg.Floor() != 890 {
 		t.Fatalf("len %d floor %d, want 1 and 890", lg.Len(), lg.Floor())
 	}
+}
+
+// tipped is a header source whose tip the test sets: a lagging source, or a
+// fallen tip, as well as a rising one.
+type tipped struct {
+	chaintracker.ChainTracker
+	tip atomic.Uint32
+}
+
+func (t *tipped) CurrentHeight(context.Context) (uint32, error) { return t.tip.Load(), nil }
+
+// TestStampRefusedAfterPeriodicPrune: a stamp taken, then pruned by the
+// periodic prune once the tip has moved past -stamps-max-age, is refused
+// when shown again, even after the tip falls back so that its age alone
+// would pass: the record's floor holds.
+func TestStampRefusedAfterPeriodicPrune(t *testing.T) {
+	p := newPub2(t, 0x29)
+	old := p.sheet(t, 4) // height 900
+	path := filepath.Join(t.TempDir(), "stamps.log")
+	sink := listenUDP(t)
+	c := with(func(c *config) {
+		c.policy, c.headers, c.emit = p.policyFile(t, plainSrc), p.headersFile(t), "udp:"+sink.LocalAddr().String()
+		c.stampsLog, c.stampsMaxAge, c.stampsPruneEvery = path, 10, 5*time.Millisecond
+	})
+	r, err := build(c, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The same router on a header source the test moves.
+	closeIntake(r, c)
+	store, err := loadHeaders(c.headers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tip := &tipped{ChainTracker: store}
+	tip.tip.Store(900)
+	if err := openIntake(r, c, tip, nil, nil, carrier.MaxObjectOpen); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		closeIntake(r, c)
+		_ = r.out.Close()
+	}()
+	ctx := context.Background()
+	a := udp6("[2001:db8:1::10]:4000", "[2001:db8:2::20]:5000", 64, "once")
+	rec := p.delivery(t, old, 0, true, a)
+	r.Handle(ctx, append([]byte{}, rec...))
+	same(t, receive(t, sink, 1), [][]byte{expect(t, a)})
+	wait2(t, r, "bgw_router_accepted_total 1", "bgw_router_stamps_recorded 1")
+
+	// The tip moves 20 blocks: the periodic prune drops the stamp's record.
+	tip.tip.Store(920)
+	wait2(t, r, "bgw_router_stamps_pruned_total 1", "bgw_router_stamps_recorded 0")
+	if f := r.in.log.Floor(); f != 910 {
+		t.Fatalf("floor %d, want 910", f)
+	}
+	// The tip falls back (a source behind, or a lower chain) before the
+	// stamp is shown again: its age passes, its record is gone, and only
+	// the floor refuses it. A prune at the lower tip does not lower the
+	// floor.
+	tip.tip.Store(900)
+	r.Handle(ctx, append([]byte{}, rec...))
+	text := metrics2(r)
+	for _, l := range []string{"bgw_router_accepted_total 1", "bgw_router_stamps_recorded 0", `bgw_router_refused_total{reason="stale"} 1`} {
+		if !metric(t, text, l) {
+			t.Fatalf("a pruned stamp: metrics lack %q:\n%s", l, text)
+		}
+	}
+	if r.in.log.Floor() != 910 {
+		t.Fatalf("the floor fell to %d", r.in.log.Floor())
+	}
+	// And at the tip that pruned it, again refused.
+	tip.tip.Store(920)
+	r.Handle(ctx, append([]byte{}, rec...))
+	wait2(t, r, "bgw_router_accepted_total 1", `bgw_router_refused_total{reason="stale"} 2`)
 }
