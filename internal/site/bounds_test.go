@@ -351,10 +351,20 @@ func TestFaultAtSharedListener(t *testing.T) {
 	}
 }
 
-// closeFaulty is a connection whose Close panics.
-type closeFaulty struct{ net.Conn }
+// closeFaulty is a connection whose Close panics. closed, when set, is
+// closed at the first Close.
+type closeFaulty struct {
+	net.Conn
+	closed chan struct{}
+	once   *sync.Once
+}
 
-func (closeFaulty) Close() error { panic("a fault at a connection's close") }
+func (c closeFaulty) Close() error {
+	if c.closed != nil {
+		c.once.Do(func() { close(c.closed) })
+	}
+	panic("a fault at a connection's close")
+}
 
 // oneConn is a listener that gives one connection, and then waits to be
 // closed.
@@ -382,7 +392,8 @@ func TestFaultAtAcceptClose(t *testing.T) {
 	x, y := net.Pipe()
 	t.Cleanup(func() { _ = x.Close(); _ = y.Close() })
 	ln := &oneConn{c: make(chan net.Conn, 1), done: make(chan struct{})}
-	ln.c <- closeFaulty{x}
+	closed := make(chan struct{})
+	ln.c <- closeFaulty{Conn: x, closed: closed, once: new(sync.Once)}
 	l := &Lane{}
 	ctx, cancel := context.WithCancel(context.Background())
 	served, ended := make(chan struct{}), make(chan struct{})
@@ -391,6 +402,9 @@ func TestFaultAtAcceptClose(t *testing.T) {
 		accept(ctx, ln, l.guard, func(net.Conn) func() { return func() {} }, func(net.Conn, func()) {
 			close(served)
 			<-ctx.Done()
+			// The close at the stop runs on its own: wait for it, or the
+			// serve may return first and cancel it.
+			<-closed
 		})
 	}()
 	<-served

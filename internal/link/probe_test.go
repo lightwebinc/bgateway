@@ -272,6 +272,14 @@ func TestProbeDead(t *testing.T) {
 		if err := p.a.g.keep(p.ctx); err != nil {
 			t.Fatalf("live from traffic, and ended: %v", err)
 		}
+		// a's quiet end probed. b owes no answer, having just sent; but
+		// were its housekeeping to run only after the clocks moved on, it
+		// would answer then, and that answer, landing after a's clock
+		// moved below, would be a sign of life. b settles it now.
+		wait(t, "b to take a's probe", func() bool { return p.b.g.Counters.ProbesTaken.Load() == p.a.g.Counters.ProbesSent.Load() })
+		if err := p.b.g.keep(p.ctx); err != nil {
+			t.Fatal(err)
+		}
 	}
 	// From here b's clock stands still: b has just sent, so it neither
 	// probes nor answers.
