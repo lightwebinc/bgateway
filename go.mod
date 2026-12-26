@@ -8,7 +8,7 @@ require (
 	github.com/lightwebinc/bcommon v0.69.0
 	github.com/lightwebinc/borg v0.17.0
 	github.com/lightwebinc/bvpc v0.9.0
-	github.com/lightwebinc/shard-common v0.33.0
+	github.com/lightwebinc/shard-common v0.34.0
 )
 
 require (
