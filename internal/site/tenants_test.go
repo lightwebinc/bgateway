@@ -360,20 +360,28 @@ func TestTenantStampBound(t *testing.T) {
 	if uint64(red.g.st.used()) != rc.StampsSpent.Load() || bc.StampsSpent.Load() != uint64(blue.g.st.used()) || rc.StampsSpent.Load() == 0 {
 		t.Fatalf("stamps_spent %d, taken from the home %d", rc.StampsSpent.Load(), red.g.st.used())
 	}
-	time.Sleep(time.Second) // red's bucket fills again after its links opened
 	before, began := red.g.st.used(), time.Now()
+	// Red's bucket is emptied first, so its next batch waits however
+	// slowly this host sends: a full bucket holds a second's worth, and a
+	// host that sends fewer than rate batches a second never empties it.
+	drain := func() {
+		for red.g.n.budget.data() == 0 {
+			continue
+		}
+	}
+	drain()
 	done := make(chan struct{})
 	go func() { defer close(done); flow(blue.g, atA, atB, 200, time.Millisecond) }()
-	// Red floods until its batches wait for stamps. One burst is not
-	// enough: what its queue holds may make too few batches to spend a
-	// second's worth before the bucket fills again, on a slow host.
+	// Red floods until its batches have waited and it has spent its
+	// bound's worth: the bucket gives rate a second, however long this
+	// host takes to send them.
 	flood := 0
-	for deadline := time.Now().Add(10 * time.Second); flood == 0 || rc.StampWaits.Load() == 0; flood += 500 {
+	for deadline := time.Now().Add(time.Minute); flood == 0 || rc.StampWaits.Load() == 0 || red.g.st.used()-before < rate; flood += 500 {
 		if time.Now().After(deadline) {
-			t.Fatal("timed out waiting for red's batches to wait for stamps")
+			t.Fatalf("timed out waiting for red to spend its bound: stamp_waits %d, spent %d", rc.StampWaits.Load(), red.g.st.used()-before)
 		}
 		flow(red.g, atA, atB, 500, 0)
-		time.Sleep(time.Millisecond)
+		time.Sleep(10 * time.Millisecond)
 	}
 	<-done
 	wait(t, "blue's stream", func() bool { return blue.far.n.Counters.InDelivered.Load() == 200 })
@@ -381,7 +389,6 @@ func TestTenantStampBound(t *testing.T) {
 	if _, err := red.g.n.stamps.Next(context.Background()); err != nil {
 		t.Fatalf("an offer could not be paid for while batches waited: %v", err)
 	}
-	time.Sleep(time.Until(began.Add(time.Second)))
 	// A second's worth at once, the rate since, a second's worth ahead for
 	// what is not a batch (one such stamp was taken above), and a batch
 	// that was being minted as the time was read.
@@ -401,7 +408,10 @@ func TestTenantStampBound(t *testing.T) {
 	if bc.StampWaits.Load() != 0 || bc.StampRefused.Load() != 0 || bc.OutQueueFull.Load() != 0 || bc.OutUnicast.Load() != 200 {
 		t.Fatalf("blue was held by red's bound: %v", blue.g.n.Snapshot())
 	}
-	// What is not a batch is bounded too: a second's worth ahead.
+	// What is not a batch is bounded too: a second's worth ahead of an
+	// empty bucket. It is emptied again: the host may have been idle long
+	// enough since for it to fill.
+	drain()
 	ahead := 0
 	for ; ahead < 10*rate; ahead++ {
 		if _, err := red.g.n.stamps.Next(context.Background()); err != nil {
