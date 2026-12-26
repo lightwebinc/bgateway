@@ -62,10 +62,12 @@ output spent) after that is not noticed: drop the file and restart.
 | Flag | Default | Notes |
 | --- | --- | --- |
 | `-stamps-log` | none | the file that records the stamps used, so a restart does not take a batch twice. Required with `-listen`; without it (`-in` only) the record lives in memory. One router holds the file at a time (a lock file sits beside it) |
+| `-stamps-max-age` | `144` | how many blocks below the tip a stamp's sheet may lie; 0 is any. Older stamps are refused, and their records are dropped from `-stamps-log` at start and every 10 minutes, so the file stays bounded; with 0 it is never pruned |
 | `-stamps-sync` | `1s` | how often the record of stamps used is written through to disk. A stop that is not a clean exit forgets the stamps used since the last write: those batches could be taken once more after the restart |
 
-The record grows by one entry (72 bytes) for every batch taken and is not
-pruned. When a write to it fails, every later batch is refused as
+The record grows by one entry (72 bytes) for every batch taken; entries for
+sheets older than `-stamps-max-age` are pruned (`bgw_router_stamps_pruned_total`,
+`bgw_router_stamps_prune_errors_total`). When a write to it fails, every later batch is refused as
 `unavailable` until the router is restarted, and
 `bgw_router_stamps_sync_errors_total` climbs.
 
@@ -392,7 +394,7 @@ ones in the table has a default that reaches outside the host.
 | `-source` | a documentation address | with `-count`: the made packets' source address |
 | `-period` | `1h` | how often a new one-time key is offered, at least 2 minutes. The same at both ends |
 | `-min-value` | `1` | least face value of a stamp, in satoshis |
-| `-max-age` | `144` | how many blocks below the tip a sheet may lie; 0 is any. The tip is the highest block in `-headers`. This gateway's own sheets older than that are not spent (the peer is taken to hold the same headers and limit), and the command says how many stamps that leaves unused |
+| `-max-age` | `144` | how many blocks below the tip a sheet may lie; 0 is any. The tip is the highest block in `-headers`. This gateway's own sheets older than that are not spent (the peer is taken to hold the same headers and limit), and the command says how many stamps that leaves unused. The `-seen` record drops stamps older than that at start and every 10 minutes; with 0 it is never pruned |
 | `-allow-clear` | off | deliver a batch that is not sealed |
 | `-tun` | none | read packets from this TUN device and write delivered packets to it (Linux). Traffic the link cannot take is dropped, not queued. Not with `-count` |
 | `-count`, `-rate`, `-packet-size` | `0`, `1000`, `1280` | with no `-tun`: make this many IPv6/UDP packets, at this many a second (0 is as fast as the link takes them) |

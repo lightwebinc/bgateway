@@ -27,6 +27,7 @@ import (
 	bcarrier "github.com/lightwebinc/bcommon/carrier"
 	"github.com/lightwebinc/bcommon/goldentest"
 	"github.com/lightwebinc/bcommon/headerwork"
+	"github.com/lightwebinc/bcommon/postage"
 	"github.com/lightwebinc/shard-common/objfmt"
 
 	"github.com/lightwebinc/bgateway/internal/carrier"
@@ -433,6 +434,7 @@ func TestFlags(t *testing.T) {
 		"certified rule":           base(func(c *config) { c.policy = p.policyFile(t, `{"prefix": "2001:db8:1::/48", "certified": true}`) }),
 		"listen without a log":     base(func(c *config) { c.listen = "127.0.0.1:0" }),
 		"no sync period":           base(func(c *config) { c.stampsSync = 0 }),
+		"max age out of range":     base(func(c *config) { c.stampsMaxAge = 1<<31 + 1 }),
 		"unwritable log directory": base(func(c *config) { c.stampsLog = filepath.Join(t.TempDir(), "none", "s.log") }),
 	} {
 		if r, err := build(c, io.Discard); err == nil {
@@ -626,7 +628,10 @@ func TestCertified(t *testing.T) {
 	if err := os.WriteFile(pol, []byte(doc), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	set := func(c *config) { c.policy, c.headers, c.bcaLabBits, c.certs = pol, headers, 1, certFiles{pc, qc} }
+	set := func(c *config) {
+		c.stampsMaxAge = 0 // the sheets lie ~1100 blocks below these headers
+		c.policy, c.headers, c.bcaLabBits, c.certs = pol, headers, 1, certFiles{pc, qc}
+	}
 	r, recv := router2(t, p, set)
 	ctx := context.Background()
 	from := func(a netip.Addr, payload string) []byte {
@@ -785,5 +790,46 @@ func TestReleasedMissIsRefused(t *testing.T) {
 		if !metric(t, text, l) {
 			t.Errorf("metrics lack %q:\n%s", l, text)
 		}
+	}
+}
+
+// TestStampsLogPruned: the router drops from -stamps-log the records of
+// stamps on sheets older than -stamps-max-age when it starts, and keeps the
+// floor so they are not taken again.
+func TestStampsLogPruned(t *testing.T) {
+	p := newPub2(t, 7)
+	p.sheet(t, 1) // the tip: height 900
+	path := filepath.Join(t.TempDir(), "stamps.log")
+	lg, err := postage.OpenLog(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, h := range []uint32{100, 900} {
+		if err := lg.Add(postage.NewOutpoint([32]byte{byte(i + 1)}, 0), [32]byte{1}, h); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := lg.Close(); err != nil {
+		t.Fatal(err)
+	}
+	c := with(func(c *config) {
+		c.policy, c.headers, c.stampsLog, c.stampsMaxAge = p.policyFile(t, plainSrc), p.headersFile(t), path, 10
+	})
+	r, err := build(c, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := r.in.stampsPruned.Load(); got != 1 {
+		t.Errorf("pruned %d at start, want 1", got)
+	}
+	closeIntake(r, c)
+	_ = r.out.Close()
+	lg, err = postage.OpenLog(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lg.Close() }()
+	if lg.Len() != 1 || lg.Floor() != 890 {
+		t.Fatalf("len %d floor %d, want 1 and 890", lg.Len(), lg.Floor())
 	}
 }
