@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/lightwebinc/bcommon/postage"
@@ -328,14 +329,22 @@ func serveStation(ctx context.Context, c *config, check bool, stats time.Duratio
 		return err
 	}
 	defer func() { _ = originSeen.Close() }()
+	// Both records' prunes are counted in the station's line
+	// (stamps_pruned, stamps_prune_errors); only a failure is said.
+	var pruned, pruneErrs atomic.Uint64
 	for _, l := range []*postage.Log{hopSeen, originSeen} {
-		if _, err := forget(ctx, l, tracker, maxAge(c)); err != nil {
+		n, err := forget(ctx, l, tracker, maxAge(c))
+		if err != nil {
 			return fmt.Errorf("the record of stamps used: %w", err)
 		}
-		stop := stampslog.Start(ctx, l, tracker, maxAge(c), 0, func(_ int, err error) {
+		pruned.Add(uint64(n)) //nolint:gosec // a count
+		stop := stampslog.Start(ctx, l, tracker, maxAge(c), 0, func(n int, err error) {
 			if err != nil {
+				pruneErrs.Add(1)
 				_, _ = fmt.Fprintf(stderr, "bgw-site: transit: the record of stamps used: %v\n", err)
+				return
 			}
+			pruned.Add(uint64(n)) //nolint:gosec // a count
 		})
 		defer stop() // before the log closes
 	}
@@ -374,7 +383,7 @@ func serveStation(ctx context.Context, c *config, check bool, stats time.Duratio
 	}
 	defer stopPay()
 	report := func(w io.Writer) {
-		line := map[string]any{"transit": s.Topic}
+		line := map[string]any{"transit": s.Topic, "stamps_pruned": pruned.Load(), "stamps_prune_errors": pruneErrs.Load()}
 		for k, v := range st.Snapshot() {
 			line[k] = v
 		}

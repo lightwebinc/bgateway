@@ -126,6 +126,7 @@ type config struct {
 	stampsLog                                                  string
 	stampsSync                                                 time.Duration
 	stampsMaxAge                                               uint
+	stampsPruneEvery                                           time.Duration // 0 = stampslog.DefaultEvery; no flag
 	certs                                                      certFiles
 }
 
@@ -377,7 +378,7 @@ func openIntake(r *Router, c config, tracker chaintracker.ChainTracker, src tree
 			MaxPerPublisher: c.parkMaxPerPub, MaxPerTree: c.parkMaxPerTree,
 		},
 		FetchTimeout: c.treeFetchTimeout, Attempts: c.treeFetchAttempts, SyncEvery: c.stampsSync,
-		MaxAge: uint32(c.stampsMaxAge), //nolint:gosec // bounded in parse
+		MaxAge: uint32(c.stampsMaxAge), PruneEvery: c.stampsPruneEvery, //nolint:gosec // bounded in parse
 	})
 	if err != nil {
 		if lg != nil {

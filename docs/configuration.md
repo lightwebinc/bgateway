@@ -62,7 +62,7 @@ output spent) after that is not noticed: drop the file and restart.
 | Flag | Default | Notes |
 | --- | --- | --- |
 | `-stamps-log` | none | the file that records the stamps used, so a restart does not take a batch twice. Required with `-listen`; without it (`-in` only) the record lives in memory. One router holds the file at a time (a lock file sits beside it) |
-| `-stamps-max-age` | `144` | how many blocks below the tip a stamp's sheet may lie; 0 is any. Older stamps are refused, and their records are dropped from `-stamps-log` at start and every 10 minutes, so the file stays bounded; with 0 it is never pruned |
+| `-stamps-max-age` | `144` | how many blocks below the tip a stamp's sheet may lie; 0 is any. Older stamps are refused, and their records are dropped from `-stamps-log` at start and every 10 minutes, so the file stays bounded; with 0 it is never pruned. The prune counts from the lowest tip the header sources report, so one source with a high tip cannot raise the floor |
 | `-stamps-sync` | `1s` | how often the record of stamps used is written through to disk. A stop that is not a clean exit forgets the stamps used since the last write: those batches could be taken once more after the restart |
 
 The record grows by one entry (72 bytes) for every batch taken; entries for
@@ -420,6 +420,7 @@ one count for each reason something was dropped or put off:
 | `certificates_taken`, `certificates_refused`, `certificates_early` | the peer's certificates that verified; that did not, or came after the 16th; that came before its first offer and were not looked at |
 | `not_ipv6`, `outside_prefix`, `forged_source` | packets dropped where sources are checked (a provable name, or `-certified`): not IPv6; source outside the network's prefix; source not certified by the peer |
 | `sync_failed`, `replies_dropped`, `emit_errors` | the record of stamps used did not reach the disk; replies not written; delivered packets the device refused |
+| `stamps_pruned`, `prune_errors` | records dropped from `-seen` as older than `-max-age`, at start and every 10 minutes; prunes that failed (each also said on stderr) |
 
 The exit status is 0 on a clean end (a signal included). It is 2 for a flag
 that does not parse or a stray argument, and 1 when a flag's value is

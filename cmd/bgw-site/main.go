@@ -50,6 +50,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -1376,12 +1377,15 @@ func forwarding() bool {
 // running is a network that is up.
 type running struct {
 	*ready
-	seen    *postage.Log
-	prune   func() // stops the periodic prune of seen; nil when none
-	dev     site.Device
-	binding *attach.Binding
-	net     *site.Network
-	err     error // how its run ended; read once it has
+	seen  *postage.Log
+	prune func() // stops the periodic prune of seen; nil when none
+	// pruned and pruneErrs count the records of stamps used dropped as
+	// older than max_age, and the prunes that failed.
+	pruned, pruneErrs atomic.Uint64
+	dev               site.Device
+	binding           *attach.Binding
+	net               *site.Network
+	err               error // how its run ended; read once it has
 
 	// A network can stop while the others run on, so what reads it while it
 	// runs holds mu.
@@ -1400,7 +1404,8 @@ func (r *running) line() map[string]any {
 		// of its counters is read.
 		return map[string]any{"network": r.cfg.Name, "gateway": hex.EncodeToString(r.id[:]), "up": false}
 	}
-	line := map[string]any{"network": r.cfg.Name, "gateway": hex.EncodeToString(r.id[:]), "stamps_left": r.stamps.Left(), "up": true}
+	line := map[string]any{"network": r.cfg.Name, "gateway": hex.EncodeToString(r.id[:]), "stamps_left": r.stamps.Left(), "up": true,
+		"stamps_pruned": r.pruned.Load(), "stamps_prune_errors": r.pruneErrs.Load()}
 	for k, v := range r.net.Snapshot() {
 		line[k] = v
 	}
@@ -1566,15 +1571,19 @@ func serve(ctx context.Context, path string, check bool, stats time.Duration, me
 			if k, err := forget(ctx, r.seen, tracker, maxAge(c)); err != nil {
 				return fmt.Errorf("network %s: the record of stamps used: %w", n.Name, err)
 			} else if k > 0 {
+				r.pruned.Add(uint64(k)) //nolint:gosec // a count
 				_, _ = fmt.Fprintf(stderr, "bgw-site: network %s: forgot %d stamps used on sheets older than max_age; %d kept\n", n.Name, k, r.seen.Len())
 			}
-			seen, name := r.seen, n.Name
-			r.prune = stampslog.Start(ctx, seen, tracker, maxAge(c), 0, func(k int, err error) {
+			// The periodic prune is counted (stamps_pruned, stamps_prune_errors)
+			// and says nothing unless it fails.
+			name := n.Name
+			r.prune = stampslog.Start(ctx, r.seen, tracker, maxAge(c), 0, func(k int, err error) {
 				if err != nil {
+					r.pruneErrs.Add(1)
 					_, _ = fmt.Fprintf(stderr, "bgw-site: network %s: the record of stamps used: %v\n", name, err)
 					return
 				}
-				_, _ = fmt.Fprintf(stderr, "bgw-site: network %s: forgot %d stamps used on sheets older than max_age; %d kept\n", name, k, seen.Len())
+				r.pruned.Add(uint64(k)) //nolint:gosec // a count
 			})
 			if r.dev, err = e.device(n.Device); err != nil {
 				return fmt.Errorf("network %s: %w", n.Name, err)

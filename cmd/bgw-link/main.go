@@ -108,6 +108,8 @@ type summary struct {
 	EmitErrors    uint64 `json:"emit_errors"`
 	Certs         uint64 `json:"certificates_taken"`
 	CertRefused   uint64 `json:"certificates_refused"`
+	StampsPruned  uint64 `json:"stamps_pruned"`
+	PruneErrors   uint64 `json:"prune_errors"`
 	CertEarly     uint64 `json:"certificates_early"`
 	NotIPv6       uint64 `json:"not_ipv6"`
 	OutsidePrefix uint64 `json:"outside_prefix"`
@@ -225,15 +227,21 @@ func serve(ctx context.Context, c config, stdout, stderr io.Writer) error {
 	defer seen.Close()
 	// The record keeps no stamp older than -max-age: it is pruned at start
 	// and on a period, so it does not grow for the life of the link.
+	// Counted in the summary: stamps_pruned, prune_errors.
+	var pruned, pruneErrors atomic.Uint64
 	if n, err := stampslog.Forget(ctx, seen, tracker, uint32(c.maxAge)); err != nil { //nolint:gosec // bounded above
 		return fmt.Errorf("-seen: %w", err)
 	} else if n > 0 {
+		pruned.Add(uint64(n)) //nolint:gosec // a count
 		_, _ = fmt.Fprintf(stderr, "bgw-link: forgot %d stamps used on sheets older than -max-age; %d kept\n", n, seen.Len())
 	}
-	defer stampslog.Start(ctx, seen, tracker, uint32(c.maxAge), 0, func(_ int, err error) { //nolint:gosec // bounded above
+	defer stampslog.Start(ctx, seen, tracker, uint32(c.maxAge), 0, func(n int, err error) { //nolint:gosec // bounded above
 		if err != nil {
+			pruneErrors.Add(1)
 			_, _ = fmt.Fprintf(stderr, "bgw-link: -seen: %v\n", err)
+			return
 		}
+		pruned.Add(uint64(n)) //nolint:gosec // a count
 	})()
 
 	var out emit.Emitter = &emit.Discard{}
@@ -363,6 +371,7 @@ func serve(ctx context.Context, c config, stdout, stderr io.Writer) error {
 		s.EmitErrors = emitErrors.Load()
 		s.Certs, s.CertRefused, s.CertEarly = k.Certs.Load(), k.CertRefused.Load(), k.CertEarly.Load()
 		s.NotIPv6, s.OutsidePrefix, s.ForgedSource = k.NotIPv6.Load(), k.OutsidePrefix.Load(), k.ForgedSource.Load()
+		s.StampsPruned, s.PruneErrors = pruned.Load(), pruneErrors.Load()
 		return s
 	}
 	if c.stats > 0 {
