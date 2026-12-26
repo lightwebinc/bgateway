@@ -131,7 +131,7 @@ func TestLocatorWeights(t *testing.T) {
 	t.Cleanup(func() { soundIntervals = was })
 	r := rand.New(rand.NewChaCha8([32]byte{6}))
 	var mu sync.Mutex
-	w := &world{t: t, tr: &goldentest.Tracker{Roots: map[uint32]string{}, Tip: 1000}, height: 900,
+	w := &world{t: t, tr: &goldentest.Tracker{Roots: map[uint32]string{}, Tip: 1000}, height: 900, perSheet: 50,
 		draw: func(n uint64) uint64 { mu.Lock(); defer mu.Unlock(); return r.Uint64N(n) }}
 	var heavy, light *path
 	dial, ans, tab := reached(t, "tm_site_weights", 0x20, w, func(to string) []grants.Locator {

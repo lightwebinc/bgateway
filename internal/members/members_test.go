@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -238,36 +239,56 @@ func TestAnotherGroupNamed(t *testing.T) {
 	}
 }
 
-// stalled is a host that never answers.
-type stalled struct{}
+// stalled is a host that never answers. When at is set, its asks are
+// counted there.
+type stalled struct{ at *stalls }
 
-func (stalled) Chain(ctx context.Context, _ string, _ [borgrec.OriginLen]byte) ([]*transaction.Transaction, error) {
-	<-ctx.Done()
-	return nil, ctx.Err()
+// stalls counts the asks of stalled hosts: all of them, and the most that
+// waited at once.
+type stalls struct {
+	mu               sync.Mutex
+	calls, now, most int
 }
 
-func (stalled) Transactions(ctx context.Context, _ [][32]byte) ([]*transaction.Transaction, error) {
+func (s stalled) wait(ctx context.Context) error {
+	if a := s.at; a != nil {
+		a.mu.Lock()
+		a.calls++
+		a.now++
+		a.most = max(a.most, a.now)
+		a.mu.Unlock()
+		defer func() { a.mu.Lock(); a.now--; a.mu.Unlock() }()
+	}
 	<-ctx.Done()
-	return nil, ctx.Err()
+	return ctx.Err()
 }
 
-func (stalled) Carrier(ctx context.Context, _ string, _ [borgrec.OriginLen]byte, _ [32]byte) (*transaction.Transaction, error) {
-	<-ctx.Done()
-	return nil, ctx.Err()
+func (s stalled) Chain(ctx context.Context, _ string, _ [borgrec.OriginLen]byte) ([]*transaction.Transaction, error) {
+	return nil, s.wait(ctx)
+}
+
+func (s stalled) Transactions(ctx context.Context, _ [][32]byte) ([]*transaction.Transaction, error) {
+	return nil, s.wait(ctx)
+}
+
+func (s stalled) Carrier(ctx context.Context, _ string, _ [borgrec.OriginLen]byte, _ [32]byte) (*transaction.Transaction, error) {
+	return nil, s.wait(ctx)
 }
 
 // A host that stalls costs one time limit, once, and the group is read
-// from the host that answers.
+// from the host that answers: the stalled hosts are asked at once, and
+// never again in the read. Counted, not timed: a loaded machine's honest
+// read may take longer than a limit.
 func TestStalledHost(t *testing.T) {
 	x := newWorld(t)
 	c := &clock{t: time.Unix(1_800_000_000, 0)}
-	g := x.group(t, "", c, stalled{}, x.w.Host(), stalled{})
-	start := time.Now()
+	at := &stalls{}
+	g := x.group(t, "", c, stalled{at}, x.w.Host(), stalled{at})
 	if err := g.Poll(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if d := time.Since(start); d > 2*g.cfg.Timeout {
-		t.Fatalf("the read took %s with a time limit of %s", d, g.cfg.Timeout)
+	if at.calls != 2 || at.most != 2 {
+		t.Fatalf("the stalled hosts were asked %d times, at most %d at once", at.calls, at.most)
 	}
 	if !g.Holds(key(borgtest.Alice), c.t) || g.Snapshot()["members_host_errors"] != 2 {
 		t.Fatal("the group was not read beside two stalled hosts")
