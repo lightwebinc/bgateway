@@ -28,6 +28,8 @@
 //	                certificate needs)
 //	-stamps-log     the file that records the stamps used; required with -listen
 //	-stamps-sync    how often that record is written through
+//	-stamps-max-age how many blocks below the tip a stamp's sheet may lie;
+//	                older stamps are refused and their records pruned
 //	-cert           a publisher's certificate of an inner address, for
 //	                certified inner_src rules; repeat for more
 //	-bca-lab-bits   LAB ONLY: check certificates under the lab proof-of-work
@@ -123,6 +125,7 @@ type config struct {
 	usageRing, usageRingBytes, usageMaxKeys                    int
 	stampsLog                                                  string
 	stampsSync                                                 time.Duration
+	stampsMaxAge                                               uint
 	certs                                                      certFiles
 }
 
@@ -142,7 +145,7 @@ func defaults() config {
 		maxInFlight: DefaultMaxInFlight,
 		parkMaxAge:  park.DefaultMaxAge, parkMax: park.DefaultMaxEntries, parkMaxBytes: park.DefaultMaxBytes,
 		parkMaxPerPub: park.DefaultMaxPerPublisher, parkMaxPerTree: park.DefaultMaxPerTree,
-		treeFetchTimeout: treesource.DefaultFetchTimeout, usagePeriod: DefaultUsagePeriod, stampsSync: DefaultStampsSync,
+		treeFetchTimeout: treesource.DefaultFetchTimeout, usagePeriod: DefaultUsagePeriod, stampsSync: DefaultStampsSync, stampsMaxAge: DefaultStampsMaxAge,
 		treeFetchAttempts: DefaultFetchAttempts,
 		usageRing:         DefaultUsageRing, usageRingBytes: DefaultUsageRingByte,
 		usageMaxKeys: DefaultUsageMaxKeys, fundedPoll: DefaultFundedPoll,
@@ -208,6 +211,7 @@ func parseArgs(args []string, stderr io.Writer) (config, error) {
 	fs.IntVar(&c.treeFetchAttempts, "tree-fetch-attempts", DefaultFetchAttempts, fmt.Sprintf("fetches of one sheet while its batches wait: the first and its retries, after a backoff that doubles (0 = the default, at most %d)", capFetchAttempts))
 	fs.Var(&c.certs, "cert", "a certificate of an inner address of a publisher's (bgw-pub chain cert -out), checked at start, for certified inner_src rules; repeat for more (needs -headers with whole headers)")
 	fs.StringVar(&c.stampsLog, "stamps-log", "", "the file that records the stamps used, so a restart does not take a batch twice; required with -listen")
+	fs.UintVar(&c.stampsMaxAge, "stamps-max-age", DefaultStampsMaxAge, "how many blocks below the tip a stamp's sheet may lie: older stamps are refused, and their records are pruned from -stamps-log so it does not grow for the life of the gateway (0 = any age, nothing pruned)")
 	fs.DurationVar(&c.stampsSync, "stamps-sync", DefaultStampsSync, "how often the record of stamps used is written through to disk; a stop forgets the stamps used since the last write")
 	fs.StringVar(&c.usageListen, "usage-listen", "", "loopback address to serve the bflow usage tap on: GET /v1/usage (JSON lines of gateway-v1 leaves) and /v1/bflow/usage (bflow's tap document); empty = off")
 	fs.DurationVar(&c.usagePeriod, "usage-period", DefaultUsagePeriod, "usage tap period: whole seconds, aligned to the unix epoch (match the bflow contract's interval_sec)")
@@ -313,6 +317,8 @@ func build(c config, stderr io.Writer) (*Router, error) {
 	switch {
 	case c.stampsLog == "" && c.listen != "":
 		return nil, errors.New("-listen needs -stamps-log: without it a restart would take a batch twice")
+	case c.stampsMaxAge > 1<<31:
+		return nil, errors.New("-stamps-max-age is out of range")
 	case c.stampsSync <= 0:
 		return nil, errors.New("-stamps-sync must be above zero")
 	}
@@ -364,13 +370,14 @@ func openIntake(r *Router, c config, tracker chaintracker.ChainTracker, src tree
 	}
 	in, err := newIntake(r, intakeOptions{
 		Verifier: &postage.Verifier{Headers: tracker, MaxBytes: stamp.MaxProof,
-			Policy: postage.Policy{MinValue: 1, MinConf: 1, Seen: seen}},
+			Policy: postage.Policy{MinValue: 1, MinConf: 1, MaxAge: uint32(c.stampsMaxAge), Seen: seen}}, //nolint:gosec // bounded in parse,
 		Log: lg, Source: src, Known: known, MaxObject: min(maxObj, stamp.MaxProof),
 		Park: park.Options{
 			MaxAge: c.parkMaxAge, MaxEntries: c.parkMax, MaxBytes: c.parkMaxBytes,
 			MaxPerPublisher: c.parkMaxPerPub, MaxPerTree: c.parkMaxPerTree,
 		},
 		FetchTimeout: c.treeFetchTimeout, Attempts: c.treeFetchAttempts, SyncEvery: c.stampsSync,
+		MaxAge: uint32(c.stampsMaxAge), //nolint:gosec // bounded in parse
 	})
 	if err != nil {
 		if lg != nil {

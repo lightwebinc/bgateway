@@ -202,7 +202,6 @@ kernel routes into the device, both ways.
 |---|---|
 | One peer for a link | the list of publishers allowed is the one key |
 | Age is measured against the headers file | `-max-age` counts from the highest block in the file, which does not move while the gateway runs |
-| The record of stamps used is never pruned | the `-seen` file grows with every batch taken |
 | A fresh offer of the peer's, made out to this end, can be shown by someone else | an offer made within the last 70 s that this end has not recorded (a stream that died before this end read it) makes this end answer: one stamp, and the stream held. Nothing sealed can be read or forged that way, and `bgw-link` has one peer and takes one stream at a time |
 | An end spends its oldest sheet first | and passes over sheets older than its own `-max-age`, taking the peer to hold the same headers and limit; with different ones the peer counts `stale` and the sender is not told |
 | A killed run loses up to 63 stamps | stamps are reserved in the home 32 at a time, the next 32 written ahead; a clean end gives the unused ones back |

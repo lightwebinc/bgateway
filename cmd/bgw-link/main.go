@@ -47,6 +47,7 @@ import (
 	"github.com/lightwebinc/bgateway/internal/realtree"
 	"github.com/lightwebinc/bgateway/internal/record"
 	"github.com/lightwebinc/bgateway/internal/stamp"
+	"github.com/lightwebinc/bgateway/internal/stampslog"
 )
 
 func main() {
@@ -222,6 +223,18 @@ func serve(ctx context.Context, c config, stdout, stderr io.Writer) error {
 		return fmt.Errorf("-seen: %w", err)
 	}
 	defer seen.Close()
+	// The record keeps no stamp older than -max-age: it is pruned at start
+	// and on a period, so it does not grow for the life of the link.
+	if n, err := stampslog.Forget(ctx, seen, tracker, uint32(c.maxAge)); err != nil { //nolint:gosec // bounded above
+		return fmt.Errorf("-seen: %w", err)
+	} else if n > 0 {
+		_, _ = fmt.Fprintf(stderr, "bgw-link: forgot %d stamps used on sheets older than -max-age; %d kept\n", n, seen.Len())
+	}
+	defer stampslog.Start(ctx, seen, tracker, uint32(c.maxAge), 0, func(_ int, err error) { //nolint:gosec // bounded above
+		if err != nil {
+			_, _ = fmt.Fprintf(stderr, "bgw-link: -seen: %v\n", err)
+		}
+	})()
 
 	var out emit.Emitter = &emit.Discard{}
 	var tun *emit.TUN

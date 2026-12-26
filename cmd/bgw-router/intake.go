@@ -16,6 +16,7 @@ import (
 	"github.com/lightwebinc/bgateway/internal/fabric"
 	"github.com/lightwebinc/bgateway/internal/park"
 	"github.com/lightwebinc/bgateway/internal/policy"
+	"github.com/lightwebinc/bgateway/internal/stampslog"
 	"github.com/lightwebinc/bgateway/internal/treesource"
 )
 
@@ -43,6 +44,10 @@ const (
 
 // DefaultStampsSync is how often the record of stamps used is made durable.
 const DefaultStampsSync = time.Second
+
+// DefaultStampsMaxAge is -stamps-max-age: a day of blocks, as bgw-link and
+// bgw-site keep.
+const DefaultStampsMaxAge = 144
 
 // fetchSlots is how many sheets are fetched at once.
 const fetchSlots = 8
@@ -85,6 +90,8 @@ type intake struct {
 	proven                                   map[[33]byte]struct{}
 	fetches, fetched, fetchErrors, fetchBusy atomic.Uint64
 	fetchRefused, syncErrors                 atomic.Uint64
+	stampsPruned, pruneErrors                atomic.Uint64
+	prune                                    func() // stops the record's prune
 }
 
 // memSeen is a record of stamps used that lives as long as the process.
@@ -121,6 +128,11 @@ type intakeOptions struct {
 	FetchTimeout time.Duration
 	Attempts     int
 	SyncEvery    time.Duration
+	// MaxAge is how many blocks below the tip a sheet may lie; the record
+	// of stamps used drops older ones (0 = any age, nothing dropped).
+	MaxAge uint32
+	// PruneEvery is how often the record is pruned (0 = stampslog.DefaultEvery).
+	PruneEvery time.Duration
 }
 
 func newIntake(r *Router, o intakeOptions) (*intake, error) {
@@ -159,6 +171,23 @@ func newIntake(r *Router, o intakeOptions) (*intake, error) {
 	if o.Log != nil && o.SyncEvery > 0 {
 		in.wg.Add(1)
 		go in.syncLoop(o.SyncEvery)
+	}
+	in.prune = func() {}
+	if o.Log != nil && o.MaxAge > 0 {
+		if n, err := stampslog.Forget(in.ctx, o.Log, o.Verifier.Headers, o.MaxAge); err != nil {
+			in.cancel()
+			in.wg.Wait()
+			return nil, fmt.Errorf("the record of stamps used: %w", err)
+		} else {
+			in.stampsPruned.Add(uint64(n)) //nolint:gosec // a count
+		}
+		in.prune = stampslog.Start(in.ctx, o.Log, o.Verifier.Headers, o.MaxAge, o.PruneEvery, func(n int, err error) {
+			if err != nil {
+				in.pruneErrors.Add(1)
+				return
+			}
+			in.stampsPruned.Add(uint64(n)) //nolint:gosec // a count
+		})
 	}
 	return in, nil
 }
@@ -434,6 +463,7 @@ func (in *intake) close(ctx context.Context) error {
 	case <-ctx.Done():
 	}
 	_ = in.park.Wait(ctx)
+	in.prune() // before the record closes
 	err := in.chk.Sync()
 	if in.log != nil {
 		err = errors.Join(err, in.log.Close())
@@ -473,6 +503,8 @@ func (in *intake) writeMetrics(w io.Writer) {
 	counter("bgw_router_sheet_fetch_refused_total", "Fetched sheets the check refused.", in.fetchRefused.Load())
 	counter("bgw_router_sheet_fetch_busy_total", "Sheet fetches not started because every slot was busy.", in.fetchBusy.Load())
 	counter("bgw_router_stamps_sync_errors_total", "Failures to make the record of stamps used durable.", in.syncErrors.Load())
+	counter("bgw_router_stamps_pruned_total", "Records of stamps used dropped as older than -stamps-max-age.", in.stampsPruned.Load())
+	counter("bgw_router_stamps_prune_errors_total", "Failures to prune the record of stamps used.", in.pruneErrors.Load())
 	if in.log != nil {
 		gauge("bgw_router_stamps_recorded", "Stamps in the record of stamps used.", int64(in.log.Len()))
 	}
