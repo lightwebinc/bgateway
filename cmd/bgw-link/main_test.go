@@ -63,6 +63,32 @@ type syncBuf struct {
 func (s *syncBuf) Write(p []byte) (int, error) { s.mu.Lock(); defer s.mu.Unlock(); return s.b.Write(p) }
 func (s *syncBuf) String() string              { s.mu.Lock(); defer s.mu.Unlock(); return s.b.String() }
 
+// listening waits for a run started with -listen 127.0.0.1:0 to say where
+// it listens, and returns that address. The kernel picks the port at the
+// bind itself, so nothing else can take it between a pick and the bind; a
+// run that exits before it listens fails the test at once.
+func listening(t *testing.T, errw *syncBuf, done <-chan int) string {
+	t.Helper()
+	const say = "bgw-link: listening on "
+	for i := 0; ; i++ {
+		s := errw.String()
+		if at := strings.Index(s, say); at >= 0 {
+			if end := strings.IndexByte(s[at:], '\n'); end >= 0 {
+				return s[at+len(say) : at+end]
+			}
+		}
+		select {
+		case code := <-done:
+			t.Fatalf("the listener exited %d before it listened: %s", code, s)
+		default:
+		}
+		if i > 500 {
+			t.Fatalf("the listener did not start: %s", s)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 // TestTwoEnds runs both ends of a link as the command does: one listens,
 // one dials and sends made packets; every packet is delivered once, and a
 // second run with the same homes and records spends new stamps and is
@@ -83,12 +109,6 @@ func TestTwoEnds(t *testing.T) {
 	if err := os.WriteFile(headers, []byte(hdrA+"\n"+hdrB+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := ln.Addr().String()
-	ln.Close()
 
 	for round := 1; round <= 2; round++ {
 		ctx, cancel := context.WithCancel(context.Background())
@@ -96,22 +116,19 @@ func TestTwoEnds(t *testing.T) {
 		doneB := make(chan int, 1)
 		go func() {
 			doneB <- run(ctx, []string{"-home", dirB, "-peer", idA, "-headers", headers, "-seen", filepath.Join(work, "seen-b"),
-				"-listen", addr, "-retry", "1s"}, &outB, &errB)
+				"-listen", "127.0.0.1:0", "-retry", "1s"}, &outB, &errB)
 		}()
-		for i := 0; !strings.Contains(errB.String(), "listening"); i++ {
-			if i > 500 {
-				t.Fatalf("the listener did not start: %s", errB.String())
-			}
-			time.Sleep(10 * time.Millisecond)
-		}
+		addr := listening(t, &errB, doneB)
 		// A stranger who connects costs the listener nothing.
 		for range 2 {
 			if c, err := net.Dial("tcp", addr); err == nil {
 				c.Close()
 			}
 		}
+		// Five full batches: -batch-wait is long enough that a loaded
+		// machine does not cut one short.
 		code := run(ctx, []string{"-home", dirA, "-peer", idB, "-headers", headers, "-seen", filepath.Join(work, "seen-a"),
-			"-dial", addr, "-count", "40", "-rate", "0", "-batch-packets", "8", "-pad", "32", "-linger", "1s", "-retry", "1s"}, &outA, &errA)
+			"-dial", addr, "-count", "40", "-rate", "0", "-batch-packets", "8", "-batch-wait", "1m", "-pad", "32", "-linger", "1s", "-retry", "1s"}, &outA, &errA)
 		if code != 0 {
 			t.Fatalf("round %d: the sender exited %d: %s", round, code, errA.String())
 		}
@@ -193,26 +210,15 @@ func TestOutOfStamps(t *testing.T) {
 	if err := os.WriteFile(headers, []byte(hdrA+"\n"+hdrB+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := ln.Addr().String()
-	ln.Close()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	var outB, errB, outA, errA syncBuf
 	doneB := make(chan int, 1)
 	go func() {
 		doneB <- run(ctx, []string{"-home", dirB, "-peer", idA, "-headers", headers, "-seen", filepath.Join(work, "seen-b"),
-			"-listen", addr, "-retry", "1s"}, &outB, &errB)
+			"-listen", "127.0.0.1:0", "-retry", "1s"}, &outB, &errB)
 	}()
-	for i := 0; !strings.Contains(errB.String(), "listening"); i++ {
-		if i > 500 {
-			t.Fatalf("the listener did not start: %s", errB.String())
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	addr := listening(t, &errB, doneB)
 	// Three stamps: an offer and two batches, then none for the other three.
 	argsA := []string{"-home", dirA, "-peer", idB, "-headers", headers, "-seen", filepath.Join(work, "seen-a"),
 		"-dial", addr, "-count", "40", "-rate", "0", "-batch-packets", "8", "-linger", "100ms", "-retry", "1s"}
@@ -245,14 +251,9 @@ func TestOutOfStamps(t *testing.T) {
 	doneC := make(chan int, 1)
 	go func() {
 		doneC <- run(ctx, []string{"-home", dirC, "-peer", idB, "-headers", headers, "-seen", filepath.Join(work, "seen-c"),
-			"-listen", addr, "-retry", "1s"}, &outC, &errC)
+			"-listen", "127.0.0.1:0", "-retry", "1s"}, &outC, &errC)
 	}()
-	for i := 0; !strings.Contains(errC.String(), "listening"); i++ {
-		if i > 500 {
-			t.Fatalf("the listener did not start: %s", errC.String())
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	addr = listening(t, &errC, doneC)
 	var outD, errD syncBuf
 	argsD := []string{"-home", dirB, "-peer", idC, "-headers", headers, "-seen", filepath.Join(work, "seen-b"),
 		"-dial", addr, "-count", "8", "-rate", "0", "-linger", "200ms", "-retry", "1s"}
