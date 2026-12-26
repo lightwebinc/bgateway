@@ -350,16 +350,26 @@ func took(g *gw) uint64 {
 
 func linked(t *testing.T, gs ...*gw) {
 	t.Helper()
-	wait(t, "the links", func() bool {
+	down := func() []string {
+		var d []string
 		for _, g := range gs {
-			for _, p := range g.n.view.Load().peers {
+			for k, p := range g.n.view.Load().peers {
 				if !p.up() {
-					return false
+					c := &g.n.Counters
+					d = append(d, fmt.Sprintf("%x to %x: answer %v, streams %d, strangers %d, evicted %d, dead %d",
+						g.id[:4], k[:4], p.answer, c.LinkStreams.Load(), c.LinkStrangers.Load(), c.LinkEvicted.Load(), c.LinksDead.Load()))
 				}
 			}
 		}
-		return true
-	})
+		return d
+	}
+	for range 1000 {
+		if len(down()) == 0 {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for the links: %d down\n%s", len(down()), strings.Join(down(), "\n"))
 }
 
 // Known destinations go straight to their gateway, sealed. Two gateways
@@ -1149,24 +1159,27 @@ func TestExpiry(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			w, a, _, _, tab := three(t, "tm_site_test", false, 0xf0)
 			short := *tab
-			// Five seconds ahead: the end is truncated to the second, and the
-			// first check (which warns) must land before it even on a busy host.
-			soon := uint64(time.Now().Add(5 * time.Second).Unix()) //nolint:gosec // a test time
+			// The network's clock is the test's: the first check warns, and
+			// the end comes when the clock is moved past it, however busy
+			// the host is.
+			var mu sync.Mutex
+			var said []string
+			began, skew := time.Now(), time.Duration(0)
+			now := func() time.Time { mu.Lock(); defer mu.Unlock(); return began.Add(skew) }
+			soon := uint64(began.Add(10 * time.Minute).Unix()) //nolint:gosec // a test time
 			if c.own {
 				short.Grants = append([]grants.Grant(nil), tab.Grants...)
 				short.Grants[0].Expiry = soon
 			} else {
 				short.Expiry = soon
 			}
-			var mu sync.Mutex
-			var said []string
 			ft, err := fwd.New(&short, a.id, 7, time.Now())
 			if err != nil {
 				t.Fatal(err)
 			}
 			n, err := New(Config{Topic: a.network, Wallet: a.w, Originator: orig, Identity: a.id, Table: ft,
 				Verifier: &postage.Verifier{Headers: w.tr, MaxBytes: stamp.MaxProof, Policy: postage.Policy{MinValue: 1, MaxAge: 144, MinConf: 1, Seen: a.seen}},
-				Stamps:   a.st, Device: a.dev, MTU: 1280, Address: netip.MustParseAddr("2001:db8:a::2"), LinkListener: a.ll,
+				Stamps:   a.st, Device: a.dev, MTU: 1280, Address: netip.MustParseAddr("2001:db8:a::2"), LinkListener: a.ll, Now: now,
 				Logf: func(f string, args ...any) { mu.Lock(); said = append(said, fmt.Sprintf(f, args...)); mu.Unlock() }})
 			if err != nil {
 				t.Fatal(err)
@@ -1177,6 +1190,19 @@ func TestExpiry(t *testing.T) {
 			}
 			done := make(chan error, 1)
 			go func() { done <- n.Run(context.Background()) }()
+			wait(t, "the warning", func() bool {
+				mu.Lock()
+				defer mu.Unlock()
+				for _, s := range said {
+					if strings.HasPrefix(s, "WARNING: ") {
+						return true
+					}
+				}
+				return false
+			})
+			mu.Lock()
+			skew = 11 * time.Minute
+			mu.Unlock()
 			select {
 			case err := <-done:
 				if !errors.Is(err, ErrExpired) {
