@@ -344,16 +344,46 @@ func FuzzDecodeBatch(f *testing.F) {
 		0x02, 0x9b, 0xfc, 0xdb, 0x2d, 0xce, 0x28, 0xd9, 0x59, 0xf2, 0x81, 0x5b, 0x16, 0xf8, 0x17, 0x98})
 	b, _ := r.Encode()
 	f.Add(b)
+	// Seeds of every suite, the clear payload types and unknown keys.
+	pub := r.Publisher
+	period := append(make([]byte, RunIDSize), 0, 0, 0, 1)
+	offer := Offer{OneTime: pub, Receiver: pub, NotAfter: 1}
+	packets, _ := EncodePackets([][]byte{{0x60}, {0x45, 1}}, 3)
+	for _, edit := range []func(*Batch){
+		func(r *Batch) { r.Type, r.Body = TypeIPPackets, packets },
+		func(r *Batch) { r.Type, r.Body, r.Unknown = TypeOffer, offer.Bytes(), OfferProbe(1e9) },
+		func(r *Batch) {
+			r.Suite, r.KeyRef, r.Body = SuiteOneTime, append(pub[:], make([]byte, 16)...), make([]byte, 17)
+		},
+		func(r *Batch) { r.Type, r.Suite, r.KeyRef, r.Body = TypeHandover, SuiteTopic, period, make([]byte, 73) },
+		func(r *Batch) { r.Suite, r.KeyRef, r.Seq = 9, []byte{1}, 1<<64-1 },
+		func(r *Batch) { r.Unknown = map[uint64]RawMessage{10: {0x82, 0x41, 0x01, 0xf5}, 63: {0x61, 'x'}} },
+	} {
+		s := *r
+		edit(&s)
+		if b, err := s.Encode(); err == nil {
+			f.Add(b)
+		}
+	}
+	f.Add([]byte{0xa0})
 	f.Fuzz(func(t *testing.T, in []byte) {
 		got, err := DecodeBatch(in)
 		if err != nil {
+			if got != nil {
+				t.Fatal("a refused record was returned")
+			}
 			return
 		}
+		// Decoding is strict, so the canonical form is the input itself.
 		again, err := got.Encode()
 		if err != nil || !bytes.Equal(again, in) {
 			t.Fatalf("an accepted record does not encode back: %v", err)
 		}
-		if pub, key, err := Peek(in); err != nil || pub != got.Publisher || key != got.SheetKey {
+		if v, ok := IsBatch(in); !ok || v != 2 {
+			t.Fatal("an accepted record is not told as version 2")
+		}
+		pub, network, key, err := PeekNetwork(in)
+		if err != nil || pub != got.Publisher || network != got.Network || key != got.SheetKey {
 			t.Fatalf("peek disagrees with decode: %v", err)
 		}
 	})
