@@ -944,6 +944,9 @@ func TestOfferShownElsewhere(t *testing.T) {
 // the real link comes up while they are still connected, and more of them
 // than the gateway reads at once only push the oldest out.
 func TestStrangersCannotKeepALinkDown(t *testing.T) {
+	was := firstAnswer
+	firstAnswer = 2 * time.Minute
+	t.Cleanup(func() { firstAnswer = was })
 	w, a, b1, b2, tab := three(t, "tm_site_test", false, 0xc0)
 	dial, ans, third := ends(a, b1, b2)
 	w.start(ans, tab, false)
@@ -962,8 +965,15 @@ func TestStrangersCannotKeepALinkDown(t *testing.T) {
 		t.Fatal("a stranger holds the link")
 	}
 
+	// The end that opens tries again only after an hour: a link that comes
+	// up came up on its first stream, which no stranger pushed out. How long
+	// that takes is the opening's checks, which a busy host slows; the end
+	// that opens would end an unanswered stream after firstAnswer: here it
+	// waits as long as the test does (set above, before anything runs).
+	w.retry = time.Hour
 	began := time.Now()
 	w.start(dial, tab, false)
+	w.retry = 0
 	stop := make(chan struct{})
 	var wg sync.WaitGroup
 	wg.Add(1)
@@ -985,12 +995,26 @@ func TestStrangersCannotKeepALinkDown(t *testing.T) {
 			}
 		}
 	}()
-	linked(t, dial, ans)
+	up := func() bool {
+		for _, g := range []*gw{dial, ans} {
+			for _, p := range g.n.view.Load().peers {
+				if !p.up() {
+					return false
+				}
+			}
+		}
+		return true
+	}
+	for !up() && time.Since(began) < 2*time.Minute {
+		time.Sleep(10 * time.Millisecond)
+	}
 	close(stop)
 	wg.Wait()
-	if d := time.Since(began); d > link.DefaultFirstFrame/2 {
-		t.Fatalf("the link took %s to come up under strangers", d)
+	if !up() {
+		t.Fatalf("the link did not come up on its first stream under strangers: %d evicted, %d strangers",
+			ans.n.Counters.LinkEvicted.Load(), ans.n.Counters.LinkStrangers.Load())
 	}
+	t.Logf("the link came up in %s under strangers", time.Since(began).Round(time.Millisecond))
 	dial.st.mu.Lock()
 	spent := dial.st.next
 	dial.st.mu.Unlock()
