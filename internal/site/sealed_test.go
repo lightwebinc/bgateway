@@ -296,8 +296,10 @@ func TestSealedMemberRemoved(t *testing.T) {
 	// A sender that is itself outside the group hands nothing. Back in the
 	// group, it hands at once, with no new stream: the next period's
 	// secret, and not that of a period within a minute of its end.
-	grp.set(b1.id, true)
+	// a leaves first: were b1 back while a was still in, a's seal turn
+	// could hand b1 period 4's secret between the two.
 	grp.set(a.id, false)
+	grp.set(b1.id, true)
 	clk.add(2 * time.Minute)            // period 5's secret is drawn
 	time.Sleep(1500 * time.Millisecond) // the links renew their offers on a one second turn
 	if holds(b1.n, a.id, 4) != nil || holds(b1.n, a.id, 5) != nil {

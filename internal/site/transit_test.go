@@ -592,9 +592,12 @@ func TestTransitTwoPaths(t *testing.T) {
 	if b.n.Counters.TransitStreams.Load() != 1 {
 		t.Fatalf("%d streams from one opening", b.n.Counters.TransitStreams.Load())
 	}
-	if s1.Counters.Forwarded.Load() != 2 || s2.Counters.Forwarded.Load() != 2 {
-		t.Fatal("a station did not send the opening on")
-	}
+	// A station counts a frame sent once its send has returned, which may
+	// be after the destination took it; and the station of the copy taken
+	// also carries the destination's answers back, so it may count more.
+	wait(t, "both stations to send the opening on", func() bool {
+		return s1.Counters.Forwarded.Load() >= 2 && s2.Counters.Forwarded.Load() >= 2
+	})
 }
 
 // A sheet is held for the neighbor that brought it: an origin's carrier
@@ -714,18 +717,25 @@ func TestTransitDataOnce(t *testing.T) {
 		tab.Routes[i].Locators = append(tab.Routes[i].Locators,
 			grants.Locator{Addr: t2.locator(), Priority: 2, Weight: 1, Transport: grants.TransportLink, Via: t2.id})
 	}
+	// Each station's taps of a's hop carriers. The link opens through t1,
+	// the first locator, unless a try through it fails while the stations'
+	// own links come up; then it opens through t2: the copies are judged by
+	// which station carried the packet.
 	var mu sync.Mutex
-	var seen []record.Hop
-	s1 := w.tapped(t1, nil, func(h record.Hop) {
-		if h.Origin != a.id {
-			return
+	seen := map[*gw][]record.Hop{}
+	tap := func(st *gw) func(record.Hop) {
+		return func(h record.Hop) {
+			if h.Origin != a.id {
+				return
+			}
+			h.Object = bytes.Clone(h.Object)
+			mu.Lock()
+			seen[st] = append(seen[st], h)
+			mu.Unlock()
 		}
-		h.Object = bytes.Clone(h.Object)
-		mu.Lock()
-		seen = append(seen, h)
-		mu.Unlock()
-	}, a, b)
-	s2 := w.station(t2, nil, a, b)
+	}
+	s1 := w.tapped(t1, nil, tap(t1), a, b)
+	s2 := w.tapped(t2, nil, tap(t2), a, b)
 	for _, g := range []*gw{a, b} {
 		g.n = w.network(g, tab, false)
 		g.n.cfg.Transit = []TransitStation{{Key: t1.id, Network: objfmt.TopicID(transitTopic)}, {Key: t2.id, Network: objfmt.TopicID(transitTopic)}}
@@ -736,24 +746,46 @@ func TestTransitDataOnce(t *testing.T) {
 	}
 	wait(t, "the hop links", func() bool { return s1.Up(a.id) && s1.Up(b.id) && s2.Up(a.id) && s2.Up(b.id) })
 	linked(t, a, b)
+	mu.Lock()
+	before := map[*gw]int{t1: len(seen[t1]), t2: len(seen[t2])}
+	mu.Unlock()
 	a.dev.in <- udp("2001:db8:a::1", "2001:db8:b::10", 1000, 100)
 	one(t, "the packet at b", b.dev)
 	mu.Lock()
+	var via, other *gw
 	var sheets, cars []record.Hop
-	for _, h := range seen {
-		switch h.Kind {
-		case record.HopSheet:
-			sheets = append(sheets, h)
-		case record.HopCarrier:
-			cars = append(cars, h)
+	for _, st := range []*gw{t1, t2} {
+		var c []record.Hop
+		for _, h := range seen[st][before[st]:] {
+			if h.Kind == record.HopCarrier {
+				c = append(c, h)
+			}
+		}
+		if len(c) == 0 {
+			continue
+		}
+		if via != nil {
+			mu.Unlock()
+			t.Fatal("the packet's carriers crossed both stations")
+		}
+		via, cars = st, c
+		for _, h := range seen[st] {
+			if h.Kind == record.HopSheet {
+				sheets = append(sheets, h)
+			}
 		}
 	}
 	mu.Unlock()
-	if len(cars) == 0 {
+	if via == nil {
 		t.Fatal("no carrier of a's seen")
 	}
+	sv, so := s1, s2
+	if other = t2; via == t2 {
+		sv, so, other = s2, s1, t1
+	}
+	dups, fwd := sv.Counters.RefusedDuplicate.Load(), so.Counters.Forwarded.Load()
 	last := cars[len(cars)-1]
-	for _, st := range []*gw{t2, t1} {
+	for _, st := range []*gw{other, via} {
 		for _, h := range append(sheets, last) {
 			if err := a.n.hops.Send(context.Background(), st.id, hopBody(t, &h)); err != nil {
 				t.Fatal(err)
@@ -761,7 +793,7 @@ func TestTransitDataOnce(t *testing.T) {
 		}
 	}
 	wait(t, "the copies refused", func() bool {
-		return s1.Counters.RefusedDuplicate.Load() >= 1 && s2.Counters.Forwarded.Load() >= 1
+		return sv.Counters.RefusedDuplicate.Load() > dups && so.Counters.Forwarded.Load() > fwd
 	})
 	time.Sleep(500 * time.Millisecond)
 	if got := drain(b.dev); len(got) != 0 {

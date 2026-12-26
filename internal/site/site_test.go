@@ -65,7 +65,9 @@ func (*memSeen) Floor() uint32 { return 0 }
 // stamps is one hand-built sheet.
 type stamps struct {
 	mu    sync.Mutex
-	sheet *transaction.Transaction
+	sheet *transaction.Transaction   // the first sheet
+	more  []*transaction.Transaction // the sheets after the first, when there are
+	per   uint32                     // stamps on each sheet
 	key   [16]byte
 	next  uint32
 	n     uint32
@@ -85,8 +87,13 @@ func (s *stamps) Next(context.Context) (link.Stamp, error) {
 	if s.next >= s.n {
 		return link.Stamp{}, fmt.Errorf("%w: out of stamps", link.ErrStamps)
 	}
+	i := s.next
 	s.next++
-	return link.Stamp{Sheet: s.sheet, Key: s.key, Vout: s.next - 1}, nil
+	sheet := s.sheet
+	if i >= s.per {
+		sheet = s.more[i/s.per-1]
+	}
+	return link.Stamp{Sheet: sheet, Key: s.key, Vout: i % s.per}, nil
 }
 
 // device is a TUN made of two channels.
@@ -151,6 +158,11 @@ type world struct {
 	carry  string                                // the carry name of the next gateway made; empty is none
 	bounds Bounds                                // the bounds of the next gateway made; zero is the defaults
 	take   func(ctx context.Context, obj []byte) // takes the next gateway's control records, when set
+	// perSheet is the stamps on each sheet of the next gateway made, of
+	// 600 in all; zero is one sheet. A peer decodes every output of the
+	// sheet it is shown at every stream, which is slow under the race
+	// detector: a test of many streams spreads its stamps over sheets.
+	perSheet uint32
 }
 
 type gw struct {
@@ -185,15 +197,24 @@ func (w *world) gateway(seed byte, topic string) *gw {
 		w.t.Fatal(err)
 	}
 	nowhere := chainhash.Hash(bytes.Repeat([]byte{seed}, 32))
-	tx := transaction.NewTransaction()
-	tx.AddInput(&transaction.TransactionInput{SourceTXID: &nowhere, UnlockingScript: &script.Script{}, SequenceNumber: transaction.MaxTxInSequenceNum})
-	for range 600 {
-		tx.AddOutput(&transaction.TransactionOutput{Satoshis: 5, LockingScript: lock})
+	const n = 600
+	per := w.perSheet
+	if per == 0 {
+		per = n
 	}
-	w.height++
-	goldentest.Proven(tx, w.height)
-	w.tr.Roots[w.height] = tx.TxID().String()
-	g.st = &stamps{sheet: tx, key: key, n: 600}
+	var sheets []*transaction.Transaction
+	for j := range n / per {
+		tx := transaction.NewTransaction()
+		tx.AddInput(&transaction.TransactionInput{SourceTXID: &nowhere, SourceTxOutIndex: j, UnlockingScript: &script.Script{}, SequenceNumber: transaction.MaxTxInSequenceNum})
+		for range per {
+			tx.AddOutput(&transaction.TransactionOutput{Satoshis: 5, LockingScript: lock})
+		}
+		w.height++
+		goldentest.Proven(tx, w.height)
+		w.tr.Roots[w.height] = tx.TxID().String()
+		sheets = append(sheets, tx)
+	}
+	g.st = &stamps{sheet: sheets[0], more: sheets[1:], per: per, key: key, n: n}
 	for _, l := range []*net.Listener{&g.ll, &g.dl} {
 		if *l, err = net.Listen("tcp", "127.0.0.1:0"); err != nil {
 			w.t.Fatal(err)
@@ -467,7 +488,11 @@ func TestSourceOutsideSignersGrant(t *testing.T) {
 	a.n.Out(udp("2001:db8:f::66", "2001:db8:b::10", 2, 10)) // nobody's
 	a.n.Out(udp("2001:db8:a::10", "2001:db8:b::10", 3, 10)) // a's
 	in := func() uint64 { return b1.n.Counters.InPackets.Load() + b2.n.Counters.InPackets.Load() }
-	wait(t, "the batches", func() bool { return in() == 3 })
+	// A packet is counted in before it is judged: wait for each to be
+	// refused or delivered.
+	wait(t, "the batches", func() bool {
+		return in() == 3 && b1.n.Counters.InSource.Load()+b2.n.Counters.InSource.Load()+b1.n.Counters.InDelivered.Load()+b2.n.Counters.InDelivered.Load() == 3
+	})
 	if r := b1.n.Counters.InSource.Load() + b2.n.Counters.InSource.Load(); r != 2 {
 		t.Fatalf("%d refused for their source, want 2", r)
 	}
@@ -1564,7 +1589,7 @@ func TestClearBatchAsOpening(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sheet, err := dial.st.sheet.AtomicBEEF(false)
+	sheet, err := st.Sheet.AtomicBEEF(false)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bsv-blockchain/go-sdk/transaction"
 	"github.com/lightwebinc/bcommon/goldentest"
 	"github.com/lightwebinc/shard-common/objfmt"
 
@@ -87,15 +88,17 @@ func TestEveryGatewayDelivers(t *testing.T) {
 	}
 }
 
-// stampsOf counts the stamps of from's sheet that g has recorded as used.
+// stampsOf counts the stamps of from's sheets that g has recorded as used.
 func stampsOf(g, from *gw) int {
-	id := from.st.sheet.TxID()
 	g.seen.mu.Lock()
 	defer g.seen.mu.Unlock()
 	k := 0
-	for o := range g.seen.m {
-		if bytes.Equal(o[:32], id[:]) {
-			k++
+	for _, sheet := range append([]*transaction.Transaction{from.st.sheet}, from.st.more...) {
+		id := sheet.TxID()
+		for o := range g.seen.m {
+			if bytes.Equal(o[:32], id[:]) {
+				k++
+			}
 		}
 	}
 	return k
