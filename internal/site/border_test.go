@@ -353,9 +353,8 @@ func TestPeeringCrosses(t *testing.T) {
 	if p := one(t, "the packet at the border's site in X", f.bx.dev); p[7] != 63 {
 		t.Fatal("the hop limit did not go down")
 	}
-	if cnt(&x.CrossDelivered) != 1 {
-		t.Fatalf("cross_delivered %d", cnt(&x.CrossDelivered))
-	}
+	// Counted after the device took it: the packet may be read first.
+	wait(t, "cross_delivered", func() bool { return cnt(&x.CrossDelivered) == 1 })
 	quiet(t, "nothing else", f.m.dev, f.n.dev, f.p.dev)
 }
 
