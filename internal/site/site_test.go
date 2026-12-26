@@ -967,6 +967,10 @@ func TestStrangersCannotKeepALinkDown(t *testing.T) {
 	stop := make(chan struct{})
 	var wg sync.WaitGroup
 	wg.Add(1)
+	// They come from their own address, as strangers do: from the peer's
+	// own address each one would be one of the peer's MaxPerSource and end
+	// its opening one time in two.
+	away := net.Dialer{LocalAddr: &net.TCPAddr{IP: net.IPv4(127, 0, 0, 2)}}
 	go func() { // and they keep coming
 		defer wg.Done()
 		for {
@@ -974,7 +978,7 @@ func TestStrangersCannotKeepALinkDown(t *testing.T) {
 			case <-stop:
 				return
 			case <-time.After(20 * time.Millisecond):
-				if c, err := net.Dial("tcp", ans.ll.Addr().String()); err == nil {
+				if c, err := away.Dial("tcp", ans.ll.Addr().String()); err == nil {
 					_ = link.WriteFrame(c, link.KindSheet, sheet)
 					defer c.Close()
 				}
