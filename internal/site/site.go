@@ -1676,8 +1676,8 @@ var firstAnswer = link.DefaultFirstFrame
 
 // retryWait is the wait before the next try after unanswered streams in a
 // row: streams that opened, were written to, and ended or timed out with no
-// offer of the peer's taken. The first flatTries cost no more wait (a
-// stream lost to a flood is tried again at once); after them the wait
+// offer of the peer's taken. The first flatTries wait only the base retry
+// (a stream lost to a flood is tried again after it); after them the wait
 // doubles, up to unansweredWait, since each such stream costs a stamp.
 func retryWait(retry time.Duration, unanswered int) time.Duration {
 	w := retry
