@@ -20,6 +20,7 @@ import (
 	"github.com/bsv-blockchain/go-sdk/script"
 	"github.com/bsv-blockchain/go-sdk/transaction"
 	"github.com/bsv-blockchain/go-sdk/wallet"
+	"github.com/lightwebinc/bcommon/bca"
 	bcarrier "github.com/lightwebinc/bcommon/carrier"
 	"github.com/lightwebinc/bcommon/goldentest"
 	"github.com/lightwebinc/bcommon/postage"
@@ -163,6 +164,10 @@ type world struct {
 	// sheet it is shown at every stream, which is slow under the race
 	// detector: a test of many streams spreads its stamps over sheets.
 	perSheet uint32
+	// certified and certParams are the next networks' Config.Certified and
+	// CertParams.
+	certified  bool
+	certParams bca.Params
 }
 
 type gw struct {
@@ -179,6 +184,7 @@ type gw struct {
 	tap     *flowtap.Tap // the link meter, when the test sets one
 	disk    postage.Seen // the record of stamps used, when it is not seen
 	addr    string       // the gateway's address, when not a::2 or b::2
+	certs   [][]byte     // the certificates g shows its peers
 }
 
 func (w *world) gateway(seed byte, topic string) *gw {
@@ -288,7 +294,8 @@ func (w *world) network(g *gw, t *grants.Table, clearTopic bool, copies ...strin
 	n, err := New(Config{Bounds: w.bounds, Control: control, Topic: g.network, Wallet: g.w, Originator: orig, Identity: g.id, Table: tab, Now: w.now, Period: w.period, Logf: w.logf,
 		Verifier: &postage.Verifier{Headers: w.tr, MaxBytes: stamp.MaxProof, Policy: postage.Policy{MinValue: 1, MaxAge: 144, MinConf: 1, Seen: used}},
 		Stamps:   g.st, Device: g.dev, MTU: 1280, Address: addr, ClearTopic: clearTopic, OwnerBarsClearTopic: w.bars, Plane: Plane{Topic: w.carry, Copies: copies, MaxConnections: w.conns, Shared: w.shared},
-		Retry: retry, BatchWait: time.Millisecond, LinkListener: g.ll, DeliverListener: g.dl, Meter: g.tap, Group: w.group, Probe: w.probe, Draw: w.draw})
+		Retry: retry, BatchWait: time.Millisecond, LinkListener: g.ll, DeliverListener: g.dl, Meter: g.tap, Group: w.group, Probe: w.probe, Draw: w.draw,
+		Certified: w.certified, CertParams: w.certParams, Certs: g.certs})
 	if err != nil {
 		w.t.Fatal(err)
 	}
@@ -793,6 +800,8 @@ func TestConfig(t *testing.T) {
 		"a probe a second":             func(c *Config) { c.Probe = time.Second },
 		"a probe every two hours":      func(c *Config) { c.Probe = 2 * time.Hour },
 		"no record of stamps used":     func(c *Config) { c.Verifier = &postage.Verifier{Headers: w.tr} },
+		"certified with no headers":    func(c *Config) { c.Certified = true },
+		"too many certificates":        func(c *Config) { c.Certs = make([][]byte, link.MaxCerts+1) },
 	} {
 		c := good()
 		edit(&c)
