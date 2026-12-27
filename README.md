@@ -92,9 +92,9 @@ bvpc's own check (`vrec.CheckCarrier`), the one an overlay host runs.
 | Block headers | a headers file (`bgw-pub chain headers` writes one), or for `bgw-site` the header daemon on the same host |
 | The BEEF object plane | [BSV Layered Multicast](https://github.com/lightwebinc/bsv-multicast), for the one-to-many path. A link needs no fabric |
 | [bcommon](https://github.com/lightwebinc/bcommon) v0.69.0 | postage, carriers, certified addresses, provable topics, the home's wallet; go-sdk is pinned at v1.7.11 |
-| [bvpc](https://github.com/lightwebinc/bvpc) v0.8.0 | the records, their check, the lookup client and the evidence check, for a network on records; its overlay hosts hold the records |
+| [bvpc](https://github.com/lightwebinc/bvpc) v0.9.0 | the records, their check, the lookup client and the evidence check, for a network on records; its overlay hosts hold the records |
 | [borg](https://github.com/lightwebinc/borg) v0.17.0 | reading the group that says who is a member of a network |
-| [shard-common](https://github.com/lightwebinc/shard-common) v0.33.0 | the topic interest client |
+| [shard-common](https://github.com/lightwebinc/shard-common) v0.34.0 | the topic interest client |
 | [bflow](https://github.com/lightwebinc/bflow) | optional: payment by channel. Nothing is imported from it; the seam is HTTP and JSON on loopback |
 | Linux | `bgw-site` makes devices, VRFs and routes with `ip`; TUN devices are Linux only |
 
@@ -150,8 +150,7 @@ with the program's records, not in this repository.
 
 ## Not built
 
-BEEF-through forwarding at the router. The router and `bgw-link` never
-prune their record of stamps used. The site gateway carries IPv6 only. [docs/link.md](docs/link.md#limits-today)
+BEEF-through forwarding at the router. The site gateway carries IPv6 only. [docs/link.md](docs/link.md#limits-today)
 and [docs/site.md](docs/site.md#limits-today) list the limits of today.
 
 ## License
