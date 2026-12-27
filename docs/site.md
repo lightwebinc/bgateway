@@ -691,6 +691,9 @@ Each network:
 | `link.probe` | `30s` | this gateway's probe interval, 5 s to 1 h. A link runs on the longer of its two ends' intervals: how long an end may send nothing before it sends a probe, and two of them with no sign of life end the link ([Several locators, and liveness](#several-locators-and-liveness)). A shorter interval moves a link off a dead path sooner and costs more ([What probes cost](#what-probes-cost)) |
 | `transit` | none | the transit stations the network may reach gateways through: each a `station` key in hex and its transit `topic`, at most 16 ([Transit](#transit)) |
 | `hop_limit` | `4` | the hop limit of this gateway's hop carriers, 1 to 255; only with `transit` |
+| `certified` | `false` | an option: refuse a packet from a source its signer holds under its own grant and has shown no certificate for ([Certified sources](#certified-sources-an-option)); needs whole headers |
+| `certs` | none | this gateway's own certificate files (`bgw-pub chain cert -out`), shown to every peer; at most 16, each certifying an address to this gateway's key |
+| `lab_bits` | `0` | LAB ONLY: check certificates under the lab work rule with this many leading zero header bits (`0` = the real rule), 0 to 256 |
 | `allow_clear_topic` | `false` | send and take packets on the topic in the clear, where the default is sealed ([The topic is sealed](#the-topic-is-sealed)). On records the network record must allow it too |
 | `plane.topic` | none | the carry name: the name the plane carries the network under, 1 to 64 bytes, the same at every gateway of the network. Required to use the topic when `topic` is longer than 64 bytes, as a provable name is; a longer carry name is refused. A network with no carry name does not use its topic |
 | `plane.submit` | none | the plane's ingress: submission records are written here |
@@ -740,6 +743,25 @@ metered ([bflow-seam.md](bflow-seam.md#the-link-meter-flow5-v1)).
 `-pprof ADDR` serves Go's runtime profiles (heap, CPU, goroutines, trace) at
 `/debug/pprof/`, for measurement. It takes a loopback address only (a bare
 port is that port on 127.0.0.1) and is off by default.
+
+### Certified sources (an option)
+
+Off by default, a site gateway judges an inbound packet's source by the
+grants alone. With `certified` set on a network, it also asks for
+certified addresses (bcommon `bca`, as `bgw-link -certified` does):
+
+| Point | Rule |
+|---|---|
+| What is taken | the certificate frames (kind 4) a peer shows on its link after its first offer on a stream. Each is checked by the link's own check, the one `bgw-link -certified` runs (`bca.ParseCert`, `bca.Generate`, `bca.Verify` under the peer's key, against this gateway's headers): at most 16 a stream, each at most 16 KiB. One that verifies counts `link_certs`; one that does not counts `link_cert_refused` and certifies nothing. A new stream starts with none |
+| What is asked | a packet whose source the signing gateway holds under its own grant is delivered only when that gateway has shown, on its current link with this gateway, a certificate that verified for exactly that address |
+| What is refused | such a packet without one: dropped and counted (`in_not_certified`); the rest of the batch is delivered. The first refusal for each signer is logged once |
+| What is not asked | a source a border signs for under a peering or as an Internet border is not the border's own, and is judged by the table as before. A source outside the signer's grant is `in_source`, certified or not |
+| A topic batch | is judged against the signer's link with this gateway: a gateway with no link up here has shown nothing, and its own-grant sources are refused |
+| What it needs | headers with whole headers: a `headers` file of `HEIGHT HEADER_HEX` lines, or a `header_source` that serves header fields; a native source is refused at start |
+| What this gateway shows | its `certs` files, each checked at start to certify an address to this gateway's key, after its first offer on every stream, with the option on or off. A peer with the option off skips them (`link_skipped`) |
+
+Off, nothing of this runs: certificate frames are skipped (`link_skipped`)
+as before.
 
 ## The gateway's headers
 
@@ -1496,6 +1518,7 @@ One JSON line per network. Each counter is one cause.
 | `out_queue_full`, `out_no_offer`, `out_send_errors`, `topic_write_errs` | could not be sent |
 | `out_route_ended` | was waiting on a link for a route that a new table took from that gateway |
 | `in_source` | arrived with a source outside the grant of the gateway that signed its batch, and not one a border gateway may sign for ([Peering](#the-source-rule-on-the-far-side)) or an Internet border may ([The Internet border](#the-internet-border)) |
+| `in_not_certified` | with `certified`: arrived with a source its signer holds under its own grant and has shown no certificate for on its link with this gateway ([Certified sources](#certified-sources-an-option)) |
 | `out_internet`, `in_internet` | at an Internet border, not refusals: packets from outside the network signed for members, counted once every check has passed; members' packets for outside the network sent out through the site |
 | `in_not_ours` | arrived for a destination outside this gateway's grant, and not one that crosses to a peer network here |
 | `cross_no_peering` | would cross to a peer network and the two peering records are not both in force naming this gateway's two keys, or it holds no live grant as a border in both ([Peering](#a-packet-that-crosses)) |

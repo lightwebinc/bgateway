@@ -145,7 +145,12 @@ type Config struct {
 	// peer has shown a certificate for on this stream, checked under
 	// CertParams (its Chain is then required). A certificate proves the
 	// interface identifier under the peer's key, never the prefix.
-	Certified  bool
+	Certified bool
+	// CheckCerts takes and checks the peer's certificates as Certified
+	// does, and leaves the decision on each packet to the caller, which
+	// asks HasCert: a site gateway asks only of sources the peer signs for
+	// under its own grant (a border carries others'). Certified implies it.
+	CheckCerts bool
 	CertParams bca.Params
 	// Certs are this gateway's own certificates, shown to the peer after
 	// this gateway's first offer on every stream: at most MaxCerts, each at
@@ -459,7 +464,7 @@ func New(cfg Config) (*Gateway, error) {
 		return nil, fmt.Errorf("%w: a verifier with no record of stamps used would deliver a batch twice", ErrConfig)
 	case cfg.Identity == cfg.Peer:
 		return nil, fmt.Errorf("%w: the peer is this gateway", ErrConfig)
-	case cfg.Certified && cfg.CertParams.Chain == nil:
+	case (cfg.Certified || cfg.CheckCerts) && cfg.CertParams.Chain == nil:
 		return nil, fmt.Errorf("%w: certified sources need a header source to check certificates against", ErrConfig)
 	case cfg.Prefix.IsValid() && (!cfg.Prefix.Addr().Is6() || cfg.Prefix.Addr().Is4In6() || cfg.Prefix.Masked() != cfg.Prefix):
 		return nil, fmt.Errorf("%w: %v is not a masked IPv6 prefix", ErrConfig, cfg.Prefix)
@@ -1305,7 +1310,7 @@ func (g *Gateway) show(gen uint64) error {
 // MaxCerts are checked on a stream, so the work a stream can ask for is
 // bounded and a stranger can ask for none.
 func (g *Gateway) cert(ctx context.Context, raw []byte) {
-	if !g.cfg.Certified {
+	if !g.cfg.Certified && !g.cfg.CheckCerts {
 		g.Counters.Skipped.Add(1)
 		return
 	}
@@ -1344,6 +1349,15 @@ func (g *Gateway) cert(ctx context.Context, raw []byte) {
 	g.certs[addr] = struct{}{}
 	g.mu.Unlock()
 	g.Counters.Certs.Add(1)
+}
+
+// HasCert reports whether the peer has shown, on the stream it runs on, a
+// certificate that cert checked for addr. A new stream starts with none.
+func (g *Gateway) HasCert(addr netip.Addr) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	_, ok := g.certs[addr]
+	return ok
 }
 
 // admit keeps the packets whose source this network allows the peer.
