@@ -196,11 +196,20 @@ type network struct {
 	AllowClearTopic bool `json:"allow_clear_topic"`
 	// Transit names the transit stations the network may reach gateways
 	// through, and HopLimit the hop limit of its hop carriers (0 is 4).
-	Transit      []transitUse `json:"transit"`
-	HopLimit     uint8        `json:"hop_limit"`
-	BatchPackets int          `json:"batch_packets"`
-	BatchWait    dur          `json:"batch_wait"`
-	SheetEvery   int          `json:"sheet_every"`
+	Transit  []transitUse `json:"transit"`
+	HopLimit uint8        `json:"hop_limit"`
+	// Certified, an option off by default, makes the gateway take the
+	// certificates its members show on their links and refuse a packet from
+	// a source a member signs for under its own grant and has shown no
+	// certificate for (document C; counted as in_not_certified). Certs are
+	// this gateway's own certificates, shown to every peer; LabBits checks
+	// certificates under the lab work rule (lab only; 0 is the real rule).
+	Certified    bool     `json:"certified"`
+	Certs        []string `json:"certs"`
+	LabBits      int      `json:"lab_bits"`
+	BatchPackets int      `json:"batch_packets"`
+	BatchWait    dur      `json:"batch_wait"`
+	SheetEvery   int      `json:"sheet_every"`
 	// Bounds are what this network may use of a gateway it shares with
 	// others (site.Bounds). A zero, or nothing, is the default.
 	Bounds struct {
@@ -1610,7 +1619,23 @@ func serve(ctx context.Context, path string, check bool, stats time.Duration, me
 			if r.src != nil {
 				agreement = r.src.Agreement
 			}
+			certs, err := readCerts(n, r.id)
+			if err != nil {
+				return fmt.Errorf("network %s: %w", n.Name, err)
+			}
+			var certParams bca.Params
+			if n.Certified {
+				hs, err := chain.CertHeaders(tracker)
+				if err != nil {
+					return fmt.Errorf("network %s: certified: %w", n.Name, err)
+				}
+				certParams = bca.Mainnet(hs)
+				if n.LabBits > 0 {
+					certParams = bca.Lab(hs, n.LabBits)
+				}
+			}
 			r.net, err = site.New(site.Config{
+				Certified: n.Certified, CertParams: certParams, Certs: certs,
 				Group: group, Agreement: agreement,
 				Live: r.src != nil, Control: control, OwnerBarsClearTopic: r.src != nil && !r.settings.ClearTopic, MaxMTU: maxMTU,
 				Topic: n.Topic, Wallet: r.home.Wallet(), Originator: realtree.Originator, Identity: r.id, Table: r.fwd,
@@ -2039,4 +2064,32 @@ func grantsCmd(ctx context.Context, args []string, stdout, stderr io.Writer) err
 		return nil
 	}
 	return fmt.Errorf("unknown command %q: one of sign, show, verify", args[0])
+}
+
+// readCerts reads the network's own certificates, each one checked to
+// certify an address to this gateway's key.
+func readCerts(n *network, id [33]byte) ([][]byte, error) {
+	if n.LabBits < 0 || n.LabBits > 256 {
+		return nil, errors.New(`"lab_bits" must be 0 to 256`)
+	}
+	var shown [][]byte
+	for _, f := range n.Certs {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			return nil, fmt.Errorf("certs: %w", err)
+		}
+		cert, err := bca.ParseCert(b, link.MaxCert)
+		if err != nil {
+			return nil, fmt.Errorf("certs %s: %w", f, err)
+		}
+		addr, err := bca.Generate(cert)
+		if err != nil {
+			return nil, fmt.Errorf("certs %s: %w", f, err)
+		}
+		if cert.PublicKey != id {
+			return nil, fmt.Errorf("certs %s certifies %s to another key than this gateway's", f, addr)
+		}
+		shown = append(shown, b)
+	}
+	return shown, nil
 }

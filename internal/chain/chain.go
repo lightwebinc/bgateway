@@ -26,8 +26,10 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/bsv-blockchain/go-sdk/block"
 	"github.com/bsv-blockchain/go-sdk/chainhash"
 	"github.com/bsv-blockchain/go-sdk/transaction/chaintracker"
+	"github.com/lightwebinc/bcommon/bca"
 	"github.com/lightwebinc/bcommon/headers"
 	"github.com/lightwebinc/bcommon/headerwork"
 )
@@ -220,4 +222,36 @@ func (s *Source) HashAt(ctx context.Context, height uint32) (chainhash.Hash, err
 		return chainhash.Hash{}, err
 	}
 	return h.Hash, nil
+}
+
+// CertHeaders is h as a certificate checker's header source (document C):
+// a headers file serves its whole headers; the header daemon serves them
+// when it carries header fields, and a native source, which carries none,
+// is ErrConfig.
+func CertHeaders(h Headers) (bca.HeaderSource, error) {
+	switch s := h.(type) {
+	case file:
+		return bca.FromStore(s.Store), nil
+	case *Source:
+		if !s.Hashes() {
+			return nil, fmt.Errorf("%w: %q serves no header fields, so no certificate can be checked", ErrConfig, s.spec)
+		}
+		return sourceHeaders{s}, nil
+	}
+	return nil, fmt.Errorf("%w: %T serves no whole headers", ErrConfig, h)
+}
+
+type sourceHeaders struct{ s *Source }
+
+func (s sourceHeaders) Header(ctx context.Context, height uint32) (*block.Header, error) {
+	h, err := s.s.c.HeaderAt(ctx, height)
+	if err != nil {
+		return nil, err
+	}
+	b := &block.Header{Version: int32(h.Version), PrevHash: h.Prev, MerkleRoot: h.MerkleRoot, //nolint:gosec // the header's own field
+		Timestamp: h.Time, Bits: h.Bits, Nonce: h.Nonce}
+	if b.Hash() != h.Hash {
+		return nil, fmt.Errorf("chain: the header at height %d does not hash to its hash", height)
+	}
+	return b, nil
 }

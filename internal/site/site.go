@@ -31,6 +31,7 @@ import (
 	"time"
 
 	"github.com/bsv-blockchain/go-sdk/wallet"
+	"github.com/lightwebinc/bcommon/bca"
 	"github.com/lightwebinc/bcommon/postage"
 	"github.com/lightwebinc/bcommon/verify"
 	"github.com/lightwebinc/shard-common/objfmt"
@@ -195,6 +196,18 @@ type Bounds struct {
 type Config struct {
 	// Topic is the network's topic name; the network is its TopicID.
 	Topic string
+	// Certified, an option and off by default, asks more of a source a
+	// gateway signs for under its own grant: it must be an address that
+	// gateway has shown a certificate for (document C) on its link with
+	// this one, checked under CertParams (its Chain is then required) by
+	// the link's own check. A packet whose source is not is refused and
+	// counted (in_not_certified). Sources a border carries for others are
+	// judged by the table as before. Off, nothing changes.
+	Certified  bool
+	CertParams bca.Params
+	// Certs are this gateway's own certificates, shown to each peer on
+	// every stream (link.Config.Certs).
+	Certs [][]byte
 	// Wallet signs this gateway's carriers; Identity is its identity key.
 	Wallet     wallet.Interface
 	Originator string
@@ -352,6 +365,7 @@ type Counters struct {
 	InMalformed    atomic.Uint64
 	InNotIPv6      atomic.Uint64
 	InSource       atomic.Uint64 // source outside the signing gateway's grant
+	InNotCertified atomic.Uint64 // with Certified: a source the signer holds by its own grant and has shown no certificate for
 	InInternet     atomic.Uint64 // at the Internet border: a member's packets for addresses outside the network, out through the site
 	InNotOurs      atomic.Uint64 // destination outside this gateway's grant
 	InOversize     atomic.Uint64 // larger than the inner size limit
@@ -489,17 +503,19 @@ type outlet struct {
 
 // Network is one network at a gateway.
 type Network struct {
-	cfg     Config
-	network [32]byte
-	carry   [32]byte // the TopicID the plane carries the network under
-	control [32]byte // the TopicID the plane carries its control topic under
-	profile postage.Profile
-	view    atomic.Pointer[view]
-	chk     *fabric.Checker
-	pub     *pubsink.Publisher
-	topicQ  chan []byte
-	outlets []*outlet
-	seq     atomic.Uint64
+	// uncertified holds the signers warned of under Config.Certified.
+	uncertified sync.Map
+	cfg         Config
+	network     [32]byte
+	carry       [32]byte // the TopicID the plane carries the network under
+	control     [32]byte // the TopicID the plane carries its control topic under
+	profile     postage.Profile
+	view        atomic.Pointer[view]
+	chk         *fabric.Checker
+	pub         *pubsink.Publisher
+	topicQ      chan []byte
+	outlets     []*outlet
+	seq         atomic.Uint64
 	// send is this gateway's own run of period keys on the topic, which
 	// draws from seq and lives exactly as long; keys are the period keys
 	// other senders handed it (sealed.go).
@@ -624,6 +640,10 @@ func New(cfg Config) (*Network, error) {
 		return nil, fmt.Errorf("%w: a retry under 1s: every stream costs a stamp", ErrConfig)
 	case cfg.Period > MaxPeriod:
 		return nil, fmt.Errorf("%w: a period of %s, over %s", ErrConfig, cfg.Period, MaxPeriod)
+	case cfg.Certified && cfg.CertParams.Chain == nil:
+		return nil, fmt.Errorf("%w: certified sources need a header source to check certificates against", ErrConfig)
+	case len(cfg.Certs) > link.MaxCerts:
+		return nil, fmt.Errorf("%w: %d certificates, at most %d", ErrConfig, len(cfg.Certs), link.MaxCerts)
 	case cfg.Probe != 0 && (cfg.Probe < probeFloor || cfg.Probe > link.MaxProbe):
 		return nil, fmt.Errorf("%w: a probe interval of %s, outside %s to %s", ErrConfig, cfg.Probe, probeFloor, link.MaxProbe)
 	}
@@ -810,6 +830,7 @@ func (n *Network) newPeer(tp fwd.Peer) (*peer, error) {
 		Logf: func(format string, args ...any) {
 			cfg.Logf("the link with %x: "+format, append([]any{tp.Key[:8]}, args...)...)
 		},
+		CheckCerts: cfg.Certified, CertParams: cfg.CertParams, Certs: cfg.Certs,
 		Deliver:  deliver,
 		Handover: take,
 	})
@@ -2193,6 +2214,24 @@ func (n *Network) deliver(signer [33]byte, pkts [][]byte, from *flowtap.Link) {
 	n.deliverFrom(signer, pkts, from, false)
 }
 
+// certifiedBy reports whether signer has shown a certificate for src on
+// its link with this gateway, by the link's own check. A batch that came
+// on the topic is judged by the same link: a signer with no link up here
+// has shown nothing.
+func (n *Network) certifiedBy(signer [33]byte, src netip.Addr) bool {
+	p := n.view.Load().peers[signer]
+	return p != nil && p.g.HasCert(src)
+}
+
+// warnUncertified logs, once per signer while the network runs, that a
+// source it signs for under its grant was refused for want of a
+// certificate.
+func (n *Network) warnUncertified(signer [33]byte, src netip.Addr) {
+	if _, seen := n.uncertified.LoadOrStore(signer, struct{}{}); !seen {
+		n.cfg.Logf("certified sources: %x signs for %v under its grant and has shown no certificate for it; its packets from such sources are refused (in_not_certified)", signer[:8], src)
+	}
+}
+
 // deliverFrom is deliver, and for a batch that came on a link (onLink)
 // also the two things peering adds (border.go): a source inside a prefix
 // this network imports is taken from a border gateway of that peering, and
@@ -2225,6 +2264,9 @@ func (n *Network) deliverFrom(signer [33]byte, pkts [][]byte, from *flowtap.Link
 			c.InSourceRouted.Add(1)
 		case in.Src.IsMulticast() || !carried(in.Src) || !signs(in.Src):
 			c.InSource.Add(1)
+		case n.cfg.Certified && tab.Granted(signer, in.Src, now) && !n.certifiedBy(signer, in.Src):
+			c.InNotCertified.Add(1)
+			n.warnUncertified(signer, in.Src)
 		case onLink && carried(in.Dst) && !in.Dst.IsMulticast() && tab.Internet(n.cfg.Identity, in.Dst, now):
 			// At the Internet border: a member's packet for an address
 			// outside the network goes out through the site.
