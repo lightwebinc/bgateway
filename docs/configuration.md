@@ -489,7 +489,7 @@ batch record, and the inner packets. It decodes only; it checks nothing.
 bgw-site -config FILE [-check] [-stats DURATION] [-metrics ADDR]
 bgw-site grants sign   -home DIR -topic NAME -in table.json -out FILE
 bgw-site grants show   -in FILE
-bgw-site grants verify -in FILE -topic NAME -topic-proof FILE -headers FILE [flags]
+bgw-site grants verify -in FILE -topic NAME -topic-proof FILE -headers FILE [-min-sequence N]
 ```
 
 LAB ONLY. A site gateway ([site.md](site.md)). It makes devices, VRFs and
@@ -506,7 +506,7 @@ routes with `ip`, so it needs the rights for that (Linux).
 |---|---|
 | `sign` | signs a table written as JSON with the home's identity, which must own `-topic`, and writes the static file |
 | `show` | checks a static file's form and its signer's signature and prints the table as JSON; it does not say the signer owns the network |
-| `verify` | checks a static file as a gateway does at start: signature, owner, network, times, sequence, and every route against the grants; notes grants to different members that overlap |
+| `verify` | checks a static file as a gateway does at start: signature, owner, network, times, sequence, and every route against the grants; notes grants to different members that overlap. `-min-sequence` (default `0`) refuses a file below that sequence |
 
 The gateway exits with status 1 when a network's static file ends
 ([site.md](site.md#when-the-static-file-ends)).
@@ -631,7 +631,7 @@ writes the same text to stderr at the end. Every series is `bgw_router_*`:
 | Area | Series |
 | --- | --- |
 | Input | `records_total`, `framing_errors_total`, `connections`, `connections_refused_total`, `accept_errors_total`, `stream_timeouts_total`, `budget_refused_total`, `inflight_bytes` |
-| Check | `accepted_total`, `refused_total{reason}`, `sheets_total`, `sheets_evicted_total`, `stamps_recorded`, `stamps_sync_errors_total` |
+| Check | `accepted_total`, `refused_total{reason}`, `sheets_total`, `sheets_evicted_total`, `stamps_recorded`, `stamps_sync_errors_total`, `stamps_pruned_total`, `stamps_prune_errors_total` |
 | Park and fetch | `parked_total`, `park_released_total`, `park_released_refused_total`, `park_expired_total`, `park_batches`, `park_bytes`, `sheet_fetches_total`, `sheet_fetched_total`, `sheet_fetch_errors_total`, `sheet_fetch_refused_total`, `sheet_fetch_busy_total`, `tree_fetch_http_total{result}`, `tree_fetch_http_requests_total` |
 | Policy and emit | `policy_allowed_packets_total`, `policy_dropped_packets_total{reason}`, `rewrite_dropped_packets_total{reason}`, `emitted_packets_total`, `emit_errors_total`, `beef_through_errors_total`, `seq_gaps_total`, `seq_regressions_total` |
 | Per publisher | `publisher_batches_forwarded_total`, `publisher_packets_forwarded_total`, `publisher_bytes_forwarded_total`, `publisher_batches_refused_total`, `publisher_batch_bytes_refused_total`, `publisher_packets_refused_total`, `publisher_bytes_refused_total`, `meter_publisher_slots`, `meter_slot_promotions_total` |
