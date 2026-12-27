@@ -44,7 +44,7 @@ func TestEvidenceKind2(t *testing.T) {
 	h1.Must(recs...)
 	h2.Must(recs...)
 
-	revoked := &evidence.Refusal{Reason: evidence.ReasonRevoked, Err: errors.New("certificate has been revoked")}
+	revoked := &evidence.Refusal{Reason: evidence.ReasonInvalid, Err: errors.New("certificate has been revoked")}
 	for _, tc := range []struct {
 		name string
 		ev   vrec.GrantVerifier
@@ -119,7 +119,7 @@ func (f *flip) VerifyGrant(*vrec.Grant, time.Time) error {
 
 var (
 	errDown    = &evidence.Refusal{Reason: evidence.ReasonValidatorDown, Err: errors.New("exec: not found")}
-	errRevoked = &evidence.Refusal{Reason: evidence.ReasonRevoked, Err: errors.New("certificate has been revoked")}
+	errRevoked = &evidence.Refusal{Reason: evidence.ReasonInvalid, Err: errors.New("certificate has been revoked")}
 )
 
 // clock is a test's time: now plus what it was moved on.
