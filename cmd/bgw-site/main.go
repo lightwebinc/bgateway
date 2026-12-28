@@ -537,6 +537,11 @@ func loadConfig(path string) (*config, error) {
 			n.DeviceMTU = n.MTU
 		}
 		switch {
+		case n.LabBits != 0 && (c.HeaderSource == "" || c.HeaderNetwork != "regtest"):
+			// The lab work rule takes a header far below the real rule's
+			// work, so it is only for a lab's own chain: refused unless the
+			// headers come from a header daemon held to "regtest".
+			return nil, fmt.Errorf(`%s: "lab_bits" lowers the work a certificate needs and is for a lab chain only: it needs "header_source" with "header_network": "regtest"`, who)
 		case n.Name == "" || n.Topic == "" || n.TopicProof == "" || n.Home == "" || n.State == "":
 			return nil, fmt.Errorf(`%s: "name", "topic", "topic_proof", "home" and "state" are required`, who)
 		case (n.Grants == "") == !n.fromRecords():

@@ -190,6 +190,38 @@ func TestCertifiedNeedsChain(t *testing.T) {
 	}
 }
 
+// "lab_bits" lowers the work rule, so it is taken only on a lab chain: a
+// header daemon held to regtest. Elsewhere the start refuses it.
+func TestLabBitsLabOnly(t *testing.T) {
+	dir := t.TempDir()
+	load := func(top m) (*config, error) {
+		net := m{"name": "blue", "topic": "tm_pt_" + strings.Repeat("ab", 32) + "_0", "topic_proof": "p", "grants": "g", "home": "h", "state": "s",
+			"vrf": "blue", "table": 1001, "device": "bgwblue", "address": "2001:db8:a::2", "attachments": []m{{"kind": "tun"}},
+			"certified": true, "lab_bits": 1, "members": m{"chain": []string{"asset:http://node-a.example:8090"}, "allow_one_chain": true}}
+		top["networks"] = []m{net}
+		p := filepath.Join(dir, "c.json")
+		b, _ := json.Marshal(top)
+		if err := os.WriteFile(p, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return loadConfig(p)
+	}
+	const own = "chaintracks:http://127.0.0.1:8090/chaintracks/v2"
+	if _, err := load(m{"header_source": own, "header_network": "regtest"}); err != nil {
+		t.Fatal(err)
+	}
+	for name, top := range map[string]m{
+		"a headers file": {"headers": "h.txt"},
+		"main":           {"header_source": own},
+		"main, named":    {"header_source": own, "header_network": "main"},
+		"the test chain": {"header_source": own, "header_network": "test"},
+	} {
+		if _, err := load(top); err == nil || !strings.Contains(err.Error(), `"lab_bits"`) {
+			t.Errorf("%s: %v, want lab_bits refused", name, err)
+		}
+	}
+}
+
 // The "interest" block, and the topics a network wants.
 func TestInterestConfig(t *testing.T) {
 	dir := t.TempDir()

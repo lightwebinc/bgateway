@@ -693,7 +693,7 @@ Each network:
 | `hop_limit` | `4` | the hop limit of this gateway's hop carriers, 1 to 255; only with `transit` |
 | `certified` | `false` | an option: refuse a packet from a source its signer holds under its own grant and has shown no certificate for ([Certified sources](#certified-sources-an-option)); needs whole headers |
 | `certs` | none | this gateway's own certificate files (`bgw-pub chain cert -out`), shown to every peer; at most 16, each certifying an address to this gateway's key |
-| `lab_bits` | `0` | LAB ONLY: check certificates under the lab work rule with this many leading zero header bits (`0` = the real rule), 0 to 256 |
+| `lab_bits` | `0` | LAB ONLY: check certificates under the lab work rule with this many leading zero header bits (`0` = the real rule), 0 to 256; refused at start unless `header_source` is set with `header_network` `regtest` (a lab chain) |
 | `allow_clear_topic` | `false` | send and take packets on the topic in the clear, where the default is sealed ([The topic is sealed](#the-topic-is-sealed)). On records the network record must allow it too |
 | `plane.topic` | none | the carry name: the name the plane carries the network under, 1 to 64 bytes, the same at every gateway of the network. Required to use the topic when `topic` is longer than 64 bytes, as a provable name is; a longer carry name is refused. A network with no carry name does not use its topic |
 | `plane.submit` | none | the plane's ingress: submission records are written here |
