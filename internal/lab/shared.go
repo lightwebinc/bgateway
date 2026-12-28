@@ -1,6 +1,9 @@
 package lab
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"math/big"
 
 	"github.com/bsv-blockchain/go-sdk/block"
@@ -33,3 +36,33 @@ func MeetsTarget(h chainhash.Hash, target *big.Int) bool { return headerwork.Mee
 
 // TargetFromBits expands a header's compact bits into a target.
 func TargetFromBits(nBits uint32) (*big.Int, error) { return headerwork.TargetFromBits(nBits) }
+
+// RegtestBits is the compact target of every regtest header. No header of
+// the main or test chain carries it.
+const RegtestBits = 0x207fffff
+
+// Regtest says whether a headers file is a lab chain's: it holds at least
+// one whole header, and every whole header it holds carries RegtestBits.
+// The lab work rule is taken only on such a chain.
+func Regtest(s *HeaderStore) error {
+	tip, err := s.CurrentHeight(context.Background())
+	if err != nil {
+		return err
+	}
+	whole := 0
+	for h := uint32(0); ; h++ {
+		if hd, ok := s.Header(h); ok {
+			if hd.Bits != RegtestBits {
+				return fmt.Errorf("the header at height %d has bits %08x, not regtest's %08x: not a lab chain", h, hd.Bits, RegtestBits)
+			}
+			whole++
+		}
+		if h == tip {
+			break
+		}
+	}
+	if whole == 0 {
+		return errors.New("the headers hold no whole header to show a lab chain")
+	}
+	return nil
+}

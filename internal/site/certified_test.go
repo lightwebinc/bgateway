@@ -12,6 +12,8 @@ import (
 	"github.com/lightwebinc/bcommon/headerwork"
 
 	"github.com/lightwebinc/bgateway/internal/bcatest"
+	"github.com/lightwebinc/bgateway/internal/certspend"
+	"github.com/lightwebinc/bgateway/internal/certspend/spendtest"
 	"github.com/lightwebinc/bgateway/internal/grants"
 )
 
@@ -134,6 +136,27 @@ func TestCertifiedSourcesOn(t *testing.T) {
 func TestCertifiedSourcesTakenBack(t *testing.T) {
 	cw := newCertWorld(t, 0xc8, true, spent{})
 	wait(t, "the certificates", func() bool { return cw.sum("link_cert_refused") == 8 })
+	cw.send(t, cw.good)
+	if d, r := cw.sum("in_delivered"), cw.sum("in_not_certified"); d != 0 || r != 1 {
+		t.Errorf("delivered %d, in_not_certified %d, want 0 and 1", d, r)
+	}
+}
+
+// TestCertifiedSpentBefore: through the spend view the gateways run with
+// (certspend over a node's asset API), a registration spent before its
+// certificate arrives is refused at acceptance.
+func TestCertifiedSpentBefore(t *testing.T) {
+	n := spendtest.New(t)
+	n.SpendAll()
+	view, err := certspend.Parse([]string{n.Spec()}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cw := newCertWorld(t, 0xc9, true, view)
+	wait(t, "the certificates", func() bool { return cw.sum("link_cert_refused") == 8 })
+	if c := cw.sum("link_certs"); c != 0 {
+		t.Fatalf("%d certificates taken over spent registrations", c)
+	}
 	cw.send(t, cw.good)
 	if d, r := cw.sum("in_delivered"), cw.sum("in_not_certified"); d != 0 || r != 1 {
 		t.Errorf("delivered %d, in_not_certified %d, want 0 and 1", d, r)
