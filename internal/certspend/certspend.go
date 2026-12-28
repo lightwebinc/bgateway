@@ -9,6 +9,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
+	"net/netip"
+	"net/url"
 	"strings"
 	"time"
 
@@ -21,7 +24,7 @@ const (
 	MinNodes = 2
 	// MaxNodes bounds the nodes named.
 	MaxNodes = 16
-	// Limit is the time one node has for one question.
+	// Limit is the time one question has, all nodes asked at once.
 	Limit = 5 * time.Second
 )
 
@@ -62,8 +65,8 @@ func Parse(specs []string, allowOne bool) (*View, error) {
 	once := map[string]bool{}
 	for _, s := range specs {
 		rest, ok := strings.CutPrefix(s, "asset:")
-		key := strings.ToLower(strings.TrimRight(s, "/"))
-		if !ok || (!strings.HasPrefix(rest, "http://") && !strings.HasPrefix(rest, "https://")) || once[key] {
+		key, kerr := nodeKey(rest)
+		if !ok || kerr != nil || once[key] {
 			return nil, fmt.Errorf("certspend: %q is not one node's asset API (\"asset:http://node:8090\"), or is named twice", s)
 		}
 		once[key] = true
@@ -72,19 +75,62 @@ func Parse(specs []string, allowOne bool) (*View, error) {
 	return v, nil
 }
 
-// Spender implements bca.SpendView.
+// nodeKey is the one node a URL names, however spelled: scheme, host
+// lowercased, any loopback form (localhost, 127.0.0.0/8, ::1) one host,
+// the default port written out, and the path without a trailing "/".
+func nodeKey(raw string) (string, error) {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "", err
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if (scheme != "http" && scheme != "https") || u.Host == "" {
+		return "", errors.New("not an http(s) URL")
+	}
+	host, port := strings.ToLower(u.Hostname()), u.Port()
+	if port == "" {
+		port = map[string]string{"http": "80", "https": "443"}[scheme]
+	}
+	host = strings.TrimSuffix(host, ".")
+	if a, err := netip.ParseAddr(host); err == nil {
+		a = a.Unmap()
+		if a.IsLoopback() {
+			host = "loopback"
+		} else {
+			host = a.String()
+		}
+	} else if host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		host = "loopback"
+	}
+	return scheme + "://" + net.JoinHostPort(host, port) + strings.TrimRight(u.EscapedPath(), "/"), nil
+}
+
+// Spender implements bca.SpendView. Every node is asked at once and the
+// question has Limit in all, so a slow or silent node costs one Limit,
+// never one per node.
 func (v *View) Spender(ctx context.Context, txid string, vout uint32) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, Limit)
+	defer cancel()
+	type answer struct {
+		by  string
+		err error
+	}
+	ch := make(chan answer, len(v.nodes))
+	for _, n := range v.nodes {
+		go func() {
+			by, err := n.Spender(ctx, txid, vout)
+			ch <- answer{by, err}
+		}()
+	}
 	unspent := 0
 	var errs []error
-	for _, n := range v.nodes {
-		lctx, cancel := context.WithTimeout(ctx, Limit)
-		by, err := n.Spender(lctx, txid, vout)
-		cancel()
+	for range v.nodes {
+		a := <-ch
 		switch {
-		case err != nil:
-			errs = append(errs, err)
-		case by != "":
-			return by, nil
+		case a.err != nil:
+			errs = append(errs, a.err)
+		case a.by != "":
+			return a.by, nil
 		default:
 			unspent++
 		}

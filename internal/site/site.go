@@ -642,6 +642,8 @@ func New(cfg Config) (*Network, error) {
 		return nil, fmt.Errorf("%w: a period of %s, over %s", ErrConfig, cfg.Period, MaxPeriod)
 	case cfg.Certified && cfg.CertParams.Chain == nil:
 		return nil, fmt.Errorf("%w: certified sources need a header source to check certificates against", ErrConfig)
+	case cfg.Certified && cfg.CertParams.Spends == nil:
+		return nil, fmt.Errorf("%w: certified sources need a view of spends: a certificate whose registration is spent certifies nothing", ErrConfig)
 	case len(cfg.Certs) > link.MaxCerts:
 		return nil, fmt.Errorf("%w: %d certificates, at most %d", ErrConfig, len(cfg.Certs), link.MaxCerts)
 	case cfg.Probe != 0 && (cfg.Probe < probeFloor || cfg.Probe > link.MaxProbe):

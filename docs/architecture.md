@@ -282,7 +282,14 @@ block (whole 80-byte header lines, not roots only), with the spend view of
 `-chain`; one that does not verify stops the router. While it runs, each is
 checked again once a minute, and one that no longer verifies (registration
 spent, or no answer from the spend view) is dropped
-(`bgw_router_certificates_dropped_total`) and its address stops counting. A packet under a certified rule then passes when
+(`bgw_router_certificates_dropped_total`) and its address stops counting.
+A pass checks 16 certificates at once, every node of `-chain` asked at
+once with 5 s for the question, and the whole pass ends within 50 s
+whatever the count (4096 at most) and however slow the nodes: a
+certificate whose check has not finished by then is dropped as unanswered,
+and is taken again only on a restart. With every node answering within its
+5 s, at least 160 certificates are sure to be checked in a pass; a router
+holding more relies on the nodes answering faster than that. A packet under a certified rule then passes when
 the batch's publisher is the registrant of a certificate for exactly the
 packet's source address. The paper's work rule is the default;
 `-bca-lab-bits` selects the lab relaxation for regtest chains. A

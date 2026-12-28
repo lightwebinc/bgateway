@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/netip"
@@ -21,7 +22,9 @@ import (
 // certificate is checked once, at start, under the registrant's own key
 // (bcommon bca.Verify); the policy's certified inner_src rule then asks
 // whether a batch's publisher certified a packet's source. While the router
-// runs each is checked again every recheck (certspend.DefaultRecheck), and
+// runs each is checked again every recheck (certspend.DefaultRecheck),
+// certspend.RecheckWorkers at a time, a whole pass within
+// certspend.PassLimit, and
 // one that no longer verifies (registration spent, block reorganized away,
 // or no answer from the spend view) is dropped and counted.
 
@@ -49,6 +52,9 @@ type certSet struct {
 func loadCerts(ctx context.Context, files []string, params cbca.Params) (*certSet, error) {
 	if len(files) > maxCertFiles {
 		return nil, fmt.Errorf("-cert: %d files, at most %d", len(files), maxCertFiles)
+	}
+	if params.Spends == nil {
+		return nil, errors.New("-cert: no view of spends: a certificate whose registration is spent certifies nothing")
 	}
 	cs := &certSet{held: certspend.NewHeld[certKey](), params: params}
 	for _, f := range files {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/netip"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	ec "github.com/bsv-blockchain/go-sdk/primitives/ec"
@@ -13,6 +14,18 @@ import (
 // DefaultRecheck is how often certificates held past their first check are
 // checked again.
 const DefaultRecheck = time.Minute
+
+// RecheckWorkers is how many certificates one recheck pass checks at once,
+// and PassLimit the time a whole pass has. A pass ends within PassLimit
+// however many certificates are held and however slow the nodes are: a
+// certificate whose check has not finished by then is dropped as one the
+// spend view did not answer for, and is taken again only when shown again.
+// With every check answering within Limit, RecheckWorkers*PassLimit/Limit
+// certificates (160) are sure to be checked in full even then.
+const (
+	RecheckWorkers = 16
+	PassLimit      = 50 * time.Second
+)
 
 // Entry is one certificate held: the address it certifies to key.
 type Entry struct {
@@ -27,6 +40,8 @@ type Entry struct {
 type Held[K comparable] struct {
 	mu sync.Mutex
 	m  map[K]Entry
+	// pass is PassLimit unless a test sets it.
+	pass time.Duration
 }
 
 // NewHeld makes an empty set.
@@ -71,20 +86,44 @@ func (h *Held[K]) Recheck(ctx context.Context, p bca.Params) int {
 		list = append(list, one{k, e})
 	}
 	h.mu.Unlock()
-	dropped := 0
+	pass := h.pass
+	if pass <= 0 {
+		pass = PassLimit
+	}
+	pctx, cancel := context.WithTimeout(ctx, pass)
+	defer cancel()
+	work := make(chan one)
+	var wg sync.WaitGroup
+	var dropped atomic.Int64
+	for range min(RecheckWorkers, len(list)) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for o := range work {
+				if pctx.Err() == nil && bca.Verify(pctx, o.e.Addr, o.e.Key, o.e.Cert, p) == nil {
+					continue
+				}
+				if ctx.Err() != nil {
+					continue // the holder is stopping, not the view failing
+				}
+				h.mu.Lock()
+				if cur, ok := h.m[o.k]; ok && cur.Cert == o.e.Cert {
+					delete(h.m, o.k)
+					dropped.Add(1)
+				}
+				h.mu.Unlock()
+			}
+		}()
+	}
 	for _, o := range list {
 		if ctx.Err() != nil {
-			return dropped
+			break
 		}
-		if bca.Verify(ctx, o.e.Addr, o.e.Key, o.e.Cert, p) == nil || ctx.Err() != nil {
-			continue
-		}
-		h.mu.Lock()
-		if cur, ok := h.m[o.k]; ok && cur.Cert == o.e.Cert {
-			delete(h.m, o.k)
-			dropped++
-		}
-		h.mu.Unlock()
+		// Past the pass's end a check is not made: the certificate is
+		// dropped as unanswered.
+		work <- o
 	}
-	return dropped
+	close(work)
+	wg.Wait()
+	return int(dropped.Load())
 }
