@@ -154,6 +154,42 @@ func TestHeadersConfig(t *testing.T) {
 	}
 }
 
+// "certified" runs only with a view of spends: "members.chain", held to
+// the group read's rule of two nodes unless one is allowed, and allowed
+// without "members.hosts".
+func TestCertifiedNeedsChain(t *testing.T) {
+	dir := t.TempDir()
+	load := func(members m) (*config, error) {
+		net := m{"name": "blue", "topic": "tm_pt_" + strings.Repeat("ab", 32) + "_0", "topic_proof": "p", "grants": "g", "home": "h", "state": "s",
+			"vrf": "blue", "table": 1001, "device": "bgwblue", "address": "2001:db8:a::2", "attachments": []m{{"kind": "tun"}},
+			"certified": true}
+		if members != nil {
+			net["members"] = members
+		}
+		p := filepath.Join(dir, "c.json")
+		b, _ := json.Marshal(m{"headers": "h.txt", "networks": []m{net}})
+		if err := os.WriteFile(p, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return loadConfig(p)
+	}
+	const a, b = "asset:http://node-a.example:8090", "asset:http://node-b.example:8090"
+	for _, ok := range []m{{"chain": []string{a, b}}, {"chain": []string{a}, "allow_one_chain": true}} {
+		if _, err := load(ok); err != nil {
+			t.Errorf("%v: %v", ok, err)
+		}
+	}
+	for name, bad := range map[string]m{
+		"no members":       nil,
+		"no chain":         {"allow_one_chain": true},
+		"one, not allowed": {"chain": []string{a}},
+	} {
+		if _, err := load(bad); err == nil || !strings.Contains(err.Error(), "members.chain") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
 // The "interest" block, and the topics a network wants.
 func TestInterestConfig(t *testing.T) {
 	dir := t.TempDir()

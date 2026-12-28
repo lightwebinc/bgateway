@@ -16,6 +16,7 @@ import (
 	"github.com/lightwebinc/bcommon/nodeapi"
 	"github.com/lightwebinc/bcommon/publish"
 
+	"github.com/lightwebinc/bgateway/internal/certspend/spendtest"
 	"github.com/lightwebinc/bgateway/internal/fakenode"
 	"github.com/lightwebinc/bgateway/internal/realtree"
 )
@@ -96,20 +97,27 @@ func TestProvableNetwork(t *testing.T) {
 	}
 
 	inside := subnet.Addr().Next().String()
+	node, spent := spendtest.New(t), spendtest.New(t)
+	spent.SpendAll()
 	for _, tc := range []struct {
 		name, source           string
 		delivered, forged, out uint64
+		chain                  *spendtest.Node
+		taken, refused         uint64
 	}{
-		{"certified", addr.String(), 16, 0, 0},
-		{"inside, not certified", inside, 0, 16, 0},
-		{"outside the prefix", "", 0, 0, 16},
+		{"certified", addr.String(), 16, 0, 0, node, 1, 0},
+		{"inside, not certified", inside, 0, 16, 0, node, 1, 0},
+		{"outside the prefix", "", 0, 0, 16, node, 1, 0},
+		// The registration was spent before the certificate came: refused
+		// at acceptance, and its address counts for nothing.
+		{"spent before", addr.String(), 0, 16, 0, spent, 0, 1},
 	} {
 		ctx, cancel := context.WithCancel(ctx0)
 		var outB, errB, outA, errA syncBuf
 		doneB := make(chan int, 1)
 		go func() {
 			doneB <- run(ctx, []string{"-home", dirB, "-peer", idA, "-headers", headers, "-seen", filepath.Join(work, "seen-b"),
-				"-topic", name, "-topic-proof", proofFile, "-certified", "-lab-bits", "1", "-listen", "127.0.0.1:0", "-retry", "1s"}, &outB, &errB)
+				"-topic", name, "-topic-proof", proofFile, "-certified", "-chain", tc.chain.Spec(), "-allow-one-chain", "-lab-bits", "1", "-listen", "127.0.0.1:0", "-retry", "1s"}, &outB, &errB)
 		}()
 		listen := listening(t, &errB, doneB)
 		args := []string{"-home", dirA, "-peer", idB, "-headers", headers, "-seen", filepath.Join(work, "seen-a"),
@@ -129,7 +137,7 @@ func TestProvableNetwork(t *testing.T) {
 		if err := json.Unmarshal([]byte(outB.String()), &b); err != nil {
 			t.Fatalf("%s: receiver summary %q: %v", tc.name, outB.String(), err)
 		}
-		if b.Certs != 1 || b.CertRefused != 0 || b.Packets != tc.delivered || b.ForgedSource != tc.forged || b.OutsidePrefix != tc.out {
+		if b.Certs != tc.taken || b.CertRefused != tc.refused || b.Packets != tc.delivered || b.ForgedSource != tc.forged || b.OutsidePrefix != tc.out {
 			t.Fatalf("%s: %+v\nreceiver: %s", tc.name, b, errB.String())
 		}
 		if !strings.Contains(errB.String(), "is proven to "+idA) || !strings.Contains(errB.String(), pfx.String()) {
@@ -148,6 +156,9 @@ func TestProvableNetwork(t *testing.T) {
 		"a proof and a lab name":    {[]string{"-peer", idA, "-topic-proof", proofFile}, "go together"},
 		"an owner at neither end":   {[]string{"-peer", idB, "-topic", name, "-topic-proof", proofFile}, "neither this gateway nor -peer"},
 		"another key's certificate": {[]string{"-peer", idA, "-topic", name, "-topic-proof", proofFile, "-cert", certFile}, "another key"},
+		"certified, no spend view":  {[]string{"-peer", idA, "-topic", name, "-topic-proof", proofFile, "-certified"}, "-certified needs -chain"},
+		"one node, not allowed":     {[]string{"-peer", idA, "-topic", name, "-topic-proof", proofFile, "-certified", "-chain", node.Spec()}, "-certified needs -chain"},
+		"a chain, not certified":    {[]string{"-peer", idA, "-topic", name, "-topic-proof", proofFile, "-chain", node.Spec()}, "go with -certified"},
 	} {
 		ctx, cancel := context.WithTimeout(ctx0, 20*time.Second)
 		var out, errw syncBuf

@@ -46,7 +46,9 @@ default listener: every address is given explicitly.
 | --- | --- | --- |
 | `-headers` | none | the blocks this router trusts: a file of `HEIGHT MERKLE_ROOT_HEX` or `HEIGHT HEADER_HEX` lines (see [the headers file](#the-headers-file)); whole headers are needed to check certificates |
 | `-trust-any-root` | `false` | LAB MEASUREMENT ONLY: accept every Merkle root. SPV cost is paid but trust is not anchored. Exclusive with `-headers`; logs a warning |
-| `-cert` | none | a certificate of an inner address of a publisher's (`bgw-pub chain cert -out`), for certified `inner_src` rules; repeat for more (at most 4096 files of at most 16 KiB). Needs `-headers` with whole headers |
+| `-cert` | none | a certificate of an inner address of a publisher's (`bgw-pub chain cert -out`), for certified `inner_src` rules; repeat for more (at most 4096 files of at most 16 KiB). Needs `-headers` with whole headers and `-chain` |
+| `-chain` | none | with `-cert`: a node's asset API (`asset:http://node:8090`) asked whether each certificate's registration is unspent, at start; repeat, at least 2 (an "unspent" needs two nodes, any node's "spent" refuses). Without it `-cert` does not start |
+| `-allow-one-chain` | off | with `-cert` or `-certified`: one `-chain` node's "unspent" is enough |
 | `-bca-lab-bits` | `0` | LAB ONLY: check certificates under the lab proof-of-work rule with this minimum of leading zero header bits (`0` = the paper's rule, 16 x (sec + 2) zero bits). Needs `-cert`; logs a warning |
 | `-backend` | `default` | ECDSA backend: `default` (go-sdk), `decred`, or `bdk` (the BSV node's native secp256k1, only in a binary built with `-tags bdk` and cgo; the container image is pure Go and has no `bdk`) |
 
@@ -389,7 +391,8 @@ ones in the table has a default that reaches outside the host.
 | `-topic` | `tm_bgw_link` | the network's topic name; the network is its TopicID. The same at both ends. A provable name (`tm_pt_...`) needs `-topic-proof` and turns on the network's prefix ([link.md](link.md#names-and-addresses)) |
 | `-topic-proof` | none | the ownership proof of a provable topic (`bgw-pub chain topic`), checked once at start against `-headers` |
 | `-cert` | none | a certificate of an inner address of this gateway's (`bgw-pub chain cert -out`), shown to the peer on every stream; repeat for more, at most 16 |
-| `-certified` | off | deliver a packet only from an address the peer has shown a certificate for. `-headers` must hold whole headers for the blocks of the peer's registrations |
+| `-certified` | off | deliver a packet only from an address the peer has shown a certificate for. `-headers` must hold whole headers for the blocks of the peer's registrations. Needs `-chain` |
+| `-chain` | none | with `-certified`: a node's asset API (`asset:http://node:8090`) asked whether a certificate's registration is unspent, at acceptance and on each recheck; repeat, at least 2 unless `-allow-one-chain` |
 | `-lab-bits` | `0` | LAB ONLY: check the peer's certificates under the lab work rule with this many leading zero header bits; 0 is the real rule |
 | `-source` | a documentation address | with `-count`: the made packets' source address |
 | `-period` | `1h` | how often a new one-time key is offered, at least 2 minutes. The same at both ends |

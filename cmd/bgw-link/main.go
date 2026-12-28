@@ -40,6 +40,7 @@ import (
 	"github.com/lightwebinc/bcommon/postage"
 	"github.com/lightwebinc/bcommon/verify"
 
+	"github.com/lightwebinc/bgateway/internal/certspend"
 	"github.com/lightwebinc/bgateway/internal/emit"
 	"github.com/lightwebinc/bgateway/internal/lab"
 	"github.com/lightwebinc/bgateway/internal/link"
@@ -66,7 +67,8 @@ type config struct {
 	rate                                                float64
 	topicProof, source                                  string
 	certs                                               certFiles
-	certified                                           bool
+	certified, allowOneChain                            bool
+	chain                                               certFiles
 	labBits                                             int
 }
 
@@ -127,6 +129,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&c.topicProof, "topic-proof", "", "the ownership proof of a provable topic (bgw-pub chain topic): checked once, at start, against -headers")
 	fs.Var(&c.certs, "cert", "a certificate of an inner address of this gateway's (bgw-pub chain cert -out), shown to the peer on every stream; repeat for more")
 	fs.BoolVar(&c.certified, "certified", false, "deliver a packet only from an address the peer has shown a certificate for; -headers must hold whole headers")
+	fs.Var(&c.chain, "chain", "with -certified: a node's asset API (asset:http://node:8090) asked whether a certificate's registration is unspent; repeat, at least 2")
+	fs.BoolVar(&c.allowOneChain, "allow-one-chain", false, "with -certified: take one -chain node's \"unspent\"")
 	fs.IntVar(&c.labBits, "lab-bits", 0, "LAB ONLY: check the peer's certificates under the lab work rule with this many leading zero header bits (0 = the real rule)")
 	fs.StringVar(&c.source, "source", "", "with -count: the made packets' source address (default: a documentation address)")
 	fs.StringVar(&c.listen, "listen", "", "accept the peer's stream on this TCP address, one at a time")
@@ -184,6 +188,15 @@ func serve(ctx context.Context, c config, stdout, stderr io.Writer) error {
 		return errors.New("-count and -pad must not be negative")
 	case c.labBits < 0 || c.labBits > 256:
 		return errors.New("-lab-bits must be 0 to 256")
+	case !c.certified && (len(c.chain) > 0 || c.allowOneChain):
+		return errors.New("-chain and -allow-one-chain go with -certified")
+	}
+	var spends *certspend.View
+	if c.certified {
+		var err error
+		if spends, err = certspend.Parse(c.chain, c.allowOneChain); err != nil {
+			return fmt.Errorf("-certified needs -chain: %w", err)
+		}
 	}
 	provable := strings.HasPrefix(c.topic, postage.TopicPrefix)
 	if provable != (c.topicProof != "") {
@@ -323,6 +336,9 @@ func serve(ctx context.Context, c config, stdout, stderr io.Writer) error {
 	certParams := bca.Mainnet(bca.FromStore(tracker))
 	if c.labBits > 0 {
 		certParams = bca.Lab(bca.FromStore(tracker), c.labBits)
+	}
+	if spends != nil {
+		certParams.Spends = spends
 	}
 	g, err := link.New(link.Config{
 		Wallet: h.Wallet(), Originator: "bgateway", Identity: id, Peer: peer,

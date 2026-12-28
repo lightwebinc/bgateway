@@ -33,6 +33,7 @@ import (
 	"github.com/lightwebinc/shard-common/objfmt"
 
 	"github.com/lightwebinc/bgateway/internal/carrier"
+	"github.com/lightwebinc/bgateway/internal/certspend/spendtest"
 	"github.com/lightwebinc/bgateway/internal/fabric"
 	"github.com/lightwebinc/bgateway/internal/stamp"
 )
@@ -630,9 +631,12 @@ func TestCertified(t *testing.T) {
 	if err := os.WriteFile(pol, []byte(doc), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	node, spent := spendtest.New(t), spendtest.New(t)
+	spent.SpendAll()
 	set := func(c *config) {
 		c.stampsMaxAge = 0 // the sheets lie ~1100 blocks below these headers
 		c.policy, c.headers, c.bcaLabBits, c.certs = pol, headers, 1, certFiles{pc, qc}
+		c.chain, c.allowOneChain = certFiles{node.Spec()}, true
 	}
 	r, recv := router2(t, p, set)
 	ctx := context.Background()
@@ -684,15 +688,22 @@ func TestCertified(t *testing.T) {
 		tune func(c *config)
 		want string
 	}{
-		"no certificate":    {func(c *config) { c.certs, c.bcaLabBits = nil, 0 }, "which needs -cert"},
+		"no certificate":    {func(c *config) { c.certs, c.bcaLabBits, c.chain, c.allowOneChain = nil, 0, nil, false }, "which needs -cert"},
 		"real work rule":    {func(c *config) { c.bcaLabBits = 0 }, pc},
 		"header not held":   {func(c *config) { c.headers = p.headersWith(t, store, 2001) }, qc},
 		"not a certificate": {func(c *config) { c.certs = certFiles{pol} }, "-cert " + pol},
-		"bits, no cert":     {func(c *config) { c.certs = nil; c.policy = p.policyFile(t, plainSrc) }, "-bca-lab-bits needs -cert"},
-		"roots only":        {func(c *config) { c.headers = p.headersFile(t) }, pc},
-		"any root":          {func(c *config) { c.headers, c.trustAny = "", true }, "not -trust-any-root"},
-		"negative bits":     {func(c *config) { c.bcaLabBits = -1 }, "must not be negative"},
-		"oversize file":     {func(c *config) { c.certs = certFiles{big} }, "more than"},
+		"bits, no cert": {func(c *config) {
+			c.certs, c.chain, c.allowOneChain = nil, nil, false
+			c.policy = p.policyFile(t, plainSrc)
+		}, "-bca-lab-bits needs -cert"},
+		"roots only":            {func(c *config) { c.headers = p.headersFile(t) }, pc},
+		"any root":              {func(c *config) { c.headers, c.trustAny = "", true }, "not -trust-any-root"},
+		"negative bits":         {func(c *config) { c.bcaLabBits = -1 }, "must not be negative"},
+		"oversize file":         {func(c *config) { c.certs = certFiles{big} }, "more than"},
+		"no spend view":         {func(c *config) { c.chain = nil }, "-cert needs -chain"},
+		"one node, not allowed": {func(c *config) { c.allowOneChain = false }, "-cert needs -chain"},
+		"chain, no cert":        {func(c *config) { c.certs, c.bcaLabBits = nil, 0; c.policy = p.policyFile(t, plainSrc) }, "go with -cert"},
+		"spent before":          {func(c *config) { c.chain = certFiles{spent.Spec()} }, "withdrawn"},
 	} {
 		c := with(func(c *config) { set(c); tc.tune(c) })
 		r, err := build(c, io.Discard)
