@@ -38,6 +38,11 @@ func TestCertParams(t *testing.T) {
 	if _, err = certParamsFor(ctx, n, store(0x1d00ffff)); err == nil || !strings.Contains(err.Error(), "lab chain only") {
 		t.Fatalf("lab bits on a tip with real bits: %v", err)
 	}
+	// A source that has no tip header to show: refused, not taken on its
+	// label.
+	if _, err = certParamsFor(ctx, n, chain.File(lab.NewHeaderStore())); err == nil || !strings.Contains(err.Error(), `"lab_bits": the header source's tip`) {
+		t.Fatalf("lab bits with no tip header: %v", err)
+	}
 	n.LabBits = 0
 	n.Members.Chain = nil
 	if _, err = certParamsFor(ctx, n, store(0x1d00ffff)); err == nil {
