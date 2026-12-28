@@ -291,9 +291,10 @@ A pass checks 16 certificates at once, every node of `-chain` asked at
 once with 5 s for the question, and the whole pass ends within 50 s
 whatever the count (4096 at most) and however slow the nodes: a
 certificate whose check has not finished by then is treated as unanswered
-and stops counting until a later pass verifies it. With every node answering within its
-5 s, at least 160 certificates are sure to be checked in a pass; a router
-holding more relies on the nodes answering faster than that. A packet under a certified rule then passes when
+and stops counting until a later pass verifies it. The 50 s is a bound on the pass, not a promise that every
+certificate is checked in it: if each whole check (headers and spend view)
+ends within 5 s, at least 160 are; slower checks reach fewer, and a router
+holding more relies on checks faster than that. A packet under a certified rule then passes when
 the batch's publisher is the registrant of a certificate for exactly the
 packet's source address. The paper's work rule is the default;
 `-bca-lab-bits` selects the lab relaxation for regtest chains. A

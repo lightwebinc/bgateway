@@ -22,8 +22,10 @@ const DefaultRecheck = time.Minute
 // spend view did not answer for: dropped (NewHeld, taken again when the
 // peer shows it again) or set aside until a later pass verifies it
 // (NewKept).
-// With every check answering within Limit, RecheckWorkers*PassLimit/Limit
-// certificates (160) are sure to be checked in full even then.
+// That is a bound on time, not a promise of coverage: a pass checks in full
+// at most as many as its checks' time allows. If every check (headers and
+// spend view together) ends within one Limit, at least
+// RecheckWorkers*PassLimit/Limit (160) are checked; slower checks, fewer.
 const (
 	RecheckWorkers = 16
 	PassLimit      = 50 * time.Second
