@@ -813,6 +813,12 @@ func TestConfig(t *testing.T) {
 			t.Errorf("%s: made", name)
 		}
 	}
+	// The site's own check, not link.New's behind it.
+	c := good()
+	c.Certified, c.CertParams = true, bca.Lab(bca.FromStore(headerwork.NewStore()), 1)
+	if _, err := New(c); err == nil || !strings.Contains(err.Error(), "site: bad configuration: certified sources need a view of spends") {
+		t.Errorf("certified with no spends: %v", err)
+	}
 }
 
 func TestSnapshot(t *testing.T) {
