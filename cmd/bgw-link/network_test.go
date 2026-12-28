@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bsv-blockchain/go-sdk/block"
 	"github.com/lightwebinc/bcommon/bca"
 	"github.com/lightwebinc/bcommon/nodeapi"
 	"github.com/lightwebinc/bcommon/publish"
@@ -96,6 +97,12 @@ func TestProvableNetwork(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// The same headers with one whole header of the main chain's work.
+	mainHeaders := filepath.Join(work, "main.txt")
+	mh := &block.Header{Version: 1, Timestamp: 1_700_000_000, Bits: 0x1d00ffff}
+	if err := os.WriteFile(mainHeaders, fmt.Appendf([]byte(lines), "%d %x\n", max(sheet.Height, reg.Height)+1, mh.Bytes()), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	inside := subnet.Addr().Next().String()
 	node, spent := spendtest.New(t), spendtest.New(t)
 	spent.SpendAll()
@@ -159,6 +166,7 @@ func TestProvableNetwork(t *testing.T) {
 		"certified, no spend view":  {[]string{"-peer", idA, "-topic", name, "-topic-proof", proofFile, "-certified"}, "-certified needs -chain"},
 		"one node, not allowed":     {[]string{"-peer", idA, "-topic", name, "-topic-proof", proofFile, "-certified", "-chain", node.Spec()}, "-certified needs -chain"},
 		"a chain, not certified":    {[]string{"-peer", idA, "-topic", name, "-topic-proof", proofFile, "-chain", node.Spec()}, "go with -certified"},
+		"lab bits off a lab chain":  {[]string{"-peer", idA, "-topic", name, "-topic-proof", proofFile, "-lab-bits", "1", "-headers", mainHeaders}, "lab chain only"},
 	} {
 		ctx, cancel := context.WithTimeout(ctx0, 20*time.Second)
 		var out, errw syncBuf

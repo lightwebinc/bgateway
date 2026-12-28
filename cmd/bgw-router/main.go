@@ -284,6 +284,11 @@ func build(c config, stderr io.Writer) (*Router, error) {
 	case len(c.certs) > 0:
 		params := cbca.Mainnet(cbca.FromStore(store))
 		if c.bcaLabBits > 0 {
+			// The lab rule asks far less work than the real one: only on
+			// a lab chain.
+			if err := lab.Regtest(store); err != nil {
+				return nil, fmt.Errorf("-bca-lab-bits is for a lab chain only: %w", err)
+			}
 			fmt.Fprintln(stderr, "bgw-router: WARNING: -bca-lab-bits checks certificates under the lab proof-of-work rule, not the paper's work")
 			params = cbca.Lab(cbca.FromStore(store), c.bcaLabBits)
 		}

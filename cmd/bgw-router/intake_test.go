@@ -696,7 +696,7 @@ func TestCertified(t *testing.T) {
 			c.certs, c.chain, c.allowOneChain = nil, nil, false
 			c.policy = p.policyFile(t, plainSrc)
 		}, "-bca-lab-bits needs -cert"},
-		"roots only":            {func(c *config) { c.headers = p.headersFile(t) }, pc},
+		"roots only":            {func(c *config) { c.headers = p.headersFile(t) }, "lab chain only"},
 		"any root":              {func(c *config) { c.headers, c.trustAny = "", true }, "not -trust-any-root"},
 		"negative bits":         {func(c *config) { c.bcaLabBits = -1 }, "must not be negative"},
 		"oversize file":         {func(c *config) { c.certs = certFiles{big} }, "more than"},
@@ -704,6 +704,7 @@ func TestCertified(t *testing.T) {
 		"one node, not allowed": {func(c *config) { c.allowOneChain = false }, "-cert needs -chain"},
 		"chain, no cert":        {func(c *config) { c.certs, c.bcaLabBits = nil, 0; c.policy = p.policyFile(t, plainSrc) }, "go with -cert"},
 		"spent before":          {func(c *config) { c.chain = certFiles{spent.Spec()} }, "withdrawn"},
+		"a main chain header":   {func(c *config) { c.headers = withMainHeader(t, c.headers) }, "lab chain only"},
 	} {
 		c := with(func(c *config) { set(c); tc.tune(c) })
 		r, err := build(c, io.Discard)
@@ -939,4 +940,21 @@ func TestStampRefusedAfterPeriodicPrune(t *testing.T) {
 	tip.tip.Store(920)
 	r.Handle(ctx, append([]byte{}, rec...))
 	wait2(t, r, "bgw_router_accepted_total 1", `bgw_router_refused_total{reason="stale"} 2`)
+}
+
+// withMainHeader is a copy of a headers file with one more whole header,
+// at a height above the rest, that carries the main chain's bits.
+func withMainHeader(t *testing.T, path string) string {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := &block.Header{Version: 1, Timestamp: 1_700_000_000, Bits: 0x1d00ffff}
+	b = append(b, fmt.Sprintf("%d %x\n", 900_000, h.Bytes())...)
+	out := filepath.Join(t.TempDir(), "main.txt")
+	if err := os.WriteFile(out, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return out
 }

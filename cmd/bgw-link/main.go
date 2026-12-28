@@ -335,6 +335,11 @@ func serve(ctx context.Context, c config, stdout, stderr io.Writer) error {
 	}
 	certParams := bca.Mainnet(bca.FromStore(tracker))
 	if c.labBits > 0 {
+		// The lab rule asks far less work than the real one: only on a
+		// lab chain.
+		if err := lab.Regtest(tracker); err != nil {
+			return fmt.Errorf("-lab-bits is for a lab chain only: %w", err)
+		}
 		certParams = bca.Lab(bca.FromStore(tracker), c.labBits)
 	}
 	if spends != nil {
