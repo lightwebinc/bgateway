@@ -59,6 +59,7 @@ func certified(t *testing.T, strict bool, show func(a, b *end, store *headerwork
 	b.tune = func(cfg *Config) {
 		cfg.Certs, cfg.Prefix, cfg.Certified = cb, pfx, strict
 		cfg.CertParams = bca.Lab(bca.FromStore(store), 1)
+		cfg.CertParams.Spends = &takeBack{}
 		if more != nil {
 			more(cfg)
 		}
@@ -193,6 +194,7 @@ func TestCertEarly(t *testing.T) {
 	ca, _ := certs(t, a.w, store, 700, subnet(pfx, 1), 1)
 	b.tune = func(cfg *Config) {
 		cfg.Prefix, cfg.Certified, cfg.CertParams = pfx, true, bca.Lab(bca.FromStore(store), 1)
+		cfg.CertParams.Spends = &takeBack{}
 	}
 	b.start(t, a.id, network, &clock{t: time.Unix(1_800_000_000, 0)}, false)
 	var frame bytes.Buffer
@@ -217,7 +219,13 @@ func TestCertConfig(t *testing.T) {
 	c := newChain()
 	a, b := newEnd(t, c, 0x61, 2), newEnd(t, c, 0x62, 2)
 	for name, tune := range map[string]func(*Config){
-		"no header source":  func(cfg *Config) { cfg.Certified = true },
+		"no header source": func(cfg *Config) { cfg.Certified = true },
+		"certified with no spends": func(cfg *Config) {
+			cfg.Certified, cfg.CertParams = true, bca.Lab(bca.FromStore(headerwork.NewStore()), 1)
+		},
+		"checking with no spends": func(cfg *Config) {
+			cfg.CheckCerts, cfg.CertParams = true, bca.Lab(bca.FromStore(headerwork.NewStore()), 1)
+		},
 		"prefix not masked": func(cfg *Config) { cfg.Prefix = netip.MustParsePrefix("fd00::1/48") },
 		"IPv4 prefix":       func(cfg *Config) { cfg.Prefix = netip.MustParsePrefix("10.0.0.0/8") },
 		"too many":          func(cfg *Config) { cfg.Certs = make([][]byte, MaxCerts+1) },
@@ -287,6 +295,7 @@ func TestCertsAskedAgain(t *testing.T) {
 	a.tune = func(cfg *Config) { cfg.Certs = ca }
 	b.tune = func(cfg *Config) {
 		cfg.Prefix, cfg.Certified, cfg.CertParams = pfx, true, bca.Lab(bca.FromStore(store), 1)
+		cfg.CertParams.Spends = &takeBack{}
 	}
 	ck := &clock{t: time.Unix(1_800_000_000, 0)}
 	a.start(t, b.id, network, ck, false)

@@ -56,6 +56,9 @@ func newCertWorld(t *testing.T, seed byte, certified bool, spends bca.SpendView)
 	a.certs = [][]byte{good[0], other[0], chain[0], out[0]}
 	w.certified = certified
 	w.certParams = bca.Lab(bca.FromStore(store), 1)
+	if spends == nil {
+		spends = unspentView{}
+	}
 	w.certParams.Spends = spends
 	wide := *tab
 	wide.Grants = append([]grants.Grant(nil), tab.Grants...)
@@ -179,3 +182,8 @@ func TestCertifiedSourcesOff(t *testing.T) {
 		t.Errorf("warnings with the option off: %q", cw.warnings())
 	}
 }
+
+// unspentView says every output is unspent.
+type unspentView struct{}
+
+func (unspentView) Spender(context.Context, string, uint32) (string, error) { return "", nil }
