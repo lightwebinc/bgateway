@@ -575,6 +575,9 @@ func startSeams(ctx context.Context, r *Router, c config, stderr io.Writer) (fun
 	if r.feed != nil {
 		go r.feed.run(ctx, c.fundedPoll, stderr)
 	}
+	if r.certs != nil {
+		go r.certs.run(ctx)
+	}
 	return stop, nil
 }
 

@@ -246,7 +246,7 @@ func TestCertsPerStream(t *testing.T) {
 		return ca, nil
 	})
 	wait(t, "the certificates taken", func() bool { return b.g.Counters.Certs.Load() == 2 })
-	held := func() int { b.g.mu.Lock(); defer b.g.mu.Unlock(); return len(b.g.certs) }
+	held := func() int { b.g.mu.Lock(); defer b.g.mu.Unlock(); return b.g.certs.Len() }
 	if held() != 2 {
 		t.Fatalf("%d addresses held", held())
 	}

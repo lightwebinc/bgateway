@@ -276,10 +276,13 @@ mined, each verified under the paper's rule
 ([configuration.md](configuration.md#bgw-pub-register)).
 
 **At the router.** The router is given the certificates it honors
-(`-cert`, one file an address). Each is checked once, at start, under the
+(`-cert`, one file an address). Each is checked at start, under the
 registrant's own key and the header the router's `-headers` holds for its
-block (whole 80-byte header lines, not roots only); one that does not
-verify stops the router. A packet under a certified rule then passes when
+block (whole 80-byte header lines, not roots only), with the spend view of
+`-chain`; one that does not verify stops the router. While it runs, each is
+checked again once a minute, and one that no longer verifies (registration
+spent, or no answer from the spend view) is dropped
+(`bgw_router_certificates_dropped_total`) and its address stops counting. A packet under a certified rule then passes when
 the batch's publisher is the registrant of a certificate for exactly the
 packet's source address. The paper's work rule is the default;
 `-bca-lab-bits` selects the lab relaxation for regtest chains. A

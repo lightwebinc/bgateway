@@ -716,6 +716,25 @@ func TestCertified(t *testing.T) {
 			t.Errorf("%s: refused for another reason: %v", name, err)
 		}
 	}
+
+	// Spent after start: the registrations are spent while the router runs,
+	// and within one recheck their addresses stop counting.
+	r.certs.recheck = 20 * time.Millisecond
+	rctx, stop := context.WithCancel(ctx)
+	defer stop()
+	go r.certs.run(rctx)
+	time.Sleep(60 * time.Millisecond) // rechecks while unspent keep them
+	if !r.certs.Certified(p.id, pa) || r.certs.dropped.Load() != 0 {
+		t.Fatal("a certificate over an unspent registration was dropped")
+	}
+	node.SpendAll()
+	deadline := time.Now().Add(5 * time.Second)
+	for r.certs.dropped.Load() != 2 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if r.certs.dropped.Load() != 2 || r.certs.Certified(p.id, pa) || r.certs.Certified(q.id, qa) {
+		t.Fatalf("after the spends: dropped %d, want both certificates gone", r.certs.dropped.Load())
+	}
 }
 
 // TestSheetNeedsTheRoutersHeaders: a sheet is held only when its Merkle path
