@@ -71,7 +71,7 @@ bgw-pub chain mint  -home ~/bgw-a -asset $ASSET -settle arcade:$ARCADE -topic-sh
 bgw-pub chain topic -home ~/bgw-a -n 0 -out topic.proof      # prints the name and its prefix
 bgw-pub chain register -home ~/bgw-a -asset $ASSET -settle arcade:$ARCADE -prefix $PREFIX_64
 bgw-pub chain cert  -home ~/bgw-a -out cert-0.bin            # prints the address
-bgw-link ... -topic $NAME -topic-proof topic.proof -cert cert-0.bin -certified -lab-bits 1
+bgw-link ... -topic $NAME -topic-proof topic.proof -cert cert-0.bin -certified -chain asset:http://node-a.example:8090 -chain asset:http://node-b.example:8090 -lab-bits 1
 ```
 
 The headers file must hold the block of the topic sheet, and whole

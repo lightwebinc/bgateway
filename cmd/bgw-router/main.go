@@ -95,6 +95,7 @@ import (
 
 	"github.com/lightwebinc/bgateway/internal/backends"
 	"github.com/lightwebinc/bgateway/internal/carrier"
+	"github.com/lightwebinc/bgateway/internal/certspend"
 	"github.com/lightwebinc/bgateway/internal/emit"
 	"github.com/lightwebinc/bgateway/internal/lab"
 	"github.com/lightwebinc/bgateway/internal/park"
@@ -128,6 +129,8 @@ type config struct {
 	stampsMaxAge                                               uint
 	stampsPruneEvery                                           time.Duration // 0 = stampslog.DefaultEvery; no flag
 	certs                                                      certFiles
+	chain                                                      certFiles
+	allowOneChain                                              bool
 }
 
 // certFiles is -cert given more than once.
@@ -210,6 +213,8 @@ func parseArgs(args []string, stderr io.Writer) (config, error) {
 	fs.StringVar(&c.treeFetchURL, "tree-fetch-url", "", "on a miss, fetch the sheet with GET <url>/tree/<txid> (Atomic BEEF) while the batches wait; the sheet gets the full check before use (empty = no fetch)")
 	fs.DurationVar(&c.treeFetchTimeout, "tree-fetch-timeout", treesource.DefaultFetchTimeout, fmt.Sprintf("bound on one sheet fetch, response included (0 = the default, at most %v)", capParkMaxAge))
 	fs.IntVar(&c.treeFetchAttempts, "tree-fetch-attempts", DefaultFetchAttempts, fmt.Sprintf("fetches of one sheet while its batches wait: the first and its retries, after a backoff that doubles (0 = the default, at most %d)", capFetchAttempts))
+	fs.Var(&c.chain, "chain", "with -cert: a node's asset API (asset:http://node:8090) asked whether each certificate's registration is unspent; repeat, at least 2")
+	fs.BoolVar(&c.allowOneChain, "allow-one-chain", false, "with -cert: take one -chain node's \"unspent\"")
 	fs.Var(&c.certs, "cert", "a certificate of an inner address of a publisher's (bgw-pub chain cert -out), checked at start, for certified inner_src rules; repeat for more (needs -headers with whole headers)")
 	fs.StringVar(&c.stampsLog, "stamps-log", "", "the file that records the stamps used, so a restart does not take a batch twice; required with -listen")
 	fs.UintVar(&c.stampsMaxAge, "stamps-max-age", DefaultStampsMaxAge, "how many blocks below the tip a stamp's sheet may lie: older stamps are refused, and their records are pruned from -stamps-log so it does not grow for the life of the gateway (0 = any age, nothing pruned)")
@@ -272,14 +277,26 @@ func build(c config, stderr io.Writer) (*Router, error) {
 		return nil, errors.New("-bca-lab-bits must not be negative")
 	case len(c.certs) == 0 && c.bcaLabBits != 0:
 		return nil, errors.New("-bca-lab-bits needs -cert")
+	case len(c.certs) == 0 && (len(c.chain) > 0 || c.allowOneChain):
+		return nil, errors.New("-chain and -allow-one-chain go with -cert")
 	case len(c.certs) > 0 && store == nil:
 		return nil, errors.New("-cert needs -headers with whole headers, not -trust-any-root: a certificate is bound to its block's header")
 	case len(c.certs) > 0:
 		params := cbca.Mainnet(cbca.FromStore(store))
 		if c.bcaLabBits > 0 {
+			// The lab rule asks far less work than the real one: only on
+			// a lab chain.
+			if err := lab.Regtest(store); err != nil {
+				return nil, fmt.Errorf("-bca-lab-bits is for a lab chain only: %w", err)
+			}
 			fmt.Fprintln(stderr, "bgw-router: WARNING: -bca-lab-bits checks certificates under the lab proof-of-work rule, not the paper's work")
 			params = cbca.Lab(cbca.FromStore(store), c.bcaLabBits)
 		}
+		spends, err := certspend.Parse(c.chain, c.allowOneChain)
+		if err != nil {
+			return nil, fmt.Errorf("-cert needs -chain: %w", err)
+		}
+		params.Spends = spends
 		if certs, err = loadCerts(context.Background(), c.certs, params); err != nil {
 			return nil, err
 		}
@@ -562,6 +579,9 @@ func startSeams(ctx context.Context, r *Router, c config, stderr io.Writer) (fun
 	}
 	if r.feed != nil {
 		go r.feed.run(ctx, c.fundedPoll, stderr)
+	}
+	if r.certs != nil {
+		go r.certs.run(ctx)
 	}
 	return stop, nil
 }

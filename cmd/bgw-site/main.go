@@ -68,6 +68,7 @@ import (
 
 	"github.com/lightwebinc/bgateway/internal/announce"
 	"github.com/lightwebinc/bgateway/internal/attach"
+	"github.com/lightwebinc/bgateway/internal/certspend"
 	"github.com/lightwebinc/bgateway/internal/chain"
 	"github.com/lightwebinc/bgateway/internal/emit"
 	"github.com/lightwebinc/bgateway/internal/flowtap"
@@ -536,6 +537,11 @@ func loadConfig(path string) (*config, error) {
 			n.DeviceMTU = n.MTU
 		}
 		switch {
+		case n.LabBits != 0 && (c.HeaderSource == "" || c.HeaderNetwork != "regtest"):
+			// The lab work rule takes a header far below the real rule's
+			// work, so it is only for a lab's own chain: refused unless the
+			// headers come from a header daemon held to "regtest".
+			return nil, fmt.Errorf(`%s: "lab_bits" lowers the work a certificate needs and is for a lab chain only: it needs "header_source" with "header_network": "regtest"`, who)
 		case n.Name == "" || n.Topic == "" || n.TopicProof == "" || n.Home == "" || n.State == "":
 			return nil, fmt.Errorf(`%s: "name", "topic", "topic_proof", "home" and "state" are required`, who)
 		case (n.Grants == "") == !n.fromRecords():
@@ -548,13 +554,17 @@ func loadConfig(path string) (*config, error) {
 			return nil, fmt.Errorf(`%s: "records.hosts" names one host: name at least %d, from operators that are independent where there are any, or set "records.allow_one_host"`, who, records.MinHosts)
 		case time.Duration(n.Records.Every) != 0 && time.Duration(n.Records.Every) < records.MinEvery:
 			return nil, fmt.Errorf(`%s: "records.every" must be at least %s`, who, records.MinEvery)
-		case !n.readsGroup() && (n.Members.AllowOneHost || n.Members.AllowOneChain || len(n.Members.Chain) > 0 || n.Members.Every != 0 || n.Members.ResetFloor):
+		case !n.readsGroup() && (n.Members.AllowOneHost || n.Members.Every != 0 || n.Members.ResetFloor):
 			return nil, fmt.Errorf(`%s: "members" is set without "members.hosts"`, who)
+		case !n.readsGroup() && !n.Certified && (n.Members.AllowOneChain || len(n.Members.Chain) > 0):
+			return nil, fmt.Errorf(`%s: "members.chain" is set without "members.hosts" or "certified"`, who)
+		case n.Certified && len(n.Members.Chain) == 0:
+			return nil, fmt.Errorf(`%s: "certified" needs "members.chain": a certificate counts only while its registration is unspent, which a node answers`, who)
 		case n.readsGroup() && !n.fromRecords():
 			return nil, fmt.Errorf(`%s: "members" is set on a network with a static file: the group is named by the network record, which only a network on records has`, who)
 		case n.readsGroup() && len(n.Members.Chain) == 0:
 			return nil, fmt.Errorf(`%s: "members.chain" is required: the group is read by following spends, which a node answers`, who)
-		case n.readsGroup() && len(n.Members.Chain) < members.MinChain && !n.Members.AllowOneChain:
+		case (n.readsGroup() || n.Certified) && len(n.Members.Chain) < members.MinChain && !n.Members.AllowOneChain:
 			return nil, fmt.Errorf(`%s: "members.chain" names one node: name at least %d, from operators that are independent where there are any, or set "members.allow_one_chain"`, who, members.MinChain)
 		case len(n.Members.Hosts) > members.MaxHosts || len(n.Members.Chain) > members.MaxHosts:
 			return nil, fmt.Errorf(`%s: at most %d "members.hosts" and "members.chain"`, who, members.MaxHosts)
@@ -1632,6 +1642,11 @@ func serve(ctx context.Context, path string, check bool, stats time.Duration, me
 				certParams = bca.Mainnet(hs)
 				if n.LabBits > 0 {
 					certParams = bca.Lab(hs, n.LabBits)
+				}
+				// The nodes the group is read from, by the same rule: two
+				// must say "unspent" unless one is allowed.
+				if certParams.Spends, err = certspend.Parse(n.Members.Chain, n.Members.AllowOneChain); err != nil {
+					return fmt.Errorf("network %s: certified: %w", n.Name, err)
 				}
 			}
 			r.net, err = site.New(site.Config{

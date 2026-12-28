@@ -154,6 +154,74 @@ func TestHeadersConfig(t *testing.T) {
 	}
 }
 
+// "certified" runs only with a view of spends: "members.chain", held to
+// the group read's rule of two nodes unless one is allowed, and allowed
+// without "members.hosts".
+func TestCertifiedNeedsChain(t *testing.T) {
+	dir := t.TempDir()
+	load := func(members m) (*config, error) {
+		net := m{"name": "blue", "topic": "tm_pt_" + strings.Repeat("ab", 32) + "_0", "topic_proof": "p", "grants": "g", "home": "h", "state": "s",
+			"vrf": "blue", "table": 1001, "device": "bgwblue", "address": "2001:db8:a::2", "attachments": []m{{"kind": "tun"}},
+			"certified": true}
+		if members != nil {
+			net["members"] = members
+		}
+		p := filepath.Join(dir, "c.json")
+		b, _ := json.Marshal(m{"headers": "h.txt", "networks": []m{net}})
+		if err := os.WriteFile(p, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return loadConfig(p)
+	}
+	const a, b = "asset:http://node-a.example:8090", "asset:http://node-b.example:8090"
+	for _, ok := range []m{{"chain": []string{a, b}}, {"chain": []string{a}, "allow_one_chain": true}} {
+		if _, err := load(ok); err != nil {
+			t.Errorf("%v: %v", ok, err)
+		}
+	}
+	for name, bad := range map[string]m{
+		"no members":       nil,
+		"no chain":         {"allow_one_chain": true},
+		"one, not allowed": {"chain": []string{a}},
+	} {
+		if _, err := load(bad); err == nil || !strings.Contains(err.Error(), "members.chain") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// "lab_bits" lowers the work rule, so it is taken only on a lab chain: a
+// header daemon held to regtest. Elsewhere the start refuses it.
+func TestLabBitsLabOnly(t *testing.T) {
+	dir := t.TempDir()
+	load := func(top m) (*config, error) {
+		net := m{"name": "blue", "topic": "tm_pt_" + strings.Repeat("ab", 32) + "_0", "topic_proof": "p", "grants": "g", "home": "h", "state": "s",
+			"vrf": "blue", "table": 1001, "device": "bgwblue", "address": "2001:db8:a::2", "attachments": []m{{"kind": "tun"}},
+			"certified": true, "lab_bits": 1, "members": m{"chain": []string{"asset:http://node-a.example:8090"}, "allow_one_chain": true}}
+		top["networks"] = []m{net}
+		p := filepath.Join(dir, "c.json")
+		b, _ := json.Marshal(top)
+		if err := os.WriteFile(p, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return loadConfig(p)
+	}
+	const own = "chaintracks:http://127.0.0.1:8090/chaintracks/v2"
+	if _, err := load(m{"header_source": own, "header_network": "regtest"}); err != nil {
+		t.Fatal(err)
+	}
+	for name, top := range map[string]m{
+		"a headers file": {"headers": "h.txt"},
+		"main":           {"header_source": own},
+		"main, named":    {"header_source": own, "header_network": "main"},
+		"the test chain": {"header_source": own, "header_network": "test"},
+	} {
+		if _, err := load(top); err == nil || !strings.Contains(err.Error(), `"lab_bits"`) {
+			t.Errorf("%s: %v, want lab_bits refused", name, err)
+		}
+	}
+}
+
 // The "interest" block, and the topics a network wants.
 func TestInterestConfig(t *testing.T) {
 	dir := t.TempDir()

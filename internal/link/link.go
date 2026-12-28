@@ -22,6 +22,7 @@ import (
 	"github.com/lightwebinc/bcommon/postage"
 	"github.com/lightwebinc/bcommon/verify"
 
+	"github.com/lightwebinc/bgateway/internal/certspend"
 	"github.com/lightwebinc/bgateway/internal/fabric"
 	"github.com/lightwebinc/bgateway/internal/record"
 	"github.com/lightwebinc/bgateway/internal/seal"
@@ -61,6 +62,9 @@ const (
 	DefaultSyncEvery = 100 * time.Millisecond
 	// housekeeping is how often keys and parked carriers are looked over.
 	housekeeping = time.Second
+	// DefaultCertRecheck is how often the peer's certificates held on a
+	// stream are checked again (Config.CertRecheck).
+	DefaultCertRecheck = certspend.DefaultRecheck
 	// maxReplies bounds the replies waiting to be written.
 	maxReplies = 16
 	// DefaultProbe is how long a link may be quiet one way before the quiet
@@ -152,6 +156,13 @@ type Config struct {
 	// under its own grant (a border carries others'). Certified implies it.
 	CheckCerts bool
 	CertParams bca.Params
+	// CertRecheck is how often each certificate held on a stream is checked
+	// again in full under CertParams; one that no longer verifies (its
+	// registration spent, or its block no longer the chain's) is dropped,
+	// and its address counts no more. So a certificate stops counting
+	// within one CertRecheck and one check of its taking back. Zero is
+	// DefaultCertRecheck. At most MaxCerts are held, so the work is bounded.
+	CertRecheck time.Duration
 	// Certs are this gateway's own certificates, shown to the peer after
 	// this gateway's first offer on every stream: at most MaxCerts, each at
 	// most MaxCert bytes.
@@ -268,6 +279,7 @@ type Counters struct {
 	Certs         atomic.Uint64 // certificates of the peer's that verified
 	CertRefused   atomic.Uint64 // certificates that did not, or one too many
 	CertEarly     atomic.Uint64 // certificates before the peer's first offer: not looked at
+	CertDropped   atomic.Uint64 // certificates taken that a later check refused: their addresses count no more
 	NotIPv6       atomic.Uint64 // packets dropped: not IPv6, where a source is checked
 	OutsidePrefix atomic.Uint64 // packets dropped: the source is outside the network's prefix
 	ForgedSource  atomic.Uint64 // packets dropped: the source is no certified address of the peer's
@@ -443,7 +455,7 @@ type Gateway struct {
 	// The peer's certified addresses on this stream, how many certificates
 	// it has had checked, and whether ours were shown: the read loop's and
 	// Offer's, under mu.
-	certs     map[netip.Addr]struct{}
+	certs     *certspend.Held[netip.Addr]
 	certTries int
 	showed    bool
 	// early is a certificate of the peer's passed over before its offer
@@ -491,6 +503,9 @@ func New(cfg Config) (*Gateway, error) {
 	if cfg.SyncEvery <= 0 {
 		cfg.SyncEvery = DefaultSyncEvery
 	}
+	if cfg.CertRecheck <= 0 {
+		cfg.CertRecheck = DefaultCertRecheck
+	}
 	if cfg.ProbeFloor <= 0 {
 		cfg.ProbeFloor = MinProbe
 	}
@@ -507,7 +522,7 @@ func New(cfg Config) (*Gateway, error) {
 	g := &Gateway{
 		cfg:     cfg,
 		peerKey: peerKey,
-		certs:   map[netip.Addr]struct{}{},
+		certs:   certspend.NewHeld[netip.Addr](),
 		p:       stamp.Profile(),
 		sent:    map[chainhash.Hash]bool{},
 		mine:    map[chainhash.Hash][]byte{},
@@ -574,7 +589,7 @@ func (g *Gateway) run(ctx context.Context, rw io.ReadWriter, first []byte, openi
 	g.dropPeer()
 	g.parked, g.nPark = map[chainhash.Hash]*waiting{}, 0
 	g.heard, g.quiet, g.proven = false, nil, false
-	g.certs, g.certTries, g.showed = map[netip.Addr]struct{}{}, 0, false
+	g.certs, g.certTries, g.showed = certspend.NewHeld[netip.Addr](), 0, false
 	g.early, g.asked, g.again, g.reshown = false, false, false, false
 	g.life, g.answer = g.cfg.Now(), false
 	g.theirs, g.noted, g.offerTried = 0, false, time.Time{}
@@ -683,6 +698,23 @@ func (g *Gateway) run(ctx context.Context, rw io.ReadWriter, first []byte, openi
 			}
 		}
 	}()
+	if g.cfg.Certified || g.cfg.CheckCerts {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer g.cfg.Guard()
+			t := time.NewTicker(g.cfg.CertRecheck)
+			defer t.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-t.C:
+					g.recheck(ctx)
+				}
+			}
+		}()
+	}
 	switch {
 	case opening != nil:
 		// The offer was made before the stream was: it is this stream's now.
@@ -1346,9 +1378,19 @@ func (g *Gateway) cert(ctx context.Context, raw []byte) {
 		return
 	}
 	g.mu.Lock()
-	g.certs[addr] = struct{}{}
+	held, key := g.certs, g.peerKey
 	g.mu.Unlock()
+	held.Add(addr, certspend.Entry{Addr: addr, Key: key, Cert: c})
 	g.Counters.Certs.Add(1)
+}
+
+// recheck checks the certificates held on this stream again
+// (certspend.Held.Recheck) and counts those dropped.
+func (g *Gateway) recheck(ctx context.Context) {
+	g.mu.Lock()
+	held := g.certs
+	g.mu.Unlock()
+	g.Counters.CertDropped.Add(uint64(held.Recheck(ctx, g.cfg.CertParams))) //nolint:gosec // a count
 }
 
 // HasCert reports whether the peer has shown, on the stream it runs on, a
@@ -1356,7 +1398,7 @@ func (g *Gateway) cert(ctx context.Context, raw []byte) {
 func (g *Gateway) HasCert(addr netip.Addr) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	_, ok := g.certs[addr]
+	ok := g.certs.Has(addr)
 	return ok
 }
 
@@ -1380,7 +1422,7 @@ func (g *Gateway) admit(pkts [][]byte) [][]byte {
 			continue
 		}
 		if g.cfg.Certified {
-			if _, ok := g.certs[src]; !ok {
+			if !g.certs.Has(src) {
 				g.Counters.ForgedSource.Add(1)
 				continue
 			}
