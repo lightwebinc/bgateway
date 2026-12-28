@@ -186,6 +186,16 @@ func TestPeeringInForce(t *testing.T) {
 		t.Fatal("a peering record no peer answers blocks a correct one")
 	}
 
+	// Nor one the peer answers with no common border.
+	p.mu.Lock()
+	p.others = map[[32]byte]*vrec.Peering{third: rectest.Peering(third, p.net.ID, []string{p.pa}, nil, [][33]byte{p.c.ID}, 1, p.later)}
+	p.mu.Unlock()
+	again()
+	want(t, s, "records_peerings_clash", 0)
+	if !used() {
+		t.Fatal("a peering with no common border blocks a correct one")
+	}
+
 	// And: the import list overlaps what this network imports from another
 	// peer, once that peer answers.
 	p.mu.Lock()

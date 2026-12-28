@@ -132,7 +132,7 @@ func (s *Source) pairs(st *vrec.State, now time.Time) (out []fwd.Peering, usable
 			h[0] ^= 0xff
 			hashes = append(hashes, h)
 		}
-		if !vrec.Live(ours, now) || !vrec.Live(theirs, now) {
+		if !inForce(ours, theirs, now) {
 			continue
 		}
 		pair := fwd.Peering{Peer: ours.Peer, Expiry: min(ours.Expiry, theirs.Expiry)}
@@ -140,9 +140,6 @@ func (s *Source) pairs(st *vrec.State, now time.Time) (out []fwd.Peering, usable
 			if theirs.Names(k) {
 				pair.Borders = append(pair.Borders, k)
 			}
-		}
-		if len(pair.Borders) == 0 {
-			continue
 		}
 		for _, ip := range ours.Import {
 			pair.Import = append(pair.Import, ip.Prefix)
@@ -174,11 +171,25 @@ func (s *Source) pairs(st *vrec.State, now time.Time) (out []fwd.Peering, usable
 	return out, usable, hashes, clashes
 }
 
+// inForce reports whether a peering is in force: the peer's record about
+// this network is held, both are live and they name a common border.
+func inForce(ours, theirs *vrec.Peering, now time.Time) bool {
+	if theirs == nil || !vrec.Live(ours, now) || !vrec.Live(theirs, now) {
+		return false
+	}
+	for _, k := range ours.Borders {
+		if theirs.Names(k) {
+			return true
+		}
+	}
+	return false
+}
+
 // clash says why a peering's prefixes clash, or "". The caller holds mu.
 //
-// Another of this network's peerings counts only when the peer's record
-// answers it and both are in force: a record no peer answers (a wrong
-// network id, or one withdrawn on the other side) carries nothing, so it
+// Another of this network's peerings counts only when it is in force
+// (inForce): a record no peer answers (a wrong network id, or one withdrawn
+// on the other side), or one with no common border, carries nothing, so it
 // blocks nothing.
 func (s *Source) clash(st *vrec.State, ours, theirs *vrec.Peering, now time.Time) string {
 	over := func(a netip.Prefix, bs []vrec.Prefix) (netip.Prefix, bool) {
@@ -205,8 +216,7 @@ func (s *Source) clash(st *vrec.State, ours, theirs *vrec.Peering, now time.Time
 			if other == ours || !vrec.Live(other, now) {
 				continue
 			}
-			answer := st.Peerings[vrec.Name{Network: other.Peer, Kind: vrec.KindPeering, Peer: s.cfg.Network}]
-			if answer == nil || !vrec.Live(answer, now) {
+			if !inForce(other, st.Peerings[vrec.Name{Network: other.Peer, Kind: vrec.KindPeering, Peer: s.cfg.Network}], now) {
 				continue
 			}
 			if p, ok := over(ip.Prefix, other.Import); ok {
