@@ -1635,17 +1635,7 @@ func serve(ctx context.Context, path string, check bool, stats time.Duration, me
 			}
 			var certParams bca.Params
 			if n.Certified {
-				hs, err := chain.CertHeaders(tracker)
-				if err != nil {
-					return fmt.Errorf("network %s: certified: %w", n.Name, err)
-				}
-				certParams = bca.Mainnet(hs)
-				if n.LabBits > 0 {
-					certParams = bca.Lab(hs, n.LabBits)
-				}
-				// The nodes the group is read from, by the same rule: two
-				// must say "unspent" unless one is allowed.
-				if certParams.Spends, err = certspend.Parse(n.Members.Chain, n.Members.AllowOneChain); err != nil {
+				if certParams, err = certParamsFor(ctx, n, tracker); err != nil {
 					return fmt.Errorf("network %s: certified: %w", n.Name, err)
 				}
 			}
@@ -2107,4 +2097,38 @@ func readCerts(n *network, id [33]byte) ([][]byte, error) {
 		shown = append(shown, b)
 	}
 	return shown, nil
+}
+
+// certParamsFor is how a certified network checks certificates: against the
+// header source, under the lab work rule only on a chain whose tip shows
+// regtest's bits, and against the view of spends the group is read from,
+// by the same rule: two nodes must say "unspent" unless one is allowed.
+func certParamsFor(ctx context.Context, n *network, tracker chain.Headers) (bca.Params, error) {
+	hs, err := chain.CertHeaders(tracker)
+	if err != nil {
+		return bca.Params{}, err
+	}
+	p := bca.Mainnet(hs)
+	if n.LabBits > 0 {
+		// "header_network": "regtest" is a label; the chain's own tip
+		// must show it too.
+		cctx, cancel := context.WithTimeout(ctx, chain.Timeout)
+		defer cancel()
+		tip, err := tracker.CurrentHeight(cctx)
+		if err != nil {
+			return bca.Params{}, fmt.Errorf(`"lab_bits": the header source's tip: %w`, err)
+		}
+		h, err := hs.Header(cctx, tip)
+		if err != nil {
+			return bca.Params{}, fmt.Errorf(`"lab_bits": the header source's tip header: %w`, err)
+		}
+		if h.Bits != lab.RegtestBits {
+			return bca.Params{}, fmt.Errorf(`"lab_bits" is for a lab chain only: the tip header at height %d has bits %08x, not regtest's %08x`, tip, h.Bits, lab.RegtestBits)
+		}
+		p = bca.Lab(hs, n.LabBits)
+	}
+	if p.Spends, err = certspend.Parse(n.Members.Chain, n.Members.AllowOneChain); err != nil {
+		return bca.Params{}, err
+	}
+	return p, nil
 }

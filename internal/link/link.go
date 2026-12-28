@@ -478,6 +478,8 @@ func New(cfg Config) (*Gateway, error) {
 		return nil, fmt.Errorf("%w: the peer is this gateway", ErrConfig)
 	case (cfg.Certified || cfg.CheckCerts) && cfg.CertParams.Chain == nil:
 		return nil, fmt.Errorf("%w: certified sources need a header source to check certificates against", ErrConfig)
+	case (cfg.Certified || cfg.CheckCerts) && cfg.CertParams.Spends == nil:
+		return nil, fmt.Errorf("%w: certified sources need a view of spends: a certificate whose registration is spent certifies nothing", ErrConfig)
 	case cfg.Prefix.IsValid() && (!cfg.Prefix.Addr().Is6() || cfg.Prefix.Addr().Is4In6() || cfg.Prefix.Masked() != cfg.Prefix):
 		return nil, fmt.Errorf("%w: %v is not a masked IPv6 prefix", ErrConfig, cfg.Prefix)
 	case len(cfg.Certs) > MaxCerts:

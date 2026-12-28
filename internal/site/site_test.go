@@ -23,6 +23,7 @@ import (
 	"github.com/lightwebinc/bcommon/bca"
 	bcarrier "github.com/lightwebinc/bcommon/carrier"
 	"github.com/lightwebinc/bcommon/goldentest"
+	"github.com/lightwebinc/bcommon/headerwork"
 	"github.com/lightwebinc/bcommon/postage"
 	"github.com/lightwebinc/bcommon/verify"
 	"github.com/lightwebinc/shard-common/objfmt"
@@ -801,7 +802,10 @@ func TestConfig(t *testing.T) {
 		"a probe every two hours":      func(c *Config) { c.Probe = 2 * time.Hour },
 		"no record of stamps used":     func(c *Config) { c.Verifier = &postage.Verifier{Headers: w.tr} },
 		"certified with no headers":    func(c *Config) { c.Certified = true },
-		"too many certificates":        func(c *Config) { c.Certs = make([][]byte, link.MaxCerts+1) },
+		"certified with no spends": func(c *Config) {
+			c.Certified, c.CertParams = true, bca.Lab(bca.FromStore(headerwork.NewStore()), 1)
+		},
+		"too many certificates": func(c *Config) { c.Certs = make([][]byte, link.MaxCerts+1) },
 	} {
 		c := good()
 		edit(&c)

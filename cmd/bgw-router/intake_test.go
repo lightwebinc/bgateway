@@ -728,13 +728,34 @@ func TestCertified(t *testing.T) {
 	if !r.certs.Certified(p.id, pa) || r.certs.dropped.Load() != 0 {
 		t.Fatal("a certificate over an unspent registration was dropped")
 	}
-	node.SpendAll()
-	deadline := time.Now().Add(5 * time.Second)
-	for r.certs.dropped.Load() != 2 && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
+	until := func(what string, ok func() bool) {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for !ok() && time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+		}
+		if !ok() {
+			t.Fatalf("%s: dropped %d, %d held, %d out", what, r.certs.dropped.Load(), r.certs.held.Len(), r.certs.held.Out())
+		}
 	}
-	if r.certs.dropped.Load() != 2 || r.certs.Certified(p.id, pa) || r.certs.Certified(q.id, qa) {
-		t.Fatalf("after the spends: dropped %d, want both certificates gone", r.certs.dropped.Load())
+	// Unanswered: the certificates stop counting at once, are kept, and
+	// count again once a pass verifies them.
+	node.Down(true)
+	until("the view down", func() bool {
+		return r.certs.dropped.Load() == 2 && !r.certs.Certified(p.id, pa) && !r.certs.Certified(q.id, qa) && r.certs.held.Out() == 2
+	})
+	node.Down(false)
+	until("the view back", func() bool {
+		return r.certs.Certified(p.id, pa) && r.certs.Certified(q.id, qa) && r.certs.held.Out() == 0
+	})
+	// Spent: out again, and kept out while spent.
+	node.SpendAll()
+	until("after the spends", func() bool {
+		return r.certs.dropped.Load() == 4 && !r.certs.Certified(p.id, pa) && !r.certs.Certified(q.id, qa)
+	})
+	time.Sleep(60 * time.Millisecond)
+	if r.certs.dropped.Load() != 4 || r.certs.held.Out() != 2 || r.certs.Certified(p.id, pa) {
+		t.Fatalf("spent: dropped %d, %d out", r.certs.dropped.Load(), r.certs.held.Out())
 	}
 }
 
