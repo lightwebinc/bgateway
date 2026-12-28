@@ -24,9 +24,10 @@ import (
 // whether a batch's publisher certified a packet's source. While the router
 // runs each is checked again every recheck (certspend.DefaultRecheck),
 // certspend.RecheckWorkers at a time, a whole pass within
-// certspend.PassLimit, and
-// one that no longer verifies (registration spent, block reorganized away,
-// or no answer from the spend view) is dropped and counted.
+// certspend.PassLimit. One that fails a pass (registration spent, block
+// reorganized away, or no answer from the spend view, within the pass or
+// not) stops counting at once and is counted, but is kept and checked
+// again every pass: it counts again once a pass verifies it.
 
 // maxCertFile bounds one certificate file; maxCertFiles bounds -cert.
 const (
@@ -56,7 +57,7 @@ func loadCerts(ctx context.Context, files []string, params cbca.Params) (*certSe
 	if params.Spends == nil {
 		return nil, errors.New("-cert: no view of spends: a certificate whose registration is spent certifies nothing")
 	}
-	cs := &certSet{held: certspend.NewHeld[certKey](), params: params}
+	cs := &certSet{held: certspend.NewKept[certKey](), params: params}
 	for _, f := range files {
 		b, err := readCert(f)
 		if err != nil {
@@ -130,7 +131,8 @@ func (c *certSet) Certified(publisher [33]byte, src netip.Addr) bool {
 func (c *certSet) writeMetrics(w io.Writer) {
 	p := printer(w)
 	p("# HELP bgw_router_certificates Certified addresses held, each checked at start and again while held.\n# TYPE bgw_router_certificates gauge\nbgw_router_certificates %d\n", c.held.Len())
-	p("# HELP bgw_router_certificates_dropped_total Certificates dropped by a later check (registration spent, block reorganized away, or no answer).\n# TYPE bgw_router_certificates_dropped_total counter\nbgw_router_certificates_dropped_total %d\n", c.dropped.Load())
+	p("# HELP bgw_router_certificates_out Certificates kept but not counting: they failed their last check and are checked again every pass.\n# TYPE bgw_router_certificates_out gauge\nbgw_router_certificates_out %d\n", c.held.Out())
+	p("# HELP bgw_router_certificates_dropped_total Certificates set aside by a later check (registration spent, block reorganized away, or no answer); each is checked again every pass.\n# TYPE bgw_router_certificates_dropped_total counter\nbgw_router_certificates_dropped_total %d\n", c.dropped.Load())
 	p("# HELP bgw_router_certified_total Packets whose source their publisher certified.\n# TYPE bgw_router_certified_total counter\nbgw_router_certified_total %d\n", c.certified.Load())
 	p("# HELP bgw_router_not_certified_total Packets under a certified rule whose source their publisher did not certify.\n# TYPE bgw_router_not_certified_total counter\nbgw_router_not_certified_total %d\n", c.refused.Load())
 }

@@ -96,3 +96,27 @@ func TestRecheckPassBound(t *testing.T) {
 		t.Fatalf("stopping: %d dropped, %d held", d, h.Len())
 	}
 }
+
+// TestRecheckKept: in a kept set a certificate whose check runs out of
+// time stops counting but stays, and counts again after a pass verifies it.
+func TestRecheckKept(t *testing.T) {
+	h0, p := held(t, 20)
+	h := NewKept[netip.Addr]()
+	h0.mu.Lock()
+	for k, e := range h0.m {
+		h.Add(k, e)
+	}
+	h0.mu.Unlock()
+	h.pass = 200 * time.Millisecond
+	p.Spends = slow{time.Hour}
+	if d := h.Recheck(context.Background(), p); d != 20 || h.Len() != 0 || h.Out() != 20 {
+		t.Fatalf("unanswered: %d dropped, %d held, %d out", d, h.Len(), h.Out())
+	}
+	if d := h.Recheck(context.Background(), p); d != 0 || h.Out() != 20 {
+		t.Fatalf("again: %d counted twice, %d out", d, h.Out())
+	}
+	p.Spends = slow{0}
+	if d := h.Recheck(context.Background(), p); d != 0 || h.Len() != 20 || h.Out() != 0 {
+		t.Fatalf("answered: %d dropped, %d held, %d out", d, h.Len(), h.Out())
+	}
+}

@@ -15,6 +15,7 @@ import (
 type Node struct {
 	mu    sync.Mutex
 	spent map[string]bool // txid
+	down  bool
 	srv   *httptest.Server
 }
 
@@ -37,6 +38,13 @@ func (n *Node) Spend(txid string) {
 	n.mu.Unlock()
 }
 
+// Down makes the node fail every question (true) or answer again (false).
+func (n *Node) Down(down bool) {
+	n.mu.Lock()
+	n.down = down
+	n.mu.Unlock()
+}
+
 // SpendAll marks every output of every transaction spent.
 func (n *Node) SpendAll() { n.Spend("*") }
 
@@ -48,8 +56,12 @@ func (n *Node) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	n.mu.Lock()
-	spent := n.spent[txid] || n.spent["*"]
+	spent, down := n.spent[txid] || n.spent["*"], n.down
 	n.mu.Unlock()
+	if down {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return
+	}
 	var outs []map[string]any
 	for vout := range 4 {
 		o := map[string]any{"txid": txid, "vout": vout, "status": "OK"}
