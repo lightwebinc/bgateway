@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -54,9 +55,13 @@ func certified(t *testing.T, strict bool, show func(a, b *end, store *headerwork
 	store := headerwork.NewStore()
 	ca, cb := show(a, b, store, pfx)
 	a.tune = func(cfg *Config) { cfg.Certs = ca }
+	more := b.tune // what show set for b, applied last
 	b.tune = func(cfg *Config) {
 		cfg.Certs, cfg.Prefix, cfg.Certified = cb, pfx, strict
 		cfg.CertParams = bca.Lab(bca.FromStore(store), 1)
+		if more != nil {
+			more(cfg)
+		}
 	}
 	ck := &clock{t: time.Unix(1_800_000_000, 0)}
 	a.start(t, b.id, network, ck, false)
@@ -346,4 +351,49 @@ func connectVia(t *testing.T, ctx context.Context, a, b *Gateway, wrap func(io.W
 	t.Cleanup(func() { _ = ca.Close(); _ = cb.Close() })
 	go func() { _ = a.Run(ctx, &via{Conn: ca, w: wrap(ca)}) }()
 	go func() { _ = b.Run(ctx, cb) }()
+}
+
+// takeBack is a spend view whose outputs are unspent until spent is set.
+type takeBack struct{ spent atomic.Bool }
+
+func (v *takeBack) Spender(context.Context, string, uint32) (string, error) {
+	if v.spent.Load() {
+		return "00", nil
+	}
+	return "", nil
+}
+
+// TestCertTakenBack: a certificate taken on a stream stops counting once
+// its registration is spent, within one CertRecheck, and the stream goes
+// on.
+func TestCertTakenBack(t *testing.T) {
+	view := &takeBack{}
+	var mine []netip.Addr
+	a, b, ctx := certified(t, true, func(a, b *end, store *headerwork.Store, net netip.Prefix) ([][]byte, [][]byte) {
+		var ca [][]byte
+		ca, mine = certs(t, a.w, store, 700, subnet(net, 1), 1)
+		b.tune = func(cfg *Config) {
+			cfg.CertParams.Spends = view
+			cfg.CertRecheck = 20 * time.Millisecond
+		}
+		return ca, nil
+	})
+	wait(t, "a's certificate taken", func() bool { return b.g.Counters.Certs.Load() == 1 })
+	if err := a.g.Send(ctx, [][]byte{packet6(mine[0])}, 0); err != nil {
+		t.Fatal(err)
+	}
+	wait(t, "delivery", func() bool { return b.delivered() == 1 })
+	time.Sleep(60 * time.Millisecond) // rechecks while unspent keep it
+	if !b.g.HasCert(mine[0]) || b.g.Counters.CertDropped.Load() != 0 {
+		t.Fatal("an unspent certificate was dropped")
+	}
+	view.spent.Store(true)
+	wait(t, "the certificate dropped", func() bool { return b.g.Counters.CertDropped.Load() == 1 && !b.g.HasCert(mine[0]) })
+	if err := a.g.Send(ctx, [][]byte{packet6(mine[0])}, 0); err != nil {
+		t.Fatal(err)
+	}
+	wait(t, "the forged source counted", func() bool { return b.g.Counters.ForgedSource.Load() == 1 })
+	if b.delivered() != 1 {
+		t.Fatal("a source whose registration was spent was delivered")
+	}
 }

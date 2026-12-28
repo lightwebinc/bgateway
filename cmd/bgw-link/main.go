@@ -111,6 +111,7 @@ type summary struct {
 	StampsPruned      uint64 `json:"stamps_pruned"`
 	StampsPruneErrors uint64 `json:"stamps_prune_errors"`
 	CertEarly         uint64 `json:"certificates_early"`
+	CertDropped       uint64 `json:"certificates_dropped"`
 	NotIPv6           uint64 `json:"not_ipv6"`
 	OutsidePrefix     uint64 `json:"outside_prefix"`
 	ForgedSource      uint64 `json:"forged_source"`
@@ -369,7 +370,7 @@ func serve(ctx context.Context, c config, stdout, stderr io.Writer) error {
 		s.ParkAged = k.ParkAged.Load()
 		s.Skipped, s.SyncFailed, s.AskDropped = k.Skipped.Load(), k.SyncFailed.Load(), k.AskDropped.Load()
 		s.EmitErrors = emitErrors.Load()
-		s.Certs, s.CertRefused, s.CertEarly = k.Certs.Load(), k.CertRefused.Load(), k.CertEarly.Load()
+		s.Certs, s.CertRefused, s.CertEarly, s.CertDropped = k.Certs.Load(), k.CertRefused.Load(), k.CertEarly.Load(), k.CertDropped.Load()
 		s.NotIPv6, s.OutsidePrefix, s.ForgedSource = k.NotIPv6.Load(), k.OutsidePrefix.Load(), k.ForgedSource.Load()
 		s.StampsPruned, s.StampsPruneErrors = pruned.Load(), pruneErrors.Load()
 		return s
