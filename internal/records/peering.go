@@ -150,7 +150,7 @@ func (s *Source) pairs(st *vrec.State, now time.Time) (out []fwd.Peering, usable
 		for _, ep := range ours.Export {
 			pair.Export = append(pair.Export, ep.Prefix)
 		}
-		if why := s.clash(ours, theirs, now); why != "" {
+		if why := s.clash(st, ours, theirs, now); why != "" {
 			// The table holds it too, marked: a border counts what it
 			// refuses for it.
 			clashes++
@@ -175,7 +175,12 @@ func (s *Source) pairs(st *vrec.State, now time.Time) (out []fwd.Peering, usable
 }
 
 // clash says why a peering's prefixes clash, or "". The caller holds mu.
-func (s *Source) clash(ours, theirs *vrec.Peering, now time.Time) string {
+//
+// Another of this network's peerings counts only when the peer's record
+// answers it and both are in force: a record no peer answers (a wrong
+// network id, or one withdrawn on the other side) carries nothing, so it
+// blocks nothing.
+func (s *Source) clash(st *vrec.State, ours, theirs *vrec.Peering, now time.Time) string {
 	over := func(a netip.Prefix, bs []vrec.Prefix) (netip.Prefix, bool) {
 		for _, b := range bs {
 			if a.Overlaps(b.Prefix) {
@@ -198,6 +203,10 @@ func (s *Source) clash(ours, theirs *vrec.Peering, now time.Time) string {
 		}
 		for _, other := range s.peerings {
 			if other == ours || !vrec.Live(other, now) {
+				continue
+			}
+			answer := st.Peerings[vrec.Name{Network: other.Peer, Kind: vrec.KindPeering, Peer: s.cfg.Network}]
+			if answer == nil || !vrec.Live(answer, now) {
 				continue
 			}
 			if p, ok := over(ip.Prefix, other.Import); ok {

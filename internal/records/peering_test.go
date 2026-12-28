@@ -21,6 +21,7 @@ type peered struct {
 	y      *rectest.Net
 	mu     sync.Mutex
 	theirs *vrec.Peering
+	others map[[32]byte]*vrec.Peering // other peers' records about X
 }
 
 func newPeered(t *testing.T) *peered {
@@ -45,7 +46,7 @@ func (p *peered) source(hosts ...string) *Source {
 		p.mu.Lock()
 		defer p.mu.Unlock()
 		if peer != p.y.ID {
-			return nil
+			return p.others[peer]
 		}
 		return p.theirs
 	}
@@ -177,10 +178,22 @@ func TestPeeringInForce(t *testing.T) {
 		t.Fatal("the peering did not come back when the clash ended")
 	}
 
-	// And: the import list overlaps what this network imports from another
-	// peer.
+	// A record of this network's that no peer answers (R355: a wrong
+	// network id) carries nothing, so it blocks nothing.
 	s.Take(ctx, p.owner.Carry(t, rectest.Peering(p.net.ID, third, []string{"2001:db8:c0:9::/64"}, []string{p.pa}, [][33]byte{p.b.ID}, 1, p.later)))
-	want(t, s, "records_peerings_clash", 1)
+	want(t, s, "records_peerings_clash", 0)
+	if !used() {
+		t.Fatal("a peering record no peer answers blocks a correct one")
+	}
+
+	// And: the import list overlaps what this network imports from another
+	// peer, once that peer answers.
+	p.mu.Lock()
+	p.others = map[[32]byte]*vrec.Peering{third: rectest.Peering(third, p.net.ID, []string{p.pa}, nil, [][33]byte{p.b.ID}, 1, p.later)}
+	p.mu.Unlock()
+	again()
+	// Both pairs are in force and each overlaps the other.
+	want(t, s, "records_peerings_clash", 2)
 	if used() {
 		t.Fatal("an import list that overlaps another peer's is acted on")
 	}
