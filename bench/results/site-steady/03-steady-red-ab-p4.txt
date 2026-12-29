@@ -1,5 +1,5 @@
 
-=== 07:05:58Z TCP red ab, 4 stream(s), 60 s: iperf3 from host-a1 namespace l97s3hr to 2001:db8:b::10
+=== 07:05:58Z TCP red ab, 4 stream(s), 60 s: iperf3 from host-a1 namespace bgws3hr to 2001:db8:b::10
 a2 blue  in_delivered_total=0 links_up=1 out_topic_total=0 out_unicast_total=0 stamps_left=37990
 a2 red  in_delivered_total=0 links_up=1 out_topic_total=0 out_unicast_total=0 stamps_left=62904
 b1 blue  in_delivered_total=383518 links_up=1 out_topic_total=0 out_unicast_total=203615 stamps_left=73914

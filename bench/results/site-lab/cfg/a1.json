@@ -8,16 +8,16 @@
    "grants": "blue.grants",
    "home": "/scratch/site-s3/home/blue",
    "state": "/scratch/site-s3/state/blue",
-   "vrf": "l97s3vb",
+   "vrf": "bgws3vb",
    "table": 1101,
-   "device": "l97s3tb",
+   "device": "bgws3tb",
    "device_mtu": 1500,
    "route_protocol": 201,
    "address": "2001:db8:a::2",
    "attachments": [
     {
      "kind": "vlan",
-     "parent": "l97s3trk",
+     "parent": "bgws3trk",
      "vlan": 100,
      "addresses": [
       "2001:db8:a::1/64"
@@ -46,16 +46,16 @@
    "grants": "red.grants",
    "home": "/scratch/site-s3/home/red",
    "state": "/scratch/site-s3/state/red",
-   "vrf": "l97s3vr",
+   "vrf": "bgws3vr",
    "table": 1102,
-   "device": "l97s3tr",
+   "device": "bgws3tr",
    "device_mtu": 1500,
    "route_protocol": 201,
    "address": "2001:db8:a::2",
    "attachments": [
     {
      "kind": "vlan",
-     "parent": "l97s3trk",
+     "parent": "bgws3trk",
      "vlan": 200,
      "addresses": [
       "2001:db8:a::1/64"

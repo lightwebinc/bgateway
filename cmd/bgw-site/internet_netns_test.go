@@ -111,7 +111,7 @@ func internetInner(t *testing.T) {
 	l.sh("cp", frr+"/bgpd", frr+"/zebra", w+"/frrbin/")
 	l.sh("ip", "link", "set", "lo", "up")
 
-	const hh, up, bdr, mem = "l97ih", "l97iu", "l97ib", "l97im"
+	const hh, up, bdr, mem = "bgwih", "bgwiu", "bgwib", "bgwim"
 	all := []string{hh, up, bdr, mem}
 	t.Cleanup(func() {
 		for _, p := range l.procs {
@@ -130,7 +130,7 @@ func internetInner(t *testing.T) {
 		for _, n := range all {
 			_, _ = l.try("ip", "netns", "del", n)
 		}
-		_, _ = l.try("ip", "link", "del", "l97ix")
+		_, _ = l.try("ip", "link", "del", "bgwix")
 	})
 	for _, n := range all {
 		l.sh("ip", "netns", "add", n)
@@ -142,13 +142,13 @@ func internetInner(t *testing.T) {
 		writeFile(t, "/etc/frr/"+n+"/vtysh.conf", "")
 	}
 	// The underlay of the gateways and the overlay hosts.
-	l.sh("ip", "link", "add", "l97ix", "type", "bridge")
-	l.sh("ip", "link", "set", "l97ix", "up")
-	l.sh("ip", "-6", "addr", "add", "2001:db8:ffff::f1/64", "dev", "l97ix", "nodad")
-	l.sh("ip", "-6", "addr", "add", "2001:db8:ffff::f2/64", "dev", "l97ix", "nodad")
+	l.sh("ip", "link", "add", "bgwix", "type", "bridge")
+	l.sh("ip", "link", "set", "bgwix", "up")
+	l.sh("ip", "-6", "addr", "add", "2001:db8:ffff::f1/64", "dev", "bgwix", "nodad")
+	l.sh("ip", "-6", "addr", "add", "2001:db8:ffff::f2/64", "dev", "bgwix", "nodad")
 	for n, tag := range map[string]string{bdr: "b", mem: "c"} {
-		l.sh("ip", "link", "add", "l97ix"+tag, "type", "veth", "peer", "name", "up0", "netns", n)
-		l.sh("ip", "link", "set", "l97ix"+tag, "master", "l97ix", "up")
+		l.sh("ip", "link", "add", "bgwix"+tag, "type", "veth", "peer", "name", "up0", "netns", n)
+		l.sh("ip", "link", "set", "bgwix"+tag, "master", "bgwix", "up")
 		l.ns(n, "ip", "link", "set", "up0", "up")
 		l.ns(n, "ip", "-6", "addr", "add", "2001:db8:ffff::"+tag+"/64", "dev", "up0", "nodad")
 	}
@@ -284,7 +284,7 @@ func internetInner(t *testing.T) {
 	// The gateways.
 	netw := func(tag, home, addr, host string) m {
 		return m{"name": "inet", "topic": topic, "topic_proof": proofFile, "records": m{"hosts": urls, "every": "1s"}, "home": home,
-			"state": filepath.Join(w, tag+"-state"), "vrf": "l97iv", "table": 1301, "device": "l97it", "address": addr,
+			"state": filepath.Join(w, tag+"-state"), "vrf": "bgwiv", "table": 1301, "device": "bgwit", "address": addr,
 			"attachments": []m{{"kind": "tun", "addresses": []string{host}}},
 			"link":        m{"listen": "[2001:db8:ffff::" + tag + "]:8750", "retry": "1s"}}
 	}
@@ -295,18 +295,18 @@ func internetInner(t *testing.T) {
 	pMem := l.spawn(mem, nil, bin, "-config", cfg("c", mHome, "2001:db8:200::2", "2001:db8:200::10/128"), "-stats", "500ms")
 	of := func(p *proc) map[string]float64 { return last(p.err.String(), "inet") }
 	l.until("both gateways' VRFs", 60*time.Second, func() bool {
-		_, e1 := l.try("ip", "netns", "exec", bdr, "ip", "link", "show", "l97iv")
-		_, e2 := l.try("ip", "netns", "exec", mem, "ip", "link", "show", "l97iv")
+		_, e1 := l.try("ip", "netns", "exec", bdr, "ip", "link", "show", "bgwiv")
+		_, e2 := l.try("ip", "netns", "exec", mem, "ip", "link", "show", "bgwiv")
 		return e1 == nil && e2 == nil
 	})
 	// At the border's host: the network's VRF leaves for the upstream, and
 	// what the upstream sends for the network's space enters the VRF.
 	l.ns(bdr, "ip", "-6", "route", "add", "default", "via", upA, "dev", "eth1", "table", "1301")
-	l.ns(bdr, "ip", "-6", "route", "add", pM, "dev", "l97iv")
-	l.ns(bdr, "ip", "-6", "route", "add", pB, "dev", "l97iv")
+	l.ns(bdr, "ip", "-6", "route", "add", pM, "dev", "bgwiv")
+	l.ns(bdr, "ip", "-6", "route", "add", pB, "dev", "bgwiv")
 	l.until("the member's default route through the border", 60*time.Second, func() bool {
 		out, err := l.try("ip", "netns", "exec", mem, "ip", "-6", "route", "show", "table", "1301", "default")
-		return err == nil && strings.Contains(out, "l97it")
+		return err == nil && strings.Contains(out, "bgwit")
 	})
 
 	ping := func(ns string, args ...string) error {
@@ -314,7 +314,7 @@ func internetInner(t *testing.T) {
 		return err
 	}
 	l.until("the member host reaches H through the border", 60*time.Second, func() bool {
-		return ping(mem, "-I", "l97iv", hAddr) == nil
+		return ping(mem, "-I", "bgwiv", hAddr) == nil
 	})
 	if err := ping(hh, "2001:db8:200::10"); err != nil {
 		t.Fatalf("H does not reach the member host: %v", err)
@@ -335,10 +335,10 @@ func internetInner(t *testing.T) {
 	}
 	l.until("the upstream drops the border's prefix", 60*time.Second, func() bool { return !received(pB) })
 	l.until("data stops both ways", 60*time.Second, func() bool {
-		return ping(mem, "-I", "l97iv", hAddr) != nil && ping(hh, "2001:db8:200::10") != nil
+		return ping(mem, "-I", "bgwiv", hAddr) != nil && ping(hh, "2001:db8:200::10") != nil
 	})
 	t.Logf("revoked: data stopped %.1f s after the revocation was synced", time.Since(revoked).Seconds())
-	if out, err := l.try("ip", "netns", "exec", mem, "ip", "-6", "route", "show", "table", "1301", "default"); err == nil && strings.Contains(out, "l97it") {
+	if out, err := l.try("ip", "netns", "exec", mem, "ip", "-6", "route", "show", "table", "1301", "default"); err == nil && strings.Contains(out, "bgwit") {
 		t.Fatalf("the member still holds a default route: %s", out)
 	}
 }

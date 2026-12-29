@@ -14,10 +14,10 @@ host-a1 red  peerings=1 records_peerings=1 records_peerings_in_force=1 stamps_sp
 host-a2 blue  links_up=1 peerings=1 records_peerings=1 records_peerings_in_force=1 records_routes_by_peering=1 stamps_spent_total=17
 host-a2 red  peerings=1 records_peerings=1 records_peerings_in_force=1 stamps_spent_total=11
 host-b1 blue  links_up=2 peerings=1 records_peerings=1 records_peerings_in_force=1 records_routes_by_peering=1 stamps_spent_total=8
-$ [host-b1] ip -6 route show vrf l97s6vb | grep 'proto 201'
-2001:db8:a::/64 dev l97s6tb proto 201 metric 1024 pref medium
-2001:db8:a:1::/64 dev l97s6tb proto 201 metric 1024 pref medium
-2001:db8:c:1::/64 dev l97s6tb proto 201 metric 1024 pref medium
+$ [host-b1] ip -6 route show vrf bgws6vb | grep 'proto 201'
+2001:db8:a::/64 dev bgws6tb proto 201 metric 1024 pref medium
+2001:db8:a:1::/64 dev bgws6tb proto 201 metric 1024 pref medium
+2001:db8:c:1::/64 dev bgws6tb proto 201 metric 1024 pref medium
 
 === 18:24:33Z crossing: B1 (blue) -> red c:1::10, 10 a second for 60 s
 host-a1 blue  cross_out_total=367 links_up=1 peerings=1 records_peerings=1 records_peerings_in_force=1 records_routes_by_peering=1 stamps_spent_total=18
@@ -28,10 +28,10 @@ host-b1 blue  links_up=2 out_unicast_total=371 peerings=1 records_peerings=1 rec
 
 === 18:25:17Z outside red's export list
 from site B to c::10: B1's table holds no route for it
-$ [host-b1] sudo -n python3 /scratch/site-s6/useq.py send 2001:db8:b:1::10 2001:db8:c::10 7105 l97s6tb 10 10 1000
+$ [host-b1] sudo -n python3 /scratch/site-s6/useq.py send 2001:db8:b:1::10 2001:db8:c::10 7105 bgws6tb 10 10 1000
 1798136727.656 sent 100 datagrams of 1000 bytes in 10.000 s, 100 send errors
 from A1's own blue site to c::10, through a route put in A1's blue table by hand (a site router sending the imported prefix to its border)
-$ [host-a1] sudo -n ip -6 route add 2001:db8:c::/48 dev l97s6tb table 1201 proto static; sudo -n python3 /scratch/site-s6/useq.py send 2001:db8:a:1::10 2001:db8:c::10 7105 l97s6tb 10 10 1000; sudo -n ip -6 route del 2001:db8:c::/48 dev l97s6tb table 1201 proto static
+$ [host-a1] sudo -n ip -6 route add 2001:db8:c::/48 dev bgws6tb table 1201 proto static; sudo -n python3 /scratch/site-s6/useq.py send 2001:db8:a:1::10 2001:db8:c::10 7105 bgws6tb 10 10 1000; sudo -n ip -6 route del 2001:db8:c::/48 dev bgws6tb table 1201 proto static
 1798136737.994 sent 100 datagrams of 1000 bytes in 10.000 s, 0 send errors
 host-a1 blue  cross_out_total=580 cross_source_total=100 links_up=1 peerings=1 records_peerings=1 records_peerings_in_force=1 records_routes_by_peering=1 stamps_spent_total=20
 host-a1 red  cross_delivered_total=580 cross_in_total=580 peerings=1 records_peerings=1 records_peerings_in_force=1 stamps_spent_total=11

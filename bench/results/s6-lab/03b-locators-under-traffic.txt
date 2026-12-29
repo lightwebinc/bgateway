@@ -17,7 +17,7 @@ host-b1 red  links=2 links_up=2
 
 === 17:32:02Z cut [2001:db8:ffff:10::36]:8750 at A1's host (inbound TCP dropped)
 cut at 1798133522.861434392
-$ [host-a1] sudo -n ip6tables -I INPUT -d 2001:db8:ffff:10::36 -p tcp --dport 8750 -j DROP -m comment --comment l97s6
+$ [host-a1] sudo -n ip6tables -I INPUT -d 2001:db8:ffff:10::36 -p tcp --dport 8750 -j DROP -m comment --comment bgws6
 B1 link now [2001:db8:ffff:10::136]:8750
 B1 link now [2001:db8:ffff:10::27]:8750
 host-a1 blue  links=1 links_added_total=1 links_removed_total=1 links_up=1
@@ -43,5 +43,5 @@ $ [host-a1] grep -iE 'locator|dead|failover|probe|link' /scratch/site-s6/log/gw.
 $ [host-b1] grep -iE 'locator|dead|failover|probe|link' /scratch/site-s6/log/gw.err | tail -12
 
 === 17:35:46Z restore: drop rule out, extra address out
-$ [host-a1] sudo -n ip6tables -D INPUT -d 2001:db8:ffff:10::36 -p tcp --dport 8750 -j DROP -m comment --comment l97s6; sudo -n ip -6 addr del 2001:db8:ffff:10::136/128 dev bond0; sudo -n ip6tables -S INPUT | grep -c l97s6
+$ [host-a1] sudo -n ip6tables -D INPUT -d 2001:db8:ffff:10::36 -p tcp --dport 8750 -j DROP -m comment --comment bgws6; sudo -n ip -6 addr del 2001:db8:ffff:10::136/128 dev bond0; sudo -n ip6tables -S INPUT | grep -c bgws6
 0

@@ -125,30 +125,30 @@ rtt min/avg/max/mdev = 16.638/17.515/18.256/0.667 ms
 [2026-12-23T03:40:50.327651] 2001:db8:b::/64 nhid 11 via fe80::1 dev eth0.200 proto ospf metric 20 pref medium
 [2026-12-23T03:40:50.327883] 2001:db8:b:1::/64 nhid 11 via fe80::1 dev eth0.200 proto ospf metric 20 pref medium
 --- A1 host
-[2026-12-23T03:40:50.307076] Deleted local 2001:db8:a::2 dev l97s3tr table 1102 proto kernel metric 0 pref medium
-[2026-12-23T03:40:50.308293] Deleted 2001:db8:a::2 dev l97s3tr table 1102 proto kernel metric 256 pref medium
-[2026-12-23T03:40:50.308311] Deleted local 2001:db8:a:1::10 dev l97s3tr table 1102 proto kernel metric 0 pref medium
-[2026-12-23T03:40:50.308320] Deleted 2001:db8:a:1::10 dev l97s3tr table 1102 proto kernel metric 256 pref medium
-[2026-12-23T03:40:50.308328] Deleted 2001:db8:b::/64 dev l97s3tr table 1102 proto 201 metric 1024 pref medium
-[2026-12-23T03:40:50.309269] Deleted 2001:db8:b:1::/64 dev l97s3tr table 1102 proto 201 metric 1024 pref medium
-[2026-12-23T03:40:50.309283] Deleted anycast fe80:: dev l97s3tr table 1102 proto kernel metric 0 pref medium
-[2026-12-23T03:40:50.309290] Deleted local fe80::3 dev l97s3tr table 1102 proto kernel metric 0 pref medium
-[2026-12-23T03:40:50.309298] Deleted fe80::/64 dev l97s3tr table 1102 proto kernel metric 256 pref medium
-[2026-12-23T03:40:50.309305] Deleted multicast ff00::/8 dev l97s3tr table 1102 proto kernel metric 256 pref medium
-[2026-12-23T03:40:50.317267] 2001:db8:b::/64 nhid 114 via fe80::1 dev l97s3trk.200 table 1102 proto ospf metric 20 pref medium
-[2026-12-23T03:40:50.317298] 2001:db8:b:1::/64 nhid 114 via fe80::1 dev l97s3trk.200 table 1102 proto ospf metric 20 pref medium
-[2026-12-23T03:40:50.396792] Deleted local 2001:db8:a::2 dev l97s3tb table 1101 proto kernel metric 0 pref medium
-[2026-12-23T03:40:50.396883] Deleted 2001:db8:a::2 dev l97s3tb table 1101 proto kernel metric 256 pref medium
-[2026-12-23T03:40:50.396894] Deleted local 2001:db8:a:1::10 dev l97s3tb table 1101 proto kernel metric 0 pref medium
-[2026-12-23T03:40:50.396903] Deleted 2001:db8:a:1::10 dev l97s3tb table 1101 proto kernel metric 256 pref medium
-[2026-12-23T03:40:50.396913] Deleted 2001:db8:b::/64 dev l97s3tb table 1101 proto 201 metric 1024 pref medium
-[2026-12-23T03:40:50.396924] Deleted 2001:db8:b:1::/64 dev l97s3tb table 1101 proto 201 metric 1024 pref medium
-[2026-12-23T03:40:50.396935] Deleted anycast fe80:: dev l97s3tb table 1101 proto kernel metric 0 pref medium
-[2026-12-23T03:40:50.396944] Deleted local fe80::2 dev l97s3tb table 1101 proto kernel metric 0 pref medium
-[2026-12-23T03:40:50.396955] Deleted fe80::/64 dev l97s3tb table 1101 proto kernel metric 256 pref medium
-[2026-12-23T03:40:50.396965] Deleted multicast ff00::/8 dev l97s3tb table 1101 proto kernel metric 256 pref medium
-[2026-12-23T03:40:50.407239] 2001:db8:b::/64 nhid 113 via fe80::1 dev l97s3trk.100 table 1101 proto ospf metric 20 pref medium
-[2026-12-23T03:40:50.407284] 2001:db8:b:1::/64 nhid 113 via fe80::1 dev l97s3trk.100 table 1101 proto ospf metric 20 pref medium
+[2026-12-23T03:40:50.307076] Deleted local 2001:db8:a::2 dev bgws3tr table 1102 proto kernel metric 0 pref medium
+[2026-12-23T03:40:50.308293] Deleted 2001:db8:a::2 dev bgws3tr table 1102 proto kernel metric 256 pref medium
+[2026-12-23T03:40:50.308311] Deleted local 2001:db8:a:1::10 dev bgws3tr table 1102 proto kernel metric 0 pref medium
+[2026-12-23T03:40:50.308320] Deleted 2001:db8:a:1::10 dev bgws3tr table 1102 proto kernel metric 256 pref medium
+[2026-12-23T03:40:50.308328] Deleted 2001:db8:b::/64 dev bgws3tr table 1102 proto 201 metric 1024 pref medium
+[2026-12-23T03:40:50.309269] Deleted 2001:db8:b:1::/64 dev bgws3tr table 1102 proto 201 metric 1024 pref medium
+[2026-12-23T03:40:50.309283] Deleted anycast fe80:: dev bgws3tr table 1102 proto kernel metric 0 pref medium
+[2026-12-23T03:40:50.309290] Deleted local fe80::3 dev bgws3tr table 1102 proto kernel metric 0 pref medium
+[2026-12-23T03:40:50.309298] Deleted fe80::/64 dev bgws3tr table 1102 proto kernel metric 256 pref medium
+[2026-12-23T03:40:50.309305] Deleted multicast ff00::/8 dev bgws3tr table 1102 proto kernel metric 256 pref medium
+[2026-12-23T03:40:50.317267] 2001:db8:b::/64 nhid 114 via fe80::1 dev bgws3trk.200 table 1102 proto ospf metric 20 pref medium
+[2026-12-23T03:40:50.317298] 2001:db8:b:1::/64 nhid 114 via fe80::1 dev bgws3trk.200 table 1102 proto ospf metric 20 pref medium
+[2026-12-23T03:40:50.396792] Deleted local 2001:db8:a::2 dev bgws3tb table 1101 proto kernel metric 0 pref medium
+[2026-12-23T03:40:50.396883] Deleted 2001:db8:a::2 dev bgws3tb table 1101 proto kernel metric 256 pref medium
+[2026-12-23T03:40:50.396894] Deleted local 2001:db8:a:1::10 dev bgws3tb table 1101 proto kernel metric 0 pref medium
+[2026-12-23T03:40:50.396903] Deleted 2001:db8:a:1::10 dev bgws3tb table 1101 proto kernel metric 256 pref medium
+[2026-12-23T03:40:50.396913] Deleted 2001:db8:b::/64 dev bgws3tb table 1101 proto 201 metric 1024 pref medium
+[2026-12-23T03:40:50.396924] Deleted 2001:db8:b:1::/64 dev bgws3tb table 1101 proto 201 metric 1024 pref medium
+[2026-12-23T03:40:50.396935] Deleted anycast fe80:: dev bgws3tb table 1101 proto kernel metric 0 pref medium
+[2026-12-23T03:40:50.396944] Deleted local fe80::2 dev bgws3tb table 1101 proto kernel metric 0 pref medium
+[2026-12-23T03:40:50.396955] Deleted fe80::/64 dev bgws3tb table 1101 proto kernel metric 256 pref medium
+[2026-12-23T03:40:50.396965] Deleted multicast ff00::/8 dev bgws3tb table 1101 proto kernel metric 256 pref medium
+[2026-12-23T03:40:50.407239] 2001:db8:b::/64 nhid 113 via fe80::1 dev bgws3trk.100 table 1101 proto ospf metric 20 pref medium
+[2026-12-23T03:40:50.407284] 2001:db8:b:1::/64 nhid 113 via fe80::1 dev bgws3trk.100 table 1101 proto ospf metric 20 pref medium
 === 03:41:14Z RESTART A1
 03:41:14.432Z
 03:41:16.266Z B1 links up (blue+red) 2; site host next hops (blue red) 0 0
