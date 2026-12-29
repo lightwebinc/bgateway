@@ -1,4 +1,0 @@
-{"publisher": {"allow": ["026e3add99da90836ce795ba9fe14135fdcebea25d3d987bba662803bf063789ea"]}, "topic": ["tm_bgw_s4"],
- "inner_src": [{"prefix": "2001:db8::/64"}],
- "inner_dst": {"prefixes": ["2001:db8::/48"]},
- "funded": {"unknown": "dropped", "channels": {"026e3add99da90836ce795ba9fe14135fdcebea25d3d987bba662803bf063789ea": "9409bb7f2c5717ddd414dd20fdf382ca6b7495ab7e40edabc9d06e274557ec70"}}}

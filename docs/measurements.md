@@ -2086,16 +2086,14 @@ the edge wrote.
 
 ## 21. A channel sender on the lab chain (2026-12-23)
 
-The acceptance of program 39 step S4: a sender prepays a router through a
+The acceptance run of channel senders: a sender prepays a router through a
 channel funded on the lab's chain, and the router slows, then stops, the
 sender when it does not pay and forwards it again when it pays. Everything
 ran on one lab host over loopback from 06:46:18 to 06:55:06 UTC, with
 bgateway at `44f5e6a` and bflow at `26b276b` (the run's build was the bflow
 branch of the seam test, which changes no daemon). Every transaction named
-here is on the lab chain only. What is kept of it is in
-`bench/results/s4-live/`: the scripts, the policy and proposal, the
-sampled timeline, the router's last counters, the bflow event lines, the
-SPV check and the USE table, with lab addresses and paths replaced.
+here is on the lab chain only. The run's raw files are not kept in this
+repository; the tables below are drawn from them.
 
 ### 21.1 Setup
 
@@ -2112,7 +2110,7 @@ SPV check and the USE table, with lab addresses and paths replaced.
 ### 21.2 The decision timeline
 
 From the one-second sample of the agent's entry for the channel and the
-router's counters (`timeline.tsv`, condensed in `timeline-condensed.md`):
+router's counters:
 
 | Span (UTC) | Agent feed | Door decisions (batches) | Packets forwarded | Refused `unfunded_throttle` | Refused `unfunded` |
 |---|---|---|---|---|---|
@@ -2159,7 +2157,7 @@ it.
 
 Every transaction below was checked from the chain view, the raw bytes
 hashed to the txid and the proof's Merkle root found in the header daemon's
-header at that height (`spvcheck.txt`); the payer also SPV-verified each
+header at that height; the payer also SPV-verified each
 funding and settlement itself.
 
 | What | txid | Height |
@@ -2186,7 +2184,7 @@ stamps.
 ### 21.4 USE
 
 The host's own readings, 5 s intervals, before, during and after the run
-(`USE-table.md`). The host was shared: another lane's test suite and stamp
+The host was shared: another test suite and stamp
 mints ran during it, so the host figures are mostly theirs.
 
 | Phase | All cores busy, average % | Busiest core, highest % | Run queue, highest | Free memory, lowest MiB | Disk busy, highest % |
@@ -2227,8 +2225,7 @@ resource.
 | Not paying = the payer process stopped | bflow-payer has no switch to withhold its commitments. Interrupting it stops them, and starting it on its state file resumes the channel; the seam test withholds in process instead |
 | A paying sender was slowed and stopped | the leg roll gap (21.2), a bflow fault. The second, intended episode overlaps the next leg's freeze |
 | One host, loopback | `bgw-pub -deliver` wrote straight to the router: no plane; one publisher, one router |
-| A shared host | another lane's tests and stamp mints ran at the same time (21.4) |
-| The lab's note of the run | kept on its own line, `L97-S4`, so that the line of the step running beside it stayed |
+| A shared host | other tests and stamp mints ran at the same time (21.4) |
 
 ### 21.6 What it does not show
 
@@ -2556,7 +2553,7 @@ to cause.
 
 ## 24. Transit paid, in namespaces (2026-12-25)
 
-Program 39 S7 item 4. Gateways a, b and c reach each other only through
+Gateways a, b and c reach each other only through
 the transit station t (`TestNetnsTransitPaid`, `BGW_NETNS=1`,
 `BGW_BFLOW_BIN` naming bflow's `bflow-sim`, `bflow-station` and
 `bflow-payer`), on one development host in network namespaces. Each
@@ -2565,8 +2562,8 @@ gateway pays t on a prepay `flow5-v1` channel of its own (period 5 s,
 throttle, `delinquency_action` suspend), settled on bflow's synthetic lab
 chain. t's bflow station reads t's link meter and serves the feed t's door
 reads every 500 ms. Each payer reads t's tap too: a gateway does not meter
-its hop links yet. bflow with the R249 rule (an escalated prepay stop
-holds until a new commitment); t carries only the network each
+its hop links yet. bflow holds an escalated prepay stop until a new
+commitment; t carries only the network each
 neighbor's `networks` names and takes meter links only for verified
 carriers.
 
@@ -2604,15 +2601,14 @@ Findings:
 - A neighbor's channel pays for both ways, so what a sends to b is billed
   to b as well as a. b's payer must keep its headroom over what others send
   it.
-- Before the R249 rule a stop did not hold: a's gate went back to
+- Before bflow held an escalated stop, a stop did not hold: a's gate went back to
   `funded` 7 s after the stop with no payment, its spend estimate decayed
   (the first run of this section). bflow now holds an escalated stop until
   a commitment above the one held at the escalation.
 
 ## 25. The cost of a batch at a transit station, against a direct link (2026-12-25)
 
-Program 39 S7 item 3, the measurement that forwarding with proof (#78)
-left. Gateways a and b on one underlay bridge, on one development host in
+The measurement that forwarding with proof (#78) left. Gateways a and b on one underlay bridge, on one development host in
 network namespaces (`TestNetnsTransitCost`, `BGW_NETNS=1 BGW_COST=1`;
 `BGW_COST_RATE`, `BGW_COST_SECONDS`, `BGW_COST_SIZE` set the load,
 `BGW_MEASURE_OUT` keeps the tables). The same load twice: first over a

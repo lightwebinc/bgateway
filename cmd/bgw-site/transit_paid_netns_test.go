@@ -31,8 +31,7 @@ const envBflow = "BGW_BFLOW_BIN"
 // USE sample at each phase.
 const envEvidence = "BGW_EVIDENCE"
 
-// TestNetnsTransitPaid is the namespace run of transit paid (program 39
-// S7 item 4): gateways a, b and c reach each other only through the
+// TestNetnsTransitPaid is the namespace run of transit paid: gateways a, b and c reach each other only through the
 // transit station t, and each pays t on a prepay channel of its own,
 // settled on bflow's lab chain. t's bflow station meters every channel from
 // t's link meter and serves the funded-state feed t's door reads. a's
@@ -348,7 +347,7 @@ func transitPaidInner(t *testing.T) {
 	}
 
 	// a stays stopped while quiet: its spend estimate decays, but only a
-	// new commitment lifts a stop (R249).
+	// new commitment lifts a stop.
 	for end := time.Now().Add(20 * time.Second); time.Now().Before(end); time.Sleep(time.Second) {
 		if f := feed(); f["a"] != "dropped" {
 			t.Fatalf("a's stop lifted while quiet: %v\n%s", f, station.err.String())

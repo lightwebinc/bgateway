@@ -23,8 +23,7 @@ import (
 	"github.com/lightwebinc/bgateway/internal/records/rectest"
 )
 
-// TestNetnsInternet is the namespace test of the Internet border (S7 item
-// 7): a host on the Internet reaches a member host of a network, and the
+// TestNetnsInternet is the namespace test of the Internet border: a host on the Internet reaches a member host of a network, and the
 // member host reaches it back, through the network's Internet border.
 //
 //	host H ── upstream (FRR, AS 64496) ── eBGP ── border (FRR, AS 65536)

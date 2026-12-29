@@ -1,7 +1,0 @@
-bgw-pub: WARNING: 32-packet batches need about 968.75ms to fill at 32 pps but -batch-wait is 1s: most will close on wait with fewer packets, so the 32-packet size is not measured (raise -batch-wait above 1.1625s)
-bgw-pub: sheets from HOMES/bgw-s4, publisher 026e3add99da90836ce795ba9fe14135fdcebea25d3d987bba662803bf063789ea, 1287 stamps
-bgw-pub: seq start 1798008436555568
-bgw-pub: WARNING: -deliver writes delivery records straight to [::1]:18740: no plane, lab only
-bgw-pub: phase 1: 32-packet batches, 0 packets at 32 pps to [::1]:18740 topic tm_bgw_s4
-bgw-pub: phase 32-packet: offered 32 pps, achieved 32 pps over 13944 packets, at most 2.82ms behind schedule
-bgw-pub: done: batches 435, packets 13920, packet bytes 14254080, submission bytes 14584825, sheets 2, build failures 0, dropped packets 0, rewrites 0

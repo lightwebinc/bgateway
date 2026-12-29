@@ -14,8 +14,8 @@
      "http://[2001:db8:ffff:10::31]:8380"
     ]
    },
-   "home": "/scratch/l97s6/home/blue",
-   "state": "/scratch/l97s6/state/blue",
+   "home": "/scratch/site-s6/home/blue",
+   "state": "/scratch/site-s6/state/blue",
    "vrf": "l97s6vb",
    "table": 1201,
    "device": "l97s6tb",
@@ -51,8 +51,8 @@
      "http://[2001:db8:ffff:10::31]:8380"
     ]
    },
-   "home": "/scratch/l97s6/home/red",
-   "state": "/scratch/l97s6/state/red",
+   "home": "/scratch/site-s6/home/red",
+   "state": "/scratch/site-s6/state/red",
    "vrf": "l97s6vr",
    "table": 1202,
    "device": "l97s6tr",

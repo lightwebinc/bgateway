@@ -13,7 +13,7 @@ import (
 )
 
 // TestNetnsTransitCost measures what a batch costs at a transit station
-// against a direct link (S7 item 3): gateways a and b on one underlay, the
+// against a direct link: gateways a and b on one underlay, the
 // same load twice, first over a link of their own, then through the
 // station t. CPU is read from /proc for each gateway's process and divided
 // by the batches each carried; the USE table (utilization, saturation and

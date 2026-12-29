@@ -12,7 +12,7 @@ import (
 	"github.com/lightwebinc/bgateway/internal/policy"
 )
 
-// Transit paid (program 39 S7 item 4): a station carries for a neighbor
+// Transit paid: a station carries for a neighbor
 // only while the neighbor's channel with it is funded. Each neighbor names
 // the one channel it pays the station on (a flow5-v1 channel whose payer
 // is the neighbor's identity key), and the door asks the funded-state feed

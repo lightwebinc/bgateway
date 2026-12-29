@@ -5,7 +5,7 @@ network record: signed by 03fbb3920815973d0130b558e67583aa0c0cda30a10ae02ff6d2e3
   http://[2001:db8:ffff:10::36]:8380: taken
   http://[2001:db8:ffff:10::31]:8380: taken
 rc=0
-$ [host-b1] grep -iE 'period|network record' /scratch/l97s6/log/gw.err | tail -3
+$ [host-b1] grep -iE 'period|network record' /scratch/site-s6/log/gw.err | tail -3
 bgw-site: network blue: gateway 02dd5faef679c2a0a245ff75e66e1564b78b8ea8203e49da3edbdebf136d51a8f1, 21063 stamps, 2 links, records from 2 hosts, 3 grants and 3 routes in force; network record 1: period 1h0m0s, packets in the clear on the topic not allowed by the owner and not allowed here
 bgw-site: network red: gateway 022c3df6c3c853ddff0e3f59ac64f4e18db4919ae29dedd71a07abd702e677c7fc, 23274 stamps, 2 links, records from 2 hosts, 3 grants and 3 routes in force; network record 1: period 1h0m0s, packets in the clear on the topic not allowed by the owner and not allowed here
 bgw-site: blue: network record 2: size limit 1280, period 2m0s, packets in the clear on the topic not allowed by the owner
@@ -54,7 +54,7 @@ A1 alone: 2400 datagrams, 2400 distinct, numbers 0..2399, missing 0, duplicates 
 A2 alone: 2083 datagrams, 2083 distinct, numbers 0..2082, missing 0, duplicates within 0
 union: 2400 distinct, numbers 0..2399, gaps 0; seen at both gateways (duplicates at the receiver) 2083
 A2 last datagram 25.602 s after the withdrawal
-$ [host-a2] grep -v '^{' /scratch/l97s6/log/gw.err | tail -6
+$ [host-a2] grep -v '^{' /scratch/site-s6/log/gw.err | tail -6
 bgw-site: blue: records: table 6: 3 grants, 3 routes, 1 links, 0 peerings in force
 bgw-site: blue: network record 2: size limit 1280, period 2m0s, packets in the clear on the topic not allowed by the owner
 bgw-site: blue: records: table 7: 2 grants, 2 routes, 0 links, 0 peerings in force

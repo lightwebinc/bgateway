@@ -1,3 +1,0 @@
-bgw-router: usage tap on http://127.0.0.1:19741/v1/usage (period 10s)
-bgw-router: funded-state feed http://127.0.0.1:19602/v1/funded: Get "http://127.0.0.1:19602/v1/funded": dial tcp 127.0.0.1:19602: connect: connection refused (holding the last known state for the credit window)
-bgw-router: funded-state feed http://127.0.0.1:19602/v1/funded: reading again

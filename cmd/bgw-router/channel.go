@@ -10,7 +10,7 @@ import (
 	"github.com/lightwebinc/bgateway/internal/policy"
 )
 
-// Channel senders (program 39 S4, docs/bflow-seam.md "Channel senders"): a
+// Channel senders (docs/bflow-seam.md "Channel senders"): a
 // publisher the funded rule registers a channel for is admitted by
 // bcommon's door, on proof kind 2, the channel id. The door asks a channel
 // source, here the funded-state feed's channels member as last applied (the
@@ -100,7 +100,7 @@ func (cd *channelDoor) judge(pub [33]byte, ch [32]byte) policy.FeedState {
 		cd.results[chanStale].Add(1)
 		// Staleness never lifts a stop: a channel the last fresh feed did
 		// not show paid by this publisher, or showed stopped, stays stopped
-		// until a fresh feed shows it funded (ruling of 2026-12-23).
+		// until a fresh feed shows it funded.
 		if a := cd.f.Payer(pub, ch); a.Have && (!a.Listed || a.State == policy.FeedDropped) {
 			return policy.FeedDropped
 		}

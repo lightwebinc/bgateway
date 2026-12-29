@@ -17,7 +17,7 @@ headers before a packet leaves.
 > private test fabric, and in network namespaces on one host. It has
 > carried no packet on mainnet or testnet. One command is made for a real
 > chain: `bgw-pub register`, which has a BRC-100 wallet pay a station's
-> certified-address registration, and that has been done once on mainnet.
+> certified-address registration.
 
 ![IP packets batched by a publisher, carried once over the BEEF object plane, then checked and emitted by each router](docs/figures/ip-over-beef.svg)
 
@@ -38,7 +38,7 @@ that holds its route, over a sealed link.
 | Many networks on one gateway | One Linux VRF for each network, so two networks may use the same prefixes on one host |
 | Peering between networks | Each owner signs what it accepts from the other and what it opens to it. A border gateway holds each packet that crosses to those lists |
 | Transit that is trusted with nothing it could read | A transit station checks the origin's carrier and the last hop's and sends the batch on. It holds no key of the end-to-end link |
-| Carriage that can be paid for | The router, the site gateway and the transit station meter what they carried. The router and the station read from [bflow](https://github.com/lightwebinc/bflow) which senders are funded, and slow or stop the rest |
+| Carriage that can be paid for | The router, the site gateway and the transit station meter what they carried. The router and the station read from bflow which senders are funded, and slow or stop the rest |
 
 ## How it works
 
@@ -95,7 +95,7 @@ bvpc's own check (`vrec.CheckCarrier`), the one an overlay host runs.
 | [bvpc](https://github.com/lightwebinc/bvpc) v0.9.0 | the records, their check, the lookup client and the evidence check, for a network on records; its overlay hosts hold the records |
 | [borg](https://github.com/lightwebinc/borg) v0.17.0 | reading the group that says who is a member of a network |
 | [shard-common](https://github.com/lightwebinc/shard-common) v0.34.0 | the topic interest client |
-| [bflow](https://github.com/lightwebinc/bflow) | optional: payment by channel. Nothing is imported from it; the seam is HTTP and JSON on loopback |
+| bflow | optional: payment by channel. Nothing is imported from it; the seam is HTTP and JSON on loopback |
 | Linux | `bgw-site` makes devices, VRFs and routes with `ip`; TUN devices are Linux only |
 
 ## Build and try
