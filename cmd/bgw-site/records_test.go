@@ -122,7 +122,11 @@ func crosses(from, to *gateway, src, dst string, d time.Duration) bool {
 		}
 	}
 	for end := time.Now().Add(d); time.Now().Before(end); {
-		from.dev.in <- pkt
+		// A gateway that has stopped reads nothing: the call ends at d.
+		select {
+		case from.dev.in <- pkt:
+		default:
+		}
 		select {
 		case got := <-to.dev.out:
 			if bytes.Equal(got, pkt) {
