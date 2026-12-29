@@ -25,3 +25,40 @@ jobs:
       gofmt: true
       tidy-check: true
       licences-check: true
+
+  # The network namespace tests: real routing tables, TUN devices, VRFs and
+  # 802.1Q sub-interfaces in namespaces of the test's own. They skip unless
+  # BGW_NETNS=1, so the job above never runs them.
+  netns:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27.5"
+
+      - name: Prepare the host
+        run: |
+          set -eux
+          # The tests enter a user namespace of their own (unshare -Urnm)
+          # and need no root; Ubuntu 24.04 refuses that until AppArmor's
+          # restriction on unprivileged user namespaces is lifted.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          for tool in unshare ip ping sysctl mount; do command -v "$tool"; done
+          # A user namespace cannot load a kernel module.
+          for module in tun bridge 8021q vrf veth; do sudo modprobe "$module"; done
+
+      - name: Namespace tests
+        env:
+          BGW_NETNS: "1"
+          GOWORK: "off"
+        run: |
+          set -o pipefail
+          go test -v -p 1 ./cmd/bgw-site/ \
+            -run '^(TestNetns|TestNetnsRecords|TestNetnsTransit)$' -count=1 | tee netns.log
+          # A skipped test passes: all three must have run and passed.
+          for name in TestNetns TestNetnsRecords TestNetnsTransit; do
+            grep -q -- "^--- PASS: ${name} " netns.log
+          done
+          ! grep -q -- '^--- SKIP' netns.log
