@@ -121,9 +121,9 @@ func transitPaidInner(t *testing.T) {
 	const tAddr = "[2001:db8:ffff::c]:8770"
 
 	x := newFixture(t)
-	aHome, idA := x.home("a", 1000, 4)
-	bHome, idB := x.home("b", 1000, 4)
-	cHome, idC := x.home("c", 1000, 4)
+	aHome, idA := x.home("a", 1000, 12)
+	bHome, idB := x.home("b", 1000, 12)
+	cHome, idC := x.home("c", 1000, 12)
 	tHome, idT := x.home("t", 1000, 6)
 	e2e, e2eProof := x.topic(aHome, 0)
 	tTopic, tProof := x.topic(tHome, 0)
@@ -220,6 +220,9 @@ func transitPaidInner(t *testing.T) {
 		kf := writeKey(p.name+".key", keyHexOf(t, p.home))
 		pays[p.name] = l.spawn(gt, nil, filepath.Join(bflow, "bflow-payer"), "-key-file", kf, "-contract", p.contract, "-payee", "127.0.0.1:9700",
 			"-chain", "127.0.0.1:18332", "-state", filepath.Join(x.dir, "payer-"+p.name+".json"), "-tick", "500ms", "-lab-mine",
+			// The station here settles with no delay; the payer's default
+			// (30 s) is refused under a 5 s period since bflow v0.8.0.
+			"-payee-settle-delay", "0s",
 			// A gateway does not meter its hop links yet: each payer reads
 			// t's tap, keeping only its contract's two links.
 			"-meter", "flow5-tap:http://127.0.0.1:18790")
@@ -360,7 +363,7 @@ func transitPaidInner(t *testing.T) {
 	pa := payers[0]
 	pays["a"] = l.spawn(gt, nil, filepath.Join(bflow, "bflow-payer"), "-key-file", filepath.Join(x.dir, "a.key"), "-contract", pa.contract,
 		"-payee", "127.0.0.1:9700", "-chain", "127.0.0.1:18332", "-state", filepath.Join(x.dir, "payer-a.json"), "-tick", "500ms", "-lab-mine",
-		"-meter", "flow5-tap:http://127.0.0.1:18790")
+		"-payee-settle-delay", "0s", "-meter", "flow5-tap:http://127.0.0.1:18790")
 	l.until("a lifted by a new commitment", 90*time.Second, func() bool { return feed()["a"] == "funded" })
 	liftedAt := time.Now()
 	l.until("a reaches b again", 60*time.Second, func() bool { got, _ := ping(ga, toB, 5, 1000); return got >= 4 })

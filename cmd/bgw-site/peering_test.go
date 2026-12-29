@@ -30,7 +30,11 @@ func hops(from, to *gateway, src, dst string, d time.Duration) bool {
 		}
 	}
 	for end := time.Now().Add(d); time.Now().Before(end); {
-		from.dev.in <- pkt
+		// A gateway that has stopped reads nothing: the call ends at d.
+		select {
+		case from.dev.in <- pkt:
+		default:
+		}
 		select {
 		case got := <-to.dev.out:
 			if bytes.Equal(got, want) {
@@ -40,6 +44,18 @@ func hops(from, to *gateway, src, dst string, d time.Duration) bool {
 		}
 	}
 	return false
+}
+
+// noPeering is how many tables a gateway's network has built with no
+// peering in force, by what it logged.
+func noPeering(g *gateway, network string) int {
+	k := 0
+	for _, line := range strings.Split(g.errs.String(), "\n") {
+		if strings.HasPrefix(line, "bgw-site: "+network+": records: table ") && strings.HasSuffix(line, " 0 peerings in force") {
+			k++
+		}
+	}
+	return k
 }
 
 // TestPeeringGateways runs three gateways as the command does, on two
@@ -164,20 +180,30 @@ func TestPeeringGateways(t *testing.T) {
 		}
 	}
 
-	// Y's owner withdraws its record. The border hears it from its hosts.
+	// Y's owner withdraws its record. The border hears it from its hosts,
+	// and says so: its block for Y builds a table with no peering in force.
+	// Its records gave up the peering just before, and from then on the
+	// border passes nothing either way. A probe that goes unanswered is not
+	// that event: on a slow host one is late while every gateway still
+	// holds both records, and the answer then crosses as it should.
+	mBefore, bBefore := noPeering(gm, "mx"), noPeering(b, "by")
 	at := time.Now()
 	for _, h := range hy {
 		h.Must(withdrawY)
 	}
-	until(t, "the crossing to stop", 20*time.Second, func() bool {
-		return !hops(gm, gn, "2001:db8:a::10", "2001:db8:c::10", 150*time.Millisecond)
-	})
-	t.Logf("traffic stopped within %s of the withdrawal reaching the hosts (the hosts are asked every second)", time.Since(at))
-	if hops(gn, gm, "2001:db8:c::10", "2001:db8:a::10", time.Second) {
-		t.Fatal("the answer still crosses")
+	until(t, "the border to apply the withdrawal", 30*time.Second, func() bool { return noPeering(b, "by") > bBefore })
+	t.Logf("the border applied the withdrawal %s after it reached the hosts (the hosts are asked every second)", time.Since(at))
+	// From sources not used before: a packet that crossed while the peering
+	// was in force may still be on its way, and is not one of these.
+	if hops(gm, gn, "2001:db8:a::11", "2001:db8:c::10", time.Second) {
+		t.Fatalf("a packet still crosses from X to Y\nb: %s", b.errs.String())
+	}
+	if hops(gn, gm, "2001:db8:c::11", "2001:db8:a::10", time.Second) {
+		t.Fatalf("the answer still crosses\nb: %s", b.errs.String())
 	}
 	// The routes by peering fall out at the member too, once it has asked.
-	until(t, "X's member to lose the route", 20*time.Second, func() bool {
-		return strings.Contains(gm.errs.String(), "0 peerings in force") && !hops(gm, gn, "2001:db8:a::10", "2001:db8:c::10", 200*time.Millisecond)
-	})
+	until(t, "X's member to lose the route", 30*time.Second, func() bool { return noPeering(gm, "mx") > mBefore })
+	if hops(gm, gn, "2001:db8:a::11", "2001:db8:c::10", 200*time.Millisecond) {
+		t.Fatal("a packet crosses with the route gone")
+	}
 }
