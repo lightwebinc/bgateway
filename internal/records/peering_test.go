@@ -178,7 +178,7 @@ func TestPeeringInForce(t *testing.T) {
 		t.Fatal("the peering did not come back when the clash ended")
 	}
 
-	// A record of this network's that no peer answers (R355: a wrong
+	// A record of this network's that no peer answers (a wrong
 	// network id) carries nothing, so it blocks nothing.
 	s.Take(ctx, p.owner.Carry(t, rectest.Peering(p.net.ID, third, []string{"2001:db8:c0:9::/64"}, []string{p.pa}, [][33]byte{p.b.ID}, 1, p.later)))
 	want(t, s, "records_peerings_clash", 0)

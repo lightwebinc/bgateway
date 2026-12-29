@@ -86,7 +86,7 @@ func mint(t *testing.T, g gateway, r *record.Batch, sh *transaction.Transaction,
 	return car.Bytes()
 }
 
-// TestSealedLink is step S1's path in one process: the receiver offers a
+// TestSealedLink is the sealed link's path in one process: the receiver offers a
 // one-time key on its own stamp, the sender seals packets to it on its own,
 // and a verifier that holds only headers and the two sheets checks both, once.
 func TestSealedLink(t *testing.T) {

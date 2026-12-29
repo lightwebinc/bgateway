@@ -29,7 +29,7 @@ import (
 // alone, never funded without a feed) under a bucket no smaller than the
 // rule's own throttle, except one the last fresh feed stopped: staleness
 // never lifts a stop, which holds until a fresh feed shows the publisher
-// funded (ruling of 2026-12-23). Before the first feed arrives every
+// funded. Before the first feed arrives every
 // publisher is throttled under the rule's own throttle.
 
 // FundedRule is the policy document's "funded" member.

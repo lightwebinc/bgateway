@@ -104,7 +104,7 @@ func perfInner(t *testing.T) {
 	}
 	l.sh("mount", "-t", "tmpfs", "tmpfs", "/run")
 	l.sh("ip", "link", "set", "lo", "up")
-	const ga, gb, ha, hb = "l97pga", "l97pgb", "l97pha", "l97phb"
+	const ga, gb, ha, hb = "bgwpga", "bgwpgb", "bgwpha", "bgwphb"
 	all := []string{ga, gb, ha, hb}
 	t.Cleanup(func() {
 		for _, p := range l.procs {
@@ -116,7 +116,7 @@ func perfInner(t *testing.T) {
 		for _, n := range all {
 			_, _ = l.try("ip", "netns", "del", n)
 		}
-		for _, br := range []string{"l97pu", "l97pla", "l97plb"} {
+		for _, br := range []string{"bgwpu", "bgwpla", "bgwplb"} {
 			_, _ = l.try("ip", "link", "del", br)
 		}
 	})
@@ -124,7 +124,7 @@ func perfInner(t *testing.T) {
 		l.sh("ip", "netns", "add", n)
 		l.ns(n, "ip", "link", "set", "lo", "up")
 	}
-	for _, br := range []string{"l97pu", "l97pla", "l97plb"} {
+	for _, br := range []string{"bgwpu", "bgwpla", "bgwplb"} {
 		l.sh("ip", "link", "add", br, "type", "bridge")
 		l.sh("ip", "link", "set", br, "up")
 	}
@@ -135,9 +135,9 @@ func perfInner(t *testing.T) {
 	}
 	for i, g := range []string{ga, gb} {
 		tag := []string{"a", "b"}[i]
-		wire("l97pu", "l97pu"+tag, g, "up0")
+		wire("bgwpu", "bgwpu"+tag, g, "up0")
 		l.ns(g, "ip", "-6", "addr", "add", "2001:db8:ffff::"+tag+"/64", "dev", "up0", "nodad")
-		wire("l97pl"+tag, "l97pt"+tag, g, "trk0")
+		wire("bgwpl"+tag, "bgwpt"+tag, g, "trk0")
 		l.ns(g, "sysctl", "-qw", "net.ipv6.conf.all.forwarding=1")
 	}
 	host := func(ns, bridge, port, addr, via string) {
@@ -147,8 +147,8 @@ func perfInner(t *testing.T) {
 		l.ns(ns, "ip", "-6", "addr", "add", addr+"/64", "dev", "eth0.100", "nodad")
 		l.ns(ns, "ip", "-6", "route", "add", "default", "via", via)
 	}
-	host(ha, "l97pla", "l97pxa", "2001:db8:a::10", "2001:db8:a::1")
-	host(hb, "l97plb", "l97pxb", "2001:db8:b::10", "2001:db8:b::1")
+	host(ha, "bgwpla", "bgwpxa", "2001:db8:a::10", "2001:db8:a::1")
+	host(hb, "bgwplb", "bgwpxb", "2001:db8:b::10", "2001:db8:b::1")
 
 	began := time.Now()
 	x := newFixture(t)
@@ -164,7 +164,7 @@ func perfInner(t *testing.T) {
 	conf := func(tag, home, addr, lan string) string {
 		return x.write(tag+".json", m{"headers": headers, "max_age": 0, "networks": []m{{
 			"name": "blue", "topic": blue, "topic_proof": blueProof, "grants": blueFile, "home": home, "state": filepath.Join(x.dir, tag+"-state"),
-			"vrf": "l97pvb", "table": 1101, "device": "l97ptb", "address": addr, "batch_packets": batch,
+			"vrf": "bgwpvb", "table": 1101, "device": "bgwptb", "address": addr, "batch_packets": batch,
 			"attachments": []m{{"kind": "vlan", "parent": "trk0", "vlan": 100, "addresses": []string{lan}}},
 			"link":        m{"listen": "[2001:db8:ffff::" + tag + "]:8750", "retry": "1s"}}}})
 	}

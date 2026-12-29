@@ -41,7 +41,7 @@ import (
 // It shows: a reaches b only through t; t cannot read the packets it
 // carries; a carrier forged as a's is refused at t and at b; a hop limit
 // of 1 is refused past one hop; and a frame that passed t before is
-// refused there as a loop. Everything it names starts with l97t.
+// refused there as a loop. Everything it names starts with bgwt.
 func TestNetnsTransit(t *testing.T) {
 	if os.Getenv(envInner) == "1" {
 		transitInner(t)
@@ -73,7 +73,7 @@ func transitInner(t *testing.T) {
 	bin := os.Getenv(envBin)
 	l.sh("mount", "-t", "tmpfs", "tmpfs", "/run")
 	l.sh("ip", "link", "set", "lo", "up")
-	const ga, gb, gt, gx = "l97ta", "l97tb", "l97tt", "l97tx"
+	const ga, gb, gt, gx = "bgwta", "bgwtb", "bgwtt", "bgwtx"
 	all := []string{ga, gb, gt, gx}
 	t.Cleanup(func() {
 		for _, p := range l.procs {
@@ -85,16 +85,16 @@ func transitInner(t *testing.T) {
 		for _, n := range all {
 			_, _ = l.try("ip", "netns", "del", n)
 		}
-		_, _ = l.try("ip", "link", "del", "l97tu")
+		_, _ = l.try("ip", "link", "del", "bgwtu")
 	})
-	l.sh("ip", "link", "add", "l97tu", "type", "bridge")
-	l.sh("ip", "link", "set", "l97tu", "up")
+	l.sh("ip", "link", "add", "bgwtu", "type", "bridge")
+	l.sh("ip", "link", "set", "bgwtu", "up")
 	for i, n := range all {
 		tag := []string{"a", "b", "c", "9"}[i]
 		l.sh("ip", "netns", "add", n)
 		l.ns(n, "ip", "link", "set", "lo", "up")
-		l.sh("ip", "link", "add", "l97tu"+tag, "type", "veth", "peer", "name", "up0", "netns", n)
-		l.sh("ip", "link", "set", "l97tu"+tag, "master", "l97tu", "up")
+		l.sh("ip", "link", "add", "bgwtu"+tag, "type", "veth", "peer", "name", "up0", "netns", n)
+		l.sh("ip", "link", "set", "bgwtu"+tag, "master", "bgwtu", "up")
 		l.ns(n, "ip", "link", "set", "up0", "up")
 		l.ns(n, "ip", "-6", "addr", "add", "2001:db8:ffff::"+tag+"/64", "dev", "up0", "nodad")
 	}
@@ -127,7 +127,7 @@ func transitInner(t *testing.T) {
 			tr = append(tr, m{"station": s, "topic": tTopic})
 		}
 		return m{"name": "e2e", "topic": e2e, "topic_proof": e2eProof, "grants": grantsFile, "home": home, "state": filepath.Join(x.dir, tag+"-state"),
-			"vrf": "l97tv", "table": 1201, "device": "l97tt", "address": addr,
+			"vrf": "bgwtv", "table": 1201, "device": "bgwtt", "address": addr,
 			"attachments": []m{{"kind": "tun", "addresses": []string{hostAddr}}},
 			"link":        m{"retry": "1s"}, "transit": tr}
 	}
@@ -149,10 +149,10 @@ func transitInner(t *testing.T) {
 
 	// a reaches b, through t.
 	l.until("a ping from a to b through t", 60*time.Second, func() bool {
-		_, err := l.try("ip", "netns", "exec", ga, "ping", "-6", "-c", "1", "-W", "1", "-I", "l97tv", "2001:db8:b::10")
+		_, err := l.try("ip", "netns", "exec", ga, "ping", "-6", "-c", "1", "-W", "1", "-I", "bgwtv", "2001:db8:b::10")
 		return err == nil
 	})
-	l.ns(ga, "ping", "-6", "-c", "5", "-i", "0.2", "-W", "2", "-s", "600", "-p", pattern, "-I", "l97tv", "2001:db8:b::10")
+	l.ns(ga, "ping", "-6", "-c", "5", "-i", "0.2", "-W", "2", "-s", "600", "-p", pattern, "-I", "bgwtv", "2001:db8:b::10")
 	l.until("the counters", 10*time.Second, func() bool {
 		return station()["transit_forwarded"] > 0 && of(pA)["transit_streams"]+of(pB)["transit_streams"] > 0
 	})
@@ -187,7 +187,7 @@ func transitInner(t *testing.T) {
 	_ = pT.cmd.Process.Signal(syscall.SIGTERM)
 	_ = pT.wait(20 * time.Second)
 	time.Sleep(3 * time.Second)
-	if _, err := l.try("ip", "netns", "exec", ga, "ping", "-6", "-c", "3", "-i", "0.3", "-W", "1", "-I", "l97tv", "2001:db8:b::10"); err == nil {
+	if _, err := l.try("ip", "netns", "exec", ga, "ping", "-6", "-c", "3", "-i", "0.3", "-W", "1", "-I", "bgwtv", "2001:db8:b::10"); err == nil {
 		t.Fatalf("a reached b with t stopped\na: %s", pA.err.String())
 	}
 	t.Logf("t: %v", station())

@@ -18,7 +18,7 @@ import (
 	"github.com/lightwebinc/bgateway/internal/transit"
 )
 
-// Transit paid (program 39 S7 item 4): a station's link meter, served on a
+// Transit paid: a station's link meter, served on a
 // loopback tap for its bflow station, and its door, which reads that bflow
 // station's funded-state feed for each neighbor's channel
 // (internal/transit/door.go).

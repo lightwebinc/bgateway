@@ -593,7 +593,7 @@ moved from results to inputs.
 
 ## 15. Lines of the design documents to change
 
-Replacement text for the design documents in 1bsv-ops, row for row.
+Replacement text for the companion design documents, row for row.
 
 ### `docs/design/service/bvpc.md`
 

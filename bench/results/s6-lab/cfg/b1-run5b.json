@@ -20,11 +20,11 @@
      }
     ]
    },
-   "home": "/scratch/l97s6/home/blue",
-   "state": "/scratch/l97s6/state/blue",
-   "vrf": "l97s6vb",
+   "home": "/scratch/site-s6/home/blue",
+   "state": "/scratch/site-s6/state/blue",
+   "vrf": "bgws6vb",
    "table": 1201,
-   "device": "l97s6tb",
+   "device": "bgws6tb",
    "device_mtu": 1500,
    "route_protocol": 201,
    "address": "2001:db8:b:1::1",

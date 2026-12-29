@@ -13,7 +13,7 @@ import (
 )
 
 // TestNetnsTransitCost measures what a batch costs at a transit station
-// against a direct link (S7 item 3): gateways a and b on one underlay, the
+// against a direct link: gateways a and b on one underlay, the
 // same load twice, first over a link of their own, then through the
 // station t. CPU is read from /proc for each gateway's process and divided
 // by the batches each carried; the USE table (utilization, saturation and
@@ -23,7 +23,7 @@ import (
 // default 1000) set the load.
 //
 //	gateway a ---\                     /--- gateway b
-//	              underlay bridge l97cu
+//	              underlay bridge bgwcu
 //	              station t (transit phase only)
 func TestNetnsTransitCost(t *testing.T) {
 	if os.Getenv(envInner) == "1" {
@@ -196,7 +196,7 @@ func transitCostInner(t *testing.T) {
 	rate, secs, size := envInt("BGW_COST_RATE", 500), envInt("BGW_COST_SECONDS", 10), envInt("BGW_COST_SIZE", 1000)
 	l.sh("mount", "-t", "tmpfs", "tmpfs", "/run")
 	l.sh("ip", "link", "set", "lo", "up")
-	const ga, gb, gt = "l97ca", "l97cb", "l97ct"
+	const ga, gb, gt = "bgwca", "bgwcb", "bgwct"
 	all := []string{ga, gb, gt}
 	t.Cleanup(func() {
 		for _, p := range l.procs {
@@ -208,16 +208,16 @@ func transitCostInner(t *testing.T) {
 		for _, n := range all {
 			_, _ = l.try("ip", "netns", "del", n)
 		}
-		_, _ = l.try("ip", "link", "del", "l97cu")
+		_, _ = l.try("ip", "link", "del", "bgwcu")
 	})
-	l.sh("ip", "link", "add", "l97cu", "type", "bridge")
-	l.sh("ip", "link", "set", "l97cu", "up")
+	l.sh("ip", "link", "add", "bgwcu", "type", "bridge")
+	l.sh("ip", "link", "set", "bgwcu", "up")
 	for i, n := range all {
 		tag := []string{"a", "b", "c"}[i]
 		l.sh("ip", "netns", "add", n)
 		l.ns(n, "ip", "link", "set", "lo", "up")
-		l.sh("ip", "link", "add", "l97cu"+tag, "type", "veth", "peer", "name", "up0", "netns", n)
-		l.sh("ip", "link", "set", "l97cu"+tag, "master", "l97cu", "up")
+		l.sh("ip", "link", "add", "bgwcu"+tag, "type", "veth", "peer", "name", "up0", "netns", n)
+		l.sh("ip", "link", "set", "bgwcu"+tag, "master", "bgwcu", "up")
 		l.ns(n, "ip", "link", "set", "up0", "up")
 		l.ns(n, "ip", "-6", "addr", "add", "2001:db8:ffff::"+tag+"/64", "dev", "up0", "nodad")
 	}
@@ -259,7 +259,7 @@ func transitCostInner(t *testing.T) {
 	netw := func(phase, tag, home, addr, hostAddr, listen, grantsFile string) m {
 		n := m{"name": "e2e", "topic": e2e, "topic_proof": e2eProof, "grants": grantsFile, "home": home,
 			"state": filepath.Join(x.dir, phase+"-"+tag+"-state"),
-			"vrf":   "l97cv", "table": 1202, "device": "l97ct", "address": addr,
+			"vrf":   "bgwcv", "table": 1202, "device": "bgwct", "address": addr,
 			"attachments": []m{{"kind": "tun", "addresses": []string{hostAddr}}},
 			"link":        m{"retry": "1s", "listen": listen}}
 		if phase == "transit" {
@@ -292,7 +292,7 @@ func transitCostInner(t *testing.T) {
 		}
 		procs["a"], procs["b"] = gate(ga, cfgA), gate(gb, cfgB)
 		l.until(phase+": a ping from a to b", 60*time.Second, func() bool {
-			_, err := l.try("ip", "netns", "exec", ga, "ping", "-6", "-c", "1", "-W", "1", "-I", "l97cv", "2001:db8:b::10")
+			_, err := l.try("ip", "netns", "exec", ga, "ping", "-6", "-c", "1", "-W", "1", "-I", "bgwcv", "2001:db8:b::10")
 			return err == nil
 		})
 		station := func() map[string]float64 { return lastOf(procs["t"].err.String(), "transit", tTopic) }
@@ -308,7 +308,7 @@ func transitCostInner(t *testing.T) {
 		s1 := l.sample(procs, all)
 		b0 := batches()
 		n := rate * secs
-		out := l.ns(ga, "ping", "-6", "-q", "-c", strconv.Itoa(n), "-i", fmt.Sprintf("%.4f", 1/float64(rate)), "-W", "2", "-s", strconv.Itoa(size), "-I", "l97cv", "2001:db8:b::10")
+		out := l.ns(ga, "ping", "-6", "-q", "-c", strconv.Itoa(n), "-i", fmt.Sprintf("%.4f", 1/float64(rate)), "-W", "2", "-s", strconv.Itoa(size), "-I", "bgwcv", "2001:db8:b::10")
 		s2 := l.sample(procs, all)
 		time.Sleep(2500 * time.Millisecond) // the counters' next line
 		b1 := batches()

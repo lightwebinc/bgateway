@@ -11,7 +11,7 @@ host-a1 red  cross_delivered_total=973 cross_in_total=973 records_peerings_in_fo
 host-a2 blue  records_peerings_in_force=1
 host-a2 red  records_peerings_in_force=1
 host-b1 blue  records_peerings_in_force=1
-$ [host-a1] sudo -n ip -6 route add 2001:db8:c::/48 dev l97s6tb table 1201 proto static; sudo -n python3 /scratch/l97s6/useq.py send 2001:db8:a:1::10 2001:db8:c::10 7106 l97s6tb 10 10 1000; sudo -n python3 /scratch/l97s6/useq.py send 2001:db8:a:1::10 2001:db8:c:1::10 7106 l97s6tb 10 10 1000; sudo -n ip -6 route del 2001:db8:c::/48 dev l97s6tb table 1201 proto static
+$ [host-a1] sudo -n ip -6 route add 2001:db8:c::/48 dev bgws6tb table 1201 proto static; sudo -n python3 /scratch/site-s6/useq.py send 2001:db8:a:1::10 2001:db8:c::10 7106 bgws6tb 10 10 1000; sudo -n python3 /scratch/site-s6/useq.py send 2001:db8:a:1::10 2001:db8:c:1::10 7106 bgws6tb 10 10 1000; sudo -n ip -6 route del 2001:db8:c::/48 dev bgws6tb table 1201 proto static
 1798136999.749 sent 100 datagrams of 1000 bytes in 10.000 s, 0 send errors
 1798137009.823 sent 100 datagrams of 1000 bytes in 10.000 s, 0 send errors
 ready

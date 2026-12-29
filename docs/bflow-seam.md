@@ -329,8 +329,8 @@ the held feed's `generated_at`),
 
 ## Channel senders: the door
 
-A publisher may instead pay by a channel it presents to the router's door
-(program 39 step S4): the channel as a proof kind beside the stamp. The
+A publisher may instead pay by a channel it presents to the router's door:
+the channel as a proof kind beside the stamp. The
 router keeps its batches' stamp checks as before; the channel decides
 whether it carries them. The funded rule registers the publisher's channel:
 
@@ -372,7 +372,7 @@ read, age under the credit window of the feed they came from.
 So an unpaid sender is slowed, then stopped, as bflow's gate moves its
 channel from lapsed to delinquent, and is forwarded again on its first
 batch after a fresh feed shows the channel funded. A stop is never lifted
-by staleness (ruled 2026-12-23). bflow lists a closed channel for a grace
+by staleness. bflow lists a closed channel for a grace
 (one hour by default) and then leaves it out, which reads the same:
 stopped. For a registered publisher the feed's `publishers` member is not
 read. A publisher the rule does not register is judged by `publishers` as

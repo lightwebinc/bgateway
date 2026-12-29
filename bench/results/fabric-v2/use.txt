@@ -1,5 +1,5 @@
 USE table, window 1000000000000 s; read S! and E! first, then U!
-== aax (1719 s)
+== host A (1719 s)
   CPU (all)                  U mean   27% peak   59%              S runq max 39/32 cpus, PSI cpu  37%            E -                               S!   
   CPU (busiest core)         U peak  100%, mean   67%             S softirq peak   3%                            E -                            U!      
   CPU thermal/frequency      U temp max 90 C, freq min 3045/4982 MHz S hot                                          E -                               S!   

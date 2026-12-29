@@ -1,5 +1,5 @@
 USE table, window 1000000000000 s; read S! and E! first, then U!
-== aax (1719 s)
+== host A (1719 s)
   CPU (all)                  U mean   27% peak   60%              S runq max 36/32 cpus, PSI cpu  35%            E -                               S!   
   CPU (busiest core)         U peak  100%, mean   67%             S softirq peak   2%                            E -                            U!      
   CPU thermal/frequency      U temp max 90 C, freq min 2928/4982 MHz S hot                                          E -                               S!   
@@ -16,7 +16,7 @@ USE table, window 1000000000000 s; read S! and E! first, then U!
   TCP [fd00:59:0:3::a]:8725> U rate ? cwnd 10 rtt 0.208/0.104     S Recv-Q max 0, Send-Q max 0;                  E retrans 0                            
   TCP [fd2c:7ada:58bb:10::24 U rate ? cwnd 10 rtt 0.029/0.006     S Recv-Q max 0, Send-Q max 0; busy 5ms         E retrans 0                            
   TCP [fd2c:7ada:58bb:10::24 U rate ? cwnd 10 rtt 0.017/0.008     S Recv-Q max 0, Send-Q max 0;                  E retrans 0                            
-== lab-2 (1719 s)
+== host B (1719 s)
   CPU (all)                  U mean    0% peak    4%              S runq max 3/12 cpus, PSI cpu   0%             E -                                    
   CPU (busiest core)         U peak   11%, mean    2%             S softirq peak   1%                            E -                                    
   CPU thermal/frequency      U temp max 59 C, freq min 3649/4309 MHz S ok                                           E -                                    
@@ -27,7 +27,7 @@ USE table, window 1000000000000 s; read S! and E! first, then U!
   UDP sockets                U in peak 22 dgram/s                 S RcvbufErrors 0, SndbufErrors 0               E InErrors 0                           
   TCP                        U -                                  S backlog drops 0, rcvq drops 0                E retrans 0, RSTs 1198                 
   Disk nvme0n1               U util peak   3%, wr peak     9 MB/s S queue peak 0.4, PSI io   9%                  E -                                    
-== lab-3 (1719 s)
+== host C (1719 s)
   CPU (all)                  U mean    1% peak    6%              S runq max 13/16 cpus, PSI cpu   0%            E -                                    
   CPU (busiest core)         U peak   49%, mean    2%             S softirq peak   1%                            E -                                    
   CPU thermal/frequency      U temp max 58 C, freq min 3567/4456 MHz S ok                                           E -                                    
@@ -40,8 +40,8 @@ USE table, window 1000000000000 s; read S! and E! first, then U!
   Disk nvme0n1               U util peak  20%, wr peak     7 MB/s S queue peak 0.4, PSI io  22%                  E -                               S!   
   TCP [fd00:59:0:3::1]:50270 U rate ? cwnd 10 rtt 0.327/0.13      S Recv-Q max 0, Send-Q max 0; busy 4ms         E retrans 0                            
   TCP [fd00:59:0:3::1]:9171> U rate ? cwnd 10 rtt 0.662/0.331     S Recv-Q max 0, Send-Q max 0;                  E retrans 0                            
-lab-4: no samples in the window
-== lab-5 (1719 s)
+host D: no samples in the window
+== host E (1719 s)
   CPU (all)                  U mean    0% peak    5%              S runq max 4/16 cpus, PSI cpu   0%             E -                                    
   CPU (busiest core)         U peak   22%, mean    1%             S softirq peak   0%                            E -                                    
   CPU thermal/frequency      U temp max 53 C, freq min 3653/4456 MHz S ok                                           E -                                    
@@ -52,7 +52,7 @@ lab-4: no samples in the window
   UDP sockets                U in peak 1 dgram/s                  S RcvbufErrors 0, SndbufErrors 0               E InErrors 0                           
   TCP                        U -                                  S backlog drops 0, rcvq drops 0                E retrans 0, RSTs 1010                 
   Disk nvme0n1               U util peak   4%, wr peak     8 MB/s S queue peak 0.4, PSI io   9%                  E -                                    
-== lab-6 (1719 s)
+== host F (1719 s)
   CPU (all)                  U mean    0% peak    2%              S runq max 5/16 cpus, PSI cpu   0%             E -                                    
   CPU (busiest core)         U peak   12%, mean    2%             S softirq peak   0%                            E -                                    
   CPU thermal/frequency      U temp max 48 C, freq min 3605/4456 MHz S ok                                           E -                                    
@@ -63,5 +63,5 @@ lab-4: no samples in the window
   UDP sockets                U in peak 1 dgram/s                  S RcvbufErrors 0, SndbufErrors 0               E InErrors 0                           
   TCP                        U -                                  S backlog drops 0, rcvq drops 0                E retrans 0, RSTs 784                  
   Disk nvme0n1               U util peak   4%, wr peak     7 MB/s S queue peak 0.3, PSI io   7%                  E -                                    
-== lab-sw1 (egress queue drops over the run; a port that drops is saturated: S!)
+== switch (egress queue drops over the run; a port that drops is saturated: S!)
   no port dropped

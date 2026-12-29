@@ -31,8 +31,7 @@ const envBflow = "BGW_BFLOW_BIN"
 // USE sample at each phase.
 const envEvidence = "BGW_EVIDENCE"
 
-// TestNetnsTransitPaid is the namespace run of transit paid (program 39
-// S7 item 4): gateways a, b and c reach each other only through the
+// TestNetnsTransitPaid is the namespace run of transit paid: gateways a, b and c reach each other only through the
 // transit station t, and each pays t on a prepay channel of its own,
 // settled on bflow's lab chain. t's bflow station meters every channel from
 // t's link meter and serves the funded-state feed t's door reads. a's
@@ -94,7 +93,7 @@ func transitPaidInner(t *testing.T) {
 	}
 	l.sh("mount", "-t", "tmpfs", "tmpfs", "/run")
 	l.sh("ip", "link", "set", "lo", "up")
-	const ga, gb, gc, gt = "l97pa", "l97pb", "l97pc", "l97pt"
+	const ga, gb, gc, gt = "bgwpa", "bgwpb", "bgwpc", "bgwpt"
 	all := []string{ga, gb, gc, gt}
 	t.Cleanup(func() {
 		for _, p := range l.procs {
@@ -106,16 +105,16 @@ func transitPaidInner(t *testing.T) {
 		for _, n := range all {
 			_, _ = l.try("ip", "netns", "del", n)
 		}
-		_, _ = l.try("ip", "link", "del", "l97pu")
+		_, _ = l.try("ip", "link", "del", "bgwpu")
 	})
-	l.sh("ip", "link", "add", "l97pu", "type", "bridge")
-	l.sh("ip", "link", "set", "l97pu", "up")
+	l.sh("ip", "link", "add", "bgwpu", "type", "bridge")
+	l.sh("ip", "link", "set", "bgwpu", "up")
 	for i, n := range all {
 		tag := []string{"a", "b", "d", "c"}[i]
 		l.sh("ip", "netns", "add", n)
 		l.ns(n, "ip", "link", "set", "lo", "up")
-		l.sh("ip", "link", "add", "l97pu"+tag, "type", "veth", "peer", "name", "up0", "netns", n)
-		l.sh("ip", "link", "set", "l97pu"+tag, "master", "l97pu", "up")
+		l.sh("ip", "link", "add", "bgwpu"+tag, "type", "veth", "peer", "name", "up0", "netns", n)
+		l.sh("ip", "link", "set", "bgwpu"+tag, "master", "bgwpu", "up")
 		l.ns(n, "ip", "link", "set", "up0", "up")
 		l.ns(n, "ip", "-6", "addr", "add", "2001:db8:ffff::"+tag+"/64", "dev", "up0", "nodad")
 	}
@@ -143,7 +142,7 @@ func transitPaidInner(t *testing.T) {
 		"expiry": exp, "grants": []m{gA, gB, gC}, "routes": []m{rA, rB, rC}})
 	netw := func(tag, home, addr, hostAddr string) m {
 		return m{"name": "e2e", "topic": e2e, "topic_proof": e2eProof, "grants": grantsFile, "home": home, "state": filepath.Join(x.dir, tag+"-state"),
-			"vrf": "l97pv", "table": 1202, "device": "l97pt", "address": addr,
+			"vrf": "bgwpv", "table": 1202, "device": "bgwpt", "address": addr,
 			"attachments": []m{{"kind": "tun", "addresses": []string{hostAddr}}},
 			"link":        m{"retry": "1s"}, "transit": []m{{"station": idT, "topic": tTopic}}}
 	}
@@ -249,7 +248,7 @@ func transitPaidInner(t *testing.T) {
 	pA, pB, pC := gate(ga), gate(gb), gate(gc)
 	st := func() map[string]float64 { return lastOf(pT.err.String(), "transit", tTopic) }
 	ping := func(from, to string, n int, size int) (int, error) {
-		out, err := l.try("ip", "netns", "exec", from, "ping", "-6", "-c", strconv.Itoa(n), "-i", "0.05", "-W", "1", "-s", strconv.Itoa(size), "-I", "l97pv", to)
+		out, err := l.try("ip", "netns", "exec", from, "ping", "-6", "-c", strconv.Itoa(n), "-i", "0.05", "-W", "1", "-s", strconv.Itoa(size), "-I", "bgwpv", to)
 		var sent, got int
 		if i := strings.Index(out, " packets transmitted, "); i >= 0 {
 			j := strings.LastIndex(out[:i], "\n")
@@ -348,7 +347,7 @@ func transitPaidInner(t *testing.T) {
 	}
 
 	// a stays stopped while quiet: its spend estimate decays, but only a
-	// new commitment lifts a stop (R249).
+	// new commitment lifts a stop.
 	for end := time.Now().Add(20 * time.Second); time.Now().Before(end); time.Sleep(time.Second) {
 		if f := feed(); f["a"] != "dropped" {
 			t.Fatalf("a's stop lifted while quiet: %v\n%s", f, station.err.String())
