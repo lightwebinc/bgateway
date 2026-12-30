@@ -986,3 +986,24 @@ func TestProfiles(t *testing.T) {
 		t.Fatalf("%d %.200s", resp.StatusCode, b)
 	}
 }
+
+// TestSharedMSS: the shared delivery listener is clamped to the smallest
+// "link.mss" of the networks it serves, and unclamped only when none is.
+func TestSharedMSS(t *testing.T) {
+	v := func(i int) *int { return &i }
+	for _, c := range []struct {
+		in   []*int
+		want int
+	}{
+		{[]*int{nil}, 1220},
+		{[]*int{v(0)}, 0},
+		{[]*int{v(0), v(0)}, 0},
+		{[]*int{v(0), nil}, 1220},
+		{[]*int{v(1400), v(600)}, 600},
+		{[]*int{v(1400), v(0)}, 1400},
+	} {
+		if got := sharedMSS(c.in); got != c.want {
+			t.Errorf("sharedMSS(%v) = %d, want %d", c.in, got, c.want)
+		}
+	}
+}

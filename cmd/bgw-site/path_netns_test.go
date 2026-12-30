@@ -62,6 +62,9 @@ type pathRig struct {
 	aHome, bHome   string
 	topic, proof   string
 	headers, table string
+	// plane gives each gateway a delivery listener and the other's as a
+	// copy: the topic's batches cross the path too.
+	plane bool
 }
 
 // newPathRig builds the namespaces, with the link between the routers of
@@ -127,18 +130,22 @@ func newPathRig(t *testing.T, narrow string, outputs, sheets int) *pathRig {
 
 // start runs both gateways, each with the "link" settings given added.
 func (r *pathRig) start(lk m) (a, b *proc) {
-	cfg := func(tag, home, addr, hostAddr, listen string) string {
+	cfg := func(tag, home, addr, hostAddr, listen, deliver, copy string) string {
 		k := m{"listen": listen, "retry": "1s"}
 		for key, v := range lk {
 			k[key] = v
 		}
-		return r.x.write(tag+".json", m{"headers": r.headers, "max_age": 0, "networks": []m{{"name": "pm", "topic": r.topic, "topic_proof": r.proof, "grants": r.table,
+		n := m{"name": "pm", "topic": r.topic, "topic_proof": r.proof, "grants": r.table,
 			"home": home, "state": filepath.Join(r.x.dir, tag+"-state"), "vrf": pmVRF, "table": 1301, "device": "bgwmt", "address": addr,
-			"attachments": []m{{"kind": "tun", "addresses": []string{hostAddr}}}, "link": k}}})
+			"attachments": []m{{"kind": "tun", "addresses": []string{hostAddr}}}, "link": k}
+		if r.plane {
+			n["plane"] = m{"topic": "tm_bgwm", "deliver": deliver, "copies": []string{copy}}
+		}
+		return r.x.write(tag+".json", m{"headers": r.headers, "max_age": 0, "networks": []m{n}})
 	}
 	gate := func(ns, c string) *proc { return r.l.spawn(ns, nil, r.bin, "-config", c, "-stats", "300ms") }
-	return gate(pmGA, cfg("a", r.aHome, "2001:db8:a::2", "2001:db8:a::10/128", "[2001:db8:f1::a]:8750")),
-		gate(pmGB, cfg("b", r.bHome, "2001:db8:b::2", "2001:db8:b::10/128", "[2001:db8:f3::b]:8750"))
+	return gate(pmGA, cfg("a", r.aHome, "2001:db8:a::2", "2001:db8:a::10/128", "[2001:db8:f1::a]:8750", "[2001:db8:f1::a]:9171", "[2001:db8:f3::b]:9171")),
+		gate(pmGB, cfg("b", r.bHome, "2001:db8:b::2", "2001:db8:b::10/128", "[2001:db8:f3::b]:8750", "[2001:db8:f3::b]:9171", "[2001:db8:f1::a]:9171"))
 }
 
 func (r *pathRig) stop(ps ...*proc) {
@@ -172,6 +179,7 @@ func dropTooBig(l *nslab, ns string) {
 
 func pmtuInner(t *testing.T) {
 	r := newPathRig(t, "1280", 1000, 2)
+	r.plane = true
 	l := r.l
 	for _, n := range []string{pmR1, pmR2} {
 		dropTooBig(l, n)
@@ -216,6 +224,28 @@ func pmtuInner(t *testing.T) {
 	l.until("a link across the narrow path", 40*time.Second, func() bool { return pmOf(pA)["links_up"] == 1 && pmOf(pB)["links_up"] == 1 })
 	t.Logf("the link formed %s after the gateways started\n%s", time.Since(began).Round(10*time.Millisecond), r.sockets())
 	l.ns(pmGA, "ping", "-6", "-c", "5", "-i", "0.2", "-W", "2", "-s", "1200", "-I", pmVRF, "2001:db8:b::10")
+
+	// The topic's batches cross the same path, on the plane's own TCP
+	// (R371): a group's datagrams of 1,100 bytes, each batch larger than
+	// one segment, all delivered at b.
+	rx := l.help(pmGB, "mrecv", "ff15::98", "7002", "bgwmt")
+	l.until("the group's receiver", 10*time.Second, func() bool { return strings.Contains(rx.out.String(), "ready") })
+	big := strings.Repeat("x", 1100)
+	l.until("a datagram for the group across the topic", 30*time.Second, func() bool {
+		_ = l.help(pmGA, "msend", "2001:db8:a::10", "ff15::98", "7002", "bgwmt", big).wait(5 * time.Second)
+		return strings.Contains(rx.out.String(), "got "+big)
+	})
+	d0, e0 := pmOf(pB)["in_delivered"], pmOf(pA)["topic_write_errs"]
+	for range 20 {
+		if err := l.help(pmGA, "msend", "2001:db8:a::10", "ff15::98", "7002", "bgwmt", big).wait(5 * time.Second); err != nil {
+			t.Fatal(err)
+		}
+	}
+	l.until("twenty batches across the narrow path", 30*time.Second, func() bool { return pmOf(pB)["in_delivered"]-d0 >= 20 })
+	if k := pmOf(pA); k["topic_write_errs"] != e0 {
+		t.Fatalf("the topic's writes failed across the path: %v", k)
+	}
+	t.Logf("the topic: %v datagrams delivered at b, out_topic at a %v\n%s", pmOf(pB)["in_delivered"]-d0, pmOf(pA)["out_topic"], r.l.ns(pmGA, "ss", "-tin", "( sport = :9171 or dport = :9171 )"))
 	r.stop(pA, pB)
 }
 

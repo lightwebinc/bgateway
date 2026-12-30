@@ -245,10 +245,12 @@ type Config struct {
 	// none: this gateway then only dials.
 	Listen string
 	// MSS is the segment size the TCP of the links this gateway opens and
-	// accepts, and of its hop links, is held to: zero is
+	// accepts, of its hop links, and of the plane (Plane.Deliver and the
+	// connections to Plane.Submit and Plane.Copies) is held to: zero is
 	// linksock.DefaultMSS, a negative value none (the kernel's path MTU
 	// discovery alone). It keeps a link up on a path that drops ICMP
-	// "packet too big". A LinkListener given is used as it is.
+	// "packet too big". A LinkListener or DeliverListener given is used as
+	// it is.
 	MSS   int
 	Plane Plane
 	// ClearTopic lets packets travel on the topic, where nothing is
@@ -511,6 +513,7 @@ func (p *peer) up() bool {
 type outlet struct {
 	addr string
 	wrap bool // write a delivery record, not a submission record
+	mss  int  // the TCP segment size, 0 for none (Config.MSS)
 	conn net.Conn
 	next time.Time
 	last time.Time // the last write
@@ -790,10 +793,10 @@ func New(cfg Config) (*Network, error) {
 		n.inbox = make(chan []byte, b.Inbox)
 	}
 	if cfg.Plane.Submit != "" {
-		n.outlets = append(n.outlets, &outlet{addr: cfg.Plane.Submit})
+		n.outlets = append(n.outlets, &outlet{addr: cfg.Plane.Submit, mss: n.mss()})
 	}
 	for _, c := range cfg.Plane.Copies {
-		n.outlets = append(n.outlets, &outlet{addr: c, wrap: true})
+		n.outlets = append(n.outlets, &outlet{addr: c, wrap: true, mss: n.mss()})
 	}
 	if len(n.outlets) > 0 {
 		pub, err := pubsink.NewPublisher(pubsink.PublisherConfig{Wallet: cfg.Wallet, Originator: cfg.Originator, Identity: cfg.Identity,
@@ -1205,7 +1208,7 @@ func (n *Network) Run(ctx context.Context) error {
 	}
 	var dl net.Listener
 	if n.chk != nil || n.cfg.Control.Take != nil {
-		if dl, err = listen(n.cfg.DeliverListener, n.cfg.Plane.Deliver, 0); err != nil {
+		if dl, err = listen(n.cfg.DeliverListener, n.cfg.Plane.Deliver, n.mss()); err != nil {
 			for _, l := range lns {
 				_ = l.Close()
 			}
@@ -2095,7 +2098,7 @@ func (o *outlet) write(ctx context.Context, b []byte) error {
 		if time.Now().Before(o.next) {
 			return errors.New("site: not connected")
 		}
-		c, err := (&net.Dialer{Timeout: 2 * time.Second}).DialContext(ctx, "tcp", o.addr)
+		c, err := (&net.Dialer{Timeout: 2 * time.Second, Control: linksock.Control(o.mss)}).DialContext(ctx, "tcp", o.addr)
 		if err != nil {
 			o.next = time.Now().Add(time.Second)
 			return err

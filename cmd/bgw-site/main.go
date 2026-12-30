@@ -1766,13 +1766,17 @@ func serve(ctx context.Context, path string, check bool, stats time.Duration, me
 	// The shared delivery listener serves every network that takes batches
 	// from its topic.
 	var lane *site.Lane
+	var laneMSS int
 	if c.Plane.Deliver != "" {
 		var nets []*site.Network
+		var mss []*int
 		for _, r := range up {
 			if r.cfg.carry() != "" || r.src != nil {
 				nets = append(nets, r.net)
+				mss = append(mss, r.cfg.Link.MSS)
 			}
 		}
+		laneMSS = sharedMSS(mss)
 		if len(nets) == 0 {
 			fmt.Fprintln(stderr, `bgw-site: "plane.deliver" is not opened: no network that takes batches from its topic has started`)
 		} else if lane, err = site.NewLane(c.Plane.MaxConnections, nets...); err != nil {
@@ -1790,7 +1794,7 @@ func serve(ctx context.Context, path string, check bool, stats time.Duration, me
 		fmt.Fprintf(stderr, "bgw-site: metrics at http://%s/metrics\n", ln.Addr())
 	}
 	if lane != nil {
-		ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", c.Plane.Deliver)
+		ln, err := (&net.ListenConfig{Control: linksock.Control(laneMSS)}).Listen(ctx, "tcp", c.Plane.Deliver)
 		if err != nil {
 			return fmt.Errorf("plane.deliver: %w", err)
 		}
@@ -2149,6 +2153,19 @@ func mssOf(v *int) int {
 		return -1
 	}
 	return *v
+}
+
+// sharedMSS is the segment size of the shared delivery listener, 0 for
+// none, given the "link.mss" of the networks it serves: the smallest
+// clamp among them, and none only when none of them clamps.
+func sharedMSS(settings []*int) int {
+	out := 0
+	for _, v := range settings {
+		if m := linksock.Size(mssOf(v)); m > 0 && (out == 0 || m < out) {
+			out = m
+		}
+	}
+	return out
 }
 
 // mssOK reports whether a configured "mss" is one a gateway runs with.

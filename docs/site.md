@@ -506,8 +506,9 @@ forms.
 
 | Point | Rule |
 |---|---|
-| The clamp | every link socket, opened or accepted, and every hop link to or at a transit station, holds its TCP segment size to `link.mss` (a station's `transit.mss`), 1220 by default: the IPv6 minimum MTU of 1280 less the IPv6 and TCP headers. Every IPv6 path carries such a segment, and so does an IPv4 path of 1260 bytes or more, whatever it does with ICMP |
+| The clamp | every link socket, opened or accepted, every hop link to or at a transit station, and every socket of the topic plane (the network's `plane.deliver`, and its connections to `plane.submit` and `plane.copies`), holds its TCP segment size to `link.mss` (a station's `transit.mss`), 1220 by default: the IPv6 minimum MTU of 1280 less the IPv6 and TCP headers. Every IPv6 path carries such a segment, and so does an IPv4 path of 1260 bytes or more, whatever it does with ICMP |
 | Both ways from one end | the size is set before the connection opens and is advertised in the SYN and the SYN-ACK, so the peer keeps to it too. One end with the clamp is enough, also against a peer that has none |
+| The shared `plane.deliver` | holds to the smallest `link.mss` of the networks it serves, 1220 when any of them has none set; no clamp only when every one of them sets 0 |
 | What it costs | about 1 % more bytes on the wire than full 1500-byte segments (72 bytes of headers on 1,208 bytes of data, against 1,428), and more segments on a path of jumbo frames (the kernel's segmentation offload carries most of that). A gateway's link is bound by its checks, not by its segments ([measurements.md](measurements.md), section 26) |
 | No clamp | `"mss": 0` leaves the size to the kernel's path MTU discovery alone, as before. On a path that is a black hole no link forms. The host's `net.ipv4.tcp_mtu_probing` set to 1 (it serves IPv6 too) does not save it: the kernel shrinks its segments only after several timeouts, which took about 13 s for 50 KB in namespaces, and the link's opening needs that once each way inside the 10 s the end that opens waits. No link formed in 60 s |
 | What the gateway says | a stream it opened that brought no answer in 10 s, with its opening sent and not acknowledged after retransmission, counts `link_opening_stalled` (a hop link to a transit station: `hop_opening_stalled`) and is logged once until a stream is answered again: `link to <key> at <locator>: no answer in 10s and the opening is stuck on the path: <bytes acknowledged, segments unacknowledged, retransmitted, segment size, path MTU>`, and what to do. The end that answers sees only a stream that stopped short |
@@ -515,7 +516,9 @@ forms.
 The black hole was run in namespaces: a path of 1500, 1280, 1500 between two
 gateways whose routers drop "packet too big" (`TestNetnsPathMTU`, in CI).
 Without the clamp no link formed; with it the link formed in under a second
-([measurements.md](measurements.md), section 26).
+([measurements.md](measurements.md), section 26), and the topic's batches
+crossed on `plane.copies` as well: without the plane's clamp they did not
+(the lab's 0 of 200 on TCP 9171, R371).
 
 ### A new sheet on a link
 
@@ -692,7 +695,7 @@ from the file's own directory.
 | `max_age` | `144` | how many blocks below the tip a sheet may lie; 0 is any. At start and every 10 minutes the record of stamps used forgets stamps older than this, counted from the lowest tip the header sources report, so it stays bounded; with 0 it is never pruned |
 | `networks` | required | 1 to 64 networks; none with `transit` |
 | `transit` | none | runs this host as a transit station and no network: `topic` and `topic_proof` (the transit topic, owned by the home's identity), `home`, `state`, `listen` (where neighbors open hop links), `mss` (the hop links' TCP segment size, as `link.mss`), `neighbors` (1 to 64: `key`; `address` where the station opens the link itself, to another station; `reach`, the gateways beyond that neighbor; `channel`, the channel id the neighbor pays on, with `funded`; `networks`, the topics of the networks carried for the neighbor, at least one each with `meter`), and `period`, `retry`, `probe` as under `link`. `meter` (`listen`, a loopback address; `period`; `ring`, as the top-level `meter`) meters what it carries; `funded` (`feed`, the bflow station's `/v1/funded` at a loopback address, or a file; `poll`, default `1s`, at most `1m`; `credit_window_ms` and `throttle` as the router's funded rule) gates each neighbor on its channel and needs `meter` and a `channel` for every neighbor. Not with the top-level `plane`, `meter` or `interest` ([Transit](#transit), [Transit paid](#transit-paid)) |
-| `plane.deliver` | none | one delivery listener for the whole gateway: each record goes to the network whose `plane.topic` (or `topic`) it names, or whose control topic it names. For a plane that brings every topic down one connection |
+| `plane.deliver` | none | one delivery listener for the whole gateway: each record goes to the network whose `plane.topic` (or `topic`) it names, or whose control topic it names. For a plane that brings every topic down one connection. Its TCP segment size is the smallest `link.mss` of the networks it serves ([Path MTU](#path-mtu)) |
 | `plane.max_connections` | `256` | connections held at the gateway's `plane.deliver`, 1 to 4096, with the same share for one source as a network's own |
 | `meter.listen` | none | the link meter's loopback address (an IP literal and a port): what each link carried, both ways, per network, as bflow `flow5-v1` leaves ([bflow-seam.md](bflow-seam.md#the-link-meter-flow5-v1)) |
 | `meter.period` | `60s` | the meter's period, whole seconds from 1s to 24h, aligned to the unix epoch: the contract's `interval_sec` |
@@ -733,7 +736,7 @@ Each network:
 | `route_protocol` | `201` | the mark on the routes it installs; a number a routing daemon holds is refused ([the table above](#routes-and-the-loop-rule)) |
 | `attachments` | required | at least one; see [Attachments](#attachments) |
 | `link.listen` | none | where gateways with a lower identity key open their links. Of two gateways, the lower key dials |
-| `link.mss` | `1220` | the TCP segment size of the network's links, opened and accepted, and of its hop links: 536 to 32767, or 0 for none (the kernel's path MTU discovery alone). The default crosses a path that drops ICMP "packet too big" ([Path MTU](#path-mtu)). Linux applies it; on macOS and the BSDs a value above the kernel's own default for an unopened socket is not applied and the socket keeps to path MTU discovery |
+| `link.mss` | `1220` | the TCP segment size of the network's links, opened and accepted, of its hop links, and of its plane (`plane.deliver`, `plane.submit`, `plane.copies`): 536 to 32767, or 0 for none (the kernel's path MTU discovery alone). The default crosses a path that drops ICMP "packet too big" ([Path MTU](#path-mtu)). Linux applies it; on macOS and the BSDs a value above the kernel's own default for an unopened socket is not applied and the socket keeps to path MTU discovery |
 | `link.period`, `link.retry` | `1h`, `5s` | the period, 2 minutes to 24 h (a value outside is refused, at `-check` too): how often a new one-time key is offered and how long one topic key is sealed under (on records the network record's period is used); how long before a failed dial is tried again |
 | `link.probe` | `30s` | this gateway's probe interval, 5 s to 1 h. A link runs on the longer of its two ends' intervals: how long an end may send nothing before it sends a probe, and two of them with no sign of life end the link ([Several locators, and liveness](#several-locators-and-liveness)). A shorter interval moves a link off a dead path sooner and costs more ([What probes cost](#what-probes-cost)) |
 | `transit` | none | the transit stations the network may reach gateways through: each a `station` key in hex and its transit `topic`, at most 16 ([Transit](#transit)) |
