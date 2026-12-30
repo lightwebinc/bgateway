@@ -35,14 +35,12 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # TestNetnsTransitPaid runs bflow's lab chain, station and payers.
-      # bflow is private: BFLOW_DEPLOY_KEY is a read-only deploy key of
-      # lightwebinc/bflow. The ref is pinned; move it with the README.
+      # bflow is public. The ref is pinned; move it with the README.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: lightwebinc/bflow
           ref: v0.10.2
           path: bflow-src
-          ssh-key: ${{ secrets.BFLOW_DEPLOY_KEY }}
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:

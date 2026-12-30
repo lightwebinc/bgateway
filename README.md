@@ -146,7 +146,7 @@ The namespace tests of `cmd/bgw-site` run real routing tables, TUN devices
 and VLAN sub-interfaces in network namespaces of their own, and only with
 `BGW_NETNS=1`. CI runs `TestNetns`, `TestNetnsRecords`, `TestNetnsTransit`,
 `TestNetnsPathMTU` and `TestNetnsTransitPaid` (with bflow v0.10.2 built from
-source, read with the `BFLOW_DEPLOY_KEY` secret). Three more skip, even with `BGW_NETNS=1`, until their
+source). Three more skip, even with `BGW_NETNS=1`, until their
 tools are given:
 
 | Test | What it covers | It also needs |
