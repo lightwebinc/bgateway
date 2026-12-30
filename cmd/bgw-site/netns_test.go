@@ -681,8 +681,11 @@ func netnsInner(t *testing.T) {
 			return err == nil
 		})
 		// The same gateways, never started again: each made one link more.
+		// ga hears both records on the control topic. Its hosts hold them too,
+		// and on a slow host a poll can take them first: then the topic copies
+		// count as the same record, not as taken.
 		l.until("ga to count the new link", 10*time.Second, func() bool { return last(pA.err.String(), "blue")["links_up"] == 3 })
-		if ab := last(pA.err.String(), "blue"); ab["links_added"] != 1 || ab["links_removed"] != 0 || ab["records_taken_topic"] != 2 || ab["records_generation"] < 2 {
+		if ab := last(pA.err.String(), "blue"); ab["links_added"] != 1 || ab["links_removed"] != 0 || ab["records_taken_topic"]+ab["records_same_topic"] != 2 || ab["records_generation"] < 2 {
 			t.Fatalf("ga after the third site joined: %v", ab)
 		}
 		// Its route is withdrawn at the hosts and stops carrying.
