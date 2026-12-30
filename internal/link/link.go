@@ -7,11 +7,14 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"math/rand/v2"
+	"net"
 	"net/netip"
 	"os"
 	"slices"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/bsv-blockchain/go-sdk/chainhash"
@@ -24,6 +27,7 @@ import (
 
 	"github.com/lightwebinc/bgateway/internal/certspend"
 	"github.com/lightwebinc/bgateway/internal/fabric"
+	"github.com/lightwebinc/bgateway/internal/linksock"
 	"github.com/lightwebinc/bgateway/internal/record"
 	"github.com/lightwebinc/bgateway/internal/seal"
 	"github.com/lightwebinc/bgateway/internal/stamp"
@@ -74,6 +78,19 @@ const (
 	DefaultProbe = 30 * time.Second
 	MinProbe     = 5 * time.Second
 	MaxProbe     = time.Hour
+	// DefaultBeat is how often each end writes a beat (KindBeat), less up
+	// to a quarter at random; DefaultBeatMult how many beat intervals may
+	// pass with nothing read before the stream is dead, BFD's detect
+	// multiplier. MinBeat and MaxBeat bound an operator's interval,
+	// MaxBeatMult its multiplier.
+	DefaultBeat     = 300 * time.Millisecond
+	DefaultBeatMult = 3
+	MinBeat         = 50 * time.Millisecond
+	MaxBeat         = 10 * time.Second
+	MaxBeatMult     = 50
+	// NoRTOFloor is the least detection time where the connection's
+	// retransmission timeout cannot be read (not Linux, or no TCP state).
+	NoRTOFloor = 3 * time.Second
 )
 
 // Errors.
@@ -95,6 +112,19 @@ var (
 	// ErrClosed is a gateway used after Close.
 	ErrClosed = errors.New("link: closed")
 )
+
+// DeadError is a stream that beats found dead: nothing read for Silent,
+// past the detection time. It is ErrDead.
+type DeadError struct {
+	Silent time.Duration
+}
+
+func (e *DeadError) Error() string {
+	return fmt.Sprintf("%v: nothing read for %v", ErrDead, e.Silent.Round(time.Millisecond))
+}
+
+// Is makes a DeadError ErrDead.
+func (e *DeadError) Is(target error) bool { return target == ErrDead }
 
 // Stamp is one unused stamp: the mined sheet, the 16 bytes its stamp key is
 // derived from, and the output.
@@ -202,10 +232,27 @@ type Config struct {
 	// ProbeFloor is the least interval taken from a peer's offer; zero is
 	// MinProbe.
 	ProbeFloor time.Duration
-	Logf       func(format string, args ...any)
+	// Beat is how often this end writes a beat (KindBeat), less up to a
+	// quarter at random: zero is DefaultBeat, below zero none. A beat costs
+	// no stamp. Once a beat of the peer's has been read on a stream, the
+	// stream is dead (a DeadError, which is ErrDead) when nothing at all
+	// has been read on it for the detection time: BeatMult intervals, and
+	// never less than BeatMult times the connection's retransmission
+	// timeout and one interval, so that a lost segment and its
+	// retransmission are not taken for a dead path. The end that answers
+	// waits twice that, so that the end that opens, which can move the
+	// link, sees the death first. A peer that sends no beats is judged by
+	// probes alone.
+	Beat time.Duration
+	// BeatMult is the detect multiplier: zero is DefaultBeatMult.
+	BeatMult int
+	Logf     func(format string, args ...any)
 	// keepEvery, when set, is how often the housekeeping runs. Tests that
 	// run it by hand set it long.
 	keepEvery time.Duration
+	// taken, when set, is called by the read loop after each frame it
+	// reads: tests hold the loop busy with it.
+	taken func(kind byte)
 	// Handover, when set, is handed each handover of the peer's that opened
 	// and parsed: the secret of one period of the peer's topic traffic
 	// (docs/topic-sealing.md). It says what became of it. The secret is
@@ -291,6 +338,9 @@ type Counters struct {
 	Late           atomic.Uint64 // checked records that are no sign of life: made too long ago, or ahead of the clock
 	NoProbe        atomic.Uint64 // streams on which the peer's offer stated no probe interval this gateway takes: no probes, and silence ends nothing
 	ProbeBad       atomic.Uint64 // offers of the peer's that stated a probe interval outside the bounds: taken as stating none
+	BeatsSent      atomic.Uint64 // beats written
+	BeatsTaken     atomic.Uint64 // beats of the peer's read
+	BeatDead       atomic.Uint64 // streams ended by beats: nothing read for the detection time
 
 	Handovers        atomic.Uint64 // handovers of the peer's that gave a new key
 	HandoverKept     atomic.Uint64 // handovers of a key held already
@@ -406,10 +456,11 @@ type Gateway struct {
 	running   bool
 	gen       uint64 // counts streams: what was sealed for one is not written to the next
 	seq       uint64
-	offered   time.Time // when the last offer was made
-	heard     bool      // the peer's offer was taken on this stream
-	proven    bool      // the peer answered an offer made on this stream
-	quiet     func()    // lifts the wait for the peer's first offer
+	offered   time.Time     // when the last offer was made
+	heard     bool          // the peer's offer was taken on this stream
+	beatGo    chan struct{} // closed when this stream's beats may start (startBeats)
+	proven    bool          // the peer answered an offer made on this stream
+	quiet     func()        // lifts the wait for the peer's first offer
 	kick      chan struct{}
 	offers    map[[seal.OfferRefLen]byte]*own
 	peer      *peerOffer
@@ -486,6 +537,10 @@ func New(cfg Config) (*Gateway, error) {
 		return nil, fmt.Errorf("%w: %d certificates, at most %d", ErrConfig, len(cfg.Certs), MaxCerts)
 	case cfg.Probe < 0:
 		return nil, fmt.Errorf("%w: a probe interval below zero", ErrConfig)
+	case cfg.Beat > 0 && (cfg.Beat < MinBeat || cfg.Beat > MaxBeat):
+		return nil, fmt.Errorf("%w: a beat interval of %s, outside %s to %s", ErrConfig, cfg.Beat, MinBeat, MaxBeat)
+	case cfg.BeatMult < 0 || cfg.BeatMult > MaxBeatMult:
+		return nil, fmt.Errorf("%w: a beat multiplier of %d, outside 1 to %d", ErrConfig, cfg.BeatMult, MaxBeatMult)
 	}
 	for i, c := range cfg.Certs {
 		if len(c) == 0 || len(c) > MaxCert {
@@ -510,6 +565,12 @@ func New(cfg Config) (*Gateway, error) {
 	}
 	if cfg.ProbeFloor <= 0 {
 		cfg.ProbeFloor = MinProbe
+	}
+	if cfg.Beat == 0 {
+		cfg.Beat = DefaultBeat
+	}
+	if cfg.BeatMult == 0 {
+		cfg.BeatMult = DefaultBeatMult
 	}
 	// The record is synced from a goroutine of its own while the verifier
 	// reads and writes it, and a record (postage.Log) need not be safe for
@@ -591,6 +652,8 @@ func (g *Gateway) run(ctx context.Context, rw io.ReadWriter, first []byte, openi
 	g.dropPeer()
 	g.parked, g.nPark = map[chainhash.Hash]*waiting{}, 0
 	g.heard, g.quiet, g.proven = false, nil, false
+	g.beatGo = make(chan struct{})
+	beatGo := g.beatGo
 	g.certs, g.certTries, g.showed = certspend.NewHeld[netip.Addr](), 0, false
 	g.early, g.asked, g.again, g.reshown = false, false, false, false
 	g.life, g.answer = g.cfg.Now(), false
@@ -622,7 +685,7 @@ func (g *Gateway) run(ctx context.Context, rw io.ReadWriter, first []byte, openi
 	g.w, g.wgen, g.sent = w, gen, map[chainhash.Hash]bool{}
 	g.wmu.Unlock()
 
-	ctx, cancel := context.WithCancel(ctx)
+	ctx, cancel := context.WithCancel(context.WithValue(ctx, streamKey{}, gen))
 	var wg sync.WaitGroup
 	// keepErr is why the housekeeping ended the stream: no stamp to be had,
 	// or no sign of life from the peer.
@@ -700,6 +763,27 @@ func (g *Gateway) run(ctx context.Context, rw io.ReadWriter, first []byte, openi
 			}
 		}
 	}()
+	rx := &lifeReader{r: rw}
+	rx.at.Store(time.Now().UnixNano())
+	if g.cfg.Beat > 0 && socket(rw) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer g.cfg.Guard()
+			// No beat before the opening: the end that opens beats once
+			// its offer is written, the end that answers once it has
+			// taken the peer's.
+			select {
+			case <-ctx.Done():
+				return
+			case <-beatGo:
+			}
+			if err := g.beat(ctx, w, rw, rx); err != nil {
+				keepErr.Store(&err)
+				cancel()
+			}
+		}()
+	}
 	if g.cfg.Certified || g.cfg.CheckCerts {
 		wg.Add(1)
 		go func() {
@@ -740,6 +824,7 @@ func (g *Gateway) run(ctx context.Context, rw io.ReadWriter, first []byte, openi
 		if err != nil {
 			return err
 		}
+		g.startBeats()
 		if show {
 			if err := g.show(gen); err != nil {
 				return err
@@ -749,12 +834,13 @@ func (g *Gateway) run(ctx context.Context, rw io.ReadWriter, first []byte, openi
 		if err := g.Offer(ctx); err != nil {
 			return err
 		}
+		g.startBeats()
 	}
 	if first != nil {
-		g.act(first)
+		g.act(gen, first)
 	}
 	for {
-		kind, obj, err := ReadFrame(rw)
+		kind, obj, err := ReadFrame(rx)
 		if err != nil {
 			if e := keepErr.Load(); e != nil {
 				return *e
@@ -763,6 +849,9 @@ func (g *Gateway) run(ctx context.Context, rw io.ReadWriter, first []byte, openi
 				return ctx.Err()
 			}
 			return err
+		}
+		if g.cfg.taken != nil {
+			g.cfg.taken(kind)
 		}
 		switch kind {
 		case KindSheet:
@@ -773,6 +862,9 @@ func (g *Gateway) run(ctx context.Context, rw io.ReadWriter, first []byte, openi
 			g.resend(obj)
 		case KindCert:
 			g.cert(ctx, obj)
+		case KindBeat:
+			g.Counters.BeatsTaken.Add(1)
+			rx.beats.Store(true)
 		case KindNeedCerts:
 			// Answered from the housekeeping, never from the read loop.
 			g.mu.Lock()
@@ -787,6 +879,145 @@ func (g *Gateway) run(ctx context.Context, rw io.ReadWriter, first []byte, openi
 		default:
 			g.Counters.Skipped.Add(1)
 		}
+	}
+}
+
+// streamKey is the run's context key for its stream number (gen).
+type streamKey struct{}
+
+// startBeats lets this stream's beats start (Config.Beat).
+func (g *Gateway) startBeats() {
+	g.mu.Lock()
+	g.startBeatsLocked()
+	g.mu.Unlock()
+}
+
+// offerBeats starts the beats of the end that answers once it has taken
+// the peer's offer on stream gen; g.mu is held. Only the stream that took
+// the offer starts its beats: a late one never lets a newer stream's start.
+func (g *Gateway) offerBeats(gen uint64) {
+	if g.cfg.Answer && gen == g.gen {
+		g.startBeatsLocked()
+	}
+}
+
+func (g *Gateway) startBeatsLocked() {
+	if g.beatGo != nil {
+		close(g.beatGo)
+		g.beatGo = nil
+	}
+}
+
+// socket reports whether rw is a connection of the kernel's (it has a
+// working SyscallConn): beats run only on such, never on an end-to-end
+// stream through a transit station, which rides hop carriers.
+func socket(rw io.ReadWriter) bool {
+	sc, ok := rw.(syscall.Conn)
+	if !ok {
+		return false
+	}
+	_, err := sc.SyscallConn()
+	return err == nil
+}
+
+// lifeReader notes whether a Read is outstanding, and since when nothing
+// has come: from the later of the last bytes read and the start of the
+// Read now waiting. Time the read loop spends on what it read (checks,
+// the record of stamps, a sheet) is not silence: the peer cannot be heard
+// while nobody listens, and its writes wait on this end's window.
+type lifeReader struct {
+	r     io.Reader
+	at    atomic.Int64 // unix nanoseconds
+	in    atomic.Bool  // a Read is outstanding
+	beats atomic.Bool
+}
+
+func (l *lifeReader) Read(b []byte) (int, error) {
+	l.at.Store(time.Now().UnixNano())
+	l.in.Store(true)
+	n, err := l.r.Read(b)
+	l.in.Store(false)
+	if n > 0 {
+		l.at.Store(time.Now().UnixNano())
+	}
+	return n, err
+}
+
+// silent is how long a Read has waited with nothing, 0 when none waits.
+// While the loop is busy the beats judge nothing: a path that dies then is
+// caught by the write timeout or the kernel's watch (linksock.Keep).
+func (l *lifeReader) silent() time.Duration {
+	if !l.in.Load() {
+		return 0
+	}
+	return time.Since(time.Unix(0, l.at.Load()))
+}
+
+// kernelHeard is linksock.Heard. A variable for the tests: a relay in a
+// test acknowledges what it throws away.
+var kernelHeard = linksock.Heard
+
+// beat writes a beat every interval, less up to a quarter at random (as
+// BFD jitters), and ends the stream with a DeadError once the peer has
+// beaten on it and nothing has been read for the detection time.
+func (g *Gateway) beat(ctx context.Context, w io.Writer, rw io.ReadWriter, rx *lifeReader) error {
+	every, mult := g.cfg.Beat, time.Duration(g.cfg.BeatMult)
+	var rto time.Duration
+	rtoKnown := false
+	var watch time.Duration // the kernel watch last set here
+	for {
+		d := every - time.Duration(rand.Int64N(int64(every)/4+1)) //nolint:gosec // jitter
+		t := time.NewTimer(d)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return nil
+		case <-t.C:
+		}
+		silent := rx.silent()
+		if c, ok := rw.(net.Conn); ok {
+			// The kernel's own sign of life: a data segment from the
+			// peer, though a lost segment ahead of it keeps the reader
+			// waiting. A path that loses some is not taken for one that
+			// is cut.
+			if h, ok := kernelHeard(c); ok && h < silent {
+				silent = h
+			}
+			// The retransmission timeout of a stream that is heard
+			// well: a stalled one's grows with its backoff.
+			if r, ok := linksock.RTO(c); ok && silent < every {
+				rto, rtoKnown = r, true
+				// Once the peer has beaten (the opening answered), the
+				// kernel's watch follows the path's RTO as it is now.
+				if w := linksock.WatchFor(r); rx.beats.Load() && w != watch {
+					linksock.Retime(c, w)
+					watch = w
+				}
+			}
+		}
+		if rx.beats.Load() {
+			limit := max(mult*every, mult*rto+every)
+			if !rtoKnown {
+				// No kernel state to read (not Linux): the path's
+				// retransmission timeout is not known, so a lost
+				// segment is given seconds.
+				limit = max(limit, NoRTOFloor)
+			}
+			if g.cfg.Answer {
+				limit *= 2
+			}
+			if silent >= limit {
+				g.Counters.BeatDead.Add(1)
+				return &DeadError{Silent: silent}
+			}
+		}
+		g.wmu.Lock()
+		err := WriteFrame(w, KindBeat, nil)
+		g.wmu.Unlock()
+		if err != nil {
+			return nil // the read loop sees the stream end
+		}
+		g.Counters.BeatsSent.Add(1)
 	}
 }
 
@@ -1706,11 +1937,12 @@ func (g *Gateway) carrier(ctx context.Context, raw []byte) {
 	}
 	// The verifier wrote the stamp to its record. The record reaches the
 	// disk every SyncEvery, and packets are not held for it (Config).
-	g.act(st.Payload)
+	sgen, _ := ctx.Value(streamKey{}).(uint64)
+	g.act(sgen, st.Payload)
 }
 
 // act is what a checked record does.
-func (g *Gateway) act(payload []byte) {
+func (g *Gateway) act(gen uint64, payload []byte) {
 	r, err := record.DecodeBatch(payload)
 	if err != nil {
 		g.Counters.Refused.Add(1)
@@ -1722,7 +1954,7 @@ func (g *Gateway) act(payload []byte) {
 	}
 	switch r.Type {
 	case record.TypeOffer:
-		g.takeOffer(r)
+		g.takeOffer(gen, r)
 	case record.TypeIPPackets:
 		g.packets(r)
 	case record.TypeProbe:
@@ -1827,7 +2059,7 @@ func (g *Gateway) FirstOffer(payload []byte) bool {
 
 // takeOffer holds the peer's offer if it is good and ends later than the one
 // held, and makes the one-time key this gateway seals to it with.
-func (g *Gateway) takeOffer(r *record.Batch) {
+func (g *Gateway) takeOffer(gen uint64, r *record.Batch) {
 	now := g.cfg.Now()
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -1866,6 +2098,7 @@ func (g *Gateway) takeOffer(r *record.Batch) {
 	g.Counters.Offers.Add(1)
 	if !g.heard {
 		g.heard = true
+		g.offerBeats(gen)
 		if g.early && !g.asked {
 			// Certificates came before this offer was taken (it waited
 			// for its sheet): ask for them again, once.

@@ -358,6 +358,10 @@ func netnsInner(t *testing.T) {
 	bin := os.Getenv(envBin)
 	l.sh("mount", "-t", "tmpfs", "tmpfs", "/run")
 	l.sh("ip", "link", "set", "lo", "up")
+	// Before the cleanup that stops the processes: cleanups run last
+	// first, so the processes are gone before the fixture's directory is
+	// removed (R374).
+	x := newFixture(t)
 	fromRecords := os.Getenv(envSource) == "records"
 	const ga, gb1, gb2, gc, ha, hb = "bgws3ga", "bgws3gb1", "bgws3gb2", "bgws3gc", "bgws3ha", "bgws3hb"
 	all := []string{ga, gb1, gb2, gc, ha, hb}
@@ -413,7 +417,6 @@ func netnsInner(t *testing.T) {
 	host(hb, "bgws3lb", "bgws3xb", "2001:db8:b::10", "2001:db8:b::1")
 
 	// The chain, the homes, the two networks and their static files.
-	x := newFixture(t)
 	aBlue, idABlue := x.home("a-blue", 1000, 2)
 	b1Blue, idB1Blue := x.home("b1-blue", 1000, 2)
 	b2Blue, idB2Blue := x.home("b2-blue", 1000, 2)

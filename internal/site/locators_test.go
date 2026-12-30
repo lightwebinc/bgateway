@@ -327,7 +327,7 @@ func TestLocatorWaitDoubles(t *testing.T) {
 	for name, answered := range map[string]bool{"dead": true, "unanswered": false} {
 		tr := &tries{retry: retry, at: map[fwd.Place]*tried{}}
 		for i, want := range []time.Duration{10 * time.Second, 20 * time.Second, 40 * time.Second, 80 * time.Second, 160 * time.Second, 5 * time.Minute, 5 * time.Minute} {
-			tr.ended(a, now, answered, answered, time.Minute, time.Minute)
+			tr.ended(a, now, answered, answered, time.Minute, time.Minute, time.Minute)
 			if got := tr.at[a].until.Sub(now); got != want {
 				t.Fatalf("%s: wait %d of the locator is %s, want %s", name, i+1, got, want)
 			}
@@ -344,26 +344,26 @@ func TestLocatorWaitDoubles(t *testing.T) {
 		}
 		// A stream that lived five minutes and then died: the count starts
 		// again, at one.
-		tr.ended(a, now, true, true, unansweredWait, time.Minute)
+		tr.ended(a, now, true, true, unansweredWait, time.Minute, time.Minute)
 		if got := tr.at[a].until.Sub(now); got != 2*retry || tr.failed != 1 {
 			t.Fatalf("%s: after a stream that lived: wait %s, %d failed", name, got, tr.failed)
 		}
 		// One that died after it had lived sound before its silence: the
 		// count starts again, at one, after failures before it.
-		tr.ended(a, now, false, false, 0, time.Minute)
-		tr.ended(a, now, true, true, 2*time.Minute, time.Minute)
+		tr.ended(a, now, false, false, 0, time.Minute, time.Minute)
+		tr.ended(a, now, true, true, 2*time.Minute, time.Minute, time.Minute)
 		if got := tr.at[a].until.Sub(now); got != 2*retry || tr.failed != 1 {
 			t.Fatalf("%s: after a stream that died sound: wait %s, %d failed", name, got, tr.failed)
 		}
 		// A stream that was answered and ended for another reason.
-		tr.ended(a, now, true, false, time.Minute, time.Minute)
+		tr.ended(a, now, true, false, time.Minute, time.Minute, time.Minute)
 		if tr.failed != 0 || tr.at[a].fails != 0 {
 			t.Fatalf("%s: a stream that ended well left %d and %d", name, tr.failed, tr.at[a].fails)
 		}
 		// Streams that are answered and closed before they lived two probe
 		// intervals count like unanswered ones: the wait doubles.
 		for i, want := range []time.Duration{10 * time.Second, 20 * time.Second, 40 * time.Second} {
-			tr.ended(a, now, true, false, time.Minute-1, time.Minute)
+			tr.ended(a, now, true, false, time.Minute-1, time.Minute, time.Minute)
 			if got := tr.at[a].until.Sub(now); got != want || tr.failed != i+1 {
 				t.Fatalf("%s: answered and closed early, time %d: wait %s and %d failed, want %s and %d", name, i+1, got, tr.failed, want, i+1)
 			}

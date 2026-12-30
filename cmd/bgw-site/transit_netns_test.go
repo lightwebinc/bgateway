@@ -73,6 +73,10 @@ func transitInner(t *testing.T) {
 	bin := os.Getenv(envBin)
 	l.sh("mount", "-t", "tmpfs", "tmpfs", "/run")
 	l.sh("ip", "link", "set", "lo", "up")
+	// Before the cleanup that stops the processes: cleanups run last
+	// first, so the processes are gone before the fixture's directory is
+	// removed (R374).
+	x := newFixture(t)
 	const ga, gb, gt, gx = "bgwta", "bgwtb", "bgwtt", "bgwtx"
 	all := []string{ga, gb, gt, gx}
 	t.Cleanup(func() {
@@ -100,7 +104,6 @@ func transitInner(t *testing.T) {
 	}
 	const tAddr, xAddr = "[2001:db8:ffff::c]:8770", "[2001:db8:ffff::9]:8770"
 
-	x := newFixture(t)
 	aHome, idA := x.home("a", 1000, 2)
 	bHome, idB := x.home("b", 1000, 2)
 	tHome, idT := x.home("t", 1000, 2)

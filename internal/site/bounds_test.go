@@ -420,3 +420,44 @@ func TestFaultAtAcceptClose(t *testing.T) {
 		t.Fatalf("counters by name: %v", l.Snapshot())
 	}
 }
+
+// A burst past the shared listener's line waits for room while the network
+// checks, and nothing is dropped: the burst a carrier writes after a cut.
+// A line that stays full drops, and then drops at once while it is stuck.
+func TestLaneBurstWaits(t *testing.T) {
+	w, a, _, _, tab := three(t, "tm_site_gateways", true, 0xcd)
+	w.shared, w.bounds = true, Bounds{Inbox: 8}
+	n := w.network(a, tab, true)
+	t.Cleanup(n.Close)
+	l, err := NewLane(0, n)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sub, err := objfmt.EncodeBEEFRecord([]string{a.network}, []byte("a record"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := objfmt.EncodeBEEFDelivery(objfmt.TopicID(a.network), sub)
+	ctx := context.Background()
+	go func() { // a slow check: one record every 5 ms
+		for range 40 {
+			time.Sleep(5 * time.Millisecond)
+			<-n.inbox
+		}
+	}()
+	for range 40 {
+		l.take(ctx, rec)
+	}
+	if f, w := n.Counters.InQueueFull.Load(), n.Counters.InQueueWaits.Load(); f != 0 || w == 0 {
+		t.Fatalf("a burst into a busy line: %d dropped, %d waited; want none dropped", f, w)
+	}
+	for range 8 {
+		l.take(ctx, rec)
+	}
+	began := time.Now()
+	l.take(ctx, rec) // nobody checks: dropped after one wait
+	l.take(ctx, rec) // stuck: dropped at once
+	if f := n.Counters.InQueueFull.Load(); f != 2 || time.Since(began) > inboxWait+200*time.Millisecond {
+		t.Fatalf("a stuck line: %d dropped in %v", f, time.Since(began))
+	}
+}
