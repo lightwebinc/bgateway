@@ -31,9 +31,19 @@ jobs:
   # BGW_NETNS=1, so the job above never runs them.
   netns:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # TestNetnsTransitPaid runs bflow's lab chain, station and payers.
+      # bflow is private: BFLOW_DEPLOY_KEY is a read-only deploy key of
+      # lightwebinc/bflow. The ref is pinned; move it with the README.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: lightwebinc/bflow
+          ref: v0.10.2
+          path: bflow-src
+          ssh-key: ${{ secrets.BFLOW_DEPLOY_KEY }}
+          persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: "1.27.5"
@@ -49,16 +59,23 @@ jobs:
           # A user namespace cannot load a kernel module.
           for module in tun bridge 8021q vrf veth nf_tables; do sudo modprobe "$module"; done
 
+      - name: Build bflow
+        env:
+          GOWORK: "off"
+        working-directory: bflow-src
+        run: go build -o "$RUNNER_TEMP/bflow-bin/" ./cmd/bflow-sim ./cmd/bflow-station ./cmd/bflow-payer
+
       - name: Namespace tests
         env:
           BGW_NETNS: "1"
           GOWORK: "off"
         run: |
+          export BGW_BFLOW_BIN="$RUNNER_TEMP/bflow-bin"
           set -o pipefail
           go test -v -p 1 ./cmd/bgw-site/ \
-            -run '^(TestNetns|TestNetnsRecords|TestNetnsTransit|TestNetnsPathMTU)$' -count=1 | tee netns.log
-          # A skipped test passes: all four must have run and passed.
-          for name in TestNetns TestNetnsRecords TestNetnsTransit TestNetnsPathMTU; do
+            -run '^(TestNetns|TestNetnsRecords|TestNetnsTransit|TestNetnsPathMTU|TestNetnsTransitPaid)$' -count=1 | tee netns.log
+          # A skipped test passes: all five must have run and passed.
+          for name in TestNetns TestNetnsRecords TestNetnsTransit TestNetnsPathMTU TestNetnsTransitPaid; do
             grep -q -- "^--- PASS: ${name} " netns.log
           done
           ! grep -q -- '^--- SKIP' netns.log
