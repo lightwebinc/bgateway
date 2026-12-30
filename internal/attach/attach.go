@@ -19,6 +19,7 @@ import (
 	"net/netip"
 	"os/exec"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -246,10 +247,12 @@ func (b *Binding) proto() string {
 // sub-interface there, marked as the gateway's. The device must exist: the
 // gateway has it open. A sub-interface that exists already is refused,
 // unless it is one a killed gateway left (leftover): that one is removed
-// and made again. A VRF that was there is used and left when the gateway
-// stops, with its closing routes; after a kill the gateway's own VRF is
-// such a one. If
-// any step fails, what was done is undone.
+// and made again. So is a VRF a killed gateway left (vrfMarked, allMarked): one
+// carrying the gateway's mark, with nothing in it but sub-interfaces a
+// gateway marked; it may have had another table. Any other VRF that was
+// there is used, when its table is the network's, and left when the
+// gateway stops, with its closing routes. If any step fails, what was done
+// is undone.
 func Bind(ctx context.Context, r Runner, n Network) (*Binding, error) {
 	if err := Validate([]Network{n}); err != nil {
 		return nil, err
@@ -270,9 +273,27 @@ func Bind(ctx context.Context, r Runner, n Network) (*Binding, error) {
 	}
 	out, err := r.Run(ctx, "-d", "link", "show", "dev", n.VRF)
 	made := err != nil
+	if !made && vrfMarked(out, n.VRF) {
+		// A VRF a gateway made: one a killed gateway left is removed and
+		// made again. One that holds a device no gateway marked (a TUN a
+		// running gateway has open) is no leftover: it is used as found.
+		slaves, err := r.Run(ctx, "-o", "link", "show", "master", n.VRF)
+		if err != nil {
+			return fail(err)
+		}
+		if allMarked(slaves) {
+			if _, err := r.Run(ctx, "link", "del", "dev", n.VRF); err != nil {
+				return fail(err)
+			}
+			made = true
+		}
+	}
 	switch {
 	case made: // no such device: make it
 		if err := run([]string{"link", "del", "dev", n.VRF}, "link", "add", n.VRF, "type", "vrf", "table", b.table()); err != nil {
+			return fail(err)
+		}
+		if err := run(nil, "link", "set", "dev", n.VRF, "alias", vrfMark); err != nil {
 			return fail(err)
 		}
 	case !vrfTable(out, b.table()):
@@ -373,6 +394,42 @@ func leftover(out []byte, name, parent string, vlan int) bool {
 		}
 	}
 	return on && id && marked
+}
+
+// vrfMark is the alias a gateway sets on a VRF it makes.
+const vrfMark = "bgw-site:vrf"
+
+// vrfMarked reports whether `ip -d link show` describes the VRF name,
+// carrying the gateway's mark.
+func vrfMarked(out []byte, name string) bool {
+	f := strings.Fields(string(out))
+	named, vrf, marked := false, false, false
+	for i, w := range f {
+		switch {
+		case i == 1 && w == name+":":
+			named = true
+		case w == "vrf" && i+1 < len(f) && f[i+1] == "table":
+			vrf = true
+		case w == "alias" && i+1 < len(f) && f[i+1] == vrfMark:
+			marked = true
+		}
+	}
+	return named && vrf && marked
+}
+
+// allMarked reports whether every device `ip -o link show master` lists
+// carries a gateway's mark: what a killed gateway leaves in its VRF.
+func allMarked(out []byte) bool {
+	for _, line := range strings.Split(string(out), "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		f := strings.Fields(line)
+		if i := slices.Index(f, "alias"); i < 0 || i+1 >= len(f) || !strings.HasPrefix(f[i+1], "bgw-site:") {
+			return false
+		}
+	}
+	return true
 }
 
 // vrfTable reports whether `ip -d link show` describes a VRF of the table.

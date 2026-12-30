@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -11,12 +12,15 @@ import (
 // fake is a kernel that remembers what it was asked.
 type fake struct {
 	calls  []string
-	exists map[string]string // device -> `ip -d link show` output
+	exists map[string]string // device -> `ip -d link show` output; "master X" -> what X holds
 	failOn string            // a command prefix that fails
 }
 
 func (f *fake) Run(_ context.Context, args ...string) ([]byte, error) {
 	c := strings.Join(args, " ")
+	if len(args) >= 3 && args[len(args)-3] == "show" && args[len(args)-2] == "master" {
+		return []byte(f.exists["master "+args[len(args)-1]]), nil
+	}
 	if len(args) >= 4 && args[len(args)-4] == "link" && args[len(args)-3] == "show" {
 		out, ok := f.exists[args[len(args)-1]]
 		if !ok {
@@ -47,6 +51,7 @@ func TestBindSyncClose(t *testing.T) {
 	}
 	want := []string{
 		"link add blue type vrf table 1001",
+		"link set dev blue alias bgw-site:vrf",
 		"link set dev blue up",
 		"-6 route replace unreachable default metric 4278198272 table 1001",
 		"-4 route replace unreachable default metric 4278198272 table 1001",
@@ -149,6 +154,61 @@ func TestBindExisting(t *testing.T) {
 		if _, err := Bind(context.Background(), f, network()); !errors.Is(err, ErrConfig) {
 			t.Errorf("%s: %v", name, err)
 		}
+	}
+}
+
+// A VRF a killed gateway left (marked, holding nothing but marked
+// sub-interfaces) is removed and made again, whatever its table, and
+// removed at the end; one that holds an unmarked device, as a running
+// gateway's VRF holds its TUN, or carries no mark, is used as found (R373).
+func TestBindVRFLeftover(t *testing.T) {
+	own := "9: blue: <NOARP,MASTER,UP,LOWER_UP> mtu 65575 qdisc noqueue state UP mode DEFAULT group default qlen 1000\n" +
+		"    link/ether e2:7b:c7:e8:fd:61 brd ff:ff:ff:ff:ff:ff promiscuity 0\n" +
+		"    vrf table 1002 addrgenmode eui64 numtxqueues 1\n    alias bgw-site:vrf\n"
+	sub := "7: eth1.100@eth1: <BROADCAST,MULTICAST> mtu 1500 qdisc noop master blue state DOWN\\    link/ether 6a:dc:b0:ed:5b:0e brd ff:ff:ff:ff:ff:ff\\    alias bgw-site:eth1.100\n"
+	tun := "8: bgwblue: <POINTOPOINT,MULTICAST,NOARP> mtu 1500 qdisc noop master blue state DOWN\\    link/none \n"
+	f := &fake{exists: map[string]string{"blue": own, "master blue": sub}}
+	b, err := Bind(context.Background(), f, network())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if all := strings.Join(f.calls, "\n"); !strings.HasPrefix(all, "link del dev blue\nlink add blue type vrf table 1001\nlink set dev blue alias bgw-site:vrf\n") {
+		t.Fatalf("the leftover VRF was not made again:\n%s", all)
+	}
+	f.calls = nil
+	_ = b.Close(context.Background())
+	if all := strings.Join(f.calls, "\n"); !strings.HasSuffix(all, "link del dev blue") {
+		t.Fatalf("the VRF made again was not removed at the end:\n%s", all)
+	}
+	for name, ex := range map[string]map[string]string{
+		"holds a TUN":  {"blue": strings.Replace(own, "1002", "1001", 1), "master blue": sub + tun},
+		"no mark":      {"blue": strings.Replace(strings.Replace(own, "1002", "1001", 1), "alias bgw-site:vrf", "", 1)},
+		"another name": {"blue": strings.Replace(strings.Replace(own, "9: blue:", "9: green:", 1), "1002", "1001", 1)},
+	} {
+		f = &fake{exists: ex}
+		b, err := Bind(context.Background(), f, network())
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		for _, c := range f.calls {
+			if strings.HasPrefix(c, "link del dev blue") || strings.HasPrefix(c, "link add blue") {
+				t.Fatalf("%s: the VRF was touched: %s", name, c)
+			}
+		}
+		f.calls = nil
+		_ = b.Close(context.Background())
+		if slices.Contains(f.calls, "link del dev blue") {
+			t.Fatalf("%s: a VRF found was removed at the end", name)
+		}
+	}
+	// A marked VRF of another table that a running gateway holds is not
+	// taken: it is refused, as any VRF of another table.
+	f = &fake{exists: map[string]string{"blue": own, "master blue": tun}}
+	if _, err := Bind(context.Background(), f, network()); !errors.Is(err, ErrConfig) {
+		t.Fatalf("a running gateway's VRF of another table: %v", err)
+	}
+	if slices.Contains(f.calls, "link del dev blue") {
+		t.Fatal("a running gateway's VRF was removed")
 	}
 }
 
