@@ -5,7 +5,11 @@ one routing domain on the host (a Linux VRF), reads the site's packets from
 it, and sends them in batches: to the gateway that holds a route for the
 destination, over a sealed link ([link.md](link.md)), or to the network's
 topic when no gateway does. What arrives is checked the same way on either
-path, and a stamp is taken once across both.
+path, and a stamp is taken once across both. The records it reads and the
+checks it runs on them are specified in
+[BRC-288](https://github.com/lightwebinc/bsv-internet/blob/main/docs/brc-288-virtual-networks.md);
+the batches and forwarding in
+[BRC-286](https://github.com/lightwebinc/bsv-internet/blob/main/docs/brc-286-ip-over-beef.md).
 
 It is a lab feature, like the link it is built on: homes are funded on a
 regtest chain you run, and the formats may still change before anything is
@@ -62,31 +66,31 @@ What each network has for itself:
 
 | Resource | Bound today | Where |
 |---|---|---|
-| Home, wallet and stamps | one home a network, refused when two networks name one; stamps are handed out under the home's own lock, and a reservation of 32 is written ahead | `cmd/bgw-site/main.go:558`, `internal/realtree/stamps.go:156` |
-| Verifier and record of stamps used | one a network, with one lock a network; about 150 bytes a stamp taken in memory, forgotten at start by `max_age` | `cmd/bgw-site/main.go:1515-1516`, `:1478-1481`, `internal/fabric/fabric.go:201-205` |
-| Forwarding table and links | one table a network, swapped whole; read on the packet path with no lock | `internal/site/site.go:2209` |
-| Packets queued to send | `bounds.queue` (1,024) for each gateway the network has a link with, and as many for the topic; one more is dropped | `internal/site/site.go:734`, `:726`, `:2274-2278` |
-| Send loops | one goroutine a link and one for the topic; each mints one stamp a batch, one batch at a time | `internal/site/site.go:1857`, `:1894` |
-| Stamps spent | `bounds.stamps_per_second`, on batches, offers, probes, and handovers together; none by default | `internal/site/bounds.go:183`, `:138` |
-| Streams awaited at `link.listen` | 16, and 2 from one source | `internal/site/site.go:1353-1355` |
-| Openings checked at once | 4, with 64 more waiting up to 2 s; the rest are ended unchecked | `internal/site/site.go:1554-1560` |
-| Batches and records checked at once | `bounds.checks` (4), over the carriers that arrive on the network's links, its topic batches and its control records. Each is checked where it is read: on its link's one read loop, on its delivery connection's goroutine, or on the network's one worker for the shared listener | `internal/site/bounds.go:207`, `internal/link/link.go:1616-1620`, `internal/site/site.go:2051` |
-| Connections at the network's own `plane.deliver` | `plane.max_connections` (256), a quarter from one source | `internal/site/lane.go:48` |
-| Delivery records handed over by the shared listener | `bounds.deliver_queue` (64) topic batches and as many control records wait to be checked; one more is dropped | `internal/site/lane.go:194-198`, `internal/site/bounds.go:229` |
-| Sheets held | 4,096 for the topic, the oldest out first, and 4,096 refused ones remembered; on each link 64 of the peer's, 64 of its own and 64 carriers parked for a sheet | `internal/fabric/fabric.go:122`, `:334`, `internal/link/link.go:39-50` |
-| Topic keys of other senders | 8 a sender | `internal/site/sealed.go:30` |
-| Records, their hosts, the group | 8,192 record names, 16 hosts; each has its own files under `state` | `internal/records/records.go:67-71` |
-| Links | one for each gateway the table names. No bound of its own: the table is as large as the tenant's records make it. A link is one connection, a queue, a send loop and a read loop | `internal/site/site.go:734` |
+| Home, wallet and stamps | one home a network, refused when two networks name one; stamps are handed out under the home's own lock, and a reservation of 32 is written ahead | `cmd/bgw-site/main.go`, `internal/realtree/stamps.go` |
+| Verifier and record of stamps used | one a network, with one lock a network; about 150 bytes a stamp taken in memory, forgotten at start by `max_age` | `cmd/bgw-site/main.go`, `internal/fabric/fabric.go` |
+| Forwarding table and links | one table a network, swapped whole; read on the packet path with no lock | `internal/site/site.go` |
+| Packets queued to send | `bounds.queue` (1,024) for each gateway the network has a link with, and as many for the topic; one more is dropped | `internal/site/site.go` |
+| Send loops | one goroutine a link and one for the topic; each mints one stamp a batch, one batch at a time | `internal/site/site.go` |
+| Stamps spent | `bounds.stamps_per_second`, on batches, offers, probes, and handovers together; none by default | `internal/site/bounds.go` |
+| Streams awaited at `link.listen` | 16, and 2 from one source | `internal/site/site.go` |
+| Openings checked at once | 4, with 64 more waiting up to 2 s; the rest are ended unchecked | `internal/site/site.go` |
+| Batches and records checked at once | `bounds.checks` (4), over the carriers that arrive on the network's links, its topic batches and its control records. Each is checked where it is read: on its link's one read loop, on its delivery connection's goroutine, or on the network's one worker for the shared listener | `internal/site/bounds.go`, `internal/link/link.go`, `internal/site/site.go` |
+| Connections at the network's own `plane.deliver` | `plane.max_connections` (256), a quarter from one source | `internal/site/lane.go` |
+| Delivery records handed over by the shared listener | `bounds.deliver_queue` (64) topic batches and as many control records wait to be checked; one more is dropped | `internal/site/lane.go`, `internal/site/bounds.go` |
+| Sheets held | 4,096 for the topic, the oldest out first, and 4,096 refused ones remembered; on each link 64 of the peer's, 64 of its own and 64 carriers parked for a sheet | `internal/fabric/fabric.go`, `internal/link/link.go` |
+| Topic keys of other senders | 8 a sender | `internal/site/sealed.go` |
+| Records, their hosts, the group | 8,192 record names, 16 hosts; each has its own files under `state` | `internal/records/records.go` |
+| Links | one for each gateway the table names. No bound of its own: the table is as large as the tenant's records make it. A link is one connection, a queue, a send loop and a read loop | `internal/site/site.go` |
 | VRF, table, device, routes | one each a network; the routes are set again every 10 s | `internal/attach` |
-| Counters and usage leaves | the counters are the network's own; a leaf is named by the network, the sender and the receiver | `internal/site/counters.go:39`, `internal/flowtap/flowtap.go:100` |
+| Counters and usage leaves | the counters are the network's own; a leaf is named by the network, the sender and the receiver | `internal/site/counters.go`, `internal/flowtap/flowtap.go` |
 
 What the networks of a gateway share:
 
 | Resource | Bound today | Between tenants | Where |
 |---|---|---|---|
-| The shared `plane.deliver` | `plane.max_connections` (256) connections, a quarter from one source; one read loop a connection | the read loop hands a record to its network's line and reads on: it checks nothing and waits for no network. Making room closes the connection that has been silent longest, whoever it serves | `internal/site/lane.go:154-160`, `:48` |
-| Headers | a file read at start, or one header daemon on this host asked over loopback: 5 s a question, and the roots of 10,000 heights kept for 10 minutes | asked once a sheet, never for a packet. When the kept roots are full they are all dropped: a tenant that shows sheets at 10,000 heights makes the next sheet of every tenant cost one more question | `internal/chain/chain.go:91`, bcommon `headers/chaintracker.go` (`rootCacheMax`) |
-| Link meter | 2,048 directed links for all networks together; one lock | the lock is taken once a batch, each way, by every network: the one lock on the packet path that networks share. The 2,048 places are first come, first served | `internal/flowtap/flowtap.go:78`, `:334` |
+| The shared `plane.deliver` | `plane.max_connections` (256) connections, a quarter from one source; one read loop a connection | the read loop hands a record to its network's line and reads on: it checks nothing and waits for no network. Making room closes the connection that has been silent longest, whoever it serves | `internal/site/lane.go` |
+| Headers | a file read at start, or one header daemon on this host asked over loopback: 5 s a question, and the roots of 10,000 heights kept for 10 minutes | asked once a sheet, never for a packet. When the kept roots are full they are all dropped: a tenant that shows sheets at 10,000 heights makes the next sheet of every tenant cost one more question | `internal/chain/chain.go`, bcommon `headers/chaintracker.go` (`rootCacheMax`) |
+| Link meter | 2,048 directed links for all networks together; one lock | the lock is taken once a batch, each way, by every network: the one lock on the packet path that networks share. The 2,048 places are first come, first served | `internal/flowtap/flowtap.go` |
 | Interest | one announcer, two topics a network | none | `internal/announce` |
 | Log and metrics | one stderr, one metrics listener | a line is written when a link or a record changes, never for a packet | `cmd/bgw-site/metrics.go` |
 | CPU, memory, disk, descriptors | the process's and the host's | no share is set per network; see the table below | |
@@ -150,15 +154,15 @@ What one tenant can do to another through what they share:
 
 | Point | State | Where |
 |---|---|---|
-| A network that checks slowly on the shared `plane.deliver` (a new sheet may wait up to 5 s for the header source) | holds up no other network: the read loop hands a record to its network's line and reads on, and each network has one worker that checks its own records in order | `internal/site/lane.go:154-160`, `internal/site/bounds.go:229` |
-| A network with no stamp to be had | stops at once, whichever of its loops found out, and alone | `internal/site/site.go:1071-1076` |
-| One tenant's sheets | never push out another's: no sheet is held for more than one network | `internal/fabric/fabric.go:307-321` |
-| Making room at the shared `plane.deliver` | open. The connection that has been silent longest is closed, and a source holds a quarter of the places: one tenant's senders, from enough addresses, can have another tenant's quiet connection closed. The sender opens a new one; a record written into the closed one is lost. A connection belongs to no tenant until its records are read | `internal/site/lane.go:56-72` |
-| The link meter's 2,048 directed links | open. They are for all networks together, with no share a network: a tenant whose records name many gateways can take them all, and another tenant's next new link is then not made (`link_errors`) | `internal/flowtap/flowtap.go:299` |
-| The link meter's lock | open. It is taken once a batch by every network. No profile shows a wait on it ([measurements.md](measurements.md) section 20.5, one network sending); it is to be read again with several tenants under load | `internal/flowtap/flowtap.go:334` |
-| A network's links | open. A network has as many as its table names, each with a queue, a send loop and a connection: `bounds.queue` is for each link, so a tenant's queued packets grow with its links, and nothing bounds the links but the 8,192 record names | `internal/site/site.go:734` |
+| A network that checks slowly on the shared `plane.deliver` (a new sheet may wait up to 5 s for the header source) | holds up no other network: the read loop hands a record to its network's line and reads on, and each network has one worker that checks its own records in order | `internal/site/lane.go`, `internal/site/bounds.go` |
+| A network with no stamp to be had | stops at once, whichever of its loops found out, and alone | `internal/site/site.go` |
+| One tenant's sheets | never push out another's: no sheet is held for more than one network | `internal/fabric/fabric.go` |
+| Making room at the shared `plane.deliver` | open. The connection that has been silent longest is closed, and a source holds a quarter of the places: one tenant's senders, from enough addresses, can have another tenant's quiet connection closed. The sender opens a new one; a record written into the closed one is lost. A connection belongs to no tenant until its records are read | `internal/site/lane.go` |
+| The link meter's 2,048 directed links | open. They are for all networks together, with no share a network: a tenant whose records name many gateways can take them all, and another tenant's next new link is then not made (`link_errors`) | `internal/flowtap/flowtap.go` |
+| The link meter's lock | open. It is taken once a batch by every network. No profile shows a wait on it ([measurements.md](measurements.md) section 20.5, one network sending); it is to be read again with several tenants under load | `internal/flowtap/flowtap.go` |
+| A network's links | open. A network has as many as its table names, each with a queue, a send loop and a connection: `bounds.queue` is for each link, so a tenant's queued packets grow with its links, and nothing bounds the links but the 8,192 record names | `internal/site/site.go` |
 | The header roots kept | open, and small. They are dropped whole when 10,000 heights are held, which costs every tenant one more question to this host's header daemon for each sheet height | bcommon `headers/chaintracker.go` (`rootCacheMax`) |
-| A sheet's own check on a link (its Merkle proof and one question to the headers) | open. It is not held to `bounds.checks`: a link has one in flight, and a sheet is checked once | `internal/link/link.go:1539` |
+| A sheet's own check on a link (its Merkle proof and one question to the headers) | open. It is not held to `bounds.checks`: a link has one in flight, and a sheet is checked once | `internal/link/link.go` |
 | CPU, memory, descriptors and disk | open. No share is set a network: each is held down only through the bounds above | |
 
 ### One tenant fails alone
@@ -259,7 +263,7 @@ gateway refuses at start every number in this table:
 
 | Numbers | Whose |
 |---|---|
-| 0 to 4 | the kernel's (unspec, redirect, kernel, boot, static) |
+| 1 to 4 | the kernel's (redirect, kernel, boot, static). 0 (unspec) cannot be asked for: a `route_protocol` of 0 is one not set, and the gateway uses 201 |
 | 8 to 18, 42, 84, 99 | named by iproute2 and the Linux headers: gated, ra, mrt, zebra, bird, dnrouted, xorp, ntk, dhcp, mrouted, keepalived, babel, ovn, openr |
 | 186 to 198 | FRR's daemons: bgp, isis, ospf, rip, ripng, nhrp, eigrp, ldp, sharp, pbr, static, openfabric, srte |
 
@@ -531,7 +535,7 @@ gateways whose routers drop "packet too big" (`TestNetnsPathMTU`, in CI).
 Without the clamp no link formed; with it the link formed in under a second
 ([measurements.md](measurements.md), section 26), and the topic's batches
 crossed on `plane.copies` as well: without the plane's clamp they did not
-(the lab's 0 of 200 on TCP 9171, R371).
+(the lab's 0 of 200 on TCP 9171).
 
 ### A new sheet on a link
 
@@ -718,7 +722,7 @@ from the file's own directory.
 | `interest.deliver_to` | none | where the hop above should send each topic's delivery records, as it reaches this gateway: the address and port of `plane.deliver`. The gateway warns at start and at `-check` when it names a place where no `plane.deliver` listens (another port, or another address than a listener bound to one address); it does not refuse, since the address may be mapped on the way |
 | `interest.lifetime` | the hop's own | the lifetime asked for, up to `24h` |
 | `meter.ring` | `256` | period records the meter holds, 1 to 65,536 |
-| `evidence` | none | the RPKI validators every network on records asks about a grant by evidence kind 2: `routinator` with `routinator_tals` (and `routinator_cache`, `routinator_args`), `rpki_client` with `rpki_client_tals` (and `rpki_client_cache`, `rpki_client_args`), `work_dir`, `timeout` (default `30s`), `ttl` (default `10m`: how long an acceptance is used before the validators are asked again), `grace` (default `60s`: how long an acceptance stands past its TTL while the validators do not answer). With none, every grant by kind 2 or 3 gives nothing and its routes are refused; the start says so on stderr, and it warns too when one validator is named ([Evidence kinds 2 and 3](#evidence-kinds-2-and-3)) |
+| `evidence` | none | the RPKI validators every network on records asks about a grant by evidence kind 2: `routinator` with `routinator_tals` (and `routinator_cache`, `routinator_args`), `rpki_client` with `rpki_client_tals` (and `rpki_client_cache`, `rpki_client_args`), `work_dir`, `timeout` (default `30s`), `ttl` (default `5m`: how long an acceptance is used before the validators are asked again), `grace` (default `60s`: how long an acceptance stands past its TTL while the validators do not answer). With none, every grant by kind 2 or 3 gives nothing and its routes are refused; the start says so on stderr, and it warns too when one validator is named ([Evidence kinds 2 and 3](#evidence-kinds-2-and-3)) |
 
 Each network:
 
@@ -956,7 +960,7 @@ Signed Checklist. The gateway checks it through bvpc `evidence`, the one
 check an overlay host runs too, with the validators the `evidence` block
 names: Routinator and rpki-client on this host, against their own trust
 anchors, every one of them accepting. One checker serves every network of
-the gateway, with one verdict cache (an accepted verdict kept up to 10
+the gateway, with one verdict cache (an accepted verdict kept up to 5
 minutes, a refusal 1 minute). The validators' caches are kept current by
 something else: a Routinator `update` and an rpki-client sync on a timer.
 
@@ -974,14 +978,14 @@ routes wait.
 
 | Answer kept | Used until |
 |---|---|
-| accepted | 10 minutes after the validators made it, even when the checker's own cache answered for them: a verdict 10 minutes old is never taken from that cache |
+| accepted | 5 minutes after the validators made it (`evidence.ttl`), even when the checker's own cache answered for them: a verdict 5 minutes old is never taken from that cache |
 | refused | 1 minute, then asked again |
 | validator did not answer, no acceptance standing | 5 s, then asked again |
-| validator did not answer, an acceptance standing | the acceptance stands for a grace past its 10 minutes (`evidence.grace`, default 60 s), asked again every 5 s. Past 10 minutes plus the grace with no fresh acceptance, the grant is refused: it fails closed |
+| validator did not answer, an acceptance standing | the acceptance stands for a grace past its 5 minutes (`evidence.grace`, default 60 s), asked again every 5 s. Past 5 minutes plus the grace with no fresh acceptance, the grant is refused: it fails closed |
 
 When an answer runs out the grant is asked again and a new table is built
 from what it says, with no record changed. A revoked certificate takes the
-member's prefixes out within 10 minutes of the acceptance it revokes (plus
+member's prefixes out within 5 minutes of the acceptance it revokes (plus
 the grace, when the validators do not answer). A hung validator holds up
 only the asking: the table, peering, polls and expiry go on.
 
@@ -1555,7 +1559,7 @@ space, that no grant in force holds and no peering imports. Only those
 addresses use the default route. An address inside the space never does,
 held by a grant or not: a member whose grant ends, is withdrawn or fails
 its evidence (a validator outage past the grace included) leaves an
-address with no path (`no_path`), never one for the border. A network
+address with no path (`out_no_path`), never one for the border. A network
 whose record declares no space has no Internet border: no gateway
 installs `::/0`, and the border signs for no outside source.
 
@@ -1629,7 +1633,7 @@ One JSON line per network. Each counter is one cause.
 | `topic_own_site` | a batch on the topic that names a gateway of this gateway's own site as its signer: dropped before anything is checked, its stamp not recorded. Also part of `topic_refused_not_allowed` |
 | `route_errors` | the table could not be set |
 | `panics` | faults in the gateway's own code while it worked for this network: the network stopped, and the log says where |
-| `records_refused_host_<reason>`, `records_refused_topic_<reason>`, `records_refused_disk_<reason>` | a record refused, by where it came from and why. The reasons are the check's own: `lower_sequence`, `different_record`, `bad_signature`, `wrong_signer`, `not_owner`, `no_authority`, `no_peering`, `other_network`, `signer_mismatch`, `unknown_kind`, `form`, `invalid_field`, `unavailable`, and `stamp_<reason>` for a stamp the verifier refuses. A host that is behind another shows as `records_refused_host_lower_sequence` |
+| `records_refused_host_<reason>`, `records_refused_topic_<reason>`, `records_refused_disk_<reason>` | a record refused, by where it came from and why. The reasons are the check's own: `lower_sequence`, `different_record`, `bad_signature`, `wrong_signer`, `not_owner`, `no_authority`, `no_peering`, `other_network`, `signer_mismatch`, `unknown_kind`, `form`, `invalid_field`, `unavailable`, `wrong_site`, `not_exported`, `evidence_rsc`, and `stamp_<reason>` for a stamp the verifier refuses; and the gateway's own: `error` (the check gave no verdict), `full` (a new name past the 8,192 held), `other` (a reason this build does not know). A host that is behind another shows as `records_refused_host_lower_sequence` |
 | `records_conflicts` | two different records under one name and one sequence |
 | `records_host_errors`, `records_disk_errors` | a host that did not answer, or not to the end; a try to write a floor or a record that failed (each new try counts) |
 | `link_errors` | a link a new table named that could not be made |
@@ -1709,13 +1713,13 @@ whose evidence the checker refused: they give nothing.
 | A station holds 1,024 sheets, and at most 64 MiB of them, of each neighbor's bringing | a neighbor pushes out only its own. A station's neighbors are fixed at start, so its shelves and queues are bounded by their number; an origin whose sheet was pushed out sends it again on its next stream; a carrier before its sheet is refused (`transit_refused_sheet`) |
 | A transit station has no network | its counters are one JSON line, `transit_*` and `hop_*`; it meters and is paid only with `meter` and `funded`, each neighbor paying the station ([Transit paid](#transit-paid)); settlement between neighbors is not built |
 | A link past the meter's bound is not made | with `meter.listen`, a gateway a new table names gets no link when the meter already holds its most (`link_errors`) |
-| A network that cannot be attached at start ends the gateway | only files that do not check are skipped; a device, VRF or listener that cannot be opened is an error for the whole start |
+| A network that cannot be opened at start is skipped | as one whose files do not check: the others start, and it starts again only with the gateway, on a restart. When no network at all can be opened the gateway exits ([When the static file ends](#when-the-static-file-ends)) |
 | Topic traffic does not cross a border | only unicast crosses between peered networks; a group stays in its network |
 | Nothing is translated at a border | two networks whose prefixes clash do not peer ([Clashing prefixes](#clashing-prefixes)) |
 | A network on a static file does not peer | a peering needs the records |
 | A member gateway learns of the peer's record from hosts only | it asks every `records.every`; only the border gateway hears both control topics. Until it has asked, a member may still send toward a border that already refuses |
 | A network that stopped alone stays down | it starts again only with the gateway, on a restart |
-| The bounds of a shared gateway are not measured yet | `bounds.checks` and `bounds.deliver_queue` take the numbers openings are held to, and `bounds.stamps_per_second` is off until set: the run with one tenant past its bounds beside another's steady stream is still to be made ([A shared gateway](#the-bounds)) |
+| The bounds of a shared gateway are not measured yet | `bounds.checks` and `bounds.deliver_queue` take the numbers openings are held to, and `bounds.stamps_per_second` is off until set: the one run with a tenant past its stamp bound beside another's steady stream ([measurements.md](measurements.md) section 23.5) sets no default ([A shared gateway](#the-bounds)) |
 | A network's links are not bounded | a tenant's table has as many gateways as its records name, and each link has its own queue, send loop and connection; the meter's 2,048 directed links are shared by all networks, first come, first served ([A shared gateway](#between-tenants)) |
 | The shared `plane.deliver` makes room without regard to tenant | the connection that has been silent longest is closed, whoever's records it brought |
 | CPU, memory, descriptors and disk are not shared out by network | a network is held down only by its bounds |
@@ -1745,4 +1749,4 @@ whose evidence the checker refused: they give nothing.
 | A stranger can hold a place at `link.listen` for 10 s | as on the link: nothing is spent on a stream until its first offer verifies |
 | A headers file is read once at start | as on the link; `header_source` follows the chain |
 | The gateway runs `ip` | it needs the rights to make devices, VRFs and routes |
-| One send loop a peer link | a link carries 62 to 69 Mbit/s of TCP on the lab hosts, in 8-packet batches; the loop mints a stamp for each batch and writes a reservation of stamps to disk every 16, and a stream past that rate fills the link's queue (`bounds.queue`, 1,024 packets) and loses what does not fit (`out_queue_full`). More streams to the same peer carry no more ([measurements.md](measurements.md), section 20) |
+| One send loop a peer link | a link carries 62 to 69 Mbit/s of TCP on the lab hosts, in 8-packet batches; the loop mints a stamp for each batch and writes a reservation of stamps to disk every 32, and a stream past that rate fills the link's queue (`bounds.queue`, 1,024 packets) and loses what does not fit (`out_queue_full`). More streams to the same peer carry no more ([measurements.md](measurements.md), section 20) |
