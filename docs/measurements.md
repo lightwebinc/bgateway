@@ -2317,7 +2317,7 @@ set, which had 15 retransmissions more.
   read loop, at 0.93 to 0.95 of a core, is the limit. At 8 packets the
   rate nearly doubled, and the send loop is on CPU all the time, nearly
   nine tenths of it in the mint.
-- A crash now loses up to 63 stamps where it lost up to 15 (a clean end
+- A crash now loses up to 64 stamps where it lost up to 15 (a clean end
   gives them back); a stamp is still never used twice (`TestStampsAhead`
   checks the file on disk at every stamp handed out).
 
