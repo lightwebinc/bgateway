@@ -21,6 +21,7 @@ import (
 	"github.com/lightwebinc/bgateway/internal/flowtap"
 	"github.com/lightwebinc/bgateway/internal/fwd"
 	"github.com/lightwebinc/bgateway/internal/link"
+	"github.com/lightwebinc/bgateway/internal/linksock"
 	"github.com/lightwebinc/bgateway/internal/policy"
 	"github.com/lightwebinc/bgateway/internal/realtree"
 	"github.com/lightwebinc/bgateway/internal/site"
@@ -57,6 +58,7 @@ type stationConfig struct {
 	Period     dur               `json:"period"`
 	Retry      dur               `json:"retry"`
 	Probe      dur               `json:"probe"`
+	MSS        *int              `json:"mss"`
 	// Meter meters each directed link the station carries on, per network
 	// (flow5-v1 leaves on a loopback tap, read by the bflow station).
 	Meter *stationMeter `json:"meter"`
@@ -165,6 +167,8 @@ func (s *stationConfig) check(abs func(*string)) error {
 		return errors.New(`"transit": "retry" must be at least 1s: every stream costs a stamp`)
 	case time.Duration(s.Probe) != 0 && (time.Duration(s.Probe) < link.MinProbe || time.Duration(s.Probe) > link.MaxProbe):
 		return fmt.Errorf(`"transit": "probe" must be %s to %s`, link.MinProbe, link.MaxProbe)
+	case !mssOK(s.MSS):
+		return fmt.Errorf(`"transit": "mss" is 0 (none) or %d to %d`, linksock.MinMSS, linksock.MaxMSS)
 	}
 	if _, err := netip.ParseAddrPort(s.Listen); err != nil {
 		return fmt.Errorf(`"transit": "listen": %w`, err)
@@ -361,12 +365,12 @@ func serveStation(ctx context.Context, c *config, check bool, stats time.Duratio
 	}
 	st, err := transit.NewStation(transit.StationConfig{
 		Links: transit.Config{Wallet: h.Wallet(), Originator: realtree.Originator, Identity: id, Verifier: verifier(hopSeen), Stamps: stamps,
-			Period: time.Duration(s.Period), Retry: time.Duration(s.Retry), Probe: time.Duration(s.Probe), Logf: logf},
+			Period: time.Duration(s.Period), Retry: time.Duration(s.Retry), Probe: time.Duration(s.Probe), MSS: mssOf(s.MSS), Logf: logf},
 		Origin: verifier(originSeen), Neighbors: ns, Door: pay.door, Meter: pay.tap})
 	if err != nil {
 		return err
 	}
-	ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", s.Listen)
+	ln, err := (&net.ListenConfig{Control: linksock.Control(linksock.Size(mssOf(s.MSS)))}).Listen(ctx, "tcp", s.Listen)
 	if err != nil {
 		return fmt.Errorf(`"transit": "listen": %w`, err)
 	}
