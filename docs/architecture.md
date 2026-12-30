@@ -7,7 +7,7 @@ whose consumer elected the topic; each router checks the batch and emits
 its inner packets. A router keeps one piece of state across a restart: the
 record of stamps used. Everything else it holds is a bounded cache.
 
-bgateway is private and experimental. Its sheets are minted on a regtest
+bgateway is an experimental research prototype. Its sheets are minted on a regtest
 chain you run; it has no mainnet or testnet path for packets
 ([Supported networks](#supported-networks)). The site gateway, the link
 and transit have pages of their own ([site.md](site.md), [link.md](link.md)).

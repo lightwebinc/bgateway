@@ -200,7 +200,7 @@ type Config struct {
 	Topic string
 	// Certified, an option and off by default, asks more of a source a
 	// gateway signs for under its own grant: it must be an address that
-	// gateway has shown a certificate for (document C) on its link with
+	// gateway has shown a certificate for, on its link with
 	// this one, checked under CertParams (its Chain is then required) by
 	// the link's own check. A packet whose source is not is refused and
 	// counted (in_not_certified). Sources a border carries for others are

@@ -1594,9 +1594,9 @@ The ratios stand; the absolute rates are this host on this day.
 
 **What is left in a version 2 check** is two signature checks, the script
 engine, one parse of each key, and decoding. The script engine stays the
-judge of every stamp spend (ruled 2026-12-22), so no further large step is
+judge of every stamp spend, so no further large step is
 known. Whether 2.6 to 5.8 times version 1 is low enough to retire version
-1 is the owner's decision; the gateway also needs a bcommon tag that
+1 is not decided here; the gateway also needs a bcommon tag that
 carries the two changes first.
 
 ## 16. The fabric path on record version 2, on the lab chain (2026-12-22)
@@ -2607,7 +2607,7 @@ Findings:
   (the first run of this section). bflow now holds an escalated stop until
   a commitment above the one held at the escalation.
 - The test's ping checks count requests answered by a deadline, not what
-  `ping -c` alone reports (R374). With `-c` alone, once one reply has come
+  `ping -c` alone reports. With `-c` alone, once one reply has come
   ping exits twice the largest round trip so far after its last request,
   whatever `-W` says. On a loaded host the last replies came later than
   that, and runs failed with 37 of 40 while every gateway counter showed
@@ -2617,7 +2617,7 @@ Findings:
 
 ## 25. The cost of a batch at a transit station, against a direct link (2026-12-25)
 
-The measurement that forwarding with proof (#78) left. Gateways a and b on one underlay bridge, on one development host in
+The measurement that forwarding with proof left. Gateways a and b on one underlay bridge, on one development host in
 network namespaces (`TestNetnsTransitCost`, `BGW_NETNS=1 BGW_COST=1`;
 `BGW_COST_RATE`, `BGW_COST_SECONDS`, `BGW_COST_SIZE` set the load,
 `BGW_MEASURE_OUT` keeps the tables). The same load twice: first over a

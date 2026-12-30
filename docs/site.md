@@ -531,7 +531,7 @@ gateways whose routers drop "packet too big" (`TestNetnsPathMTU`, in CI).
 Without the clamp no link formed; with it the link formed in under a second
 ([measurements.md](measurements.md), section 26), and the topic's batches
 crossed on `plane.copies` as well: without the plane's clamp they did not
-(the lab's 0 of 200 on TCP 9171, R371).
+(the lab's 0 of 200 on TCP 9171).
 
 ### A new sheet on a link
 

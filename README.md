@@ -9,8 +9,8 @@ a stamp of a mined sheet. Whoever receives a batch checks it from block
 headers before a packet leaves.
 
 > [!WARNING]
-> **Private and experimental.** This repository is private, and nothing in
-> it is frozen: every record, carrier and file may change before it is first
+> **Experimental research prototype.** Nothing in this repository is
+> frozen: every record, carrier and file may change before it is first
 > committed on chain. Sheets of stamps are minted only on a regtest chain
 > you run; the benchmark and the tests use a synthetic chain built in
 > process. It has been run on lab hosts on a lab regtest chain, through a

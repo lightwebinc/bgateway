@@ -300,8 +300,7 @@ smaller than the rule's own `throttle` in each field: a funded publisher is
 never cut off by an outage alone. A publisher the last fresh feed dropped
 (listed `dropped`, or unlisted under `unknown: dropped`) stays dropped:
 staleness only prevents new stops and throttles, it never lifts a stop,
-which holds until a fresh feed shows the publisher funded (ruled
-2026-12-23). A held feed
+which holds until a fresh feed shows the publisher funded. A held feed
 that is more than one second ahead of the router's clock (the clock stepped
 back) counts as stale, and an older genuine feed is then accepted, so no
 single document can pin the state. Before the first feed arrives every

@@ -210,7 +210,7 @@ type network struct {
 	// Certified, an option off by default, makes the gateway take the
 	// certificates its members show on their links and refuse a packet from
 	// a source a member signs for under its own grant and has shown no
-	// certificate for (document C; counted as in_not_certified). Certs are
+	// certificate for (counted as in_not_certified). Certs are
 	// this gateway's own certificates, shown to every peer; LabBits checks
 	// certificates under the lab work rule (lab only; 0 is the real rule).
 	Certified    bool     `json:"certified"`

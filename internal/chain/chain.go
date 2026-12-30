@@ -224,7 +224,7 @@ func (s *Source) HashAt(ctx context.Context, height uint32) (chainhash.Hash, err
 	return h.Hash, nil
 }
 
-// CertHeaders is h as a certificate checker's header source (document C):
+// CertHeaders is h as a certificate checker's header source:
 // a headers file serves its whole headers; the header daemon serves them
 // when it carries header fields, and a native source, which carries none,
 // is ErrConfig.

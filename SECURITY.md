@@ -1,7 +1,7 @@
 # Security
 
-This repository is private. Report a vulnerability privately to its
-maintainers through GitHub: the repository's **Security** tab, **Advisories**,
+Report a vulnerability privately to the maintainers through GitHub's
+private vulnerability reporting: the repository's **Security** tab, **Advisories**,
 **New draft security advisory**. Do not open an issue or pull request for it.
 
 Direct link: https://github.com/lightwebinc/bgateway/security/advisories/new

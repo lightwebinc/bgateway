@@ -95,7 +95,7 @@ func transitPaidInner(t *testing.T) {
 	l.sh("ip", "link", "set", "lo", "up")
 	// Before the cleanup that stops the processes: cleanups run last
 	// first, so the processes are gone before the fixture's directory is
-	// removed (R374).
+	// removed.
 	x := newFixture(t)
 	const ga, gb, gc, gt = "bgwpa", "bgwpb", "bgwpc", "bgwpt"
 	all := []string{ga, gb, gc, gt}
@@ -260,7 +260,7 @@ func transitPaidInner(t *testing.T) {
 	})
 	st := func() map[string]float64 { return lastOf(pT.err.String(), "transit", tTopic) }
 	// ping sends n echo requests 50 ms apart and counts the requests among
-	// them that were answered (R374). With -c alone, once a reply has come
+	// them that were answered. With -c alone, once a reply has come
 	// ping exits twice the largest round trip so far after its last request,
 	// whatever -W says: on a loaded host the last replies through three
 	// gateways come later than that, and ping counts them lost though

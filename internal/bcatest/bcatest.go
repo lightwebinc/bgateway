@@ -1,4 +1,4 @@
-// Package bcatest makes certified-address certificates (document C) for
+// Package bcatest makes certified-address certificates for
 // tests: a registration mined in a header of a test store.
 package bcatest
 

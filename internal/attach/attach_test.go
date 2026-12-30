@@ -160,7 +160,7 @@ func TestBindExisting(t *testing.T) {
 // A VRF a killed gateway left (marked, holding nothing but marked
 // sub-interfaces) is removed and made again, whatever its table, and
 // removed at the end; one that holds an unmarked device, as a running
-// gateway's VRF holds its TUN, or carries no mark, is used as found (R373).
+// gateway's VRF holds its TUN, or carries no mark, is used as found.
 func TestBindVRFLeftover(t *testing.T) {
 	own := "9: blue: <NOARP,MASTER,UP,LOWER_UP> mtu 65575 qdisc noqueue state UP mode DEFAULT group default qlen 1000\n" +
 		"    link/ether e2:7b:c7:e8:fd:61 brd ff:ff:ff:ff:ff:ff promiscuity 0\n" +
