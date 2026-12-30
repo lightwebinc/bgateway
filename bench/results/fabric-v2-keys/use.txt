@@ -12,10 +12,10 @@ USE table, window 1000000000000 s; read S! and E! first, then U!
   Disk nvme0n1               U util peak  54%, wr peak    29 MB/s S queue peak 2.1, PSI io   4%                  E -                                    
   Disk sda                   U util peak 134%, wr peak   134 MB/s S queue peak 4.6, PSI io   4%                  E -                            U! S!   
   Disk sdb                   U util peak 127%, wr peak   130 MB/s S queue peak 4.6, PSI io   4%                  E -                            U! S!   
-  TCP [fd00:59:0:3::a]:40566 U rate ? cwnd 10 rtt 0.764/0.382     S Recv-Q max 0, Send-Q max 0;                  E retrans 0                            
-  TCP [fd00:59:0:3::a]:8725> U rate ? cwnd 10 rtt 0.208/0.104     S Recv-Q max 0, Send-Q max 0;                  E retrans 0                            
-  TCP [fd2c:7ada:58bb:10::24 U rate ? cwnd 10 rtt 0.029/0.006     S Recv-Q max 0, Send-Q max 0; busy 5ms         E retrans 0                            
-  TCP [fd2c:7ada:58bb:10::24 U rate ? cwnd 10 rtt 0.017/0.008     S Recv-Q max 0, Send-Q max 0;                  E retrans 0                            
+  TCP [2001:db8:3::a]:40566   U rate ? cwnd 10 rtt 0.764/0.382     S Recv-Q max 0, Send-Q max 0;                  E retrans 0                            
+  TCP [2001:db8:3::a]:8725>   U rate ? cwnd 10 rtt 0.208/0.104     S Recv-Q max 0, Send-Q max 0;                  E retrans 0                            
+  TCP [2001:db8:10::24       U rate ? cwnd 10 rtt 0.029/0.006     S Recv-Q max 0, Send-Q max 0; busy 5ms         E retrans 0                            
+  TCP [2001:db8:10::24       U rate ? cwnd 10 rtt 0.017/0.008     S Recv-Q max 0, Send-Q max 0;                  E retrans 0                            
 == host B (1719 s)
   CPU (all)                  U mean    0% peak    4%              S runq max 3/12 cpus, PSI cpu   0%             E -                                    
   CPU (busiest core)         U peak   11%, mean    2%             S softirq peak   1%                            E -                                    
@@ -38,8 +38,8 @@ USE table, window 1000000000000 s; read S! and E! first, then U!
   UDP sockets                U in peak 12 dgram/s                 S RcvbufErrors 0, SndbufErrors 0               E InErrors 0                           
   TCP                        U -                                  S backlog drops 0, rcvq drops 0                E retrans 67, RSTs 677               E!
   Disk nvme0n1               U util peak  20%, wr peak     7 MB/s S queue peak 0.4, PSI io  22%                  E -                               S!   
-  TCP [fd00:59:0:3::1]:50270 U rate ? cwnd 10 rtt 0.327/0.13      S Recv-Q max 0, Send-Q max 0; busy 4ms         E retrans 0                            
-  TCP [fd00:59:0:3::1]:9171> U rate ? cwnd 10 rtt 0.662/0.331     S Recv-Q max 0, Send-Q max 0;                  E retrans 0                            
+  TCP [2001:db8:3::1]:50270   U rate ? cwnd 10 rtt 0.327/0.13      S Recv-Q max 0, Send-Q max 0; busy 4ms         E retrans 0                            
+  TCP [2001:db8:3::1]:9171>   U rate ? cwnd 10 rtt 0.662/0.331     S Recv-Q max 0, Send-Q max 0;                  E retrans 0                            
 host D: no samples in the window
 == host E (1719 s)
   CPU (all)                  U mean    0% peak    5%              S runq max 4/16 cpus, PSI cpu   0%             E -                                    

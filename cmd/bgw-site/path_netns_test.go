@@ -75,7 +75,7 @@ func newPathRig(t *testing.T, narrow string, outputs, sheets int) *pathRig {
 	l.sh("mount", "-t", "tmpfs", "tmpfs", "/run")
 	l.sh("ip", "link", "set", "lo", "up")
 	// Before the cleanup that stops the processes, so they are gone before
-	// the fixture's directory is removed (R374).
+	// the fixture's directory is removed.
 	x := newFixture(t)
 	all := []string{pmGA, pmR1, pmR2, pmGB}
 	t.Cleanup(func() {
@@ -228,8 +228,8 @@ func pmtuInner(t *testing.T) {
 	t.Logf("the link formed %s after the gateways started\n%s", time.Since(began).Round(10*time.Millisecond), r.sockets())
 	l.ns(pmGA, "ping", "-6", "-c", "5", "-i", "0.2", "-W", "2", "-s", "1200", "-I", pmVRF, "2001:db8:b::10")
 
-	// The topic's batches cross the same path, on the plane's own TCP
-	// (R371): a group's datagrams of 1,100 bytes, each batch larger than
+	// The topic's batches cross the same path, on the plane's own TCP:
+	// a group's datagrams of 1,100 bytes, each batch larger than
 	// one segment, all delivered at b.
 	rx := l.help(pmGB, "mrecv", "ff15::98", "7002", "bgwmt")
 	l.until("the group's receiver", 10*time.Second, func() bool { return strings.Contains(rx.out.String(), "ready") })

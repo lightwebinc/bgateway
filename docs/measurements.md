@@ -491,8 +491,8 @@ so no point value is a result.
 
 ## 7. Against the design's cost model
 
-The design's cost model is quoted here in full, so this section stands
-alone. Its figures come from several cores. Its hashing figures are a
+The cost model the prototype was planned on ("the design" below) is
+quoted here in full, so this section stands alone. Its figures come from several cores. Its hashing figures are a
 Zen 4 core with SHA-NI: SHA-256d of a Merkle node 37.8 ns (the throughput of
 a multi-lane SHA-NI kernel, `SHA256D64_1024_SHANI`, which hashes many
 independent nodes at once) and 0.63 ns per byte streaming. Its ECDSA figures
@@ -1206,9 +1206,9 @@ verified against that chain's headers under the lab rule. The chain is a
 private test network's Teranode chain at regtest difficulty, which mines a
 block about every 30 s. Every tree in the sections above is on the
 synthetic lab chain. The tools are `bgw-pub chain` and `bgw-pub
--chain-home` ([architecture.md](architecture.md#real-chain-trees-regtest));
+-chain-home` ([architecture.md](architecture.md#the-home-and-its-sheets));
 the commands are in
-[examples.md](examples.md#funding-trees-on-a-regtest-chain-you-run).
+[examples.md](examples.md#a-home-and-a-sheet).
 
 **Funding** (coinbase: only on a regtest chain you run (development and
 tests)). A lab home (0700, outside the repository) funded itself with one
@@ -1594,15 +1594,15 @@ The ratios stand; the absolute rates are this host on this day.
 
 **What is left in a version 2 check** is two signature checks, the script
 engine, one parse of each key, and decoding. The script engine stays the
-judge of every stamp spend (ruled 2026-12-22), so no further large step is
+judge of every stamp spend, so no further large step is
 known. Whether 2.6 to 5.8 times version 1 is low enough to retire version
-1 is the owner's decision; the gateway also needs a bcommon tag that
+1 is not decided here; the gateway also needs a bcommon tag that
 carries the two changes first.
 
 ## 16. The fabric path on record version 2, on the lab chain (2026-12-22)
 
 `bgw-pub -v2` writing straight to `bgw-router -v2` (`-deliver`, no plane)
-on one host over loopback, at commit `0512d90`. One version 2 sheet of 400
+on one host over loopback. One version 2 sheet of 400
 stamps and one registration of 8 addresses were mined on the lab chain
 through the lab's broadcaster; two certificates were written (`chain
 cert`), and the router was given the first (`-cert`), whole headers
@@ -1640,7 +1640,7 @@ ingress proxy, the plane carries the batches under the topic
 `tm_bgw_fabric`, the edge's listener hands them to two consumer lanes, and
 a `bgw-router -v2` on each of two other hosts reads its lane. Each router
 host announced the topic to the edge (signed topic interest) before the
-run. Binaries at commit `1d9d915` (bcommon v0.68.0). Batches of 8 synthetic
+run. The binaries were built on bcommon v0.68.0. Batches of 8 synthetic
 packets at 1,000 packets a second; a UDP counter stood behind each router.
 
 | Case | Sent | Router A | Router B |
@@ -1679,7 +1679,7 @@ consumer for about a minute.
 
 ## 18. The site gateway between lab hosts (2026-12-23)
 
-`bgw-site` ([site.md](site.md)) at commit `8c8e7b1`, on three lab hosts,
+`bgw-site` ([site.md](site.md)) on three lab hosts,
 on the lab chain, with the topic carried by the lab's plane. The run took
 26 minutes (03:17 to 03:43 UTC). What is kept of it is in
 `bench/results/site-lab/`: the result and counter lines of each case, the
@@ -1910,7 +1910,7 @@ terms and were not measured against postage here.
 
 ## 20. The site gateway at a steady rate, and the shared delivery listener (2026-12-23)
 
-`bgw-site` at commit `1888865`, on the three lab hosts of section 18, on
+`bgw-site` on the three lab hosts of section 18, on
 the lab chain. Two cases section 18 left open: a TCP stream long enough to
 reach a steady rate, under the USE method with on-CPU and off-CPU
 profiles, and the gateway's one shared `plane.deliver` with both networks'
@@ -2091,7 +2091,7 @@ The acceptance run of channel senders: a sender prepays a router through a
 channel funded on the lab's chain, and the router slows, then stops, the
 sender when it does not pay and forwards it again when it pays. Everything
 ran on one lab host over loopback from 06:46:18 to 06:55:06 UTC, with
-bgateway at `44f5e6a` and bflow at `26b276b` (the run's build was the bflow
+bflow at `26b276b` (the run's build was the bflow
 branch of the seam test, which changes no daemon). Every transaction named
 here is on the lab chain only. The run's raw files are not kept in this
 repository; the tables below are drawn from them.
@@ -2340,7 +2340,7 @@ set, which had 15 retransmissions more.
 
 ## 23. The virtual network between lab hosts (2026-12-24)
 
-`bgw-site` at commit `1bfd08d`, on the three lab hosts of section 18, on
+`bgw-site` on the three lab hosts of section 18, on
 the lab chain, with the networks on records: two `bvpc-engine` overlay
 hosts (bvpc v0.2.0) hold each network's network record, grants and route
 records, and every gateway asks both. Six runs, each short: records and a
@@ -2607,7 +2607,7 @@ Findings:
   (the first run of this section). bflow now holds an escalated stop until
   a commitment above the one held at the escalation.
 - The test's ping checks count requests answered by a deadline, not what
-  `ping -c` alone reports (R374). With `-c` alone, once one reply has come
+  `ping -c` alone reports. With `-c` alone, once one reply has come
   ping exits twice the largest round trip so far after its last request,
   whatever `-W` says. On a loaded host the last replies came later than
   that, and runs failed with 37 of 40 while every gateway counter showed
@@ -2617,7 +2617,7 @@ Findings:
 
 ## 25. The cost of a batch at a transit station, against a direct link (2026-12-25)
 
-The measurement that forwarding with proof (#78) left. Gateways a and b on one underlay bridge, on one development host in
+The measurement that forwarding with proof left. Gateways a and b on one underlay bridge, on one development host in
 network namespaces (`TestNetnsTransitCost`, `BGW_NETNS=1 BGW_COST=1`;
 `BGW_COST_RATE`, `BGW_COST_SECONDS`, `BGW_COST_SIZE` set the load,
 `BGW_MEASURE_OUT` keeps the tables). The same load twice: first over a

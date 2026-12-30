@@ -12,7 +12,7 @@
 #
 # No ENV defaults are baked in: every command is configured by flags, so pass
 # the command and its flags as the container command. There is no ENTRYPOINT,
-# because the image carries five commands; the default command prints the
+# because the image carries six commands; the default command prints the
 # router's usage. See docs/configuration.md and docs/examples.md.
 
 # The builder runs on the build machine's own platform and cross-compiles to

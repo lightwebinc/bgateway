@@ -29,15 +29,16 @@ its peer.
 ## Frames on a link
 
 A link is a stream of frames: a 4-byte length, a kind byte, the object
-(BRC-284 section 2). A frame of a kind an end does not know is skipped
-and counted (`link_skipped`).
+([BRC-284](https://github.com/lightwebinc/bsv-internet/blob/main/docs/brc-284-beef-over-ip.md)
+section 2). A frame of a kind an end does not know is skipped and counted
+(`skipped` in `bgw-link`'s summary).
 
 | Kind | Object |
 |---|---|
 | 1 | a sheet |
 | 2 | a carrier |
 | 3 | "send me this sheet": its 32-byte txid |
-| 4, 5 | a certificate of an inner address, and "show me your certificates again" |
+| 4, 5 | a certificate of an inner address, and "show me your certificates again" ([BRC-286](https://github.com/lightwebinc/bsv-internet/blob/main/docs/brc-286-ip-over-beef.md) section 3.7) |
 | 6 | reserved for a piece of a sheet: skipped |
 | 7 | a beat: no object, no stamp. Each end writes one every `link.beat` (300 ms) once the opening is made, on a connection of the kernel's only (never on a stream through a transit station). `bgw-link` and `bgw-site` both beat by default ([site.md](site.md#several-locators-and-liveness)) |
 
@@ -220,10 +221,10 @@ kernel routes into the device, both ways.
 | A fresh offer of the peer's, made out to this end, can be shown by someone else | an offer made within the last 70 s that this end has not recorded (a stream that died before this end read it) makes this end answer: one stamp, and the stream held. Nothing sealed can be read or forged that way, and `bgw-link` has one peer and takes one stream at a time |
 | An end spends its oldest sheet first | and passes over sheets older than its own `-max-age`, taking the peer to hold the same headers and limit; with different ones the peer counts `stale` and the sender is not told |
 | The stream's TCP segments are 1,220 bytes at most, both ways (`-mss`) | so the stream crosses a path that drops ICMP "packet too big"; `-mss 0` leaves the size to path MTU discovery ([site.md](site.md#path-mtu)) |
-| A killed run loses up to 64 stamps | stamps are reserved in the home 32 at a time, the next 32 written ahead; a clean end gives the unused ones back |
+| A killed run loses at most 64 stamps | stamps are reserved in the home 32 at a time, the next 32 written ahead; a clean end gives the unused ones back |
 | The headers file is read once at start | a sheet mined later is refused as unknown until the file is extended and the gateway restarted |
 | The record of stamps used reaches the disk every 100 ms | packets are not held for it; after a crash a batch from the last 100 ms may be delivered once more |
 | No grants | a certificate proves the interface identifier, not the /64; any station the peer key names may use any subnet of the network. One end of the link must be the topic's owner |
-| Certificates are checked when shown | a registration spent later (withdrawn) is not noticed until the next stream, and only by a gateway with a view of spends, which the link does not have |
+| Certificates are checked when shown, and again once a minute | a registration spent later (withdrawn) stops certifying its addresses at the next check, as the `-chain` nodes report it; until then its packets are still delivered |
 | The sender does not check its own sources | a packet the peer will refuse still costs its batch a stamp; the receiver's counters say so |
 | Not measured | no throughput figure exists for the link yet |
