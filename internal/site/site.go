@@ -535,18 +535,28 @@ type outlet struct {
 	bytes atomic.Int64
 }
 
-// offer queues b on o unless its queue or its bytes are full.
-func (o *outlet) offer(b []byte) bool {
-	if o.bytes.Add(int64(len(b))) > outletMaxBytes {
-		o.bytes.Add(-int64(len(b)))
-		return false
+// offer queues b on o. Past outletMaxBytes the oldest queued records are
+// dropped to make room (the outlet's loop drops the oldest it holds); a
+// queue full of records refuses b. It returns the records dropped and
+// whether b was queued.
+func (o *outlet) offer(b []byte) (dropped int, ok bool) {
+	for o.bytes.Load()+int64(len(b)) > outletMaxBytes {
+		select {
+		case old := <-o.q:
+			o.bytes.Add(-int64(len(old)))
+			dropped++
+			continue
+		default:
+		}
+		break // nothing queued: the loop drops from what it holds
 	}
+	o.bytes.Add(int64(len(b)))
 	select {
 	case o.q <- b:
-		return true
+		return dropped, true
 	default:
 		o.bytes.Add(-int64(len(b)))
-		return false
+		return dropped, false
 	}
 }
 
@@ -2263,9 +2273,11 @@ func (n *Network) topicLoop(ctx context.Context) {
 			if o.wrap {
 				b = wrapped
 			}
-			if !o.offer(b) {
-				n.Counters.TopicWriteErrs.Add(1)
+			dropped, ok := o.offer(b)
+			if !ok {
+				dropped++
 			}
+			n.Counters.TopicWriteErrs.Add(uint64(dropped)) //nolint:gosec // a count
 		}
 		n.Counters.OutTopic.Add(uint64(len(batch)))
 	})
@@ -2290,6 +2302,7 @@ var (
 	outletRetry    = 100 * time.Millisecond
 	outletRetryMax = time.Second
 	ackedOf        = linksock.Acked
+	rtoOf          = linksock.RTO
 	dialOutlet     = func(ctx context.Context, addr string, mss int) (net.Conn, error) {
 		return (&net.Dialer{Timeout: 2 * time.Second, Control: linksock.Control(mss)}).DialContext(ctx, "tcp", addr)
 	}
@@ -2317,7 +2330,8 @@ func (n *Network) outletLoop(ctx context.Context, o *outlet) {
 	var last time.Time
 	wait := time.Duration(0)
 	limit := cap(o.q)
-	failed := false // the last connection failed: what is held is written again
+	failed := false         // the last connection failed: what is held is written again
+	var watch time.Duration // the kernel watch last set on conn
 	trim := func() {
 		if conn == nil {
 			return
@@ -2329,6 +2343,16 @@ func (n *Network) outletLoop(ctx context.Context, o *outlet) {
 			k++
 		}
 		held = held[k:]
+		// All acknowledged: the path is heard well, so its RTO now is the
+		// one the kernel's watch follows.
+		if len(held) == 0 {
+			if r, ok := rtoOf(conn); ok {
+				if w := linksock.WatchFor(r); w != watch {
+					linksock.Retime(conn, w)
+					watch = w
+				}
+			}
+		}
 	}
 	drop := func() {
 		if conn == nil {
@@ -2356,6 +2380,9 @@ func (n *Network) outletLoop(ctx context.Context, o *outlet) {
 		if conn != nil {
 			_ = conn.Close()
 		}
+		for _, p := range held {
+			o.bytes.Add(-int64(len(p.b)))
+		}
 	}()
 	for ctx.Err() == nil {
 		if conn == nil && len(held) == 0 {
@@ -2381,6 +2408,7 @@ func (n *Network) outletLoop(ctx context.Context, o *outlet) {
 				continue
 			}
 			linksock.Keep(c)
+			watch = 0
 			if failed {
 				n.Counters.TopicRelinks.Add(1)
 			}

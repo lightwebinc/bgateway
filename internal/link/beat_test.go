@@ -255,3 +255,23 @@ func TestBeatNotOnPipes(t *testing.T) {
 		t.Fatal("a pipe taken for a socket")
 	}
 }
+
+// TestBeatLateOfferNoStart: an offer taken for an older stream does not
+// start the beats of the stream that runs now.
+func TestBeatLateOfferNoStart(t *testing.T) {
+	g := &Gateway{cfg: Config{Answer: true}}
+	g.gen, g.beatGo = 2, make(chan struct{})
+	ch := g.beatGo
+	g.offerBeats(1)
+	select {
+	case <-ch:
+		t.Fatal("a late offer started a newer stream's beats")
+	default:
+	}
+	g.offerBeats(2)
+	select {
+	case <-ch:
+	default:
+		t.Fatal("the stream's own offer did not start its beats")
+	}
+}

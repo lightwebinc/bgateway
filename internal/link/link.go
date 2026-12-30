@@ -685,7 +685,7 @@ func (g *Gateway) run(ctx context.Context, rw io.ReadWriter, first []byte, openi
 	g.w, g.wgen, g.sent = w, gen, map[chainhash.Hash]bool{}
 	g.wmu.Unlock()
 
-	ctx, cancel := context.WithCancel(ctx)
+	ctx, cancel := context.WithCancel(context.WithValue(ctx, streamKey{}, gen))
 	var wg sync.WaitGroup
 	// keepErr is why the housekeeping ended the stream: no stamp to be had,
 	// or no sign of life from the peer.
@@ -837,7 +837,7 @@ func (g *Gateway) run(ctx context.Context, rw io.ReadWriter, first []byte, openi
 		g.startBeats()
 	}
 	if first != nil {
-		g.act(first)
+		g.act(gen, first)
 	}
 	for {
 		kind, obj, err := ReadFrame(rx)
@@ -882,11 +882,23 @@ func (g *Gateway) run(ctx context.Context, rw io.ReadWriter, first []byte, openi
 	}
 }
 
+// streamKey is the run's context key for its stream number (gen).
+type streamKey struct{}
+
 // startBeats lets this stream's beats start (Config.Beat).
 func (g *Gateway) startBeats() {
 	g.mu.Lock()
 	g.startBeatsLocked()
 	g.mu.Unlock()
+}
+
+// offerBeats starts the beats of the end that answers once it has taken
+// the peer's offer on stream gen; g.mu is held. Only the stream that took
+// the offer starts its beats: a late one never lets a newer stream's start.
+func (g *Gateway) offerBeats(gen uint64) {
+	if g.cfg.Answer && gen == g.gen {
+		g.startBeatsLocked()
+	}
 }
 
 func (g *Gateway) startBeatsLocked() {
@@ -932,6 +944,8 @@ func (l *lifeReader) Read(b []byte) (int, error) {
 }
 
 // silent is how long a Read has waited with nothing, 0 when none waits.
+// While the loop is busy the beats judge nothing: a path that dies then is
+// caught by the write timeout or the kernel's watch (linksock.Keep).
 func (l *lifeReader) silent() time.Duration {
 	if !l.in.Load() {
 		return 0
@@ -950,6 +964,7 @@ func (g *Gateway) beat(ctx context.Context, w io.Writer, rw io.ReadWriter, rx *l
 	every, mult := g.cfg.Beat, time.Duration(g.cfg.BeatMult)
 	var rto time.Duration
 	rtoKnown := false
+	var watch time.Duration // the kernel watch last set here
 	for {
 		d := every - time.Duration(rand.Int64N(int64(every)/4+1)) //nolint:gosec // jitter
 		t := time.NewTimer(d)
@@ -972,6 +987,12 @@ func (g *Gateway) beat(ctx context.Context, w io.Writer, rw io.ReadWriter, rx *l
 			// well: a stalled one's grows with its backoff.
 			if r, ok := linksock.RTO(c); ok && silent < every {
 				rto, rtoKnown = r, true
+				// Once the peer has beaten (the opening answered), the
+				// kernel's watch follows the path's RTO as it is now.
+				if w := linksock.WatchFor(r); rx.beats.Load() && w != watch {
+					linksock.Retime(c, w)
+					watch = w
+				}
 			}
 		}
 		if rx.beats.Load() {
@@ -1916,11 +1937,12 @@ func (g *Gateway) carrier(ctx context.Context, raw []byte) {
 	}
 	// The verifier wrote the stamp to its record. The record reaches the
 	// disk every SyncEvery, and packets are not held for it (Config).
-	g.act(st.Payload)
+	sgen, _ := ctx.Value(streamKey{}).(uint64)
+	g.act(sgen, st.Payload)
 }
 
 // act is what a checked record does.
-func (g *Gateway) act(payload []byte) {
+func (g *Gateway) act(gen uint64, payload []byte) {
 	r, err := record.DecodeBatch(payload)
 	if err != nil {
 		g.Counters.Refused.Add(1)
@@ -1932,7 +1954,7 @@ func (g *Gateway) act(payload []byte) {
 	}
 	switch r.Type {
 	case record.TypeOffer:
-		g.takeOffer(r)
+		g.takeOffer(gen, r)
 	case record.TypeIPPackets:
 		g.packets(r)
 	case record.TypeProbe:
@@ -2037,7 +2059,7 @@ func (g *Gateway) FirstOffer(payload []byte) bool {
 
 // takeOffer holds the peer's offer if it is good and ends later than the one
 // held, and makes the one-time key this gateway seals to it with.
-func (g *Gateway) takeOffer(r *record.Batch) {
+func (g *Gateway) takeOffer(gen uint64, r *record.Batch) {
 	now := g.cfg.Now()
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -2076,9 +2098,7 @@ func (g *Gateway) takeOffer(r *record.Batch) {
 	g.Counters.Offers.Add(1)
 	if !g.heard {
 		g.heard = true
-		if g.cfg.Answer {
-			g.startBeatsLocked()
-		}
+		g.offerBeats(gen)
 		if g.early && !g.asked {
 			// Certificates came before this offer was taken (it waited
 			// for its sheet): ask for them again, once.

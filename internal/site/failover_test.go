@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lightwebinc/bgateway/internal/fabric"
 	"github.com/lightwebinc/bgateway/internal/fwd"
 	"github.com/lightwebinc/bgateway/internal/link"
 	"github.com/lightwebinc/bgateway/internal/linksock"
@@ -230,7 +231,7 @@ func TestOutletClosesGracefully(t *testing.T) {
 	for i := range 4 {
 		b := make([]byte, 8)
 		binary.BigEndian.PutUint64(b, uint64(i)) //nolint:gosec // a test count
-		if !o.offer(b) {
+		if _, ok := o.offer(b); !ok {
 			t.Fatal("refused")
 		}
 	}
@@ -246,21 +247,41 @@ func TestOutletClosesGracefully(t *testing.T) {
 	}
 }
 
-// TestOutletByteCap: an outlet's queue refuses records past
-// outletMaxBytes.
+// TestOutletByteCap: past outletMaxBytes an outlet drops its oldest
+// records to take a new one, and gives back what it held when it ends.
 func TestOutletByteCap(t *testing.T) {
 	was := outletMaxBytes
 	t.Cleanup(func() { outletMaxBytes = was })
 	outletMaxBytes = 20
 	o := &outlet{q: make(chan []byte, 16)}
-	if !o.offer(make([]byte, 10)) || !o.offer(make([]byte, 10)) {
-		t.Fatal("refused under the cap")
+	for i := range 3 {
+		b := make([]byte, 10)
+		b[0] = byte(i)
+		d, ok := o.offer(b)
+		if !ok || d != max(0, i-1) {
+			t.Fatalf("record %d: dropped %d, queued %v", i, d, ok)
+		}
 	}
-	if o.offer(make([]byte, 1)) {
-		t.Fatal("took a record past the cap")
+	if o.bytes.Load() != 20 || len(o.q) != 2 {
+		t.Fatalf("bytes %d, queued %d: want 20 and 2", o.bytes.Load(), len(o.q))
 	}
-	if o.bytes.Load() != 20 {
-		t.Fatalf("bytes %d", o.bytes.Load())
+	if first := <-o.q; first[0] != 1 {
+		t.Fatalf("the oldest left is %d, want 1: the oldest is dropped", first[0])
+	}
+	o.bytes.Add(-10)
+
+	// The loop's own: what it holds counts, and is given back at its end.
+	wasDial := dialOutlet
+	t.Cleanup(func() { dialOutlet = wasDial })
+	dialOutlet = func(context.Context, string, int) (net.Conn, error) { return nil, errors.New("no path") }
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); (&Network{}).outletLoop(ctx, o) }()
+	time.Sleep(100 * time.Millisecond) // it took the queued record and holds it, unwritten
+	cancel()
+	<-done
+	if got := o.bytes.Load(); got != 0 {
+		t.Fatalf("bytes %d after the loop ended, want 0", got)
 	}
 }
 
@@ -279,5 +300,39 @@ func TestResetNotSound(t *testing.T) {
 	tr.ended(a, now, true, true, time.Minute, time.Second, time.Second) // a silent death
 	if tr.failed != 1 {
 		t.Fatalf("after a death by silence %d failed, want 1", tr.failed)
+	}
+}
+
+// TestLaneDuplicateRefused: a topic record that arrives twice through a
+// shared delivery listener (an outlet wrote it again after a failed
+// connection the peer had taken it on) is refused by its stamp, used
+// once, and delivered once.
+func TestLaneDuplicateRefused(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, a, b, _, tab := three(t, "tm_site_dup", true, 0xa8)
+	cap := newCapture(t)
+	w.start(a, tab, true)
+	w.start(b, tab, true, ln.Addr().String(), cap.ln.Addr().String())
+	lane, err := NewLane(0, a.n)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	served := make(chan struct{})
+	go func() { lane.Serve(ctx, ln); close(served) }()
+	t.Cleanup(func() { cancel(); <-served })
+	b.n.Out(udp("2001:db8:b::10", "ff15::97", 1, 10))
+	wait(t, "the group", func() bool { return a.n.Counters.InDelivered.Load() == 1 })
+	wait(t, "the capture", func() bool { return len(cap.records(t)) == 1 })
+	c := from(t, ln, "127.0.0.1")
+	if _, err := c.Write(cap.records(t)[0]); err != nil {
+		t.Fatal(err)
+	}
+	wait(t, "the second copy", func() bool { return a.n.chk.Counters.Refused[fabric.Duplicate].Load() == 1 })
+	if a.n.Counters.InDelivered.Load() != 1 || a.n.Counters.TopicRecords.Load() != 2 {
+		t.Fatalf("delivered %d of %d records", a.n.Counters.InDelivered.Load(), a.n.Counters.TopicRecords.Load())
 	}
 }

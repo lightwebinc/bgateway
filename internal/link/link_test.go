@@ -504,7 +504,7 @@ func TestOfferBounds(t *testing.T) {
 		"ended":   ck.Now().Add(-time.Second),
 	} {
 		before := b.g.Counters.BadOffer.Load()
-		b.g.takeOffer(&record.Batch{Publisher: a.id, Network: network,
+		b.g.takeOffer(0, &record.Batch{Publisher: a.id, Network: network,
 			Body: record.Offer{OneTime: pub, Receiver: b.id, NotAfter: uint32(end.Unix())}.Bytes()}) //nolint:gosec // a test time
 		if b.g.Counters.BadOffer.Load() != before+1 {
 			t.Errorf("%s: taken", name)
@@ -1015,7 +1015,7 @@ func TestOfferToAnother(t *testing.T) {
 	other := newEnd(t, a.chain, 0x63, 1)
 	end := ck.Now().Add(time.Hour)
 	taken := b.g.Counters.Offers.Load()
-	b.g.takeOffer(&record.Batch{Publisher: a.id, Network: network, Created: uint64(ck.Now().UnixMicro()), //nolint:gosec // a test time
+	b.g.takeOffer(0, &record.Batch{Publisher: a.id, Network: network, Created: uint64(ck.Now().UnixMicro()), //nolint:gosec // a test time
 		Body: record.Offer{OneTime: pub, Receiver: other.id, NotAfter: uint32(end.Unix())}.Bytes()}) //nolint:gosec // a test time
 	if b.g.Counters.OtherOffer.Load() != 1 || b.g.Counters.Offers.Load() != taken {
 		t.Fatalf("an offer made out to another gateway: %d refused, %d taken", b.g.Counters.OtherOffer.Load(), b.g.Counters.Offers.Load()-taken)

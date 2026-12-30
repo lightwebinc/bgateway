@@ -127,14 +127,35 @@ const Dead = 5 * time.Second
 // path.
 func Keep(c net.Conn) { KeepFor(c, Watch(c)) }
 
-// Watch is how long the kernel's watch on c waits: Dead, or eight of
-// c's retransmission timeouts where that is longer, so that a long or
-// lossy path that retransmits is not ended as a cut one.
+// MaxWatch bounds WatchFor: a path is never given longer than this.
+const MaxWatch = 15 * time.Second
+
+// Watch is how long the kernel's watch on c waits, from its
+// retransmission timeout now (WatchFor).
 func Watch(c net.Conn) time.Duration {
-	if r, ok := RTO(c); ok {
-		return max(Dead, 8*r)
+	r, _ := RTO(c)
+	return WatchFor(r)
+}
+
+// WatchFor is Dead, or eight retransmission timeouts rto where that is
+// longer, up to MaxWatch: a long or lossy path that retransmits is not
+// ended as a cut one. The rto given must be one read while the connection
+// was heard well: a stalled connection's grows with its backoff.
+func WatchFor(rto time.Duration) time.Duration {
+	return min(max(Dead, 8*rto), MaxWatch)
+}
+
+// Retime sets c's kernel watch (TCP_USER_TIMEOUT, Linux) to d, keeping
+// its keepalives: the watch follows the path's retransmission timeout as
+// it changes, not only the one it had when it connected.
+func Retime(c net.Conn, d time.Duration) {
+	sc, ok := c.(syscall.Conn)
+	if !ok {
+		return
 	}
-	return Dead
+	if rc, err := sc.SyscallConn(); err == nil {
+		_ = rc.Control(func(fd uintptr) { _ = setUserTimeout(fd, d) })
+	}
 }
 
 // KeepFor is Keep with unacknowledged data allowed to sit for d: an
