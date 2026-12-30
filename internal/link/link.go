@@ -875,6 +875,10 @@ func (l *lifeReader) Read(b []byte) (int, error) {
 	return n, err
 }
 
+// kernelHeard is linksock.Heard. A variable for the tests: a relay in a
+// test acknowledges what it throws away.
+var kernelHeard = linksock.Heard
+
 // beat writes a beat every interval, less up to a quarter at random (as
 // BFD jitters), and ends the stream with a DeadError once the peer has
 // beaten on it and nothing has been read for the detection time.
@@ -891,10 +895,17 @@ func (g *Gateway) beat(ctx context.Context, w io.Writer, rw io.ReadWriter, rx *l
 		case <-t.C:
 		}
 		silent := time.Since(time.Unix(0, rx.at.Load()))
-		if c, ok := rw.(net.Conn); ok && silent < every {
-			// The retransmission timeout of a stream that is reading
+		if c, ok := rw.(net.Conn); ok {
+			// The kernel's own sign of life: a segment or an
+			// acknowledgment from the peer, though a lost segment ahead
+			// of it keeps the reader waiting. A path that loses some is
+			// not taken for one that is cut.
+			if h, ok := kernelHeard(c); ok && h < silent {
+				silent = h
+			}
+			// The retransmission timeout of a stream that is heard
 			// well: a stalled one's grows with its backoff.
-			if r, ok := linksock.RTO(c); ok {
+			if r, ok := linksock.RTO(c); ok && silent < every {
 				rto = r
 			}
 		}

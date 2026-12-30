@@ -118,7 +118,7 @@ in that network's own counters, so a USE table can be made for each tenant.
 | `bounds.queue`: packets waiting for one destination | 1,024 | one more packet is dropped | `out_queue_full`; now: `out_queued`, `out_queued_max` |
 | `bounds.checks`: batches and records checked at once | 4 | one more waits its turn; the link or the delivery connection it came on is not read meanwhile | `check_waits`, `check_wait_millis`; now: `checks_busy` |
 | openings checked at once (not set here) | 4, and 64 waiting | one more is ended unchecked | `link_check_busy`; now: `openings_busy` |
-| `bounds.deliver_queue`: records from the shared `plane.deliver` waiting to be checked | 64 batches and 64 control records | one more is dropped | `in_queue_full`; now: `in_queued` |
+| `bounds.deliver_queue`: records from the shared `plane.deliver` waiting to be checked | 64 batches and 64 control records | one more waits up to 250 ms for room, its connection not read meanwhile, then is dropped; after a drop the network's records are dropped at once for 5 s while its line is full | `in_queue_waits`, `in_queue_full`; now: `in_queued` |
 | `bounds.stamps_per_second`: stamps spent, on anything | none | a batch waits for its stamp, the packets behind it wait in the queue, and what does not fit is dropped there. An offer, a probe or a handover does not wait: it may spend up to a second's worth ahead, and past that it is not sent and is tried again an interval later | `stamp_waits`, `stamp_wait_millis`, `out_queue_full`, `stamp_refused`; spent: `stamps_spent` |
 
 The stamp bound is a bucket that fills at the rate set and holds a
@@ -436,8 +436,8 @@ stream for signs of life.
 | Priority | of the locators that are not in a wait, those with the lowest priority number are used |
 | Weight | among those, one is drawn at random, each with a chance in proportion to its weight. A link is one stream, so the share shows over many link starts, not within one link. A locator of weight 0 is drawn only when every locator of that priority has weight 0; they then share alike |
 | The draw | comes from a generator seeded from the system's random source when the gateway starts. Nothing a peer or anyone else sends enters it, so nobody can tell or steer which locator comes next. A gateway sets its own shares by the weights in its own signed route record, and by nothing else |
-| A locator that does not connect | is passed over and the next one tried in the same turn. The tries race (RFC 8305): when the first has not connected in 250 ms the next is started beside it, and so on, and the first to connect is kept and the rest closed. A locator whose SYNs go nowhere costs 250 ms, not the 10 s connect timeout. Connecting costs no stamp: the offer is written only on the connection kept. A locator through a transit station is waited for alone |
-| Beats | each end writes a beat, a frame of kind 6 with no object, every `link.beat` (300 ms by default) less up to a quarter at random, as BFD jitters. A beat costs no stamp and proves nothing but that the stream still carries; a peer that does not know it skips it. Once a beat of the peer's has been read on a stream, the stream is dead when nothing at all has been read on it for the detection time: `link.beat_mult` intervals (3 by default), and never less than `link.beat_mult` times the connection's retransmission timeout and one interval, so that a lost segment and its retransmission on a long path are not taken for a dead one. At the defaults on a short path a cut is noticed within about a second; on a 200 ms path within about two. The end that answers waits twice as long, so that the end that opens, which can move the link, sees the death first. A peer that sends no beats is judged by probes alone. Borders may also run BFD between their routers so that the path under a link moves first; the beats do not depend on it |
+| A locator that does not connect | is passed over and the next one tried in the same turn. The tries race (RFC 8305): when the first has not connected in 250 ms the next is started beside it, and so on, and the first to connect is kept and the rest closed. A locator whose SYNs go nowhere costs 250 ms, not its 3 s connect timeout. A turn in which no locator connected costs nothing, and the next comes a second later (`link.retry` if shorter), so a link is back within about a second of its path's return. Connecting costs no stamp: the offer is written only on the connection kept. A locator through a transit station is waited for alone |
+| Beats | each end writes a beat, a frame of kind 6 with no object, every `link.beat` (300 ms by default) less up to a quarter at random, as BFD jitters. A beat costs no stamp and proves nothing but that the stream still carries; a peer that does not know it skips it. Once a beat of the peer's has been read on a stream, the stream is dead when nothing at all has come from the peer for the detection time, as the reader sees it and as the kernel does (a data segment or an acknowledgment, TCP_INFO on Linux, so that segments held behind a lost one still count and a lossy path is not taken for a cut one): `link.beat_mult` intervals (3 by default), and never less than `link.beat_mult` times the connection's retransmission timeout and one interval, so that a lost segment and its retransmission on a long path are not taken for a dead one. At the defaults on a short path a cut is noticed within about a second; on a 200 ms path within about two. The end that answers waits twice as long, so that the end that opens, which can move the link, sees the death first. A peer that sends no beats is judged by probes alone. Borders may also run BFD between their routers so that the path under a link moves first; the beats do not depend on it |
 | The kernel's watch | every link socket, opened or accepted, and every socket the topic plane writes on has TCP keepalives after 1.7 s of quiet and TCP_USER_TIMEOUT of 5 s (Linux): the kernel ends a connection with nothing from the peer, or with data unacknowledged, for 5 s (ETIMEDOUT). It costs no stamp, and covers a peer without beats and the topic plane, which has none |
 | A sign of life | a checked record of the peer's that only the peer could have made for this gateway (an offer made out to it, or anything sealed that opens under one of its keys), made within the last probe interval and one minute. An older one counts `link_late` and is no sign: someone who held it back could show it now |
 | Liveness, from traffic | a link with a sign of life in the last two probe intervals is live. Batches that carry packets are signs of life, so a busy link needs nothing more |
@@ -492,9 +492,14 @@ network named ([measurements.md](measurements.md), section 20.6).
 The shared listener checks nothing itself. It puts each record in its
 network's line (`bounds.deliver_queue`) and reads the next; each network
 checks its own line, one record at a time and in order, control records
-first. A network that checks more slowly than its records come loses
-records of its own (`in_queue_full`) and delays no other network's
-([A shared gateway](#a-shared-gateway)).
+first. A record that finds its network's line full waits up to 250 ms
+for room (`in_queue_waits`), and its connection is not read meanwhile, so
+the sender's TCP is held back: the burst a carrier writes after a cut
+([Limits today](#limits-today), topic records across a cut) is checked, not dropped.
+A network whose line stays full loses records of its own
+(`in_queue_full`), and for 5 s after such a loss its records are dropped
+at once, so it holds back a connection it shares with another network for
+at most 250 ms in 5 s ([A shared gateway](#a-shared-gateway)).
 
 `plane.deliver` is counted apart from `link.listen`: nothing that connects
 to one closes or refuses a connection to the other. It holds at most
@@ -764,7 +769,7 @@ Each network:
 | `sheet_every` | `16` | every this many topic batches carry the sheet's proof |
 | `bounds.queue` | `1024` | packets that wait for one destination (each gateway the network has a link with, and the topic), 1 to 65,536; one more is dropped (`out_queue_full`) ([A shared gateway](#the-bounds)) |
 | `bounds.checks` | `4` | batches and records of this network checked at once, 1 to 1,024; one more waits (`check_waits`) |
-| `bounds.deliver_queue` | `64` | delivery records the gateway's shared `plane.deliver` has read for this network and that wait to be checked, 1 to 4,096, counted apart for topic batches and control records; one more is dropped (`in_queue_full`) |
+| `bounds.deliver_queue` | `64` | delivery records the gateway's shared `plane.deliver` has read for this network and that wait to be checked, 1 to 4,096, counted apart for topic batches and control records; one more waits up to 250 ms for room, then is dropped (`in_queue_full`) |
 | `bounds.stamps_per_second` | none | stamps this network spends a second, on batches, offers, probes, and handovers together; a fraction is taken (`0.5` is one every 2 s). Batches wait for a stamp (`stamp_waits`) and packets are dropped at `bounds.queue`; an offer, a probe or a handover is sent ahead of the batches, up to a second's worth, and then not at all (`stamp_refused`). 0, or nothing, is no bound |
 
 `-check` reads and checks everything and opens nothing. For a network on
@@ -1643,7 +1648,8 @@ One JSON line per network. Each counter is one cause.
 | `transit_malformed`, `transit_not_ours`, `transit_loop`, `transit_origin`, `transit_stranger`, `transit_stream`, `transit_unverified` | a hop carrier refused at the destination ([Transit](#transit)) |
 | `transit_queue_full`, `transit_kind` | a frame dropped: its stream reads more slowly than frames come; a certificate frame, which does not cross transit |
 | `hop_*`, `hop_link_*` | the hop links': streams, strangers, carriers sent, and the link's own refusals summed over them |
-| `in_queue_full` | a delivery record the shared `plane.deliver` read for this network and dropped: `bounds.deliver_queue` of its records were waiting to be checked |
+| `in_queue_full` | a delivery record the shared `plane.deliver` read for this network and dropped: `bounds.deliver_queue` of its records were waiting to be checked for a whole wait (250 ms), or the network had been stuck so in the last 5 s |
+| `in_queue_waits` | a delivery record that waited for room in its network's line, its connection held back meanwhile |
 
 `link_no_probe` counts the streams on which the peer's offer stated no
 probe interval this gateway takes, and `link_probe_bad` the offers that

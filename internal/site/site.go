@@ -445,7 +445,8 @@ type Counters struct {
 	StampRefused    atomic.Uint64 // offers, probes and handovers not sent: more than a second's worth of stamps was spent ahead
 	CheckWaits      atomic.Uint64 // batches and records that waited to be checked: the network's checks at once were all in use
 	CheckWaitMillis atomic.Uint64 // how long they waited, in all
-	InQueueFull     atomic.Uint64 // delivery records from the shared listener dropped: the network checks more slowly than they come
+	InQueueFull     atomic.Uint64 // delivery records from the shared listener dropped: the network's line stayed full for a wait, or the network was stuck
+	InQueueWaits    atomic.Uint64 // delivery records from the shared listener that waited for room in the network's line, their connection held back meanwhile
 	Panics          atomic.Uint64 // faults in the gateway's own code while it worked for this network: the network stopped
 
 	// Peering (border.go). Each is counted in the network the packet came
@@ -546,7 +547,11 @@ type Network struct {
 	pub         *pubsink.Publisher
 	topicQ      chan []byte
 	outlets     []*outlet
-	seq         atomic.Uint64
+	// stuck is until when, in unix nanoseconds, records of the shared
+	// listener's for this network are dropped at once when its line is
+	// full (Lane.take).
+	stuck atomic.Int64
+	seq   atomic.Uint64
 	// send is this gateway's own run of period keys on the topic, which
 	// draws from seq and lives exactly as long; keys are the period keys
 	// other senders handed it (sealed.go).
@@ -1839,7 +1844,7 @@ func (t *tries) soonest(ls []fwd.Locator, skip map[fwd.Place]bool) (int, bool) {
 // connected and not yet spoken. An offer whose connection did not open is
 // kept for the next try while it is fresh; after a try that did not
 // connect none is made ahead, so a peer that is away costs one stamp, not
-// one a try, and is tried every Retry. A stream that opened and brought no
+// one a try, and is tried every second (unreachedWait, or Retry if shorter). A stream that opened and brought no
 // offer of the peer's back, closed or silent for firstAnswer alike, has
 // cost its stamp: see retryWait, and tries.ended for its locator.
 //
@@ -1860,6 +1865,7 @@ func (n *Network) dial(ctx context.Context, p *peer) {
 	// deadAt is the locator whose stream last ended dead, until the next
 	// stream opens: one that opens elsewhere is a failover.
 	var deadAt *fwd.Place
+	var opened time.Time // when the last stream ended
 	for ctx.Err() == nil {
 		if op != nil && n.cfg.Now().Sub(op.Made()) > openingLife {
 			p.g.Discard(op)
@@ -1887,7 +1893,11 @@ func (n *Network) dial(ctx context.Context, p *peer) {
 		again := false
 		pick := func() (int, bool) {
 			i, ok := fwd.Choose(locators, usable, n.cfg.Draw)
-			if !ok && !fast {
+			// A locator in its wait is tried only when every one is, and
+			// never sooner than Retry after the last stream ended: the
+			// quicker turns after one that reached nowhere are for
+			// locators that are not waiting.
+			if !ok && !fast && n.cfg.Now().Sub(opened) >= n.cfg.Retry {
 				i, ok = t.soonest(locators, skip)
 			}
 			if ok {
@@ -1926,6 +1936,7 @@ func (n *Network) dial(ctx context.Context, p *peer) {
 			}
 			sound := soundIntervals * max(p.g.Interval(), n.cfg.Probe)
 			now := n.cfg.Now()
+			opened = now
 			dead, silent := pathEnded(err, sound)
 			if ctx.Err() != nil {
 				dead = false
@@ -1956,7 +1967,9 @@ func (n *Network) dial(ctx context.Context, p *peer) {
 			reached = true
 			continue
 		}
-		wait := n.cfg.Retry
+		// A turn that connected nowhere spent nothing: the next comes
+		// sooner, so a link is back within a second or so of its path.
+		wait := min(n.cfg.Retry, unreachedWait)
 		if reached {
 			wait = retryWait(n.cfg.Retry, t.failed)
 		}
@@ -1983,8 +1996,16 @@ func (n *Network) connect(ctx context.Context, p *peer, l fwd.Locator) (net.Conn
 
 // dialTCP opens a link's TCP connection. A variable for the tests.
 var dialTCP = func(ctx context.Context, addr string, mss int) (net.Conn, error) {
-	return (&net.Dialer{Timeout: 10 * time.Second, Control: linksock.Control(mss)}).DialContext(ctx, "tcp", addr)
+	return (&net.Dialer{Timeout: connectTimeout, Control: linksock.Control(mss)}).DialContext(ctx, "tcp", addr)
 }
+
+// connectTimeout bounds one locator's connect (its SYN is sent again after
+// 1 s), and unreachedWait is the wait after a turn in which no locator
+// connected: such a turn costs no stamp. Variables for the tests.
+var (
+	connectTimeout = 3 * time.Second
+	unreachedWait  = time.Second
+)
 
 // raceDelay is how long a link's try waits for one locator to connect
 // before it starts on the next as well (RFC 8305). A variable for the tests.

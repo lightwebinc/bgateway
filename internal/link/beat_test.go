@@ -92,6 +92,9 @@ func beats(every time.Duration) func(*Config) {
 // by beats, the end that answers later, long before any probe interval,
 // with a DeadError that is ErrDead.
 func TestBeatDead(t *testing.T) {
+	was := kernelHeard
+	t.Cleanup(func() { kernelHeard = was })
+	kernelHeard = func(net.Conn) (time.Duration, bool) { return 0, false } // the relay's kernel acknowledges all
 	a, b, path, ra, rb := beatPair(t, beats(50*time.Millisecond), func(c *Config) {
 		beats(50 * time.Millisecond)(c)
 		c.Answer = true
@@ -153,3 +156,19 @@ func TestBeatPeerWithout(t *testing.T) {
 	}
 }
 
+// TestBeatKernelHeard: a stream whose reader hears nothing while its kernel
+// still takes segments from the peer (a lost segment holds the rest back)
+// is not dead.
+func TestBeatKernelHeard(t *testing.T) {
+	was := kernelHeard
+	t.Cleanup(func() { kernelHeard = was })
+	kernelHeard = func(net.Conn) (time.Duration, bool) { return 10 * time.Millisecond, true }
+	a, _, path, ra, _ := beatPair(t, beats(50*time.Millisecond), beats(50*time.Millisecond))
+	wait(t, "beats", func() bool { return a.g.Counters.BeatsTaken.Load() > 3 })
+	path.cut.Store(true)
+	select {
+	case err := <-ra:
+		t.Fatalf("ended though the kernel heard the peer: %v", err)
+	case <-time.After(time.Second):
+	}
+}

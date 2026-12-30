@@ -5,8 +5,10 @@ package linksock
 import (
 	"context"
 	"net"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -117,5 +119,45 @@ func TestHint(t *testing.T) {
 		if h := Hint(mss, "link.mss"); !strings.Contains(h, want) {
 			t.Errorf("Hint(%d) = %q, want %q in it", mss, h, want)
 		}
+	}
+}
+
+// TestKeepAndHeard: Keep sets the kernel's watch on a connection, and
+// Heard and RTO read the kernel's state of it (Linux).
+func TestKeepAndHeard(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	got := make(chan net.Conn, 1)
+	go func() { c, _ := ln.Accept(); got <- c }()
+	c, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	s := <-got
+	defer func() { _ = s.Close() }()
+	Keep(c)
+	if _, err := s.Write([]byte("x")); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(50 * time.Millisecond)
+	h, ok := Heard(c)
+	if runtime.GOOS != "linux" {
+		if ok {
+			t.Fatal("kernel state read off Linux")
+		}
+		return
+	}
+	if !ok || h > time.Second {
+		t.Fatalf("heard %v ago (%v), want just now", h, ok)
+	}
+	if r, ok := RTO(c); !ok || r <= 0 {
+		t.Fatalf("rto %v %v", r, ok)
+	}
+	if a, ok := Acked(s); !ok || a != 1 {
+		t.Fatalf("acked %d %v, want 1", a, ok)
 	}
 }

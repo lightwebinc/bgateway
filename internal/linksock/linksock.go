@@ -83,6 +83,9 @@ type Stall struct {
 	Sent, Acked      uint64 // bytes sent, and acknowledged
 	MSS, PMTU        uint32 // the segment size in use, and the path MTU the kernel holds
 	RTO              time.Duration
+	// Heard is how long ago the kernel last took a data segment or an
+	// acknowledgment from the peer, whatever the reading end has read.
+	Heard time.Duration
 }
 
 func (s Stall) String() string {
@@ -163,4 +166,13 @@ func state(c net.Conn) (Stall, bool) {
 		return Stall{}, false
 	}
 	return s, got
+}
+
+// Heard is how long ago c's kernel last took anything from the peer: a
+// data segment, or an acknowledgment of this end's data (TCP on Linux).
+// A segment held behind a lost one, which the reader cannot read yet,
+// counts: so a path that is lossy but alive is told from one that is dead.
+func Heard(c net.Conn) (time.Duration, bool) {
+	s, ok := state(c)
+	return s.Heard, ok
 }
