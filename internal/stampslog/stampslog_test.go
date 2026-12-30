@@ -66,6 +66,12 @@ func TestStartBesideWriters(t *testing.T) {
 	l := open(t)
 	tp := &tip{}
 	tp.h.Store(1000)
+	// One stamp under the floor before the pruner starts: its first tick
+	// may come before any writer's, and then every later stamp under the
+	// floor is refused, leaving nothing to prune.
+	if err := l.Add(postage.NewOutpoint([32]byte{0xff}, 0), [32]byte{1}, 900); err != nil {
+		t.Fatal(err)
+	}
 	var dropped atomic.Int64
 	stop := Start(context.Background(), l, tp, 10, time.Millisecond, func(n int, err error) {
 		if err != nil {
