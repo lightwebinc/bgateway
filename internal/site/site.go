@@ -23,7 +23,6 @@ import (
 	"math/rand/v2"
 	"net"
 	"net/netip"
-	"os"
 	"runtime/debug"
 	"slices"
 	"strings"
@@ -531,6 +530,24 @@ type outlet struct {
 	wrap bool // write a delivery record, not a submission record
 	mss  int  // the TCP segment size, 0 for none (Config.MSS)
 	q    chan []byte
+	// bytes is what o.q and the outlet's held records hold together,
+	// bounded by outletMaxBytes.
+	bytes atomic.Int64
+}
+
+// offer queues b on o unless its queue or its bytes are full.
+func (o *outlet) offer(b []byte) bool {
+	if o.bytes.Add(int64(len(b))) > outletMaxBytes {
+		o.bytes.Add(-int64(len(b)))
+		return false
+	}
+	select {
+	case o.q <- b:
+		return true
+	default:
+		o.bytes.Add(-int64(len(b)))
+		return false
+	}
 }
 
 // Network is one network at a gateway.
@@ -1802,10 +1819,12 @@ func (t *tries) ended(loc fwd.Place, now time.Time, answered, dead bool, lived, 
 		t.at[loc] = st
 	}
 	failed := !answered || dead || lived < sound
-	// A stream that ended dead had been silent for about sound before it
-	// ended: one that lived sound before that silence was sound until then,
-	// and its death is the first since.
-	wasSound := dead && lived-silent >= sound
+	// A stream that ended dead after a silence (beats, probes, the
+	// kernel's watch) had been sound until then if it lived sound before
+	// that silence, and its death is the first since. One ended with no
+	// silence (a reset, an unreachable) does not start the count again:
+	// a reset anyone can send must not buy a move at once every time.
+	wasSound := dead && silent > 0 && lived-silent >= sound
 	if answered && (!failed || lived >= unansweredWait || wasSound) {
 		t.failed, st.fails = 0, 0
 	}
@@ -1926,7 +1945,7 @@ func (n *Network) dial(ctx context.Context, p *peer) {
 					_ = conn.Close() // the peer did not answer
 					return
 				}
-				linksock.Keep(conn) // answered: the kernel's watch tightens to Dead
+				linksock.Keep(conn) // answered: the kernel's watch tightens to linksock.Watch
 			})
 			err := n.serve(ctx, p, conn, nil, nil, op)
 			late.Stop()
@@ -2094,7 +2113,7 @@ func pathEnded(err error, probeSilence time.Duration) (bool, time.Duration) {
 	case errors.Is(err, syscall.ETIMEDOUT):
 		return true, linksock.Dead
 	case errors.Is(err, syscall.ECONNRESET), errors.Is(err, syscall.EPIPE), errors.Is(err, syscall.EHOSTUNREACH),
-		errors.Is(err, syscall.ENETUNREACH), errors.Is(err, os.ErrDeadlineExceeded):
+		errors.Is(err, syscall.ENETUNREACH):
 		return true, 0
 	}
 	return false, 0
@@ -2244,9 +2263,7 @@ func (n *Network) topicLoop(ctx context.Context) {
 			if o.wrap {
 				b = wrapped
 			}
-			select {
-			case o.q <- b:
-			default:
+			if !o.offer(b) {
 				n.Counters.TopicWriteErrs.Add(1)
 			}
 		}
@@ -2266,6 +2283,10 @@ type pending struct {
 // connect to a carrier, and how the bytes a connection's peer
 // acknowledged are read.
 var (
+	// outletMaxBytes bounds the bytes an outlet's queue and its held
+	// records keep together; past it the oldest held are dropped and new
+	// ones refused (topic_write_errs).
+	outletMaxBytes = int64(64 << 20)
 	outletRetry    = 100 * time.Millisecond
 	outletRetryMax = time.Second
 	ackedOf        = linksock.Acked
@@ -2278,11 +2299,17 @@ var (
 // A record stays held until the peer's kernel has acknowledged its last
 // byte (TCP_INFO, where it can be read): when a connection fails (the
 // kernel found the path dead, linksock.Keep, or a write failed) the
-// records it did not acknowledge are written again, first, on the next.
-// The peer had no whole copy of them, so nothing is had twice: a partition
-// costs delay, not records. At most the queue's bound are held; past it
-// the oldest are dropped (topic_write_errs). Where acknowledgment cannot be
-// read a record is held only until it is written.
+// records it did not acknowledge are written again, first, on the next: a
+// partition costs delay, not records. The failed connection is closed
+// gracefully, so what its peer's kernel took is not thrown away, and a
+// record the peer took whose acknowledgment was lost arrives twice. Every
+// reader refuses the second: a gateway's plane.deliver (where plane.copies
+// writes) checks each batch's stamp single-use and counts it
+// topic_refused_duplicate, and what plane.submit takes reaches gateways
+// through that same check. At most the queue's bound of records, and
+// outletMaxBytes of bytes, are held; past either the oldest are dropped
+// (topic_write_errs). Where acknowledgment cannot be read a record is held
+// only until it is written.
 func (n *Network) outletLoop(ctx context.Context, o *outlet) {
 	var conn net.Conn
 	var held []pending
@@ -2298,6 +2325,7 @@ func (n *Network) outletLoop(ctx context.Context, o *outlet) {
 		acked, ok := ackedOf(conn)
 		k := 0
 		for k < len(held) && held[k].end > 0 && (!ok || held[k].end <= acked) {
+			o.bytes.Add(-int64(len(held[k].b)))
 			k++
 		}
 		held = held[k:]
@@ -2307,10 +2335,7 @@ func (n *Network) outletLoop(ctx context.Context, o *outlet) {
 			return
 		}
 		trim()
-		if tc, ok := conn.(*net.TCPConn); ok {
-			_ = tc.SetLinger(0) // what was not acknowledged is written again, never twice
-		}
-		_ = conn.Close()
+		_ = conn.Close() // gracefully: what the peer took stays taken
 		conn = nil
 		for i := range held {
 			held[i].end = 0
@@ -2391,7 +2416,8 @@ func (n *Network) outletLoop(ctx context.Context, o *outlet) {
 			continue
 		case b := <-o.q:
 			idle.Stop()
-			if len(held) >= limit {
+			for len(held) > 0 && (len(held) >= limit || o.bytes.Load() > outletMaxBytes) {
+				o.bytes.Add(-int64(len(held[0].b)))
 				held = held[1:]
 				n.Counters.TopicWriteErrs.Add(1)
 			}

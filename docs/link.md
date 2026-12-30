@@ -26,6 +26,21 @@ speak the same record, unsealed, through one shared package
 publishers' certificates (`-cert`), the same certificates `bgw-link` shows
 its peer.
 
+## Frames on a link
+
+A link is a stream of frames: a 4-byte length, a kind byte, the object
+(BRC-284 section 2). A frame of a kind an end does not know is skipped
+and counted (`link_skipped`).
+
+| Kind | Object |
+|---|---|
+| 1 | a sheet |
+| 2 | a carrier |
+| 3 | "send me this sheet": its 32-byte txid |
+| 4, 5 | a certificate of an inner address, and "show me your certificates again" |
+| 6 | reserved for a piece of a sheet: skipped |
+| 7 | a beat: no object, no stamp. Each end writes one every `link.beat` (300 ms) once the opening is made, on a connection of the kernel's only (never on a stream through a transit station). `bgw-link` and `bgw-site` both beat by default ([site.md](site.md#several-locators-and-liveness)) |
+
 ## How a batch is checked
 
 In this order, stopping at the first failure. Each failure has its own

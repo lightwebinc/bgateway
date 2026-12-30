@@ -32,8 +32,9 @@ const (
 	// KindBeat is a beat: a sign of life on the stream (Config.Beat), with
 	// no object, sent every interval by both ends. It costs no stamp and
 	// proves nothing but that the stream still carries: a peer that does
-	// not know it skips it.
-	KindBeat byte = 6
+	// not know it skips it. Kind 6 is reserved for a piece of a sheet
+	// (BRC-284).
+	KindBeat byte = 7
 )
 
 // MaxFrame bounds a frame's kind byte and object.

@@ -14,6 +14,7 @@ import (
 	"slices"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/bsv-blockchain/go-sdk/chainhash"
@@ -87,6 +88,9 @@ const (
 	MinBeat         = 50 * time.Millisecond
 	MaxBeat         = 10 * time.Second
 	MaxBeatMult     = 50
+	// NoRTOFloor is the least detection time where the connection's
+	// retransmission timeout cannot be read (not Linux, or no TCP state).
+	NoRTOFloor = 3 * time.Second
 )
 
 // Errors.
@@ -246,6 +250,9 @@ type Config struct {
 	// keepEvery, when set, is how often the housekeeping runs. Tests that
 	// run it by hand set it long.
 	keepEvery time.Duration
+	// taken, when set, is called by the read loop after each frame it
+	// reads: tests hold the loop busy with it.
+	taken func(kind byte)
 	// Handover, when set, is handed each handover of the peer's that opened
 	// and parsed: the secret of one period of the peer's topic traffic
 	// (docs/topic-sealing.md). It says what became of it. The secret is
@@ -451,6 +458,7 @@ type Gateway struct {
 	seq       uint64
 	offered   time.Time // when the last offer was made
 	heard     bool      // the peer's offer was taken on this stream
+	beatGo    chan struct{} // closed when this stream's beats may start (startBeats)
 	proven    bool      // the peer answered an offer made on this stream
 	quiet     func()    // lifts the wait for the peer's first offer
 	kick      chan struct{}
@@ -644,6 +652,8 @@ func (g *Gateway) run(ctx context.Context, rw io.ReadWriter, first []byte, openi
 	g.dropPeer()
 	g.parked, g.nPark = map[chainhash.Hash]*waiting{}, 0
 	g.heard, g.quiet, g.proven = false, nil, false
+	g.beatGo = make(chan struct{})
+	beatGo := g.beatGo
 	g.certs, g.certTries, g.showed = certspend.NewHeld[netip.Addr](), 0, false
 	g.early, g.asked, g.again, g.reshown = false, false, false, false
 	g.life, g.answer = g.cfg.Now(), false
@@ -755,11 +765,19 @@ func (g *Gateway) run(ctx context.Context, rw io.ReadWriter, first []byte, openi
 	}()
 	rx := &lifeReader{r: rw}
 	rx.at.Store(time.Now().UnixNano())
-	if g.cfg.Beat > 0 {
+	if g.cfg.Beat > 0 && socket(rw) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			defer g.cfg.Guard()
+			// No beat before the opening: the end that opens beats once
+			// its offer is written, the end that answers once it has
+			// taken the peer's.
+			select {
+			case <-ctx.Done():
+				return
+			case <-beatGo:
+			}
 			if err := g.beat(ctx, w, rw, rx); err != nil {
 				keepErr.Store(&err)
 				cancel()
@@ -806,6 +824,7 @@ func (g *Gateway) run(ctx context.Context, rw io.ReadWriter, first []byte, openi
 		if err != nil {
 			return err
 		}
+		g.startBeats()
 		if show {
 			if err := g.show(gen); err != nil {
 				return err
@@ -815,6 +834,7 @@ func (g *Gateway) run(ctx context.Context, rw io.ReadWriter, first []byte, openi
 		if err := g.Offer(ctx); err != nil {
 			return err
 		}
+		g.startBeats()
 	}
 	if first != nil {
 		g.act(first)
@@ -829,6 +849,9 @@ func (g *Gateway) run(ctx context.Context, rw io.ReadWriter, first []byte, openi
 				return ctx.Err()
 			}
 			return err
+		}
+		if g.cfg.taken != nil {
+			g.cfg.taken(kind)
 		}
 		switch kind {
 		case KindSheet:
@@ -859,20 +882,61 @@ func (g *Gateway) run(ctx context.Context, rw io.ReadWriter, first []byte, openi
 	}
 }
 
-// lifeReader notes when anything was last read from a stream, and whether
-// a beat of the peer's was.
+// startBeats lets this stream's beats start (Config.Beat).
+func (g *Gateway) startBeats() {
+	g.mu.Lock()
+	g.startBeatsLocked()
+	g.mu.Unlock()
+}
+
+func (g *Gateway) startBeatsLocked() {
+	if g.beatGo != nil {
+		close(g.beatGo)
+		g.beatGo = nil
+	}
+}
+
+// socket reports whether rw is a connection of the kernel's (it has a
+// working SyscallConn): beats run only on such, never on an end-to-end
+// stream through a transit station, which rides hop carriers.
+func socket(rw io.ReadWriter) bool {
+	sc, ok := rw.(syscall.Conn)
+	if !ok {
+		return false
+	}
+	_, err := sc.SyscallConn()
+	return err == nil
+}
+
+// lifeReader notes whether a Read is outstanding, and since when nothing
+// has come: from the later of the last bytes read and the start of the
+// Read now waiting. Time the read loop spends on what it read (checks,
+// the record of stamps, a sheet) is not silence: the peer cannot be heard
+// while nobody listens, and its writes wait on this end's window.
 type lifeReader struct {
 	r     io.Reader
 	at    atomic.Int64 // unix nanoseconds
+	in    atomic.Bool  // a Read is outstanding
 	beats atomic.Bool
 }
 
 func (l *lifeReader) Read(b []byte) (int, error) {
+	l.at.Store(time.Now().UnixNano())
+	l.in.Store(true)
 	n, err := l.r.Read(b)
+	l.in.Store(false)
 	if n > 0 {
 		l.at.Store(time.Now().UnixNano())
 	}
 	return n, err
+}
+
+// silent is how long a Read has waited with nothing, 0 when none waits.
+func (l *lifeReader) silent() time.Duration {
+	if !l.in.Load() {
+		return 0
+	}
+	return time.Since(time.Unix(0, l.at.Load()))
 }
 
 // kernelHeard is linksock.Heard. A variable for the tests: a relay in a
@@ -885,6 +949,7 @@ var kernelHeard = linksock.Heard
 func (g *Gateway) beat(ctx context.Context, w io.Writer, rw io.ReadWriter, rx *lifeReader) error {
 	every, mult := g.cfg.Beat, time.Duration(g.cfg.BeatMult)
 	var rto time.Duration
+	rtoKnown := false
 	for {
 		d := every - time.Duration(rand.Int64N(int64(every)/4+1)) //nolint:gosec // jitter
 		t := time.NewTimer(d)
@@ -894,23 +959,29 @@ func (g *Gateway) beat(ctx context.Context, w io.Writer, rw io.ReadWriter, rx *l
 			return nil
 		case <-t.C:
 		}
-		silent := time.Since(time.Unix(0, rx.at.Load()))
+		silent := rx.silent()
 		if c, ok := rw.(net.Conn); ok {
-			// The kernel's own sign of life: a segment or an
-			// acknowledgment from the peer, though a lost segment ahead
-			// of it keeps the reader waiting. A path that loses some is
-			// not taken for one that is cut.
+			// The kernel's own sign of life: a data segment from the
+			// peer, though a lost segment ahead of it keeps the reader
+			// waiting. A path that loses some is not taken for one that
+			// is cut.
 			if h, ok := kernelHeard(c); ok && h < silent {
 				silent = h
 			}
 			// The retransmission timeout of a stream that is heard
 			// well: a stalled one's grows with its backoff.
 			if r, ok := linksock.RTO(c); ok && silent < every {
-				rto = r
+				rto, rtoKnown = r, true
 			}
 		}
 		if rx.beats.Load() {
 			limit := max(mult*every, mult*rto+every)
+			if !rtoKnown {
+				// No kernel state to read (not Linux): the path's
+				// retransmission timeout is not known, so a lost
+				// segment is given seconds.
+				limit = max(limit, NoRTOFloor)
+			}
 			if g.cfg.Answer {
 				limit *= 2
 			}
@@ -2005,6 +2076,9 @@ func (g *Gateway) takeOffer(r *record.Batch) {
 	g.Counters.Offers.Add(1)
 	if !g.heard {
 		g.heard = true
+		if g.cfg.Answer {
+			g.startBeatsLocked()
+		}
 		if g.early && !g.asked {
 			// Certificates came before this offer was taken (it waited
 			// for its sheet): ask for them again, once.

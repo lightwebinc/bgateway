@@ -125,7 +125,17 @@ const Dead = 5 * time.Second
 // for a connection that is not TCP. It costs no stamp: it is how a
 // connection with no beats of its own (the topic plane) learns of a dead
 // path.
-func Keep(c net.Conn) { KeepFor(c, Dead) }
+func Keep(c net.Conn) { KeepFor(c, Watch(c)) }
+
+// Watch is how long the kernel's watch on c waits: Dead, or eight of
+// c's retransmission timeouts where that is longer, so that a long or
+// lossy path that retransmits is not ended as a cut one.
+func Watch(c net.Conn) time.Duration {
+	if r, ok := RTO(c); ok {
+		return max(Dead, 8*r)
+	}
+	return Dead
+}
 
 // KeepFor is Keep with unacknowledged data allowed to sit for d: an
 // opening waits longer, so that a stall on the path can still be read
