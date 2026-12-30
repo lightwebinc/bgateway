@@ -23,11 +23,13 @@ import (
 	"math/rand/v2"
 	"net"
 	"net/netip"
+	"os"
 	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/bsv-blockchain/go-sdk/wallet"
@@ -282,6 +284,15 @@ type Config struct {
 	// one stamp an interval, and a link with nothing from the peer for two
 	// intervals is ended and opened again at another locator.
 	Probe time.Duration
+	// Beat is how often each end of a link writes a beat, a sign of life
+	// that costs no stamp: zero is link.DefaultBeat, below zero none.
+	// BeatMult is the detect multiplier: a link the peer beats on is dead
+	// once nothing has been read on it for BeatMult intervals (never less
+	// than BeatMult retransmission timeouts and one interval), and the
+	// end that opened it moves at once to another locator. Zero is
+	// link.DefaultBeatMult.
+	Beat     time.Duration
+	BeatMult int
 	// Draw, when set, gives a number below n, each with the same chance: it
 	// picks the locator a link's next stream goes to, by weight. Nil draws
 	// from a generator seeded from the system's random source when the
@@ -366,7 +377,9 @@ type Counters struct {
 	OutRouteEnded   atomic.Uint64 // queued for a gateway that a new table no longer routes them to
 	OutNoOffer      atomic.Uint64 // the link went down under a batch
 	OutSendErrors   atomic.Uint64 // a batch was not sent
-	TopicWriteErrs  atomic.Uint64 // a batch was not written to a carrier of the topic
+	TopicWriteErrs  atomic.Uint64 // a batch was not written to a carrier of the topic: its queue was full, or it waited unacknowledged past the bound
+	TopicResent     atomic.Uint64 // batches written again to a carrier of the topic on a new connection: the last one ended before the peer acknowledged them
+	TopicRelinks    atomic.Uint64 // connections to a carrier of the topic opened again after one failed
 
 	// From the network, toward the site.
 	InPackets      atomic.Uint64 // packets of checked batches
@@ -413,7 +426,7 @@ type Counters struct {
 	TopicKeysDropped atomic.Uint64 // period keys of other senders destroyed: ended, their sender gone, or one too many
 	RunsStarted      atomic.Uint64 // runs of this gateway's own period keys started
 
-	LinksDead atomic.Uint64 // streams ended: no sign of life from the peer for two probe intervals, three at the end that answers
+	LinksDead atomic.Uint64 // streams ended: no sign of life from the peer for two probe intervals (three at the end that answers), or nothing read for the beats' detection time
 	// LinksStalled is streams ended because a write to the peer took
 	// longer than the write timeout: a busy link whose path was cut ends
 	// this way before any want of a sign of life is noticed.
@@ -509,14 +522,14 @@ func (p *peer) up() bool {
 	return p.cur.Load() != nil && p.g.Proven()
 }
 
-// outlet is one place a topic batch is written to.
+// outlet is one place a topic batch is written to, by a goroutine of its
+// own (outletLoop) from a queue of its own: one slow or cut carrier holds
+// up neither the topic nor the others.
 type outlet struct {
 	addr string
 	wrap bool // write a delivery record, not a submission record
 	mss  int  // the TCP segment size, 0 for none (Config.MSS)
-	conn net.Conn
-	next time.Time
-	last time.Time // the last write
+	q    chan []byte
 }
 
 // Network is one network at a gateway.
@@ -666,6 +679,10 @@ func New(cfg Config) (*Network, error) {
 		return nil, fmt.Errorf("%w: %d certificates, at most %d", ErrConfig, len(cfg.Certs), link.MaxCerts)
 	case cfg.Probe != 0 && (cfg.Probe < probeFloor || cfg.Probe > link.MaxProbe):
 		return nil, fmt.Errorf("%w: a probe interval of %s, outside %s to %s", ErrConfig, cfg.Probe, probeFloor, link.MaxProbe)
+	case cfg.Beat > 0 && (cfg.Beat < link.MinBeat || cfg.Beat > link.MaxBeat):
+		return nil, fmt.Errorf("%w: a beat interval of %s, outside %s to %s", ErrConfig, cfg.Beat, link.MinBeat, link.MaxBeat)
+	case cfg.BeatMult < 0 || cfg.BeatMult > link.MaxBeatMult:
+		return nil, fmt.Errorf("%w: a beat multiplier of %d, outside 1 to %d", ErrConfig, cfg.BeatMult, link.MaxBeatMult)
 	}
 	if cfg.Now == nil {
 		cfg.Now = time.Now
@@ -793,10 +810,10 @@ func New(cfg Config) (*Network, error) {
 		n.inbox = make(chan []byte, b.Inbox)
 	}
 	if cfg.Plane.Submit != "" {
-		n.outlets = append(n.outlets, &outlet{addr: cfg.Plane.Submit, mss: n.mss()})
+		n.outlets = append(n.outlets, &outlet{addr: cfg.Plane.Submit, mss: n.mss(), q: make(chan []byte, b.Queue)})
 	}
 	for _, c := range cfg.Plane.Copies {
-		n.outlets = append(n.outlets, &outlet{addr: c, wrap: true, mss: n.mss()})
+		n.outlets = append(n.outlets, &outlet{addr: c, wrap: true, mss: n.mss(), q: make(chan []byte, b.Queue)})
 	}
 	if len(n.outlets) > 0 {
 		pub, err := pubsink.NewPublisher(pubsink.PublisherConfig{Wallet: cfg.Wallet, Originator: cfg.Originator, Identity: cfg.Identity,
@@ -846,7 +863,7 @@ func (n *Network) newPeer(tp fwd.Peer) (*peer, error) {
 		// The end that opens offers once more when the peer's offer is
 		// taken, so both ends hold proof; a write the peer does not
 		// take in time ends the stream, and the link is then down.
-		Confirm: !p.answer, WriteTimeout: writeTimeout, Probe: cfg.Probe, ProbeFloor: probeFloor,
+		Confirm: !p.answer, WriteTimeout: writeTimeout, Probe: cfg.Probe, ProbeFloor: probeFloor, Beat: cfg.Beat, BeatMult: cfg.BeatMult,
 		Logf: func(format string, args ...any) {
 			cfg.Logf("the link with %x: "+format, append([]any{tp.Key[:8]}, args...)...)
 		},
@@ -1228,7 +1245,7 @@ func (n *Network) Run(ctx context.Context) error {
 	start(func() { n.keep(ctx) })
 	if ll != nil {
 		start(func() {
-			accept(ctx, ll, n.guard, n.admitLink, func(c net.Conn, settled func()) { defer n.guard(); n.answer(ctx, c, settled) })
+			accept(ctx, ll, n.guard, n.admitLink, func(c net.Conn, settled func()) { defer n.guard(); linksock.Keep(c); n.answer(ctx, c, settled) })
 		})
 	}
 	if dl != nil {
@@ -1247,6 +1264,9 @@ func (n *Network) Run(ctx context.Context) error {
 	}
 	if n.pub != nil {
 		start(func() { n.topicLoop(ctx) })
+		for _, o := range n.outlets {
+			start(func() { n.outletLoop(ctx, o) })
+		}
 	}
 	if n.pub != nil || n.chk != nil {
 		start(func() { n.sealLoop(ctx) })
@@ -1487,6 +1507,14 @@ type stream struct {
 }
 
 func (s *stream) Read(b []byte) (int, error) { return s.Reader.Read(b) }
+
+// SyscallConn is the connection's, so the link can read its TCP state.
+func (s *stream) SyscallConn() (syscall.RawConn, error) {
+	if sc, ok := s.Conn.(syscall.Conn); ok {
+		return sc.SyscallConn()
+	}
+	return nil, errors.ErrUnsupported
+}
 
 // pass reports whether a frame goes on to the link. A carrier whose record
 // is for another network, or is packets under any suite but the link's own
@@ -1762,7 +1790,7 @@ func (t *tries) usable(loc fwd.Place, now time.Time) bool {
 // next try goes to another locator. A stream that is answered and then
 // closed costs two stamps, so a peer, or whoever can reset the connection,
 // must not be able to have one every retry for ever.
-func (t *tries) ended(loc fwd.Place, now time.Time, answered, dead bool, lived, sound time.Duration) {
+func (t *tries) ended(loc fwd.Place, now time.Time, answered, dead bool, lived, sound, silent time.Duration) {
 	st := t.at[loc]
 	if st == nil {
 		st = &tried{}
@@ -1772,7 +1800,7 @@ func (t *tries) ended(loc fwd.Place, now time.Time, answered, dead bool, lived, 
 	// A stream that ended dead had been silent for about sound before it
 	// ended: one that lived sound before that silence was sound until then,
 	// and its death is the first since.
-	wasSound := dead && lived-sound >= sound
+	wasSound := dead && lived-silent >= sound
 	if answered && (!failed || lived >= unansweredWait || wasSound) {
 		t.failed, st.fails = 0, 0
 	}
@@ -1857,20 +1885,22 @@ func (n *Network) dial(ctx context.Context, p *peer) {
 		skip := map[fwd.Place]bool{}
 		usable := func(a fwd.Place) bool { return !skip[a] && t.usable(a, n.cfg.Now()) }
 		again := false
-		for range locators {
+		pick := func() (int, bool) {
 			i, ok := fwd.Choose(locators, usable, n.cfg.Draw)
 			if !ok && !fast {
 				i, ok = t.soonest(locators, skip)
 			}
+			if ok {
+				skip[locators[i].Place()] = true
+			}
+			return i, ok
+		}
+		for {
+			i, conn, ok := n.race(ctx, p, locators, pick)
 			if !ok {
 				break
 			}
 			loc := locators[i].Place()
-			conn, err := n.connect(ctx, p, locators[i])
-			if err != nil {
-				skip[loc] = true
-				continue // the next locator
-			}
 			reached = true
 			if deadAt != nil && *deadAt != loc {
 				n.Counters.Failovers.Add(1)
@@ -1886,7 +1916,7 @@ func (n *Network) dial(ctx context.Context, p *peer) {
 					_ = conn.Close() // the peer did not answer
 				}
 			})
-			err = n.serve(ctx, p, conn, nil, nil, op)
+			err := n.serve(ctx, p, conn, nil, nil, op)
 			late.Stop()
 			stop()
 			p.g.Discard(op) // if the stream ended before it was written
@@ -1894,12 +1924,16 @@ func (n *Network) dial(ctx context.Context, p *peer) {
 			if ctx.Err() == nil {
 				n.cfg.Logf("link to %x at %v ended: %v", p.key[:8], locators[i].Addr, err)
 			}
-			now, dead := n.cfg.Now(), errors.Is(err, link.ErrDead)
+			sound := soundIntervals * max(p.g.Interval(), n.cfg.Probe)
+			now := n.cfg.Now()
+			dead, silent := pathEnded(err, sound)
+			if ctx.Err() != nil {
+				dead = false
+			}
 			if p.g.Counters.Offers.Load() != taken {
 				p.stallSaid.Store(false)
 			}
-			t.ended(loc, now, p.g.Counters.Offers.Load() != taken, dead, now.Sub(began),
-				soundIntervals*max(p.g.Interval(), n.cfg.Probe))
+			t.ended(loc, now, p.g.Counters.Offers.Load() != taken, dead, now.Sub(began), sound, silent)
 			if dead {
 				deadAt = &loc
 			}
@@ -1940,7 +1974,105 @@ func (n *Network) connect(ctx context.Context, p *peer, l fwd.Locator) (net.Conn
 	if l.HasVia() {
 		return n.openVia(p, l.Via)
 	}
-	return (&net.Dialer{Timeout: 10 * time.Second, Control: linksock.Control(n.mss())}).DialContext(ctx, "tcp", l.Addr.String())
+	c, err := dialTCP(ctx, l.Addr.String(), n.mss())
+	if err == nil {
+		linksock.Keep(c)
+	}
+	return c, err
+}
+
+// dialTCP opens a link's TCP connection. A variable for the tests.
+var dialTCP = func(ctx context.Context, addr string, mss int) (net.Conn, error) {
+	return (&net.Dialer{Timeout: 10 * time.Second, Control: linksock.Control(mss)}).DialContext(ctx, "tcp", addr)
+}
+
+// raceDelay is how long a link's try waits for one locator to connect
+// before it starts on the next as well (RFC 8305). A variable for the tests.
+var raceDelay = 250 * time.Millisecond
+
+// race connects to one of p's locators: those pick gives, in its order,
+// the next started raceDelay after the last while none has connected, or
+// at once when one fails; a locator reached through a transit station is
+// waited for alone. The first to connect is kept and the others closed.
+// Connecting costs no stamp: the offer is written only on the one kept.
+// It returns the locator's index, or false when none connected.
+func (n *Network) race(ctx context.Context, p *peer, locators []fwd.Locator, pick func() (int, bool)) (int, net.Conn, bool) {
+	type res struct {
+		i int
+		c net.Conn
+	}
+	rctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	ch := make(chan res, len(locators))
+	running := 0
+	alone := false
+	start := func() bool {
+		i, ok := pick()
+		if !ok {
+			return false
+		}
+		running++
+		alone = locators[i].HasVia()
+		go func() {
+			defer n.guard()
+			c, err := n.connect(rctx, p, locators[i])
+			if err != nil {
+				c = nil
+			}
+			ch <- res{i, c}
+		}()
+		return true
+	}
+	if !start() {
+		return 0, nil, false
+	}
+	timer := time.NewTimer(raceDelay)
+	defer timer.Stop()
+	for running > 0 {
+		select {
+		case r := <-ch:
+			running--
+			if r.c != nil {
+				cancel()
+				go func(k int) { // the slower ones are closed as they come
+					for ; k > 0; k-- {
+						if o := <-ch; o.c != nil {
+							_ = o.c.Close()
+						}
+					}
+				}(running)
+				return r.i, r.c, true
+			}
+			start()
+		case <-timer.C:
+			if !alone {
+				start()
+			}
+			timer.Reset(raceDelay)
+		}
+	}
+	return 0, nil, false
+}
+
+// pathEnded reports whether a stream's end says its path failed (and how
+// long it had been silent, as far as is known): beats or probes found it
+// dead, the kernel gave up on it (keepalives, an unacknowledged write, an
+// unreachable), the peer's end reset it, or a write could not be made. The
+// end that opened such a stream moves to another locator at once.
+func pathEnded(err error, probeSilence time.Duration) (bool, time.Duration) {
+	var de *link.DeadError
+	switch {
+	case errors.As(err, &de):
+		return true, de.Silent
+	case errors.Is(err, link.ErrDead):
+		return true, probeSilence
+	case errors.Is(err, syscall.ETIMEDOUT):
+		return true, linksock.Dead
+	case errors.Is(err, syscall.ECONNRESET), errors.Is(err, syscall.EPIPE), errors.Is(err, syscall.EHOSTUNREACH),
+		errors.Is(err, syscall.ENETUNREACH), errors.Is(err, os.ErrDeadlineExceeded):
+		return true, 0
+	}
+	return false, 0
 }
 
 // mss is the links' segment size, 0 for none.
@@ -2051,13 +2183,6 @@ func (n *Network) sendLoop(ctx context.Context, p *peer) {
 }
 
 func (n *Network) topicLoop(ctx context.Context) {
-	defer func() {
-		for _, o := range n.outlets {
-			if o.conn != nil {
-				_ = o.conn.Close()
-			}
-		}
-	}()
 	n.batches(ctx, n.topicQ, func(batch [][]byte) {
 		if !n.Member(n.cfg.Identity, n.cfg.Now()) {
 			// No gateway takes a batch on the topic from a key that is not
@@ -2094,7 +2219,9 @@ func (n *Network) topicLoop(ctx context.Context) {
 			if o.wrap {
 				b = wrapped
 			}
-			if err := o.write(ctx, b); err != nil {
+			select {
+			case o.q <- b:
+			default:
 				n.Counters.TopicWriteErrs.Add(1)
 			}
 		}
@@ -2102,34 +2229,151 @@ func (n *Network) topicLoop(ctx context.Context) {
 	})
 }
 
-// write writes one record, opening the connection when there is none. A
-// failure closes it; the next try is at least a second later.
-func (o *outlet) write(ctx context.Context, b []byte) error {
-	if o.conn != nil && time.Since(o.last) > deliverIdle/2 {
-		// The other end closes a connection that has been silent: a write
-		// into one it has closed would be lost without an error.
-		_ = o.conn.Close()
-		o.conn = nil
+// pending is a record written to an outlet's connection and not known to
+// be acknowledged: end is the stream offset after it, 0 when it is still
+// to be written on the connection that runs.
+type pending struct {
+	b   []byte
+	end uint64
+}
+
+// Variables for the tests: the least and most wait between two tries to
+// connect to a carrier, and how the bytes a connection's peer
+// acknowledged are read.
+var (
+	outletRetry    = 100 * time.Millisecond
+	outletRetryMax = time.Second
+	ackedOf        = linksock.Acked
+	dialOutlet     = func(ctx context.Context, addr string, mss int) (net.Conn, error) {
+		return (&net.Dialer{Timeout: 2 * time.Second, Control: linksock.Control(mss)}).DialContext(ctx, "tcp", addr)
 	}
-	if o.conn == nil {
-		if time.Now().Before(o.next) {
-			return errors.New("site: not connected")
+)
+
+// outletLoop writes o's records, in order, to one connection at a time.
+// A record stays held until the peer's kernel has acknowledged its last
+// byte (TCP_INFO, where it can be read): when a connection fails (the
+// kernel found the path dead, linksock.Keep, or a write failed) the
+// records it did not acknowledge are written again, first, on the next.
+// The peer had no whole copy of them, so nothing is had twice: a partition
+// costs delay, not records. At most the queue's bound are held; past it
+// the oldest are dropped (topic_write_errs). Where acknowledgment cannot be
+// read a record is held only until it is written.
+func (n *Network) outletLoop(ctx context.Context, o *outlet) {
+	var conn net.Conn
+	var held []pending
+	var wrote uint64
+	var last time.Time
+	wait := time.Duration(0)
+	limit := cap(o.q)
+	failed := false // the last connection failed: what is held is written again
+	trim := func() {
+		if conn == nil {
+			return
 		}
-		c, err := (&net.Dialer{Timeout: 2 * time.Second, Control: linksock.Control(o.mss)}).DialContext(ctx, "tcp", o.addr)
-		if err != nil {
-			o.next = time.Now().Add(time.Second)
-			return err
+		acked, ok := ackedOf(conn)
+		k := 0
+		for k < len(held) && held[k].end > 0 && (!ok || held[k].end <= acked) {
+			k++
 		}
-		o.conn = c
+		held = held[k:]
 	}
-	_ = o.conn.SetWriteDeadline(time.Now().Add(writeTimeout))
-	if _, err := o.conn.Write(b); err != nil {
-		_ = o.conn.Close()
-		o.conn, o.next = nil, time.Now().Add(time.Second)
-		return err
+	drop := func() {
+		if conn == nil {
+			return
+		}
+		trim()
+		if tc, ok := conn.(*net.TCPConn); ok {
+			_ = tc.SetLinger(0) // what was not acknowledged is written again, never twice
+		}
+		_ = conn.Close()
+		conn = nil
+		for i := range held {
+			held[i].end = 0
+		}
+		wait, failed = outletRetry, len(held) > 0
 	}
-	o.last = time.Now()
-	return nil
+	write := func(p *pending) bool {
+		_ = conn.SetWriteDeadline(time.Now().Add(recordTimeout))
+		if _, err := conn.Write(p.b); err != nil {
+			drop()
+			return false
+		}
+		wrote += uint64(len(p.b))
+		p.end, last = wrote, time.Now()
+		return true
+	}
+	defer func() {
+		if conn != nil {
+			_ = conn.Close()
+		}
+	}()
+	for ctx.Err() == nil {
+		if conn == nil && len(held) == 0 {
+			// Nothing to write: connect when there is.
+			select {
+			case <-ctx.Done():
+				return
+			case b := <-o.q:
+				held = append(held, pending{b: b})
+			}
+		}
+		if conn == nil {
+			if wait > 0 {
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(wait + time.Duration(rand.Int64N(int64(wait)/4+1))): //nolint:gosec // jitter
+				}
+			}
+			c, err := dialOutlet(ctx, o.addr, o.mss)
+			if err != nil {
+				wait = min(max(2*wait, outletRetry), outletRetryMax)
+				continue
+			}
+			linksock.Keep(c)
+			if failed {
+				n.Counters.TopicRelinks.Add(1)
+			}
+			resend := failed
+			conn, wrote, last, wait, failed = c, 0, time.Now(), 0, false
+			again := true
+			for i := range held {
+				if !write(&held[i]) {
+					again = false
+					break
+				}
+				if resend {
+					n.Counters.TopicResent.Add(1)
+				}
+			}
+			if !again {
+				continue
+			}
+		}
+		trim()
+		idle := time.NewTimer(deliverIdle / 2)
+		select {
+		case <-ctx.Done():
+			idle.Stop()
+			return
+		case <-idle.C:
+			// The other end closes a connection that has been silent: a
+			// write into one it has closed would be lost without an error.
+			if time.Since(last) >= deliverIdle/2 {
+				drop()
+				wait = 0
+			}
+			continue
+		case b := <-o.q:
+			idle.Stop()
+			if len(held) >= limit {
+				held = held[1:]
+				n.Counters.TopicWriteErrs.Add(1)
+			}
+			held = append(held, pending{b: b})
+			write(&held[len(held)-1])
+		}
+	}
 }
 
 // deliveries reads back-to-back delivery records from one connection. A

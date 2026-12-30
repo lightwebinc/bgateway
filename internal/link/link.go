@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"math/rand/v2"
+	"net"
 	"net/netip"
 	"os"
 	"slices"
@@ -24,6 +26,7 @@ import (
 
 	"github.com/lightwebinc/bgateway/internal/certspend"
 	"github.com/lightwebinc/bgateway/internal/fabric"
+	"github.com/lightwebinc/bgateway/internal/linksock"
 	"github.com/lightwebinc/bgateway/internal/record"
 	"github.com/lightwebinc/bgateway/internal/seal"
 	"github.com/lightwebinc/bgateway/internal/stamp"
@@ -74,6 +77,16 @@ const (
 	DefaultProbe = 30 * time.Second
 	MinProbe     = 5 * time.Second
 	MaxProbe     = time.Hour
+	// DefaultBeat is how often each end writes a beat (KindBeat), less up
+	// to a quarter at random; DefaultBeatMult how many beat intervals may
+	// pass with nothing read before the stream is dead, BFD's detect
+	// multiplier. MinBeat and MaxBeat bound an operator's interval,
+	// MaxBeatMult its multiplier.
+	DefaultBeat     = 300 * time.Millisecond
+	DefaultBeatMult = 3
+	MinBeat         = 50 * time.Millisecond
+	MaxBeat         = 10 * time.Second
+	MaxBeatMult     = 50
 )
 
 // Errors.
@@ -95,6 +108,19 @@ var (
 	// ErrClosed is a gateway used after Close.
 	ErrClosed = errors.New("link: closed")
 )
+
+// DeadError is a stream that beats found dead: nothing read for Silent,
+// past the detection time. It is ErrDead.
+type DeadError struct {
+	Silent time.Duration
+}
+
+func (e *DeadError) Error() string {
+	return fmt.Sprintf("%v: nothing read for %v", ErrDead, e.Silent.Round(time.Millisecond))
+}
+
+// Is makes a DeadError ErrDead.
+func (e *DeadError) Is(target error) bool { return target == ErrDead }
 
 // Stamp is one unused stamp: the mined sheet, the 16 bytes its stamp key is
 // derived from, and the output.
@@ -202,7 +228,21 @@ type Config struct {
 	// ProbeFloor is the least interval taken from a peer's offer; zero is
 	// MinProbe.
 	ProbeFloor time.Duration
-	Logf       func(format string, args ...any)
+	// Beat is how often this end writes a beat (KindBeat), less up to a
+	// quarter at random: zero is DefaultBeat, below zero none. A beat costs
+	// no stamp. Once a beat of the peer's has been read on a stream, the
+	// stream is dead (a DeadError, which is ErrDead) when nothing at all
+	// has been read on it for the detection time: BeatMult intervals, and
+	// never less than BeatMult times the connection's retransmission
+	// timeout and one interval, so that a lost segment and its
+	// retransmission are not taken for a dead path. The end that answers
+	// waits twice that, so that the end that opens, which can move the
+	// link, sees the death first. A peer that sends no beats is judged by
+	// probes alone.
+	Beat time.Duration
+	// BeatMult is the detect multiplier: zero is DefaultBeatMult.
+	BeatMult int
+	Logf     func(format string, args ...any)
 	// keepEvery, when set, is how often the housekeeping runs. Tests that
 	// run it by hand set it long.
 	keepEvery time.Duration
@@ -291,6 +331,9 @@ type Counters struct {
 	Late           atomic.Uint64 // checked records that are no sign of life: made too long ago, or ahead of the clock
 	NoProbe        atomic.Uint64 // streams on which the peer's offer stated no probe interval this gateway takes: no probes, and silence ends nothing
 	ProbeBad       atomic.Uint64 // offers of the peer's that stated a probe interval outside the bounds: taken as stating none
+	BeatsSent      atomic.Uint64 // beats written
+	BeatsTaken     atomic.Uint64 // beats of the peer's read
+	BeatDead       atomic.Uint64 // streams ended by beats: nothing read for the detection time
 
 	Handovers        atomic.Uint64 // handovers of the peer's that gave a new key
 	HandoverKept     atomic.Uint64 // handovers of a key held already
@@ -486,6 +529,10 @@ func New(cfg Config) (*Gateway, error) {
 		return nil, fmt.Errorf("%w: %d certificates, at most %d", ErrConfig, len(cfg.Certs), MaxCerts)
 	case cfg.Probe < 0:
 		return nil, fmt.Errorf("%w: a probe interval below zero", ErrConfig)
+	case cfg.Beat > 0 && (cfg.Beat < MinBeat || cfg.Beat > MaxBeat):
+		return nil, fmt.Errorf("%w: a beat interval of %s, outside %s to %s", ErrConfig, cfg.Beat, MinBeat, MaxBeat)
+	case cfg.BeatMult < 0 || cfg.BeatMult > MaxBeatMult:
+		return nil, fmt.Errorf("%w: a beat multiplier of %d, outside 1 to %d", ErrConfig, cfg.BeatMult, MaxBeatMult)
 	}
 	for i, c := range cfg.Certs {
 		if len(c) == 0 || len(c) > MaxCert {
@@ -510,6 +557,12 @@ func New(cfg Config) (*Gateway, error) {
 	}
 	if cfg.ProbeFloor <= 0 {
 		cfg.ProbeFloor = MinProbe
+	}
+	if cfg.Beat == 0 {
+		cfg.Beat = DefaultBeat
+	}
+	if cfg.BeatMult == 0 {
+		cfg.BeatMult = DefaultBeatMult
 	}
 	// The record is synced from a goroutine of its own while the verifier
 	// reads and writes it, and a record (postage.Log) need not be safe for
@@ -700,6 +753,19 @@ func (g *Gateway) run(ctx context.Context, rw io.ReadWriter, first []byte, openi
 			}
 		}
 	}()
+	rx := &lifeReader{r: rw}
+	rx.at.Store(time.Now().UnixNano())
+	if g.cfg.Beat > 0 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer g.cfg.Guard()
+			if err := g.beat(ctx, w, rw, rx); err != nil {
+				keepErr.Store(&err)
+				cancel()
+			}
+		}()
+	}
 	if g.cfg.Certified || g.cfg.CheckCerts {
 		wg.Add(1)
 		go func() {
@@ -754,7 +820,7 @@ func (g *Gateway) run(ctx context.Context, rw io.ReadWriter, first []byte, openi
 		g.act(first)
 	}
 	for {
-		kind, obj, err := ReadFrame(rw)
+		kind, obj, err := ReadFrame(rx)
 		if err != nil {
 			if e := keepErr.Load(); e != nil {
 				return *e
@@ -773,6 +839,9 @@ func (g *Gateway) run(ctx context.Context, rw io.ReadWriter, first []byte, openi
 			g.resend(obj)
 		case KindCert:
 			g.cert(ctx, obj)
+		case KindBeat:
+			g.Counters.BeatsTaken.Add(1)
+			rx.beats.Store(true)
 		case KindNeedCerts:
 			// Answered from the housekeeping, never from the read loop.
 			g.mu.Lock()
@@ -787,6 +856,65 @@ func (g *Gateway) run(ctx context.Context, rw io.ReadWriter, first []byte, openi
 		default:
 			g.Counters.Skipped.Add(1)
 		}
+	}
+}
+
+// lifeReader notes when anything was last read from a stream, and whether
+// a beat of the peer's was.
+type lifeReader struct {
+	r     io.Reader
+	at    atomic.Int64 // unix nanoseconds
+	beats atomic.Bool
+}
+
+func (l *lifeReader) Read(b []byte) (int, error) {
+	n, err := l.r.Read(b)
+	if n > 0 {
+		l.at.Store(time.Now().UnixNano())
+	}
+	return n, err
+}
+
+// beat writes a beat every interval, less up to a quarter at random (as
+// BFD jitters), and ends the stream with a DeadError once the peer has
+// beaten on it and nothing has been read for the detection time.
+func (g *Gateway) beat(ctx context.Context, w io.Writer, rw io.ReadWriter, rx *lifeReader) error {
+	every, mult := g.cfg.Beat, time.Duration(g.cfg.BeatMult)
+	var rto time.Duration
+	for {
+		d := every - time.Duration(rand.Int64N(int64(every)/4+1)) //nolint:gosec // jitter
+		t := time.NewTimer(d)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return nil
+		case <-t.C:
+		}
+		silent := time.Since(time.Unix(0, rx.at.Load()))
+		if c, ok := rw.(net.Conn); ok && silent < every {
+			// The retransmission timeout of a stream that is reading
+			// well: a stalled one's grows with its backoff.
+			if r, ok := linksock.RTO(c); ok {
+				rto = r
+			}
+		}
+		if rx.beats.Load() {
+			limit := max(mult*every, mult*rto+every)
+			if g.cfg.Answer {
+				limit *= 2
+			}
+			if silent >= limit {
+				g.Counters.BeatDead.Add(1)
+				return &DeadError{Silent: silent}
+			}
+		}
+		g.wmu.Lock()
+		err := WriteFrame(w, KindBeat, nil)
+		g.wmu.Unlock()
+		if err != nil {
+			return nil // the read loop sees the stream end
+		}
+		g.Counters.BeatsSent.Add(1)
 	}
 }
 
