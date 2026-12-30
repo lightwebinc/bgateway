@@ -3,6 +3,10 @@
 #
 #   scripts/docker-smoke.sh [IMAGE]        (default bgateway:latest)
 #
+# Environment: DURATION (the bench phase, default 2s), SHAPE (packets x
+# bytes of a batch, default 8x1280), NAME (the container's name, default
+# bgw-smoke).
+#
 # One container runs bgw-bench for a short phase: a publisher process writes
 # delivery records over loopback TCP and the router stage checks every batch
 # (the sheet, then each stamp once), applies the policy, rewrites and emits.

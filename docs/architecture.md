@@ -7,7 +7,7 @@ whose consumer elected the topic; each router checks the batch and emits
 its inner packets. A router keeps one piece of state across a restart: the
 record of stamps used. Everything else it holds is a bounded cache.
 
-bgateway is private and experimental. Its sheets are minted on a regtest
+bgateway is an experimental research prototype. Its sheets are minted on a regtest
 chain you run; it has no mainnet or testnet path for packets
 ([Supported networks](#supported-networks)). The site gateway, the link
 and transit have pages of their own ([site.md](site.md), [link.md](link.md)).
@@ -42,6 +42,13 @@ one command made for a real chain: it has a BRC-100 wallet pay a station's
 certified-address registration.
 
 ## The two transactions and the record
+
+The stamp, the sheet and the carrier are those of
+[BRC-283](https://github.com/lightwebinc/bsv-internet/blob/main/docs/brc-283-internet-postage.md)
+(sections 2 to 5) under bgateway's profile; the batch record and its
+carrier are specified in
+[BRC-286](https://github.com/lightwebinc/bsv-internet/blob/main/docs/brc-286-ip-over-beef.md)
+(sections 3.1 and 3.2).
 
 **The sheet** is mined. It has M outputs, the stamps (at most 1,023), each
 locked to one key under the funding tag (`gw` 0x01), and change. The stamp
@@ -110,8 +117,9 @@ delivery records relies on it.
 The router's input is bounded before any check starts: concurrent
 connections (`-max-conns`), the wait for a record header (`-idle-timeout`),
 the time to finish a record (`-record-timeout`), the bytes held by records
-in flight across every connection (`-max-inflight`), and the object bound
-(`-limit`: 1 MiB open, 8 MiB authenticated). Sequence numbers are tracked
+in flight across every connection (`-max-inflight`), and the size of a
+record (`-limit`: 1 MiB open, 8 MiB authenticated; an object is checked
+only up to 1 MiB and 64 KiB in either class). Sequence numbers are tracked
 per publisher and topic for the metrics only (gaps and regressions); a
 replay is refused by the record of stamps used, and lateness is the
 policy's age rule.
@@ -259,7 +267,8 @@ only; a policy that selects it counts the batch under
 A router that emits inner packets needs to know an inner source belongs to
 the publisher that signed the batch. A policy `inner_src` rule marked
 `certified` requires each such source to be a **Bitcoin-Certified Address**
-(bcommon `bca`): an IPv6 address whose interface identifier is derived from
+(bcommon `bca`, specified in
+[BRC-285](https://github.com/lightwebinc/bsv-internet/blob/main/docs/brc-285-certified-addresses.md)): an IPv6 address whose interface identifier is derived from
 one of the station's committed modifiers, the header of the block that
 mined its registration, the subnet prefix and a collision count, so forging
 one costs mining a registering transaction rather than grinding a hash.
@@ -272,7 +281,7 @@ registration output withdraws its addresses. In the lab,
 `bgw-pub chain register` pays it from the home's pool and `chain cert`
 writes a certificate; on a real chain, `bgw-pub register` has a BRC-100
 wallet sign and pay it, and `-finish` writes the certificates once it is
-mined, each verified under the paper's rule
+mined, each verified under the mainnet work rule of BRC-285 section 4
 ([configuration.md](configuration.md#bgw-pub-register)).
 
 **At the router.** The router is given the certificates it honors
@@ -296,9 +305,9 @@ certificate is checked in it: if each whole check (headers and spend view)
 ends within 5 s, at least 160 are; slower checks reach fewer, and a router
 holding more relies on checks faster than that. A packet under a certified rule then passes when
 the batch's publisher is the registrant of a certificate for exactly the
-packet's source address. The paper's work rule is the default;
-`-bca-lab-bits` selects the lab relaxation for regtest chains. A
-registration withdrawn after the router started is not noticed.
+packet's source address. The mainnet work rule is the default;
+`-bca-lab-bits` selects the lab relaxation for regtest chains. The
+certificate files are read at start only: a restart adds or removes one.
 
 **Named networks.** A network's name may be a provable topic
 (`tm_pt_<sheet txid>_<n>`, bcommon `postage`): its owner proves it with a
@@ -366,7 +375,7 @@ sheets oldest first, each from its first stamp no earlier run took. Stamps
 are reserved in the home 32 at a time before they are spent, the next 32
 written ahead, so a later run never reuses one (a router refuses a second
 carrier on one stamp as `double_use`); a run that is killed leaves at most
-63 reserved stamps unspent. A publisher that runs out of stamps stops; it never mints.
+64 reserved stamps unspent. A publisher that runs out of stamps stops; it never mints.
 
 **Headers.** `chain headers` writes the router's `-headers` file for a
 height range: the block the node names at the top height, every header back
@@ -433,6 +442,10 @@ overlay applications' common library) for what the two share:
 | `verify` | The verdict codes of a check |
 | `bca` | Certified addresses: the registration, the certificate and its verification |
 | `pushdrop` | The key derivations (`Derivation`, `Anyone`) |
+| `record`, `chaintoken` | The signed envelope of the static file, and the token a group's state is read from |
+| `door`, `interestsig` | The verdict on a sender that pays by channel, and signed topic interest |
+| `headers` | The header source a site gateway follows |
+| `module` | The build's module versions, for the version a command reports |
 | `cbor`, `guard` | The batch record's canonical CBOR codec, and bounded parsing |
 | `headerwork` | The header store and proof-of-work helpers |
 | `producer.Payer`, `mint`, `publish` | A sheet's fee coin, the fee policy, and the settlement leg (arcade or the node's RPC) |
@@ -467,13 +480,15 @@ go-sdk is pinned at exactly v1.7.11, the version bcommon v0.69.0 requires.
 | `internal/backends` | Signature verifiers for go-sdk: default, decred, and native BDK (`-tags bdk`). The installer is bcommon's `sigbackend`; this package keeps the flag words and adds the decred verifier |
 | `internal/pubsink` | The publisher's side: batcher, publisher, packet sources, the sheet store, and the send log |
 | `internal/realtree` | The home on a regtest chain you run: wallet, pool, sheets, registration, lock, funding, minting through `producer.Payer`, the stamp source that never hands a stamp out twice, and the headers export |
-| `internal/link`, `internal/seal` | The unicast link and its sealing ([link.md](link.md)) |
+| `internal/link`, `internal/linksock`, `internal/seal` | The unicast link, the TCP settings of its stream (segment size, keepalive, timeouts), and its sealing ([link.md](link.md)) |
+| `internal/certspend`, `internal/stampslog` | The certificates held past their first check and checked again each minute, and the record of stamps used with its pruning |
 | `internal/grants`, `internal/fwd`, `internal/attach`, `internal/site` | The site gateway: the signed static file, the forwarding table, the VRF and its attachments, one network at a gateway ([site.md](site.md)) |
 | `internal/records`, `internal/members` | A network's grants and routes read as signed records (bvpc `vrec`), and who is a member, from the group the network record names ([site.md](site.md#records)) |
 | `internal/chain`, `internal/announce`, `internal/flowtap` | The site gateway's own headers, its signed topic interest, and its link meter ([site.md](site.md#the-gateways-headers), [bflow-seam.md](bflow-seam.md#the-link-meter-flow5-v1)) |
 | `internal/transit` | Hop links and the transit station: frames of an end-to-end link carried in hop carriers, checked and sent on ([site.md](site.md#transit)) |
 | `internal/lab` | A synthetic chain for tests and `bgw-bench`: header store, Merkle proofs, keys |
 | `internal/fakenode` | Tests only: a node and an arcade in process, mining real headers over real Merkle trees |
+| `internal/bcatest` | Tests only: certified-address certificates on a test header store |
 | `internal/docscheck` | Tests only: every `bench/` file the documents cite exists and is not gitignored |
 | `cmd/*` | The six commands above |
 | `bench/` | `bench/run.sh` (every benchmark and the end-to-end loop), `bench/summarize.py`, the GoBDK comparison module `bench/gobdkraw/`, and the recorded runs the documents cite in `bench/results/` |

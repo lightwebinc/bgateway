@@ -1,6 +1,8 @@
 # The bflow seam
 
-bflow is a pay-per-flow proof of concept. A publisher pays the router for
+[bflow](https://github.com/lightwebinc/bflow) is a pay-per-flow proof of
+concept; its channel is specified in
+[BRC-287](https://github.com/lightwebinc/bsv-internet/blob/main/docs/brc-287-payment-channel.md). A publisher pays the router for
 forwarding through a pay-per-flow channel whose leaf schema is `gateway-v1`. The router
 touches that channel at two points, and both are HTTP/JSON documents on
 loopback:
@@ -11,8 +13,7 @@ loopback:
   policy rule.
 
 Two site gateways on a link pay each other for what the link carries,
-both ways and netted (two stations on a link, BEEF over IP design section
-12). Each meters both directions of every link with
+both ways and netted (two stations on a link, BRC-287 section 5). Each meters both directions of every link with
 [the link meter](#the-link-meter-flow5-v1), in bflow's `flow5-v1` leaves.
 
 bgateway does not import bflow. `go.mod` is unchanged, and the documents
@@ -259,9 +260,10 @@ rule, and a policy that carries one needs `-funded-feed`:
 | `credit_window_ms` | 0 | how long the last feed holds while the feed is stale or unreachable; 0 takes the feed's `credit_window_ms`, else one minute |
 | `throttle` | one MTU and one packet per second | the token bucket before the first feed arrives, and the floor of the bucket once the feed is stale; a fresh feed's own `throttle` replaces it |
 
-The router reads these members of the feed (bflow's golden,
-`internal/enforce/testdata/feed-v1.json`, is copied into
-`internal/policy/testdata/bflow-feed-v1.json`):
+The router reads these members of the feed (its test document,
+`internal/policy/testdata/bflow-feed-v1.json`, has the form of bflow's own
+`internal/enforce/testdata/feed-v1.json`; the two files are not the same
+byte for byte):
 
 - `v` must be 1;
 - `generated_at` is whole-second UTC;
@@ -300,8 +302,7 @@ smaller than the rule's own `throttle` in each field: a funded publisher is
 never cut off by an outage alone. A publisher the last fresh feed dropped
 (listed `dropped`, or unlisted under `unknown: dropped`) stays dropped:
 staleness only prevents new stops and throttles, it never lifts a stop,
-which holds until a fresh feed shows the publisher funded (ruled
-2026-12-23). A held feed
+which holds until a fresh feed shows the publisher funded. A held feed
 that is more than one second ahead of the router's clock (the clock stepped
 back) counts as stale, and an older genuine feed is then accepted, so no
 single document can pin the state. Before the first feed arrives every
@@ -342,7 +343,7 @@ whether it carries them. The funded rule registers the publisher's channel:
 ```
 
 The publisher key is the channel's payer key: one registration (the
-interest key and the payer key are one, interest-admission design 6.1). A
+interest key and the payer key are one). A
 registered publisher is judged by bcommon's `door` on proof kind 2, the
 channel id (`door.AdmitChannel`). The door asks its channel source, which
 is the feed's `channels` member as last applied: the registered channel's
@@ -441,6 +442,4 @@ leaves account for every forwarded byte.
   here);
 - per-flow detail on a link (one `flow5-v1` leaf per inner 5-tuple), which
   needs a bound on flows per epoch that both meters of a link apply alike;
-- the session between the two stations of a link (BRC-103 and BRC-104),
-  and a bflow daemon that runs net settlement (bflow's daemons take only
-  `prepay` today).
+- the session between the two stations of a link (BRC-103 and BRC-104).

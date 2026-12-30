@@ -10,8 +10,8 @@ RFC 5869 with SHA-256. `|` joins bytes.
 
 ## 1. As it was before
 
-Every row was read in the code named, at commit `a8ec59d`, the last one
-before this construction was built.
+Every row was read in the code as it stood just before this construction
+was built; the line numbers are of that time.
 
 | # | Fact | Where |
 |---|---|---|
@@ -513,7 +513,7 @@ suite 1 vector already fixes. The package's own encoder is a third.
 
 ## 11. Tests
 
-Mapped to the acceptance lines of build item 7.
+What each test must show, and the changes to the code it must catch.
 
 | Acceptance line | Test | Mutations it must kill |
 |---|---|---|
@@ -532,7 +532,6 @@ Mapped to the acceptance lines of build item 7.
 | No topic, no handover; failed handovers; the end (section 9) | site tests: a network with no carry name skips a handover and holds no key; a handover that fails is counted once and sent an interval later; clear mode keeps no run; the keys go when the run ends and at close, each on its own. Link test: nothing handed on a stream that is not proven | the checker not asked; the retry at every turn; the run kept in clear mode |
 | Period handling (section 4) | site test with a set clock: a key opens 119 s after `not after` and not at 121 s; a period change in the network record moves no end already drawn; a clock jump past the next period starts a new run; a period over 24 h is refused | overlap 0; the new length applied to a drawn period |
 | USE table against the clear topic run; the handover's cost at 4, 16 and 64 members | lab, on the run of `docs/measurements.md` section 18: CPU a batch at sender and receiver, sealed against clear, one change at a time; stamps a period counted at 4, 16 and 64 members against the table of section 6.5, on busy and on quiet links | none: a measurement |
-| TPNIL plan `BEEF-OVER-IP-VNET-SEALED` | the lab cases above, with evidence kept | |
 
 ## 12. What freezes
 
@@ -584,48 +583,9 @@ moved from results to inputs.
 | 2 | Keys cannot be cleared for certain in Go (A5), and memory can reach disk through swap or a core file | the runtime; an operator's host settings |
 | 3 | An identity key taken from memory or disk lets its holder pose as the member and be handed every later key until the owner removes the member | sealing rests on the identity for who is handed a key |
 | 4 | A member whose link to a sender is down across a period change, or at a sender's restart, misses that sender's topic traffic until the link is proven again | keys travel only on the link, by design |
-| 5 | The cut-off slips: by one period for a removal inside the lead time, and by up to one more while the group cannot be read (A18) | the lead time is needed; the group's bound is build item 5's |
+| 5 | The cut-off slips: by one period for a removal inside the lead time, and by up to one more while the group cannot be read (A18) | the lead time is needed; the group's bound is set where the group is read, not here |
 | 6 | An unkeyed batch can be shown again and again at the cost of a decode and a lookup each, with no stamp recorded | the price of decision 14. Every refusal before the stamp is the same |
 | 7 | Handovers grow with members times senders, and are paid by senders that never use the topic | the design accepts it to hundreds of members; starting the run on first use would trade it for a lost first datagram |
 | 8 | `seq`, the run id and the period number show a sender's link volume, restarts and period changes to whoever elects the topic | `seq` is the nonce and is one count by design |
 | 9 | Gateways whose operators set `allow_clear_topic` differently hear each other one way only | an operator's choice is local by design |
 | 10 | bvpc `vrec` takes a period up to 4,294,967,295 s (A36); a gateway refuses one over 24 hours and keeps its earlier period | the bound belongs in `vrec` too, which this work does not change |
-
-## 15. Lines of the design documents to change
-
-Replacement text for the companion design documents, row for row.
-
-### `docs/design/service/bvpc.md`
-
-| Where | Now | Replace with |
-|---|---|---|
-| 6.2, row "A member removed" | ...Every sender stops handing it keys at its next period (section 6.4) | `\| A member removed \| the owner withdraws its grant, which takes effect at each gateway when the record arrives; the group's epoch change follows. Every sender hands it no further key from the moment it sees the removal. It reads on to the end of the last period it was handed: the current one, or the next when the removal falls inside that period's lead time (two minutes at most) \|` |
-| 6.4, row "Chain" | each sender holds, in memory only, a secret per network that it steps forward with a one-way function every period, destroying the old one | `\| Period secret \| each sender draws, in memory only, a fresh random secret per network for every period, shortly before the period begins, and destroys the old one when it ends. No secret is derived from another \|` |
-| 6.4, row "Period key" | what seals: derived from the chain secret for one period... | `\| Period key \| what seals: derived from the period's secret, the sender, the network and the period. It gives no other period's key, so a member that stops being handed keys stops reading (Q7) \|` |
-| 6.4, row "Who is handed a key" | every member (section 6.2) of another site that has a route record in force... | `\| Who is handed a key \| every member (section 6.2) of another site that has a route record in force with a locator a link can use: the gateways a sender links to. The link itself does not ask the group, so the handover does (Q9) \|` |
-| 6.4, row "Key reference" | names the sender's chain and the period... | `\| Key reference \| names the sender's run and the period, so a receiver finds the key with one lookup \|` |
-| 6.4, row "A receiver" | keeps a sender's current and next period keys, and drops a key a short overlap after its period | `\| A receiver \| keeps a sender's current and next period keys, and drops a key two minutes after its period. The pairwise link's own keys live two periods and open the handovers sent in that time \|` |
-| 6.4, row "A batch whose key is not held" | dropped and counted; repair may bring it again after the key is gone, and it is then lost | `\| A batch whose key is not held \| dropped and counted before its stamp is looked at, so the stamp stays unused; repair may bring it again after the key is gone, and it is then lost \|` |
-| 6.5, row "Rule" | for each network and period, the forwarder of a site is the gateway with the lowest hash of gateway key and period number... | `\| Rule \| every gateway of a site delivers the site's topic traffic. A receiver behind several gateways may see duplicates, never a gap \|` |
-| 6.5, row "A gateway that is not the forwarder" | checks topic batches as before, so the stamp is recorded, and delivers none of their packets to the site | nothing: the row goes, every gateway of a site delivers |
-| 8, row "A key taken later" | chain secrets and period keys are in memory only and destroyed behind; earlier periods stay closed | `\| A key taken later \| period secrets and keys are in memory only and destroyed behind. Memory taken at one moment opens nothing of a period that ended more than two periods earlier, and nothing of a period whose secret was not yet drawn \|` |
-| 9, Q7, answer | suite 2; the chain secret never leaves the sender; what is handed over is a key for one period derived from it; the handover is payload type 3, sealed under suite 1; ... | `suite 2; no chain: a fresh random secret for each period, handed over as payload type 3, sealed under suite 1; the receiver derives the period key from it with the sender's proven key; the code sits in bgateway \`internal/seal\` beside suite 1 and moves to bcommon with it by step S8` |
-| 9, Q9, answer | every member of another site that has a route record in force. A locator exists only in a route record... | `every member of another site that has a route record in force with a locator of the link transport. A locator exists only in a route record, and a route record names at least one prefix, so a member without one is linked to by nobody and receives no sealed topic traffic. A link is made on the grant and the route alone, so the sender asks the group before each handover` |
-| 11, row "The sealing suite, its derivation strings and key reference" | suite 2 (Q7) | `\| The sealing suite, its derivation string and key reference \| suite 2: \`ip gateway topic seal v1\`; run id (16 bytes) and period (4 bytes) (Q7) \|` |
-
-### `docs/design/service/ip-over-beef.md` (document E)
-
-| Where | Now | Replace with |
-|---|---|---|
-| 3.3, after row 2 | 3 to 15 reserved | `\| 3 \| a handover of a topic's period secret, 57 bytes; never suite 0; sent on a link only \|` and `\| 5 to 15 \| reserved for this document \|` (4 is the probe) |
-| 3.4, after row 1 | 2 to 15 reserved | `\| 2 \| a period key handed out pairwise, HKDF-SHA-256, AES-256-GCM; the key reference is 20 bytes: run id, then a period number that is not zero; the body is longer than the 16-byte tag; on the topic only \|` and `\| 3 to 15 \| reserved for this document \|` |
-| 4.2, row "Sealing" | none. A sealed batch on the topic is refused. A gateway uses the topic only where its configuration allows clear traffic for that network (default off) | `\| Sealing \| suite 2 by default: each sender seals under a key for one period that it hands to every member over its link with that member. A batch under any other suite is refused. Clear batches are sent and taken only where the network's owner and the gateway's configuration both allow clear traffic (default off) \|` |
-| 6.2, step 6 | it is for this network, is packets, and is not sealed: `wrong_network`, `type`, `sealed` | `\| 6 \| it is for this network and is packets; a clear batch is allowed here; a sealed one is suite 2 and its key is held \| \`wrong_network\`, \`type\`, \`topic_closed\`, \`sealed\`, \`no_key\` \|` and, after step 9: `\| 9a \| a sealed body opens under the key found at step 6, and is 1 to 256 packets, then only zero padding \| \`unopened\`, \`bad_body\` \|` |
-| 10, row "Eavesdropping on the topic" | not answered: the topic is clear, and off by default | `\| Eavesdropping on the topic \| sealing to period keys handed out pairwise. A disk taken later opens nothing; memory taken while a gateway runs opens nothing of a period that ended more than two periods earlier. A member reads what it is handed. Clear traffic stays a network's choice, off by default \|` |
-
-### `docs/design/service/beef-over-ip.md`
-
-| Where | Now | Replace with |
-|---|---|---|
-| 11, row "To the topic (one-to-many)", keys | each sender has a sending key it steps forward by a one-way function every period and destroys behind it. What it hands to each member ... is a key for one period, derived from the stepped secret, which never leaves the sender; a period key does not give the next | `each sender draws a fresh random secret every period and destroys the old one. It hands each period's secret to each member over the pairwise sessions above; no secret gives another` |
-| 18, D14 | sending keys stepped each period and handed out pairwise (section 11); tree keys stay a seam | `a fresh sending key each period, handed out pairwise (section 11); tree keys stay a seam` |

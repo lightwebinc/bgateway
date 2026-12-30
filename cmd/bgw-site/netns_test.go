@@ -360,7 +360,7 @@ func netnsInner(t *testing.T) {
 	l.sh("ip", "link", "set", "lo", "up")
 	// Before the cleanup that stops the processes: cleanups run last
 	// first, so the processes are gone before the fixture's directory is
-	// removed (R374).
+	// removed.
 	x := newFixture(t)
 	fromRecords := os.Getenv(envSource) == "records"
 	const ga, gb1, gb2, gc, ha, hb = "bgws3ga", "bgws3gb1", "bgws3gb2", "bgws3gc", "bgws3ha", "bgws3hb"
@@ -745,7 +745,7 @@ func netnsInner(t *testing.T) {
 	})
 
 	// The killed gateway starts again over what it left: its marked VLAN
-	// sub-interface and its marked VRFs are removed and made again (R373).
+	// sub-interface and its marked VRFs are removed and made again.
 	if left := l.ns(gb1, "ip", "-d", "link", "show", "dev", "trk0.100"); !strings.Contains(left, "alias bgw-site:trk0.100") {
 		t.Fatalf("the killed gateway's sub-interface carries no mark:\n%s", left)
 	}

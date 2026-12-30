@@ -5,7 +5,7 @@ Busiest core and all cores are the mpstat averages over the window; the gateway'
 core), highest and mean one-second figure; devices are packet counts in the window (receive/transmit, then
 errors and drops summed); "other nstat" lists any of ListenDrops, BacklogDrop, Ip6 discards and no-routes,
 Udp6 errors that moved. Below each table, the whole run each second (pidstat and mpstat for 66 s).
-In the runs labelled `-p1` gateway A2 was stopped; in the runs labelled `-p4` gateway A1 was stopped.
+In the runs labeled `-p1` gateway A2 was stopped; in the runs labeled `-p4` gateway A1 was stopped.
 
 ### steady-blue-ab-p1
 

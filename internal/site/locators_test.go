@@ -247,7 +247,7 @@ func TestLocatorFailover(t *testing.T) {
 // A link that had streams fail before it (answered and closed early, as a
 // peer that restarts leaves them) and then lived sound is moved at once
 // when its path is cut, and the move is counted: the failures before it
-// do not hold the move back (R372).
+// do not hold the move back.
 func TestLocatorFailoverAfterEarlyFailures(t *testing.T) {
 	lowProbe(t)
 	const probe = 1500 * time.Millisecond
