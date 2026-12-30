@@ -418,7 +418,7 @@ type Counters struct {
 	// longer than the write timeout: a busy link whose path was cut ends
 	// this way before any want of a sign of life is noticed.
 	LinksStalled atomic.Uint64
-	Failovers    atomic.Uint64 // links opened again at once at another locator, after such an end
+	Failovers    atomic.Uint64 // links opened again at another locator than the one whose stream ended dead
 	// LinkOpeningStalled is streams this gateway opened that went
 	// unanswered with their opening sent and not acknowledged after
 	// retransmission: what a path that drops large segments, or the ICMP
@@ -1753,7 +1753,9 @@ func (t *tries) usable(loc fwd.Place, now time.Time) bool {
 // ended takes in how a stream at loc ended: whether an offer of the peer's
 // was taken on it, whether it ended dead (link.ErrDead), and how long it
 // lived. A stream that was answered, did not end dead and lived sound (two
-// probe intervals), or one that lived unansweredWait, sets the counts back.
+// probe intervals), or one that lived unansweredWait, sets the counts back,
+// and so does one that ended dead after it lived sound before its silence:
+// its own failure then counts as the first.
 // One that was not answered, ended dead, or ended sooner than sound puts
 // its locator in a wait that doubles each time, from twice the retry up to
 // unansweredWait: longer than the wait before the next try, so that the
@@ -1767,7 +1769,11 @@ func (t *tries) ended(loc fwd.Place, now time.Time, answered, dead bool, lived, 
 		t.at[loc] = st
 	}
 	failed := !answered || dead || lived < sound
-	if answered && (!failed || lived >= unansweredWait) {
+	// A stream that ended dead had been silent for about sound before it
+	// ended: one that lived sound before that silence was sound until then,
+	// and its death is the first since.
+	wasSound := dead && lived-sound >= sound
+	if answered && (!failed || lived >= unansweredWait || wasSound) {
 		t.failed, st.fails = 0, 0
 	}
 	if failed {
@@ -1811,7 +1817,9 @@ func (t *tries) soonest(ls []fwd.Locator, skip map[fwd.Place]bool) (int, bool) {
 //
 // A stream that ended dead is opened again at once at another locator
 // that is not waiting: the first such stream since the link was last
-// sound, and never sooner than Retry after the dead stream opened. So a
+// sound (tries.ended), and never sooner than Retry after the dead stream
+// opened. The next stream that opens at another locator than the dead
+// one, at once or after a wait, counts as a failover. So a
 // link that loses its path moves without a wait, and a peer that goes
 // silent over and over costs this gateway no more stamps than streams it
 // leaves unanswered do. Nothing here is a link that a table ended (retire):
@@ -1821,6 +1829,9 @@ func (n *Network) dial(ctx context.Context, p *peer) {
 	defer func() { p.g.Discard(op) }()
 	reached, fast := true, false
 	t := &tries{retry: n.cfg.Retry, at: map[fwd.Place]*tried{}}
+	// deadAt is the locator whose stream last ended dead, until the next
+	// stream opens: one that opens elsewhere is a failover.
+	var deadAt *fwd.Place
 	for ctx.Err() == nil {
 		if op != nil && n.cfg.Now().Sub(op.Made()) > openingLife {
 			p.g.Discard(op)
@@ -1861,6 +1872,10 @@ func (n *Network) dial(ctx context.Context, p *peer) {
 				continue // the next locator
 			}
 			reached = true
+			if deadAt != nil && *deadAt != loc {
+				n.Counters.Failovers.Add(1)
+			}
+			deadAt = nil
 			began := n.cfg.Now()
 			stop := context.AfterFunc(ctx, func() { defer n.guard(); _ = conn.Close() })
 			taken := p.g.Counters.Offers.Load()
@@ -1885,11 +1900,13 @@ func (n *Network) dial(ctx context.Context, p *peer) {
 			}
 			t.ended(loc, now, p.g.Counters.Offers.Load() != taken, dead, now.Sub(began),
 				soundIntervals*max(p.g.Interval(), n.cfg.Probe))
+			if dead {
+				deadAt = &loc
+			}
 			if dead && t.failed == 1 {
 				// The move to another locator, if one is not waiting.
 				if _, other := fwd.Choose(locators, usable, func(uint64) uint64 { return 0 }); other {
 					again = true
-					n.Counters.Failovers.Add(1)
 					select {
 					case <-ctx.Done():
 					case <-time.After(n.cfg.Retry - now.Sub(began)):

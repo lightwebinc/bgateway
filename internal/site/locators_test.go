@@ -239,8 +239,53 @@ func TestLocatorFailover(t *testing.T) {
 	if took := next.Sub(died); took < w.retry-200*time.Millisecond {
 		t.Fatalf("the link was opened again %s after its second death in a row: it waits its retry of %s", took, w.retry)
 	}
-	if n := dial.n.Counters.Failovers.Load(); n != 1 {
-		t.Fatalf("%d moves at once, want 1", n)
+	// The move after the wait is a failover too: the stream opened at
+	// another locator than the dead one.
+	wait(t, "the second move counted", func() bool { return dial.n.Counters.Failovers.Load() == 2 })
+}
+
+// A link that had streams fail before it (answered and closed early, as a
+// peer that restarts leaves them) and then lived sound is moved at once
+// when its path is cut, and the move is counted: the failures before it
+// do not hold the move back (R372).
+func TestLocatorFailoverAfterEarlyFailures(t *testing.T) {
+	lowProbe(t)
+	const probe = 1500 * time.Millisecond
+	w := &world{t: t, tr: &goldentest.Tracker{Roots: map[uint32]string{}, Tip: 1000}, height: 900, retry: time.Second, probe: probe}
+	var first, second *path
+	dial, ans, tab := reached(t, "tm_site_early_dead", 0x80, w, func(to string) []grants.Locator {
+		first, second = newPath(t, to), newPath(t, to)
+		return []grants.Locator{first.locator(1, 1), second.locator(2, 1)}
+	})
+	w.start(ans, tab, false)
+	w.start(dial, tab, false)
+	p := dial.peer(t)
+	tries := func() int64 { return first.accepts.Load() + second.accepts.Load() }
+	// Two streams answered and closed at once: each fails.
+	for i := range 2 {
+		var s *session
+		wait(t, "the link", func() bool {
+			s = p.cur.Load()
+			return s != nil && p.up() && tries() == int64(i+1)
+		})
+		_ = s.conn.Close()
+	}
+	wait(t, "the third stream", func() bool { return p.cur.Load() != nil && p.up() && tries() == 3 })
+	// It lives sound, and its path is then cut.
+	time.Sleep(5 * time.Second)
+	used, other := first, second
+	if second.last.Load() > first.last.Load() {
+		used, other = second, first
+	}
+	had := other.accepts.Load()
+	cut := time.Now()
+	used.cut.Store(true)
+	wait(t, "the link at the other locator", func() bool { return other.accepts.Load() > had && dial.peer(t).up() })
+	if took, bound := time.Unix(0, other.last.Load()).Sub(cut), 2*probe+probe/4; took > bound+time.Second {
+		t.Fatalf("the link moved %s after the cut: the bound is %s, and a second is allowed for the test's own delays", took, bound)
+	}
+	if d, f := dial.n.Counters.LinksDead.Load(), dial.n.Counters.Failovers.Load(); d != 1 || f != 1 {
+		t.Fatalf("after the move: links_dead %d, failovers %d, want 1 and 1", d, f)
 	}
 }
 
@@ -302,6 +347,13 @@ func TestLocatorWaitDoubles(t *testing.T) {
 		tr.ended(a, now, true, true, unansweredWait, time.Minute)
 		if got := tr.at[a].until.Sub(now); got != 2*retry || tr.failed != 1 {
 			t.Fatalf("%s: after a stream that lived: wait %s, %d failed", name, got, tr.failed)
+		}
+		// One that died after it had lived sound before its silence: the
+		// count starts again, at one, after failures before it.
+		tr.ended(a, now, false, false, 0, time.Minute)
+		tr.ended(a, now, true, true, 2*time.Minute, time.Minute)
+		if got := tr.at[a].until.Sub(now); got != 2*retry || tr.failed != 1 {
+			t.Fatalf("%s: after a stream that died sound: wait %s, %d failed", name, got, tr.failed)
 		}
 		// A stream that was answered and ended for another reason.
 		tr.ended(a, now, true, false, time.Minute, time.Minute)
