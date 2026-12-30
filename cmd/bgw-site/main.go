@@ -210,7 +210,7 @@ type network struct {
 	// Certified, an option off by default, makes the gateway take the
 	// certificates its members show on their links and refuse a packet from
 	// a source a member signs for under its own grant and has shown no
-	// certificate for (counted as in_not_certified). Certs are
+	// certificate for (BRC-285; counted as in_not_certified). Certs are
 	// this gateway's own certificates, shown to every peer; LabBits checks
 	// certificates under the lab work rule (lab only; 0 is the real rule).
 	Certified    bool     `json:"certified"`
@@ -383,8 +383,9 @@ type config struct {
 	Evidence struct {
 		evidence.Settings
 		Timeout dur `json:"timeout"`
-		// Grace is how long an acceptance stands past its 10 minutes while
-		// the validators do not answer (records.DefaultEvidenceGrace).
+		// Grace is how long an acceptance stands past its TTL (5 minutes by
+		// default) while the validators do not answer
+		// (records.DefaultEvidenceGrace).
 		Grace dur `json:"grace"`
 		// TTL is how long an acceptance is used before the validators are
 		// asked again (records.DefaultEvidenceTTL): a revoked certificate

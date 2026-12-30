@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate or check LICENSE-THIRD-PARTY with the shared licence generator.
+"""Generate or check LICENSE-THIRD-PARTY with the shared license generator.
 
 The generator is one file, kept in github.com/lightwebinc/ci so that every
 repository writes its LICENSE-THIRD-PARTY the same way. This file only fetches
@@ -17,7 +17,7 @@ import sys
 import tempfile
 import urllib.request
 
-REF = "addd14064ef61ebf08d01de9b80bda61438880fb"  # lightwebinc/ci v0.7.1
+REF = "d4d5392941ee3bb7fef52546917e253deb011ae1"  # lightwebinc/ci v0.8.4
 SHA256 = "ac1c1fcd957cda60dd446abab17a0c7f8e661c7cba3ea4771770c9f3e5f7510d"
 URL = f"https://raw.githubusercontent.com/lightwebinc/ci/{REF}/scripts/gen-third-party-licenses.py"
 
@@ -46,9 +46,9 @@ def generator():
         with urllib.request.urlopen(URL, timeout=60) as r:
             data = r.read()
     except OSError as e:
-        sys.exit(f"cannot fetch the licence generator from {URL}: {e}")
+        sys.exit(f"cannot fetch the license generator from {URL}: {e}")
     if hashlib.sha256(data).hexdigest() != SHA256:
-        sys.exit(f"the licence generator at {URL} does not match its pinned SHA-256")
+        sys.exit(f"the license generator at {URL} does not match its pinned SHA-256")
     # Written beside its final name and renamed, so a concurrent run never
     # executes a half-written file.
     fd, tmp = tempfile.mkstemp(dir=cache)

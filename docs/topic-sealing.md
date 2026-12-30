@@ -10,8 +10,8 @@ RFC 5869 with SHA-256. `|` joins bytes.
 
 ## 1. As it was before
 
-Every row was read in the code named, at commit `a8ec59d`, the last one
-before this construction was built.
+Every row was read in the code as it stood just before this construction
+was built; the line numbers are of that time.
 
 | # | Fact | Where |
 |---|---|---|
@@ -532,7 +532,6 @@ What each test must show, and the changes to the code it must catch.
 | No topic, no handover; failed handovers; the end (section 9) | site tests: a network with no carry name skips a handover and holds no key; a handover that fails is counted once and sent an interval later; clear mode keeps no run; the keys go when the run ends and at close, each on its own. Link test: nothing handed on a stream that is not proven | the checker not asked; the retry at every turn; the run kept in clear mode |
 | Period handling (section 4) | site test with a set clock: a key opens 119 s after `not after` and not at 121 s; a period change in the network record moves no end already drawn; a clock jump past the next period starts a new run; a period over 24 h is refused | overlap 0; the new length applied to a drawn period |
 | USE table against the clear topic run; the handover's cost at 4, 16 and 64 members | lab, on the run of `docs/measurements.md` section 18: CPU a batch at sender and receiver, sealed against clear, one change at a time; stamps a period counted at 4, 16 and 64 members against the table of section 6.5, on busy and on quiet links | none: a measurement |
-| TPNIL plan `BEEF-OVER-IP-VNET-SEALED` | the lab cases above, with evidence kept | |
 
 ## 12. What freezes
 

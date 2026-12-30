@@ -3,9 +3,16 @@
 /bgw-router
 /bgw-pub
 /bgw-bench
+/bgw-link
+/bgw-site
+/bgw-dissect
 *.exe
 *.so
 *.dylib
+
+# A Go workspace above or beside the checkout
+go.work
+go.work.sum
 
 # Test and profile output
 *.test

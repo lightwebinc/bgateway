@@ -7,33 +7,41 @@ import (
 	"testing"
 )
 
-// pinned are the modules whose versions README.md and docs/architecture.md
-// name: each naming must equal go.mod's require, so a bump that leaves the
-// documents behind fails here.
-var pinned = map[string]*regexp.Regexp{
-	"github.com/lightwebinc/bcommon":   regexp.MustCompile(`bcommon(?:\]\([^)]*\))? (v\d+\.\d+\.\d+)`),
-	"github.com/bsv-blockchain/go-sdk": regexp.MustCompile(`go-sdk is pinned at (?:exactly )?(v\d+\.\d+\.\d+)`),
+// pin is one module whose version the documents name: each naming must
+// equal go.mod's require, so a bump that leaves the documents behind fails
+// here. Every document listed must name the version at least once.
+type pin struct {
+	named     *regexp.Regexp
+	documents []string
 }
 
-var pinDocuments = []string{"README.md", "docs/architecture.md"}
+var both = []string{"README.md", "docs/architecture.md"}
+
+var pinned = map[string]pin{
+	"github.com/lightwebinc/bcommon":      {regexp.MustCompile(`bcommon(?:\]\([^)]*\))? (v\d+\.\d+\.\d+)`), both},
+	"github.com/bsv-blockchain/go-sdk":    {regexp.MustCompile(`go-sdk is pinned at (?:exactly )?(v\d+\.\d+\.\d+)`), both},
+	"github.com/lightwebinc/bvpc":         {regexp.MustCompile(`bvpc(?:\]\([^)]*\))? (v\d+\.\d+\.\d+)`), []string{"README.md"}},
+	"github.com/lightwebinc/borg":         {regexp.MustCompile(`borg(?:\]\([^)]*\))? (v\d+\.\d+\.\d+)`), []string{"README.md"}},
+	"github.com/lightwebinc/shard-common": {regexp.MustCompile(`shard-common(?:\]\([^)]*\))? (v\d+\.\d+\.\d+)`), []string{"README.md"}},
+}
 
 func TestDocumentedPinsMatchGoMod(t *testing.T) {
 	mod, err := os.ReadFile(filepath.Join(root, "go.mod"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for path, named := range pinned {
+	for path, p := range pinned {
 		req := regexp.MustCompile(`(?m)^\s*` + regexp.QuoteMeta(path) + ` (v\S+)`).FindSubmatch(mod)
 		if req == nil {
 			t.Fatalf("go.mod does not require %s", path)
 		}
 		want := string(req[1])
-		for _, d := range pinDocuments {
+		for _, d := range p.documents {
 			b, err := os.ReadFile(filepath.Join(root, d))
 			if err != nil {
 				t.Fatal(err)
 			}
-			ms := named.FindAllSubmatch(b, -1)
+			ms := p.named.FindAllSubmatch(b, -1)
 			if len(ms) == 0 {
 				t.Errorf("%s names no version of %s", d, path)
 			}

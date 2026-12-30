@@ -132,7 +132,7 @@ func main() {
 	flag.BoolVar(&c.trace, "trace", false, "write one line per published carrier to stderr: its txid, the stamp it spends, and each inner packet")
 	flag.StringVar(&c.src, "src", "", `the synthetic packets' IPv6 source address (empty = 2001:db8::1); for a certified inner_src rule, the station's certified address (bgw-pub chain cert prints it)`)
 	flag.Usage = func() {
-		fmt.Fprintf(flag.CommandLine.Output(), "usage: bgw-pub [flags]\n       bgw-pub chain COMMAND [flags]   (the sheets: init, fund, register, cert, mint, prove, status, headers)\n       bgw-pub register [flags]        (a station's certified-address registration, paid by a BRC-100 wallet)\n\nFlags:\n")
+		fmt.Fprintf(flag.CommandLine.Output(), "usage: bgw-pub [flags]\n       bgw-pub chain COMMAND [flags]   (the sheets: init, fund, register, cert, mint, topic, prove, status, headers)\n       bgw-pub register [flags]        (a station's certified-address registration, paid by a BRC-100 wallet)\n\nFlags:\n")
 		flag.PrintDefaults()
 	}
 	flag.Parse()

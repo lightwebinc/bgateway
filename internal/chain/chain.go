@@ -164,7 +164,7 @@ func (s *Source) keep(height uint32) {
 
 // Run follows the source's tip until ctx ends. Following reports a new
 // block when the source learns of it, and drops the roots the client kept
-// when blocks are reorganised away. It reports changes only, so the source
+// when blocks are reorganized away. It reports changes only, so the source
 // is also asked its tip every interval: the kept tip stays fresh for as
 // long as the source answers, and only then.
 func (s *Source) Run(ctx context.Context) {
@@ -224,7 +224,7 @@ func (s *Source) HashAt(ctx context.Context, height uint32) (chainhash.Hash, err
 	return h.Hash, nil
 }
 
-// CertHeaders is h as a certificate checker's header source:
+// CertHeaders is h as a certificate checker's header source (BRC-285):
 // a headers file serves its whole headers; the header daemon serves them
 // when it carries header fields, and a native source, which carries none,
 // is ErrConfig.
