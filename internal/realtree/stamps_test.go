@@ -304,8 +304,10 @@ func TestStampsAhead(t *testing.T) {
 
 // TestStampsCrashBound: a run that ends without Release (a crash, a
 // SIGKILL) leaves its reservation on disk, so the next run starts past it.
-// What is lost beyond the stamps handed out is under 2*DefaultReserve: the
-// reservation in use and the one written ahead. Nothing is handed out twice.
+// What is lost beyond the stamps handed out is at most 2*DefaultReserve: the
+// reservation in use and the one written ahead. Each write ahead lands
+// before the next stamp is taken, as at a real batch spacing, so the test
+// meets the worst case. Nothing is handed out twice.
 func TestStampsCrashBound(t *testing.T) {
 	ctx := context.Background()
 	for _, taken := range []int{1, DefaultReserve - 1, DefaultReserve, DefaultReserve + 1, 2 * DefaultReserve, 100} {
@@ -318,8 +320,11 @@ func TestStampsCrashBound(t *testing.T) {
 				t.Fatal(err)
 			}
 			top = int(st.Vout)
+			s.mu.Lock() // a write ahead lands before the next stamp
+			s.waitLocked()
+			s.mu.Unlock()
 		}
-		s.Settle() // a write in flight lands, as it would before a kill
+		s.Settle() // as before a kill
 		h.Close()
 		h2, err := Open(dir)
 		if err != nil {
@@ -332,8 +337,8 @@ func TestStampsCrashBound(t *testing.T) {
 			t.Fatal(err)
 		}
 		h2.Close()
-		if lost < 0 || lost >= 2*DefaultReserve || int(st.Vout) <= top {
-			t.Fatalf("%d taken before the crash: %d more lost (want under %d), next output %d after %d", taken, lost, 2*DefaultReserve, st.Vout, top)
+		if lost < 0 || lost > 2*DefaultReserve || int(st.Vout) <= top {
+			t.Fatalf("%d taken before the crash: %d more lost (want at most %d), next output %d after %d", taken, lost, 2*DefaultReserve, st.Vout, top)
 		}
 		t.Logf("%d taken before the crash: %d more lost", taken, lost)
 	}

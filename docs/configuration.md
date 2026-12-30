@@ -435,7 +435,7 @@ does not redial, which would only cost the peer its stamps), and when
 
 Stamps are reserved in the home 32 at a time before any is handed out, the
 next 32 written ahead while the last are spent, so a run that is killed
-loses up to 63 unused stamps and never repeats one. A
+loses up to 64 unused stamps and never repeats one. A
 clean end (a signal, or `-count` done) gives the unused ones back.
 The reservations are written to `stamps.json`, a small file of its own:
 `bgateway.json` holds every sheet's transaction and is megabytes in a home
