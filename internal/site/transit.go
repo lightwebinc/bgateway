@@ -93,7 +93,7 @@ func (n *Network) newHops() error {
 		n.stations[s.Key] = s.Network
 	}
 	h, err := transit.New(transit.Config{Wallet: n.cfg.Wallet, Originator: n.cfg.Originator, Identity: n.cfg.Identity,
-		Verifier: n.cfg.Verifier, Stamps: n.stamps, Period: n.cfg.Period, Probe: n.cfg.Probe, Retry: n.cfg.Retry,
+		Verifier: n.cfg.Verifier, Stamps: n.stamps, Period: n.cfg.Period, Probe: n.cfg.Probe, Retry: n.cfg.Retry, MSS: n.cfg.MSS, MSSSetting: "link.mss",
 		Turn: n.turn, Hop: n.hopIn, Down: n.hopDown, Now: n.cfg.Now, Guard: n.guard, Logf: n.cfg.Logf})
 	if err != nil {
 		return err

@@ -1,0 +1,20 @@
+# TestNetnsPathMTU on main cde7734, before the change: the same path (1500, 1280 with "packet too big" dropped at both routers, 1500) and two gateways with the default configuration. The test then had only its last phase, in a file of its first name (pmtu_netns_test.go). No link formed in 40 s.
+=== RUN   TestNetnsPathMTU
+    netns_test.go:90: === RUN   TestNetnsPathMTU
+            pmtu_netns_test.go:133: [ip netns exec bgwma /var/tmp/TestNetnsPathMTU2639601119/001/bgw-site -config /var/tmp/TestNetnsPathMTU3604557396/001/a.json -stats 300ms]:
+                bgw-site: pm: site "a": every gateway of it delivers the site's topic traffic, and none takes a topic batch another of them signed
+                bgw-site: network pm: gateway 0297c9ee8c41f63d061c8eb0e57662f0fac9dece0ae4e6ef0ce7b9e2f4c19d49e6, 2000 stamps, 1 links, static file sequence 1
+                bgw-site: pm: link to 032360c8590ae25e at [2001:db8:f3::b]:8750 ended: EOF
+                bgw-site: pm: link to 032360c8590ae25e at [2001:db8:f3::b]:8750 ended: read tcp [2001:db8:f1::a]:37074->[2001:db8:f3::b]:8750: use of closed network connection
+                bgw-site: pm: link to 032360c8590ae25e at [2001:db8:f3::b]:8750 ended: EOF
+            pmtu_netns_test.go:133: [ip netns exec bgwmb /var/tmp/TestNetnsPathMTU2639601119/001/bgw-site -config /var/tmp/TestNetnsPathMTU3604557396/001/b.json -stats 300ms]:
+                bgw-site: pm: site "b": every gateway of it delivers the site's topic traffic, and none takes a topic batch another of them signed
+                bgw-site: network pm: gateway 032360c8590ae25e726414f8b74c54d4a71794037c757419e7825adfd1b2392a04, 2000 stamps, 1 links, static file sequence 1
+            pmtu_netns_test.go:133: timed out waiting for a link across the narrow path
+        --- FAIL: TestNetnsPathMTU (44.64s)
+        FAIL
+    netns_test.go:92: the test inside the namespace: exit status 1
+--- FAIL: TestNetnsPathMTU (45.15s)
+FAIL
+FAIL	github.com/lightwebinc/bgateway/cmd/bgw-site	45.168s
+FAIL

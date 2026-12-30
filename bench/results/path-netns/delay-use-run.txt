@@ -1,0 +1,11 @@
+# TestNetnsLinkDelay, sheets of 1,023 stamps, 200 ms each way, change of sheet at 12.3 s
+path_netns_test.go:274: warm-up: 900 datagrams
+path_netns_test.go:325: delay 200 ms each way: received 300 of 300; delay ms p50 207.3 p99 441.2 max 639.3; largest gap 0.532 s at 12.3 s
+path_netns_test.go:326: a counters moved: link_probes_taken +1, out_packets +301, out_scope +1, out_unicast +300, stamps_left +-300, stamps_spent +300
+path_netns_test.go:327: b counters moved: in_delivered +300, in_packets +300, link_forwarded +300, link_packets +300, link_probes_sent +1, out_packets +1, out_scope +1, stamps_left +-1, stamps_spent +1
+
+# retransmissions at gateway a, by time (ss); the stream began at about 1798590399.7
+1798590399.866357599 retrans:0/1
+1798590400.107493820 retrans:1/2
+1798590400.269481904 retrans:0/2
+sheet burst (Send-Q over 40 KB) first seen at 1798590412.036922748

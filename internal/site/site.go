@@ -40,6 +40,7 @@ import (
 	"github.com/lightwebinc/bgateway/internal/flowtap"
 	"github.com/lightwebinc/bgateway/internal/fwd"
 	"github.com/lightwebinc/bgateway/internal/link"
+	"github.com/lightwebinc/bgateway/internal/linksock"
 	"github.com/lightwebinc/bgateway/internal/policy/packet"
 	"github.com/lightwebinc/bgateway/internal/pubsink"
 	"github.com/lightwebinc/bgateway/internal/record"
@@ -243,7 +244,13 @@ type Config struct {
 	// Listen is the TCP address other gateways open links to. Empty is
 	// none: this gateway then only dials.
 	Listen string
-	Plane  Plane
+	// MSS is the segment size the TCP of the links this gateway opens and
+	// accepts, and of its hop links, is held to: zero is
+	// linksock.DefaultMSS, a negative value none (the kernel's path MTU
+	// discovery alone). It keeps a link up on a path that drops ICMP
+	// "packet too big". A LinkListener given is used as it is.
+	MSS   int
+	Plane Plane
 	// ClearTopic lets packets travel on the topic, where nothing is
 	// sealed. Without it a packet with no route is dropped and nothing is
 	// taken from the topic.
@@ -410,6 +417,11 @@ type Counters struct {
 	// this way before any want of a sign of life is noticed.
 	LinksStalled atomic.Uint64
 	Failovers    atomic.Uint64 // links opened again at once at another locator, after such an end
+	// LinkOpeningStalled is streams this gateway opened that went
+	// unanswered with their opening sent and not acknowledged after
+	// retransmission: what a path that drops large segments, or the ICMP
+	// that would explain them, does.
+	LinkOpeningStalled atomic.Uint64
 
 	// The network's bounds (Bounds).
 	StampsSpent     atomic.Uint64 // stamps taken from the home, for anything sent
@@ -468,6 +480,9 @@ type peer struct {
 	gone atomic.Bool
 	stop context.CancelFunc
 	done chan struct{}
+	// stallSaid is set when a stalled opening was logged, and cleared
+	// when a stream is answered.
+	stallSaid atomic.Bool
 }
 
 // view is what a network forwards by at one moment: a table and the links
@@ -1175,13 +1190,13 @@ func (n *Network) Run(ctx context.Context) error {
 		}()
 	}
 	lns := []net.Listener{}
-	listen := func(given net.Listener, addr string) (net.Listener, error) {
+	listen := func(given net.Listener, addr string, mss int) (net.Listener, error) {
 		if given != nil || addr == "" {
 			return given, nil
 		}
-		return (&net.ListenConfig{}).Listen(ctx, "tcp", addr)
+		return (&net.ListenConfig{Control: linksock.Control(mss)}).Listen(ctx, "tcp", addr)
 	}
-	ll, err := listen(n.cfg.LinkListener, n.cfg.Listen)
+	ll, err := listen(n.cfg.LinkListener, n.cfg.Listen, n.mss())
 	if err != nil {
 		return err
 	}
@@ -1190,7 +1205,7 @@ func (n *Network) Run(ctx context.Context) error {
 	}
 	var dl net.Listener
 	if n.chk != nil || n.cfg.Control.Take != nil {
-		if dl, err = listen(n.cfg.DeliverListener, n.cfg.Plane.Deliver); err != nil {
+		if dl, err = listen(n.cfg.DeliverListener, n.cfg.Plane.Deliver, 0); err != nil {
 			for _, l := range lns {
 				_ = l.Close()
 			}
@@ -1849,6 +1864,7 @@ func (n *Network) dial(ctx context.Context, p *peer) {
 			late := time.AfterFunc(firstAnswer, func() {
 				defer n.guard()
 				if p.g.Counters.Offers.Load() == taken {
+					n.unanswered(p, locators[i], conn)
 					_ = conn.Close() // the peer did not answer
 				}
 			})
@@ -1861,6 +1877,9 @@ func (n *Network) dial(ctx context.Context, p *peer) {
 				n.cfg.Logf("link to %x at %v ended: %v", p.key[:8], locators[i].Addr, err)
 			}
 			now, dead := n.cfg.Now(), errors.Is(err, link.ErrDead)
+			if p.g.Counters.Offers.Load() != taken {
+				p.stallSaid.Store(false)
+			}
 			t.ended(loc, now, p.g.Counters.Offers.Load() != taken, dead, now.Sub(began),
 				soundIntervals*max(p.g.Interval(), n.cfg.Probe))
 			if dead && t.failed == 1 {
@@ -1901,7 +1920,27 @@ func (n *Network) connect(ctx context.Context, p *peer, l fwd.Locator) (net.Conn
 	if l.HasVia() {
 		return n.openVia(p, l.Via)
 	}
-	return (&net.Dialer{Timeout: 10 * time.Second}).DialContext(ctx, "tcp", l.Addr.String())
+	return (&net.Dialer{Timeout: 10 * time.Second, Control: linksock.Control(n.mss())}).DialContext(ctx, "tcp", l.Addr.String())
+}
+
+// mss is the links' segment size, 0 for none.
+func (n *Network) mss() int { return linksock.Size(n.cfg.MSS) }
+
+// unanswered notes a stream this gateway opened that brought no answer
+// in time. When its opening sits unacknowledged after retransmission the
+// path is the likely cause, and that is said once until a stream is
+// answered again.
+func (n *Network) unanswered(p *peer, at fwd.Locator, conn net.Conn) {
+	s, stalled := linksock.Stalled(conn)
+	if !stalled {
+		return
+	}
+	n.Counters.LinkOpeningStalled.Add(1)
+	if p.stallSaid.Swap(true) {
+		return
+	}
+	hint := linksock.Hint(n.mss(), "link.mss")
+	n.cfg.Logf("link to %x at %v: no answer in %v and the opening is stuck on the path: %v. %s (docs/site.md, Path MTU)", p.key[:8], at.Addr, firstAnswer, s, hint)
 }
 
 // errNoTransit is a via locator with no hop link to its station.

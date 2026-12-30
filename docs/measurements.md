@@ -18,8 +18,9 @@ shared delivery listener, section 21 a channel sender on the lab chain,
 section 22 the site gateway's memory and send path on loopback, and
 section 23 the virtual network (records, sealed topic, locators, tenants,
 peering) between three lab hosts, section 24 transit paid in network
-namespaces, and section 25 the cost of a batch at a transit station
-against a direct link.
+namespaces, section 25 the cost of a batch at a transit station
+against a direct link, and section 26 a link on a path that drops "packet
+too big" and under added delay, in namespaces.
 
 
 Measured: 2026-09-28. The first pass ran from 17:10 to 18:19 UTC. After
@@ -2675,3 +2676,115 @@ Findings:
 Not measured: lab hosts, rates above what ping sends (section 20's tools
 reach them), batches of more than one or two packets (the load filled a
 batch with 1.2 packets on the mean), a station with more neighbors.
+
+## 26. A link on a narrow path, and under added delay, in namespaces (2026-12-30)
+
+Two gateways in network namespaces on one development host, their underlay
+path through two routers: 1500, then a link between the routers, then
+1500 (`TestNetnsPathMTU`, `TestNetnsLinkDelay` in
+`cmd/bgw-site/path_netns_test.go`, `BGW_NETNS=1`). The lab QC of
+2026-12-29 found both effects; this section reproduces and explains them.
+Output: `bench/results/path-netns/`.
+
+### 26.1 A path that drops "packet too big"
+
+The routers' link at 1280, and both routers drop the ICMPv6 "packet too
+big" they would send. A 1,400-byte ping with "don't fragment" does not
+cross and the sender learns nothing; a 1,000-byte one does.
+
+| Build | `link.mss` | Link | What the opening end's socket held | Log |
+|---|---|---|---|---|
+| main `cde7734` | (none) | none in 40 s | | `link ... ended: EOF`, `use of closed network connection` |
+| this change | 0 (none) | none; the try ended at 10.3 s | 1 of 22,848 bytes acknowledged, 11 segments unacknowledged, 5 retransmitted, segments of 1,428, path MTU 1500 | `link_opening_stalled` 1, and the line that names the path |
+| this change | 1220 (the default) | up 0.4 s after the start; pings of 1,200 bytes cross | segments of 1,208 (1,220 less 12 of timestamps) | |
+| this change, `net.ipv4.tcp_mtu_probing` 1 at both gateways | 0 (none) | none in 60 s | the answering end received the peer's opening in segments of 1,024 after its timeouts, then its own answer met the same timeouts, past the 10 s the opening end waits | `link_opening_stalled` |
+
+A plain TCP echo of 50 KB across the same path with probing on took 12.8 s.
+Files: `bench/results/path-netns/pmtu-main.txt`,
+`bench/results/path-netns/pmtu-fix.txt`,
+`bench/results/path-netns/pmtu-probing.txt` (the probing row comes from a
+phase added to the test for this record only).
+
+What the clamp costs, with nothing narrow on the path: 2,000 datagrams of
+1,000 bytes a second for 10 s, two runs each, in alternating order
+(`bench/results/path-netns/clamp-cost.txt`):
+
+| `link.mss` | Segments | Received | Delay p50 / p99 ms | CPU, a and b, ticks |
+|---|---|---|---|---|
+| 0 | 1,428 | 20,000 of 20,000, twice | 4.1 / 12.1; 4.1 / 10.8 | 367, 306; 368, 314 |
+| 1220 | 1,208 | 20,000 of 20,000, twice | 4.1 / 20.8; 4.2 / 13.0 | 368, 313; 372, 318 |
+
+The same work within 1 % of CPU. The p99 moves more between runs of one
+setting than between the settings.
+
+### 26.2 Stalls under added delay
+
+A netem delay on the routers' link, each way, applied under a link that
+formed without it, then 10 datagrams of 1,000 bytes a second for 30 s from
+a's host to b's, as in the lab's step 4.
+
+| Build, sheets | Delay each way | p50 / p99 / max ms | Largest gap | A change of sheet in the stream |
+|---|---|---|---|---|
+| main, 1,000 stamps | 0 | 7.3 / 12.4 / 30.5 | 0.12 s | no |
+| main, 1,000 stamps | 20 ms | 27.3 / 29.9 / 112.4 | 0.19 s | no |
+| main, 1,000 stamps | 80 ms | 87.3 / 90.1 / 147.2 | 0.14 s | no |
+| main, 1,000 stamps | 200 ms | 207.4 / 442.1 / 640.3 | 0.53 s | yes, at 9.7 s |
+| this change, 1,023 | 20 ms | 27.3 / 38.3 / 137.9 | 0.21 s | yes, placed |
+| this change, 1,023 | 80 ms | 87.3 / 244.1 / 442.4 | 0.46 s | yes, placed |
+| this change, 1,023 | 200 ms | 207.3 / 439.2 / 637.7 | 0.53 s | yes, placed |
+| this change, 100 | 20 ms | 27.2 / 38.3 / 41.3 | 0.11 s | yes, every 10 s |
+| this change, 100 | 200 ms | 207.3 / 223.6 / 306.4 | 0.20 s | yes, every 10 s |
+
+Nothing was lost in any run. The stall comes with a change of sheet, and
+its size with the sheet's:
+
+- A gateway sends each sheet it spends from to the peer once a stream,
+  just before the first carrier on it (`internal/link/link.go`, `mint`).
+  For 1,023 stamps that is about 48 KB: the link socket's send queue went
+  from about 6 KB to 52 to 56 KB at the change in every run with such
+  sheets, and to 7 to 11 KB with sheets of 100.
+- The link carried a trickle, so its congestion window was 20 to 24
+  segments (24 to 34 KB). The sheet took two round trips and more to go
+  through, and the batches written after it waited behind it: at 200 ms
+  each way the send queue stayed over 40 KB for about 0.4 s, and four
+  datagrams arrived 640, 541, 442 and 343 ms after they were sent.
+- No segment was retransmitted during the stall (`retrans` stayed at 0
+  in flight, 2 in all); the window, not loss, set the pace.
+- A smaller, separate wait: the first segments after the delay is added
+  wait for the retransmission timer, which was set for a round trip of
+  under a millisecond (one timeout, two segments sent again, about 0.4 s
+  into each run at 200 ms). That is TCP meeting a path whose delay just
+  changed, and the 306 ms of the runs with small sheets.
+
+The lab's step 4 fits this. Its gaps came in the 20 ms and 200 ms runs and
+not in the 80 ms one. Gateway b1 spent about 600 stamps in each 30 s
+stream (the unicast and topic streams); from its `stamps_left` before each
+run (15,843, 15,138 and 14,437) the gaps, at 25.1 s and 6.0 s, fall where
+about 15,340 and 14,317 were left: 1,023 apart, one sheet, and the 80 ms
+run holds no such point. That is an inference from counters; the lab's TCP
+state was not sampled, and its gap at 20 ms (0.45 s) is longer than here
+(0.21 s) for a reason not found.
+
+What would remove it is a change to the link's frames: a sheet sent ahead
+of need in pieces between batches, so no batch waits behind more than one
+piece. That is a wire change and is not made here. Until then the wait is
+bounded by a sheet's size against the path's round trip, once a sheet; a
+smaller sheet (`bgw-pub chain mint -outputs`) makes it smaller.
+
+USE for the 200 ms run with sheets of 1,023
+(`bench/results/path-netns/use-delay200.txt`,
+`bench/results/path-netns/delay-use-run.txt`); 32 cores:
+
+| Resource | Utilization | Saturation | Errors |
+|---|---|---|---|
+| CPU, host | load 3.4 to 3.9 | PSI some avg10 0.33 to 0.54 | |
+| CPU, `bgw-site` a; b | 52; 49 ticks over about 38 s (under 2 % of a core) | | |
+| Memory | | PSI 0 | |
+| netem qdiscs, both routers | | backlog at most 2 packets; 0 overlimits | 0 dropped |
+| Link TCP, gateway a | congestion window 20 segments at the change of sheet (1 to 74 over the run) | send queue 56 KB at the change of sheet, 35 KB of it not yet sent | 2 segments retransmitted, 1 timeout, both at the delay step |
+
+The one saturated resource is the link socket's send queue, for the time
+the sheet takes to go through.
+
+Not measured: lab hosts (this lane does not touch them), IPv4 paths.
+

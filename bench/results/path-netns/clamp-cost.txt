@@ -1,0 +1,6 @@
+# The clamp's cost: 2,000 datagrams of 1,000 bytes a second for 10 s through the link, no delay (BGW_DELAY_RATE=2000 BGW_DELAY_SECS=10 BGW_DELAY_MS=0)
+# CPU is each gateway process's utime+stime in ticks (1/100 s) from before the stream to after it; two runs each, in alternating order
+run tp-1220: link.mss 1220 (default); mss:1208; received 20000 of 20000; delay ms p50 4.1 p99 20.8 max 69.8; largest gap 0.067 s at 9.4 s; CPU ticks a 368, b 313
+run tp-0: link.mss 0 (none); mss:1428; received 20000 of 20000; delay ms p50 4.1 p99 12.1 max 35.5; largest gap 0.034 s at 8.2 s; CPU ticks a 367, b 306
+run tp-0b: link.mss 0 (none); mss:1428; received 20000 of 20000; delay ms p50 4.1 p99 10.8 max 36.4; largest gap 0.034 s at 4.1 s; CPU ticks a 368, b 314
+run tp-1220b: link.mss 1220 (default); mss:1208; received 20000 of 20000; delay ms p50 4.2 p99 13.0 max 41.3; largest gap 0.040 s at 4.1 s; CPU ticks a 372, b 318
