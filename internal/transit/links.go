@@ -83,6 +83,9 @@ type Config struct {
 	// site.Config.MSS: zero is linksock.DefaultMSS, negative none. The
 	// listener's is its maker's.
 	MSS int
+	// MSSSetting names the setting MSS comes from, for the log: "transit.mss"
+	// when empty (a station); a gateway's hop links take "link.mss".
+	MSSSetting string
 	// Turn, when set, bounds the checks in flight (link.Config.Turn).
 	Turn func(ctx context.Context) (done func())
 	// Hop is handed each hop carrier's body that a neighbor sent and that
@@ -577,6 +580,14 @@ func (l *Links) opening(ctx context.Context, sheets [][]byte, car []byte) (*hop,
 // mss is the hop links' segment size, 0 for none.
 func (l *Links) mss() int { return linksock.Size(l.cfg.MSS) }
 
+// mssSetting is the name of the setting the segment size comes from.
+func (l *Links) mssSetting() string {
+	if l.cfg.MSSSetting == "" {
+		return "transit.mss"
+	}
+	return l.cfg.MSSSetting
+}
+
 // dial keeps h's link open: each try goes to one locator, the lowest
 // priority drawn by weight; a try that does not connect moves to the next.
 // The wait between tries doubles after tries left unanswered.
@@ -610,7 +621,7 @@ func (l *Links) dial(ctx context.Context, h *hop) {
 					if s, stalled := linksock.Stalled(conn); stalled {
 						l.Counters.OpeningStalled.Add(1)
 						if !h.stallSaid.Swap(true) {
-							l.cfg.Logf("the hop link to %x at %v: no answer in %v and the opening is stuck on the path: %v. %s (docs/site.md, Path MTU)", h.key[:8], ls[i].Addr, link.DefaultFirstFrame, s, linksock.Hint(l.mss(), "transit.mss"))
+							l.cfg.Logf("the hop link to %x at %v: no answer in %v and the opening is stuck on the path: %v. %s (docs/site.md, Path MTU)", h.key[:8], ls[i].Addr, link.DefaultFirstFrame, s, linksock.Hint(l.mss(), l.mssSetting()))
 						}
 					}
 					_ = conn.Close()
