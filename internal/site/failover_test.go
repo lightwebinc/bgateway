@@ -220,7 +220,7 @@ func TestOutletClosesGracefully(t *testing.T) {
 	wasAcked, wasIdle := ackedOf, deliverIdle
 	t.Cleanup(func() { ackedOf, deliverIdle = wasAcked, wasIdle })
 	ackedOf = func(net.Conn) (uint64, bool) { return 0, true } // nothing acknowledged: all held
-	deliverIdle = 200 * time.Millisecond                     // given up when idle
+	deliverIdle = 200 * time.Millisecond                       // given up when idle
 	n := &Network{}
 	o := &outlet{addr: ln.Addr().String(), q: make(chan []byte, 16)}
 	ctx, cancel := context.WithCancel(context.Background())

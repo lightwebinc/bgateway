@@ -456,11 +456,11 @@ type Gateway struct {
 	running   bool
 	gen       uint64 // counts streams: what was sealed for one is not written to the next
 	seq       uint64
-	offered   time.Time // when the last offer was made
-	heard     bool      // the peer's offer was taken on this stream
+	offered   time.Time     // when the last offer was made
+	heard     bool          // the peer's offer was taken on this stream
 	beatGo    chan struct{} // closed when this stream's beats may start (startBeats)
-	proven    bool      // the peer answered an offer made on this stream
-	quiet     func()    // lifts the wait for the peer's first offer
+	proven    bool          // the peer answered an offer made on this stream
+	quiet     func()        // lifts the wait for the peer's first offer
 	kick      chan struct{}
 	offers    map[[seal.OfferRefLen]byte]*own
 	peer      *peerOffer
