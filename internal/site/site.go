@@ -1924,7 +1924,9 @@ func (n *Network) dial(ctx context.Context, p *peer) {
 				if p.g.Counters.Offers.Load() == taken {
 					n.unanswered(p, locators[i], conn)
 					_ = conn.Close() // the peer did not answer
+					return
 				}
+				linksock.Keep(conn) // answered: the kernel's watch tightens to Dead
 			})
 			err := n.serve(ctx, p, conn, nil, nil, op)
 			late.Stop()
@@ -1989,7 +1991,9 @@ func (n *Network) connect(ctx context.Context, p *peer, l fwd.Locator) (net.Conn
 	}
 	c, err := dialTCP(ctx, l.Addr.String(), n.mss())
 	if err == nil {
-		linksock.Keep(c)
+		// Until the peer answers the kernel waits past firstAnswer, so a
+		// stuck opening is still there to be told; beats guard the link.
+		linksock.KeepFor(c, firstAnswer+2*time.Second)
 	}
 	return c, err
 }

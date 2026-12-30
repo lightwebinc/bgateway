@@ -152,8 +152,10 @@ func TestOutletResends(t *testing.T) {
 	n := &Network{}
 	o := &outlet{addr: ln.Addr().String(), q: make(chan []byte, 16)}
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go n.outletLoop(ctx, o)
+	done := make(chan struct{})
+	go func() { defer close(done); n.outletLoop(ctx, o) }()
+	// Runs before the hooks are put back: the loop reads them.
+	t.Cleanup(func() { cancel(); <-done })
 	for i := range 4 {
 		o.q <- rec(i)
 	}

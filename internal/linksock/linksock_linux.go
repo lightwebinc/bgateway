@@ -18,7 +18,7 @@ func info(fd uintptr) (Stall, bool) {
 		return Stall{}, false
 	}
 	return Stall{Unacked: ti.Unacked, Retrans: ti.Total_retrans, Sent: ti.Bytes_sent, Acked: ti.Bytes_acked, MSS: ti.Snd_mss, PMTU: ti.Pmtu, RTO: time.Duration(ti.Rto) * time.Microsecond,
-		Heard: time.Duration(min(ti.Last_data_recv, ti.Last_ack_recv)) * time.Millisecond}, true
+		Heard: time.Duration(ti.Last_data_recv) * time.Millisecond}, true
 }
 
 func setUserTimeout(fd uintptr, d time.Duration) error {

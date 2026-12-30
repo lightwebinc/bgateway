@@ -83,8 +83,8 @@ type Stall struct {
 	Sent, Acked      uint64 // bytes sent, and acknowledged
 	MSS, PMTU        uint32 // the segment size in use, and the path MTU the kernel holds
 	RTO              time.Duration
-	// Heard is how long ago the kernel last took a data segment or an
-	// acknowledgment from the peer, whatever the reading end has read.
+	// Heard is how long ago the kernel last took a data segment from the
+	// peer, whatever the reading end has read.
 	Heard time.Duration
 }
 
@@ -125,14 +125,19 @@ const Dead = 5 * time.Second
 // for a connection that is not TCP. It costs no stamp: it is how a
 // connection with no beats of its own (the topic plane) learns of a dead
 // path.
-func Keep(c net.Conn) {
+func Keep(c net.Conn) { KeepFor(c, Dead) }
+
+// KeepFor is Keep with unacknowledged data allowed to sit for d: an
+// opening waits longer, so that a stall on the path can still be read
+// from the socket and told, and is set back to Dead once answered.
+func KeepFor(c net.Conn, d time.Duration) {
 	tc, ok := c.(*net.TCPConn)
 	if !ok {
 		return
 	}
 	_ = tc.SetKeepAliveConfig(net.KeepAliveConfig{Enable: true, Idle: Dead / 3, Interval: Dead / 6, Count: 4})
 	if rc, err := tc.SyscallConn(); err == nil {
-		_ = rc.Control(func(fd uintptr) { _ = setUserTimeout(fd, Dead) })
+		_ = rc.Control(func(fd uintptr) { _ = setUserTimeout(fd, d) })
 	}
 }
 
@@ -168,10 +173,11 @@ func state(c net.Conn) (Stall, bool) {
 	return s, got
 }
 
-// Heard is how long ago c's kernel last took anything from the peer: a
-// data segment, or an acknowledgment of this end's data (TCP on Linux).
-// A segment held behind a lost one, which the reader cannot read yet,
-// counts: so a path that is lossy but alive is told from one that is dead.
+// Heard is how long ago c's kernel last took a data segment from the peer
+// (TCP on Linux). A segment held behind a lost one, which the reader cannot
+// read yet, counts: so a path that is lossy but alive is told from one that
+// is dead. Acknowledgments do not: they show only that the peer hears this
+// end, and a relay that terminates TCP sends them for a peer that is gone.
 func Heard(c net.Conn) (time.Duration, bool) {
 	s, ok := state(c)
 	return s.Heard, ok
