@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -151,6 +152,12 @@ func transitOf(n *network) []site.TransitStation {
 func (s *stationConfig) check(abs func(*string)) error {
 	for _, p := range []*string{&s.TopicProof, &s.Home, &s.State} {
 		abs(p)
+	}
+	// The feed is a file or a URL: a URL is left as it is written.
+	if f := s.Funded; f != nil && f.Feed != "" {
+		if u, err := url.Parse(f.Feed); err != nil || u.Scheme == "" {
+			abs(&f.Feed)
+		}
 	}
 	switch {
 	case s.Topic == "" || s.TopicProof == "" || s.Home == "" || s.State == "" || s.Listen == "":

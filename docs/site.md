@@ -780,7 +780,9 @@ the counters to stderr that often; they are always written once at the end.
 A bare port is that port on 127.0.0.1; it is off by default. Every counter
 of [the table below](#what-is-refused-and-the-counters) is
 `bgw_site_<name>_total{network="<name>"}`; the gauges are `bgw_site_links`,
-`bgw_site_links_up`, `bgw_site_stamps_left`, what a network's
+`bgw_site_links_up`, `bgw_site_stamps_left`, the levels
+`bgw_site_topic_keys`, `bgw_site_site_unbound`, `bgw_site_routes_two_sites`,
+`bgw_site_hop_links` and `bgw_site_hop_links_up`, what a network's
 [bounds](#the-bounds) hold now (`bgw_site_out_queued`,
 `bgw_site_out_queued_max`, `bgw_site_in_queued`, `bgw_site_checks_busy`,
 `bgw_site_openings_busy`, `bgw_site_topic_conns`) and the bounds themselves

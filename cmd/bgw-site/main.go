@@ -536,6 +536,9 @@ func loadConfig(path string) (*config, error) {
 		for _, p := range []*string{&n.TopicProof, &n.Grants, &n.Home, &n.State} {
 			abs(p)
 		}
+		for j := range n.Certs {
+			abs(&n.Certs[j])
+		}
 		who := fmt.Sprintf("network %q", n.Name)
 		n.mtuSet, n.deviceSet = n.MTU != 0, n.DeviceMTU != 0
 		if n.MTU == 0 {

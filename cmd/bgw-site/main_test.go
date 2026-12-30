@@ -562,6 +562,9 @@ func TestFloorAndMetrics(t *testing.T) {
 		"# TYPE bgw_site_stamps_left gauge\nbgw_site_stamps_left{network=\"blue\"} 6",
 		"# TYPE bgw_site_links gauge\nbgw_site_links{network=\"blue\"} 1\n",
 		"bgw_site_links_up{network=\"blue\"} 0\n",
+		// Levels are gauges: they go down as well as up.
+		"# TYPE bgw_site_site_unbound gauge\nbgw_site_site_unbound{network=\"blue\"} 0\n",
+		"# TYPE bgw_site_routes_two_sites gauge\nbgw_site_routes_two_sites{network=\"blue\"} 0\n",
 		"# TYPE bgw_site_out_packets_total counter\nbgw_site_out_packets_total{network=\"blue\"} 0\n",
 		"bgw_site_in_source_total{network=\"blue\"} 0\n",
 		"bgw_site_link_other_offer_total{network=\"blue\"} 0\n",
