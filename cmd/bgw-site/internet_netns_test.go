@@ -42,7 +42,7 @@ import (
 // evidence TTL and grace.
 //
 // It runs with BGW_NETNS=1 and BGW_INTERNET=1, BGW_BVPC_DIR naming a bvpc
-// checkout (v0.7.0 or later), FRR (/usr/lib/frr), Routinator and
+// checkout (v0.9.0 or later), FRR (/usr/lib/frr), Routinator and
 // rpki-client on PATH, python3 with cryptography, rsync, and subordinate
 // IDs (unshare --map-auto: rpki-client drops privileges).
 func TestNetnsInternet(t *testing.T) {
