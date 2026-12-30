@@ -75,7 +75,7 @@ func transitInner(t *testing.T) {
 	l.sh("ip", "link", "set", "lo", "up")
 	// Before the cleanup that stops the processes: cleanups run last
 	// first, so the processes are gone before the fixture's directory is
-	// removed (R374).
+	// removed.
 	x := newFixture(t)
 	const ga, gb, gt, gx = "bgwta", "bgwtb", "bgwtt", "bgwtx"
 	all := []string{ga, gb, gt, gx}

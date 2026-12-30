@@ -11,7 +11,7 @@ The files a router reads (the policy document, the headers file,
 certificates, the funded-state feed) are described after the flags, and the
 container image at the end.
 
-**Supported networks.** bgateway is private and experimental. A publisher's
+**Supported networks.** bgateway is an experimental research prototype. A publisher's
 sheets are minted on a regtest chain you run (`bgw-pub chain`), and
 `bgw-pub -chain-home` and `bgw-link` spend their stamps. `bgw-bench` and
 the tests use a synthetic lab chain built in process. Neither mainnet nor
@@ -36,7 +36,7 @@ default listener: every address is given explicitly.
 | --- | --- | --- |
 | `-listen` | none | TCP address to read delivery-record streams from (a plane consumer's BEEF lane) |
 | `-in` | none | a file of back-to-back delivery records to read instead (`-` is stdin). The router drains parked batches, writes its counters to stderr and exits |
-| `-limit` | `open` | object bound: `open` (1 MiB) or `authenticated` (8 MiB). Also bounds a fetched sheet's response |
+| `-limit` | `open` | the plane's object class: `open` (1 MiB) or `authenticated` (8 MiB). It bounds a delivery record and a fetched sheet's response. An object is checked only up to 1 MiB and 64 KiB (1,114,112 bytes), the most a batch record and its carrier take, whichever class is set; a larger one is refused as `oversize` |
 | `-max-conns` | `64` | concurrent delivery connections; one past it is accepted and closed at once |
 | `-idle-timeout` | `10m0s` | close a connection that sends no record header for this long (`0` = never) |
 | `-record-timeout` | `1m0s` | close a connection that does not finish a record this long after its header (`0` = never) |
@@ -51,15 +51,17 @@ default listener: every address is given explicitly.
 | `-cert` | none | a certificate of an inner address of a publisher's (`bgw-pub chain cert -out`), for certified `inner_src` rules; repeat for more (at most 4096 files of at most 16 KiB). Needs `-headers` with whole headers and `-chain`. Rechecked once a minute, 16 at once, a pass ending within 50 s: one that fails or is not checked by then stops counting until a later pass verifies it (see [architecture.md](architecture.md)) |
 | `-chain` | none | with `-cert`: a node's asset API (`asset:http://node:8090`) asked whether each certificate's registration is unspent, at start and once a minute after (a certificate that fails then is dropped); repeat, at least 2 (an "unspent" needs two nodes, any node's "spent" refuses). Without it `-cert` does not start |
 | `-allow-one-chain` | off | with `-cert` or `-certified`: one `-chain` node's "unspent" is enough |
-| `-bca-lab-bits` | `0` | LAB ONLY: check certificates under the lab proof-of-work rule with this minimum of leading zero header bits (`0` = the paper's rule, 16 x (sec + 2) zero bits). Needs `-cert`; logs a warning. Refused at start unless `-headers` is a lab chain: at least one whole header, every whole header with regtest's bits `207fffff` |
-| `-backend` | `default` | ECDSA backend: `default` (go-sdk), `decred`, or `bdk` (the BSV node's native secp256k1, only in a binary built with `-tags bdk` and cgo; the container image is pure Go and has no `bdk`) |
+| `-bca-lab-bits` | `0` | LAB ONLY: check certificates under the lab proof-of-work rule with this minimum of leading zero header bits (`0` = the mainnet work rule of [BRC-285](https://github.com/lightwebinc/bsv-internet/blob/main/docs/brc-285-certified-addresses.md) section 4, 16 x (sec + 2) zero bits). Needs `-cert`; logs a warning. Refused at start unless `-headers` is a lab chain: at least one whole header, every whole header with regtest's bits `207fffff` |
+| `-backend` | `default` | ECDSA backend: `default` (go-sdk), `decred`, or `bdk` (the BSV node's native secp256k1, only in a binary built with `-tags bdk` and cgo; the container image is pure Go and has no `bdk`). A binary built with `-tags bdk` links `github.com/bitcoin-sv/bdk`, which is under the Open BSV License and may be used on the BSV blockchains only; the default binaries and the image do not link it ([NOTICE](../NOTICE)) |
 
 A policy with a `certified` inner_src rule refuses to load without `-cert`,
-and says so. Each certificate is checked once, at start, under the
-registrant's own key and the header the router holds for its block; one
-that does not verify stops the router. Certificates are read at start
-only: restart the router to add or drop one. A registration withdrawn (its
-output spent) after that is not noticed: drop the file and restart.
+and says so. Each certificate is checked at start, under the registrant's
+own key and the header the router holds for its block; one that does not
+verify stops the router. While the router runs each is checked again once
+a minute, so a registration withdrawn (its output spent) stops counting
+within about a minute, and counts again only when a later pass verifies
+it. The certificate files are read at start only: restart the router to
+add or remove one.
 
 ### Stamps used
 
@@ -311,8 +313,8 @@ only through `fund`, which mines it or has a wallet on the chain pay it.
 | `-forget` | `register` | off | end a pending registration that will never mine; needs only `-home` and `-asset` |
 | `-modifier`, `-count` | `cert` | `0`, `0` | the modifier (by its place in the registration) and the collision count (0 to 2) |
 | `-out` | `cert`, `topic` | `cert`: stdout, as hex; `topic`: required | the certificate file, or the ownership proof (a gateway's `-topic-proof`). Both are public data and are written with mode 0644 |
-| `-timeout` | `mint`, `register`, `prove` | `10m0s` | the wait for the proof |
-| `-poll` | `mint`, `register`, `prove` | `5s` | how often the node is asked whether it mined |
+| `-timeout` | `mint`, `register`, `prove`; `fund` with `-from-wallet` | `10m0s` | the wait for the proof |
+| `-poll` | `mint`, `register`, `prove`; `fund` with `-from-wallet` | `5s` | how often the node is asked whether it mined |
 | `-from`, `-to` | `headers` | none, and the tip | the heights to export (at most 100,000) |
 | `-out` | `headers` | `-` (stdout) | the headers file, written only when every header checks |
 
@@ -359,7 +361,8 @@ sign once for the registration's outpoint (the acceptance every certificate
 carries: a copy of the lock in someone else's transaction certifies
 nothing; the wallet may ask for approval), and writes a
 certificate for every modifier at collision count 0 (`DIR/cert-N.bin`,
-0600), each verified under the paper's rule first. It prints one line per
+0600), each verified under the mainnet work rule of BRC-285 section 4
+first. It prints one line per
 address: its place, the address and the certificate file.
 
 | Flag | Default | Notes |
@@ -371,7 +374,7 @@ address: its place, the address and the certificate file.
 | `-finish` | off | finish a mined registration |
 | `-header-source` | none, required with `-finish` | where the block's header is read, in bcommon's header source form; one that serves header fields (`woc:main`, `chaintracks:URL`), not a native source |
 | `-spends` | WhatsOnChain of the header source's network, when that is `woc:main` or `woc:test`; otherwise required | with `-finish`: where the chain is asked whether the registration output is unspent, and for its proof when the wallet has none yet: `woc:main`, `woc:test` or `asset:URL` (a node's asset API) |
-| `-lab-bits` | `0` (the paper's rule) | with `-finish`: check under the lab rule of this many zero bits against a regtest chain instead (tests and the lab) |
+| `-lab-bits` | `0` (the mainnet work rule of BRC-285 section 4) | with `-finish`: check under the lab rule of this many zero bits against a regtest chain instead (tests and the lab) |
 
 ## bgw-link
 
@@ -395,6 +398,7 @@ ones in the table has a default that reaches outside the host.
 | `-cert` | none | a certificate of an inner address of this gateway's (`bgw-pub chain cert -out`), shown to the peer on every stream; repeat for more, at most 16 |
 | `-certified` | off | deliver a packet only from an address the peer has shown a certificate for. `-headers` must hold whole headers for the blocks of the peer's registrations. Needs `-chain` |
 | `-chain` | none | with `-certified`: a node's asset API (`asset:http://node:8090`) asked whether a certificate's registration is unspent, at acceptance and on each recheck; repeat, at least 2 unless `-allow-one-chain` |
+| `-allow-one-chain` | off | with `-certified`: one `-chain` node's "unspent" is enough |
 | `-lab-bits` | `0` | LAB ONLY: check the peer's certificates under the lab work rule with this many leading zero header bits; 0 is the real rule. Refused at start unless `-headers` is a lab chain (at least one whole header, every whole header with regtest's bits `207fffff`) |
 | `-source` | a documentation address | with `-count`: the made packets' source address |
 | `-period` | `1h` | how often a new one-time key is offered, at least 2 minutes. The same at both ends |
@@ -406,6 +410,7 @@ ones in the table has a default that reaches outside the host.
 | `-batch-packets`, `-batch-wait` | `8`, `5ms` | packets in a batch, and the longest one waits for its batch to fill |
 | `-pad` | `0` | zero bytes of padding inside each sealed body |
 | `-retry` | `5s` | wait between tries to connect, at least 1 s: every stream costs the end that dials one stamp for its offer, and the end that listens one once that offer verifies. When a stream ends and the peer took no offer of ours, the end that dials says so and doubles its wait each time, up to `-period`; the end that listens does not wait at all after a stream that brought no offer |
+| `-mss` | `1220` | the stream's TCP segment size, both ways: the default crosses a path that drops ICMP "packet too big"; `0` leaves the size to path MTU discovery ([site.md](site.md#path-mtu)) |
 | `-linger` | `1s` | with `-count`, how long to stay up after the last packet |
 | `-stats` | `0` | write the counters to stderr this often |
 
@@ -505,7 +510,8 @@ routes with `ip`, so it needs the rights for that (Linux).
 | `-config` | required | the JSON configuration: every field is in [site.md](site.md#the-configuration-file). `link.probe` (default `30s`, 5 s to 1 h) is this gateway's probe interval; each end states its own in its offers and a link runs on the longer of the two. It sets what a quiet link costs and how soon a dead path is left: one stamp an interval at each end (17,280 a day at 5 s, 2,880 at 30 s, 24 at 1 h), and a link is moved to another locator after two intervals with nothing from the peer. A peer that states no interval is not probed and not judged. |
 | `-check` | off | check the configuration and every file it names, print what the gateway would do, and open nothing |
 | `-stats` | `0` | write each network's counters to stderr this often; 0 is only at the end |
-| `-metrics` | none | serve the counters as Prometheus text at `/metrics` on this address; a bare port is that port on 127.0.0.1 ([site.md](site.md#the-configuration-file)) |
+| `-metrics` | none | serve the counters as Prometheus text at `/metrics` on this address; a bare port is that port on 127.0.0.1 ([site.md](site.md#the-configuration-file)). A transit station ignores it: its counters are the JSON line `-stats` writes |
+| `-pprof` | none | serve Go's runtime profiles at `/debug/pprof/` on this loopback address; a bare port is that port on 127.0.0.1. For measurement; not opened with `-check` |
 
 | `grants` subcommand | Does |
 |---|---|
@@ -595,7 +601,8 @@ from a file, `bgw-pub chain -rpc-auth`). Around them:
   `make fuzz`'s time per target; `IMAGE` and `VERSION` set the local image
   name and tag of `make docker-build`.
 - `scripts/docker-smoke.sh` and `bench/run.sh` read their own settings from
-  the environment; each script's header lists them.
+  the environment (`DURATION`, `SHAPE` and `NAME` for the smoke test); each
+  script's header lists them.
 
 ## The container image
 
@@ -642,7 +649,7 @@ anyone who reaches it reads the counters. Every series is `bgw_router_*`:
 | Park and fetch | `parked_total`, `park_released_total`, `park_released_refused_total`, `park_expired_total`, `park_batches`, `park_bytes`, `sheet_fetches_total`, `sheet_fetched_total`, `sheet_fetch_errors_total`, `sheet_fetch_refused_total`, `sheet_fetch_busy_total`, `tree_fetch_http_total{result}`, `tree_fetch_http_requests_total` |
 | Policy and emit | `policy_allowed_packets_total`, `policy_dropped_packets_total{reason}`, `rewrite_dropped_packets_total{reason}`, `emitted_packets_total`, `emit_errors_total`, `beef_through_errors_total`, `seq_gaps_total`, `seq_regressions_total` |
 | Per publisher | `publisher_batches_forwarded_total`, `publisher_packets_forwarded_total`, `publisher_bytes_forwarded_total`, `publisher_batches_refused_total`, `publisher_batch_bytes_refused_total`, `publisher_packets_refused_total`, `publisher_bytes_refused_total`, `meter_publisher_slots`, `meter_slot_promotions_total` |
-| Certified addresses (with `-cert`) | `certificates`, `certified_total`, `not_certified_total` |
+| Certified addresses (with `-cert`) | `certificates`, `certificates_out`, `certificates_dropped_total`, `certified_total`, `not_certified_total` |
 | bflow seam | `usage_records_total`, `usage_records_dropped_total`, `usage_overflow_total`, `usage_keys`, `usage_ring_records`, `funded_feed_polls_total{result}`, `funded_feed_stale`, `funded_feed_age_seconds`, `funded_credit_window_seconds`, `funded_publishers{state}`, `channel_publishers`, `channel_decisions_total{result}` |
 
 The refusal reasons before policy: `delivery`, `oversize`, `malformed`,
