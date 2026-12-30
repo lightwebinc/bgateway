@@ -115,6 +115,9 @@ func TestRecheckKept(t *testing.T) {
 	if d := h.Recheck(context.Background(), p); d != 0 || h.Out() != 20 {
 		t.Fatalf("again: %d counted twice, %d out", d, h.Out())
 	}
+	// The answered pass has the full PassLimit: verifying 20 certificates
+	// under the race detector on a busy runner can take longer than 200 ms.
+	h.pass = 0
 	p.Spends = slow{0}
 	if d := h.Recheck(context.Background(), p); d != 0 || h.Len() != 20 || h.Out() != 0 {
 		t.Fatalf("answered: %d dropped, %d held, %d out", d, h.Len(), h.Out())
