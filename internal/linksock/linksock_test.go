@@ -5,6 +5,7 @@ package linksock
 import (
 	"context"
 	"net"
+	"strings"
 	"testing"
 
 	"golang.org/x/sys/unix"
@@ -95,5 +96,26 @@ func TestStalledNotTCP(t *testing.T) {
 	defer b.Close()
 	if _, stalled := Stalled(a); stalled {
 		t.Error("a pipe reads as stalled")
+	}
+}
+
+// TestMaxMSSApplies: the largest value a setting may hold is one Linux
+// takes, so a configuration that passes its check opens its links.
+func TestMaxMSSApplies(t *testing.T) {
+	ln, err := (&net.ListenConfig{Control: Control(MaxMSS)}).Listen(context.Background(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("MaxMSS %d refused: %v", MaxMSS, err)
+	}
+	_ = ln.Close()
+	if _, err := (&net.ListenConfig{Control: Control(MaxMSS + 1)}).Listen(context.Background(), "tcp", "127.0.0.1:0"); err == nil {
+		t.Fatalf("%d taken: MaxMSS is not the kernel's bound", MaxMSS+1)
+	}
+}
+
+func TestHint(t *testing.T) {
+	for mss, want := range map[int]string{0: "is 0 here", 1400: "is 1400 here", DefaultMSS: "already held to 1220"} {
+		if h := Hint(mss, "link.mss"); !strings.Contains(h, want) {
+			t.Errorf("Hint(%d) = %q, want %q in it", mss, h, want)
+		}
 	}
 }

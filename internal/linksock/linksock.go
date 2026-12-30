@@ -22,9 +22,10 @@ const (
 	// minimum MTU (1280) less the IPv6 and TCP headers. Every IPv6 path
 	// carries it; an IPv4 path of 1260 bytes or more does.
 	DefaultMSS = 1220
-	// MinMSS and MaxMSS bound an operator's value.
+	// MinMSS and MaxMSS bound an operator's value. Linux refuses a
+	// TCP_MAXSEG over 32767.
 	MinMSS = 536
-	MaxMSS = 65495
+	MaxMSS = 32767
 )
 
 // Size is the segment size a setting asks for, 0 for none: a setting of
@@ -60,6 +61,18 @@ func Control(mss int) func(network, address string, c syscall.RawConn) error {
 		}
 		return nil
 	}
+}
+
+// Hint is what a stalled opening's log line advises, given the segment
+// size in force (mss, 0 for none) and the setting that holds it.
+func Hint(mss int, setting string) string {
+	switch {
+	case mss == 0:
+		return "A path that drops ICMP \"packet too big\" does this to segments over its MTU, and " + setting + " is 0 here: set it, or let the path pass the ICMP"
+	case mss > DefaultMSS:
+		return fmt.Sprintf("A path that drops ICMP \"packet too big\" does this to segments over its MTU; %s is %d here, above the %d every IPv6 path carries", setting, mss, DefaultMSS)
+	}
+	return fmt.Sprintf("The segment size is already held to %d, so the path is narrower still or stopped carrying after the connection opened", mss)
 }
 
 // Stall is the state of a connection whose data was sent and not

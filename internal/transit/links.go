@@ -110,6 +110,8 @@ type Counters struct {
 	Sent      atomic.Uint64 // hop carriers sent
 	NoPath    atomic.Uint64 // hop carriers not sent: the hop link was not up
 	SendErrs  atomic.Uint64 // hop carriers not sent for another cause
+
+	OpeningStalled atomic.Uint64 // tries whose opening sat unacknowledged after retransmission: the path, likely
 }
 
 // hop is the link to one neighbor.
@@ -122,8 +124,10 @@ type hop struct {
 	cur    atomic.Pointer[session]
 	taken  time.Time
 	gone   atomic.Bool
-	stop   context.CancelFunc
-	done   chan struct{}
+	// stallSaid: a stalled opening was logged and no stream answered since.
+	stallSaid atomic.Bool
+	stop      context.CancelFunc
+	done      chan struct{}
 }
 
 type session struct {
@@ -570,11 +574,11 @@ func (l *Links) opening(ctx context.Context, sheets [][]byte, car []byte) (*hop,
 	return h, st.Payload
 }
 
-// dial keeps h's link open: each try goes to one locator, the lowest
-// priority drawn by weight; a try that does not connect moves to the next.
 // mss is the hop links' segment size, 0 for none.
 func (l *Links) mss() int { return linksock.Size(l.cfg.MSS) }
 
+// dial keeps h's link open: each try goes to one locator, the lowest
+// priority drawn by weight; a try that does not connect moves to the next.
 // The wait between tries doubles after tries left unanswered.
 func (l *Links) dial(ctx context.Context, h *hop) {
 	unanswered := 0
@@ -604,7 +608,10 @@ func (l *Links) dial(ctx context.Context, h *hop) {
 				defer l.cfg.Guard()
 				if h.g.Counters.Offers.Load() == taken {
 					if s, stalled := linksock.Stalled(conn); stalled {
-						l.cfg.Logf("the hop link to %x at %v: no answer in %v and the opening is stuck on the path: %v. A path that drops ICMP \"packet too big\" does this (docs/site.md, Path MTU)", h.key[:8], ls[i].Addr, link.DefaultFirstFrame, s)
+						l.Counters.OpeningStalled.Add(1)
+						if !h.stallSaid.Swap(true) {
+							l.cfg.Logf("the hop link to %x at %v: no answer in %v and the opening is stuck on the path: %v. %s (docs/site.md, Path MTU)", h.key[:8], ls[i].Addr, link.DefaultFirstFrame, s, linksock.Hint(l.mss(), "transit.mss"))
+						}
 					}
 					_ = conn.Close()
 				}
@@ -618,6 +625,7 @@ func (l *Links) dial(ctx context.Context, h *hop) {
 				unanswered++
 			} else {
 				unanswered = 0
+				h.stallSaid.Store(false)
 			}
 			if ctx.Err() == nil {
 				l.cfg.Logf("the hop link to %x at %v ended: %v", h.key[:8], ls[i].Addr, err)

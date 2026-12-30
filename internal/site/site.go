@@ -1939,10 +1939,7 @@ func (n *Network) unanswered(p *peer, at fwd.Locator, conn net.Conn) {
 	if p.stallSaid.Swap(true) {
 		return
 	}
-	hint := "A path that drops ICMP \"packet too big\" does this to segments over its MTU; link.mss (default 1220) keeps under every IPv6 path's"
-	if n.mss() == 0 {
-		hint = "A path that drops ICMP \"packet too big\" does this to segments over its MTU, and link.mss is 0 here: set it, or let the path pass the ICMP"
-	}
+	hint := linksock.Hint(n.mss(), "link.mss")
 	n.cfg.Logf("link to %x at %v: no answer in %v and the opening is stuck on the path: %v. %s (docs/site.md, Path MTU)", p.key[:8], at.Addr, firstAnswer, s, hint)
 }
 
