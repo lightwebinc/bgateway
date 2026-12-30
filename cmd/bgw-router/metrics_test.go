@@ -237,7 +237,7 @@ func TestMeterTopNBounded(t *testing.T) {
 	r := &Router{meter: m}
 	bw := newBufWriter(&buf)
 	r.writeMeter(bw)
-	bw.Flush()
+	_ = bw.Flush()
 	labels := map[string]bool{}
 	topics := map[string]bool{}
 	for _, mt := range regexp.MustCompile(`publisher="([^"]*)"`).FindAllStringSubmatch(buf.String(), -1) {

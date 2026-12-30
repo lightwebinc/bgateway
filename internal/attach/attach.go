@@ -17,7 +17,9 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"sort"
@@ -63,14 +65,33 @@ type Runner interface {
 	Run(ctx context.Context, args ...string) ([]byte, error)
 }
 
-// IP runs the ip command found at Path ("ip" when empty).
+// IP runs the ip command found at Path. When Path is empty the command is
+// looked for in ipDirs, in order, and never by the PATH of the environment:
+// the gateway runs it with the right to change the host's network.
 type IP struct{ Path string }
+
+// ipDirs is where ip is looked for.
+var ipDirs = []string{"/usr/sbin", "/sbin", "/usr/bin", "/bin"}
+
+// findIP is the first ip in dirs that is a file this process may run.
+func findIP(dirs []string) (string, error) {
+	for _, d := range dirs {
+		p := filepath.Join(d, "ip")
+		if fi, err := os.Stat(p); err == nil && fi.Mode().IsRegular() && fi.Mode().Perm()&0o111 != 0 {
+			return p, nil
+		}
+	}
+	return "", fmt.Errorf("ip: not found in %s", strings.Join(dirs, ", "))
+}
 
 // Run runs one command.
 func (r IP) Run(ctx context.Context, args ...string) ([]byte, error) {
 	path := r.Path
 	if path == "" {
-		path = "ip"
+		var err error
+		if path, err = findIP(ipDirs); err != nil {
+			return nil, err
+		}
 	}
 	out, err := exec.CommandContext(ctx, path, args...).CombinedOutput() //nolint:gosec // the arguments are checked names and numbers
 	if err != nil {

@@ -17,7 +17,7 @@
 
 # The builder runs on the build machine's own platform and cross-compiles to
 # the target's, so an arm64 image needs no emulation.
-FROM --platform=$BUILDPLATFORM ghcr.io/lightwebinc/mirror/golang:1.27-alpine@sha256:cb67d552492e97d53bd3b48dd97f8dcb7c18db39fcc5d946c2e8e6524bc31253 AS builder
+FROM --platform=$BUILDPLATFORM ghcr.io/lightwebinc/mirror/golang:1.27-alpine@sha256:c17e914e455e30cd311e75543dfd07947c6b9a361af4c43a258cb3a73778cd99 AS builder
 RUN apk add --no-cache git ca-certificates
 WORKDIR /src
 
@@ -32,12 +32,18 @@ COPY . .
 ARG TARGETOS
 ARG TARGETARCH
 ARG TARGETPLATFORM
+# What every command prints for -version. The build context carries no
+# .git, so the commit is known only when it is passed in.
+ARG VERSION=dev
+ARG COMMIT=
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     set -eux; \
     mkdir -p /out; \
     CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} GOFLAGS=-mod=readonly \
-      go build -trimpath -buildvcs=false -ldflags "-s -w" -o /out/ ./cmd/...
+      go build -trimpath -buildvcs=false \
+        -ldflags "-s -w -X github.com/lightwebinc/bgateway/internal/version.Version=${VERSION} -X github.com/lightwebinc/bgateway/internal/version.Commit=${COMMIT}" \
+        -o /out/ ./cmd/...
 
 # Refuse an image whose binaries are not for its platform: each one's ELF
 # machine (bytes 18-19) must match TARGETPLATFORM, read apart from the

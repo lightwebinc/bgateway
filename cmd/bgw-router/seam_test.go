@@ -216,7 +216,7 @@ func TestBflowSeamLoopback(t *testing.T) {
 		t.Fatal(err)
 	}
 	body, _ := io.ReadAll(resp.Body)
-	resp.Body.Close()
+	_ = resp.Body.Close()
 	var sum, lastCum uint64
 	for _, line := range strings.Split(strings.TrimSpace(string(body)), "\n") {
 		l := leafMap(t, []byte(line))

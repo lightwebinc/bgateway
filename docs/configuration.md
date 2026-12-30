@@ -4,6 +4,8 @@ Every setting is a flag, so a unit file or a container command is the whole
 configuration. The commands read **no environment variables**. The flag
 lists below are taken from each command's `-h`; a bound given as "at most"
 is enforced at startup, and a value past it is refused rather than clipped.
+Every command prints its name, version, commit and Go toolchain for
+`-version`: a release prints its tag, a build from source prints `dev`.
 
 The files a router reads (the policy document, the headers file,
 certificates, the funded-state feed) are described after the flags, and the
@@ -629,7 +631,9 @@ record of stamps used there.
 ## Metrics
 
 `bgw-router -metrics ADDR` serves Prometheus text at `/metrics`; `-in` mode
-writes the same text to stderr at the end. Every series is `bgw_router_*`:
+writes the same text to stderr at the end. The endpoint has no
+authentication, here and in `bgw-site`: on an address that is not loopback,
+anyone who reaches it reads the counters. Every series is `bgw_router_*`:
 
 | Area | Series |
 | --- | --- |

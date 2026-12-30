@@ -102,6 +102,7 @@ import (
 	"github.com/lightwebinc/bgateway/internal/policy"
 	"github.com/lightwebinc/bgateway/internal/stamp"
 	"github.com/lightwebinc/bgateway/internal/treesource"
+	"github.com/lightwebinc/bgateway/internal/version"
 )
 
 func main() {
@@ -112,7 +113,7 @@ func main() {
 
 type config struct {
 	policy, listen, in, emit, metrics, headers, backend, limit string
-	trustAny, trace                                            bool
+	trustAny, trace, version                                   bool
 	maxConns, bcaLabBits, meterPublishers                      int
 	idleTimeout, recordTimeout                                 time.Duration
 	maxInFlight                                                int64
@@ -177,6 +178,10 @@ func run(ctx context.Context, args []string, stdin io.Reader, stderr io.Writer) 
 		}
 		return 2
 	}
+	if c.version {
+		fmt.Fprintln(os.Stdout, version.String("bgw-router"))
+		return 0
+	}
 	if err := serve(ctx, c, stdin, stderr); err != nil {
 		fmt.Fprintln(stderr, "bgw-router:", err)
 		return 1
@@ -230,6 +235,7 @@ func parseArgs(args []string, stderr io.Writer) (config, error) {
 		fmt.Fprint(stderr, usageHead)
 		fs.PrintDefaults()
 	}
+	fs.BoolVar(&c.version, "version", false, "print the version and exit")
 	err := fs.Parse(args)
 	return c, err
 }
@@ -482,7 +488,7 @@ func serve(ctx context.Context, c config, stdin io.Reader, stderr io.Writer) err
 		defer srv.Close()
 	}
 	if c.in != "" {
-		var rd io.Reader = stdin
+		rd := stdin
 		if c.in != "-" {
 			f, err := os.Open(c.in)
 			if err != nil {

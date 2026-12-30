@@ -226,7 +226,7 @@ func helper(a []string) error {
 			fmt.Printf("refused %v\n", err)
 			return nil
 		}
-		c.Close()
+		_ = c.Close()
 		fmt.Println("connected")
 		return nil
 	case "msend": // msend SRC GROUP PORT DEV TEXT

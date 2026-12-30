@@ -41,7 +41,10 @@ jobs:
           version="${GITHUB_REF_NAME#v}"
           dir="bgateway_${version}_${GOOS}_${GOARCH}"
           mkdir -p "dist/${dir}"
-          go build -trimpath -buildvcs=false -ldflags "-s -w" \
+          # Every command prints this version and commit for -version.
+          pkg=github.com/lightwebinc/bgateway/internal/version
+          go build -trimpath -buildvcs=false \
+            -ldflags "-s -w -X ${pkg}.Version=${version} -X ${pkg}.Commit=${GITHUB_SHA}" \
             -o "dist/${dir}/" ./cmd/...
           # The licenses travel INSIDE the tarball: a statically linked
           # binary contains its dependencies' code, and several of those

@@ -77,6 +77,7 @@ import (
 	"github.com/lightwebinc/bgateway/internal/pktinfo"
 	"github.com/lightwebinc/bgateway/internal/pubsink"
 	"github.com/lightwebinc/bgateway/internal/realtree"
+	"github.com/lightwebinc/bgateway/internal/version"
 )
 
 type config struct {
@@ -135,7 +136,12 @@ func main() {
 		fmt.Fprintf(flag.CommandLine.Output(), "usage: bgw-pub [flags]\n       bgw-pub chain COMMAND [flags]   (the sheets: init, fund, register, cert, mint, prove, status, headers)\n       bgw-pub register [flags]        (a station's certified-address registration, paid by a BRC-100 wallet)\n\nFlags:\n")
 		flag.PrintDefaults()
 	}
+	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
+	if *showVersion {
+		fmt.Println(version.String("bgw-pub"))
+		return
+	}
 	if c.tun != "" {
 		// A live source: take packets as they come, until interrupted.
 		c.rate = 0
@@ -222,7 +228,7 @@ func run(c config) error {
 
 	var logw io.Writer = os.Stdout
 	if c.logPath != "-" {
-		f, err := os.OpenFile(c.logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+		f, err := os.OpenFile(c.logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 		if err != nil {
 			return err
 		}

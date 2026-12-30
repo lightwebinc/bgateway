@@ -227,7 +227,7 @@ func router2(t *testing.T, p *pub2, set func(*config)) (*Router, func(n int) [][
 	}
 	t.Cleanup(func() {
 		closeIntake(r, c)
-		r.out.Close()
+		_ = r.out.Close()
 	})
 	return r, func(n int) [][]byte { return receive(t, sink, n) }
 }
@@ -419,7 +419,7 @@ func TestStampsLog(t *testing.T) {
 			t.Fatalf("run %d: metrics lack %q:\n%s", run, want, text)
 		}
 		closeIntake(r, c)
-		r.out.Close()
+		_ = r.out.Close()
 	}
 	same(t, receive(t, sink, 1), [][]byte{expect(t, a)})
 }
@@ -442,7 +442,7 @@ func TestFlags(t *testing.T) {
 	} {
 		if r, err := build(c, io.Discard); err == nil {
 			closeIntake(r, c)
-			r.out.Close()
+			_ = r.out.Close()
 			t.Errorf("%s: built", name)
 		}
 	}
@@ -711,7 +711,7 @@ func TestCertified(t *testing.T) {
 		switch {
 		case err == nil:
 			closeIntake(r, c)
-			r.out.Close()
+			_ = r.out.Close()
 			t.Errorf("%s: built", name)
 		case !strings.Contains(err.Error(), tc.want):
 			t.Errorf("%s: refused for another reason: %v", name, err)

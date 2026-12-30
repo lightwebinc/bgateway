@@ -459,7 +459,7 @@ func (r *Router) ReadStream(ctx context.Context, rd io.Reader) error {
 func (r *Router) Serve(ctx context.Context, ln net.Listener) error {
 	go func() {
 		<-ctx.Done()
-		ln.Close()
+		_ = ln.Close()
 	}()
 	var wg sync.WaitGroup
 	defer wg.Wait()
@@ -490,7 +490,7 @@ func (r *Router) Serve(ctx context.Context, ln net.Listener) error {
 		case sem <- struct{}{}:
 		default:
 			r.connsRefused.Add(1)
-			c.Close()
+			_ = c.Close()
 			continue
 		}
 		wg.Add(1)
@@ -500,7 +500,7 @@ func (r *Router) Serve(ctx context.Context, ln net.Listener) error {
 			defer func() { <-sem }()
 			defer r.active.Add(-1)
 			defer c.Close()
-			stop := context.AfterFunc(ctx, func() { c.Close() })
+			stop := context.AfterFunc(ctx, func() { _ = c.Close() })
 			defer stop()
 			_ = r.ReadStream(ctx, c)
 		}()

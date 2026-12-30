@@ -84,6 +84,7 @@ import (
 	"github.com/lightwebinc/bgateway/internal/site"
 	"github.com/lightwebinc/bgateway/internal/stamp"
 	"github.com/lightwebinc/bgateway/internal/stampslog"
+	"github.com/lightwebinc/bgateway/internal/version"
 )
 
 func main() {
@@ -802,7 +803,7 @@ func overlaps(t *grants.Table) []string {
 			}
 			for _, pa := range a.Prefixes {
 				for _, pb := range b.Prefixes {
-					if pa.Prefix.Overlaps(pb.Prefix) {
+					if pa.Overlaps(pb.Prefix) {
 						out = append(out, fmt.Sprintf("%v of %x overlaps %v of %x", pa.Prefix, a.Member[:8], pb.Prefix, b.Member[:8]))
 					}
 				}
@@ -1352,11 +1353,16 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, e env) in
 	stats := fs.Duration("stats", 0, "write the counters to stderr this often (0 = only on exit)")
 	metrics := fs.String("metrics", "", "serve the counters as Prometheus text at /metrics on this address; a bare port is that port on 127.0.0.1 (empty = off)")
 	prof := fs.String("pprof", "", "serve Go's runtime profiles at /debug/pprof/ on this loopback address; a bare port is that port on 127.0.0.1 (empty = off; for measurement)")
+	showVersion := fs.Bool("version", false, "print the version and exit")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
 		}
 		return 2
+	}
+	if *showVersion {
+		fmt.Fprintln(stdout, version.String("bgw-site"))
+		return 0
 	}
 	if fs.NArg() > 0 || *path == "" {
 		fmt.Fprintln(stderr, "bgw-site: -config FILE is required, and takes no other argument")

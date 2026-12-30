@@ -50,6 +50,7 @@ import (
 	"github.com/lightwebinc/bgateway/internal/record"
 	"github.com/lightwebinc/bgateway/internal/stamp"
 	"github.com/lightwebinc/bgateway/internal/stampslog"
+	"github.com/lightwebinc/bgateway/internal/version"
 )
 
 func main() {
@@ -154,11 +155,16 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fs.DurationVar(&c.stats, "stats", 0, "write the counters to stderr this often (0 = only on exit)")
 	fs.DurationVar(&c.retry, "retry", 5*time.Second, "wait between tries to connect; every stream costs one stamp for its offer")
 	fs.DurationVar(&c.linger, "linger", time.Second, "with -count, how long to stay up after the last packet is sent")
+	showVersion := fs.Bool("version", false, "print the version and exit")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
 		}
 		return 2
+	}
+	if *showVersion {
+		fmt.Fprintln(stdout, version.String("bgw-link"))
+		return 0
 	}
 	if fs.NArg() > 0 {
 		fmt.Fprintf(stderr, "bgw-link: unexpected argument %q\n", fs.Arg(0))
