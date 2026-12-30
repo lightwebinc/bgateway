@@ -150,7 +150,7 @@ tools are given:
 
 | Test | What it covers | It also needs |
 |---|---|---|
-| `TestNetnsInternet` | the Internet border: FRR, origin validation, revoked evidence | `BGW_INTERNET=1`; `BGW_BVPC_DIR`, a bvpc checkout (v0.7.0 or later); FRR in `/usr/lib/frr` (or `FRR_LIB`); Routinator and rpki-client on `PATH`; python3 with cryptography; rsync; subordinate IDs for `unshare --map-auto` |
+| `TestNetnsInternet` | the Internet border: FRR, origin validation, revoked evidence | `BGW_INTERNET=1`; `BGW_BVPC_DIR`, a bvpc checkout (v0.9.0 or later: the protocol id `ip gateway`); FRR in `/usr/lib/frr` (or `FRR_LIB`); Routinator and rpki-client on `PATH`; python3 with cryptography; rsync; subordinate IDs for `unshare --map-auto` |
 | `TestNetnsTransitPaid` | paid transit: a lapsed payer slowed, then stopped | `BGW_BFLOW_BIN`, a directory with `bflow-sim`, `bflow-station` and `bflow-payer` (tested with bflow v0.10.2) |
 | `TestNetnsTransitCost` | the CPU cost of a batch, direct and through a station | `BGW_COST=1` |
 
