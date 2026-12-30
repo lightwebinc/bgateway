@@ -225,10 +225,14 @@ The gateway marks each VLAN sub-interface it makes with the alias
 `bgw-site:<parent>.<vlan>`. A sub-interface of that name that already
 exists is refused, unless it carries that mark for the same parent and
 number: that one is what a killed gateway left, and it is removed and made
-again. A VRF that already exists with the same table is used as found and
-left in place at the end, with its closing routes; one with another table
-is refused. After a kill the gateway's own VRF is such a one, so it stays
-until an operator removes it.
+again. The gateway marks each VRF it makes with the alias `bgw-site:vrf`. A
+VRF of the network's name that carries that mark and holds nothing but
+marked sub-interfaces is what a killed gateway left: it is removed and made
+again (whatever its table), and removed at the end. Any other VRF of that
+name (unmarked, or holding a device no gateway marked, as a running
+gateway's holds its TUN) is used as found when its table is the network's,
+and left in place at the end with its closing routes; one with another
+table is refused. Devices of other names are never touched.
 
 A tenant does not reach the gateway host through its attachment: with the
 host's default settings (`net.ipv4.tcp_l3mdev_accept` and
@@ -1709,7 +1713,7 @@ whose evidence the checker refused: they give nothing.
 | A gateway is reached over one stream | several streams at once to one gateway, which would share load inside one link, are not built |
 | The end that opens pays for every stream | one stamp for each stream that connects and is not answered: three at `link.retry`, then at a wait that doubles up to 5 minutes, about 300 a day; two for a stream that is answered |
 | A silent `plane.deliver` connection is closed after 10 minutes | the sender opens a new one; this gateway's own `plane.copies` do so before they write |
-| A killed gateway leaves its VRF and, until it starts again, its VLAN sub-interface | the next start takes both over; the VRF then stays after a clean stop |
+| A killed gateway leaves its VRF and its VLAN sub-interface until it starts again | the next start removes both and makes them again; a clean stop then removes them. A VRF made by a gateway older than the mark is used as found and stays |
 | In a static file the owner signs the whole table | single grants and route records are read by a network on [records](#records) only |
 | Only evidence kind 1 gives anything in a static file | on records kind 2 is checked by the validators of `evidence`; kind 3 is refused everywhere |
 | A group sent by a host behind a VLAN sub-interface does not reach the network | the kernel forwards a group only where multicast routing is set up between the sub-interface and the data device, and the gateway sets none up. Hosts on the TUN attachment send groups; a site that needs groups from a VLAN runs its own multicast routing there |

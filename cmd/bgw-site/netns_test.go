@@ -742,9 +742,14 @@ func netnsInner(t *testing.T) {
 	})
 
 	// The killed gateway starts again over what it left: its marked VLAN
-	// sub-interface is taken over, its VRFs are used as found.
+	// sub-interface and its marked VRFs are removed and made again (R373).
 	if left := l.ns(gb1, "ip", "-d", "link", "show", "dev", "trk0.100"); !strings.Contains(left, "alias bgw-site:trk0.100") {
 		t.Fatalf("the killed gateway's sub-interface carries no mark:\n%s", left)
+	}
+	for _, vrf := range []string{"bgws3vb", "bgws3vr"} {
+		if left := l.ns(gb1, "ip", "-d", "link", "show", "dev", vrf); !strings.Contains(left, "alias bgw-site:vrf") {
+			t.Fatalf("the killed gateway's VRF %s carries no mark:\n%s", vrf, left)
+		}
 	}
 	pB1 = gate(gb1, cfgB1)
 	l.until("the killed gateway to come back", 30*time.Second, func() bool { return last(pB1.err.String(), "blue")["links_up"] >= 1 })
@@ -753,8 +758,8 @@ func netnsInner(t *testing.T) {
 		t.Fatalf("%v: %v\n%s", pB1.cmd.Args, err, pB1.err.String())
 	}
 	after := l.ns(gb1, "ip", "-o", "link", "show")
-	if strings.Contains(after, "trk0.100") || !strings.Contains(after, "bgws3vb") {
-		t.Fatalf("after the restarted gateway stopped (its sub-interface goes, the VRF it found stays):\n%s", after)
+	if strings.Contains(after, "trk0.100") || strings.Contains(after, "bgws3vb") || strings.Contains(after, "bgws3vr") {
+		t.Fatalf("after the restarted gateway stopped (what the killed one left was made again, and goes):\n%s", after)
 	}
 
 	// A clean stop takes back everything the gateway made.
