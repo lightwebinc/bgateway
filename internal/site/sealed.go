@@ -336,6 +336,19 @@ func (n *Network) sealTurn(ctx context.Context) {
 		if !p.up() || !m.holds(p.key) {
 			continue
 		}
+		// A handover can wait on its peer for seconds, so the view the
+		// turn began with may be old by the time this peer's turn comes.
+		// It is taken again here: the peer must still be this link, and
+		// one fresh membership must hold this gateway and the peer both.
+		// A change during one peer's handovers is what is left: that peer
+		// can still receive up to two period keys (current and next).
+		fv := n.view.Load()
+		if fv.peers[p.key] != p {
+			continue
+		}
+		if fm := n.membersOf(fv.table, n.cfg.Now()); !fm.holds(n.cfg.Identity) || !fm.holds(p.key) {
+			continue
+		}
 		for i := range hs {
 			sent, err := p.g.Hand(ctx, &hs[i])
 			switch {

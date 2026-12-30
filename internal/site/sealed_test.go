@@ -936,6 +936,9 @@ func TestHandoverErrorWaits(t *testing.T) {
 // group. The group changes right after a turn read it: the sender leaves
 // and its peer joins. No state of the group has both in it, so no secret is
 // handed, in that turn or after it.
+//
+// The test relies on the seal turn being the only reader of the group on
+// gateway a: a sends and takes nothing here, so nothing else asks.
 func TestSealTurnOneGroupView(t *testing.T) {
 	w, a, b1, _, tab := three(t, "tm_site_sealed", false, 0x84)
 	tab.Grants, tab.Routes = tab.Grants[:2], tab.Routes[:2]
@@ -964,5 +967,52 @@ func TestSealTurnOneGroupView(t *testing.T) {
 		}
 		grp.set(b1.id, false)
 		grp.set(a.id, true)
+	}
+}
+
+// The group is read again before each peer's handovers. Both peers leave
+// the group right after the first peer of a turn was judged: that one is
+// handed, as the group stood when it was judged, and the second is handed
+// nothing, though the view the turn began with still held it.
+//
+// As above, the seal turn is the only reader of the group on gateway a.
+func TestSealTurnJudgesEachPeerAfresh(t *testing.T) {
+	w, a, b1, b2, tab := three(t, "tm_site_sealed", false, 0x88)
+	grp := &group{in: map[[33]byte]bool{b1.id: true, b2.id: true}}
+	w.group = grp
+	sink := newCapture(t)
+	w.start(a, tab, false, sink.ln.Addr().String())
+	w.group = nil
+	w.start(b1, tab, false)
+	w.start(b2, tab, false)
+	linked(t, a, b1, b2)
+	turns(t, grp, 2) // a is outside the group: its turns hand nothing
+	if a.n.Counters.HandoversSent.Load() != 0 {
+		t.Fatal("a sender outside the group handed a secret")
+	}
+	done := make(chan struct{})
+	// A turn that finds a outside: a joins. The next turn's own reading
+	// holds all three. The reading after it is the first peer's: both
+	// peers leave once it is taken.
+	grp.onRead(func() {
+		grp.set(a.id, true)
+		grp.onRead(func() {
+			grp.onRead(func() {
+				grp.set(b1.id, false)
+				grp.set(b2.id, false)
+				close(done)
+			})
+		})
+	})
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("no seal turn read the group before a peer's handovers")
+	}
+	wait(t, "the first peer's handover", func() bool { return a.n.Counters.HandoversSent.Load() >= 1 })
+	time.Sleep(10 * sealEvery)
+	h1, h2 := holds(b1.n, a.id, 1) != nil, holds(b2.n, a.id, 1) != nil
+	if h1 == h2 || a.n.Counters.HandoversSent.Load() != 1 {
+		t.Fatalf("b1 handed %v, b2 handed %v, %d handovers: a peer that left during the turn was handed a secret", h1, h2, a.n.Counters.HandoversSent.Load())
 	}
 }
