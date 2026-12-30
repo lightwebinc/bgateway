@@ -306,15 +306,37 @@ func TestSealedMemberRemoved(t *testing.T) {
 		t.Fatal("a sender outside the group handed a secret")
 	}
 	clk.add(time.Minute) // period 4 ends in 59 seconds
+	// A turn that read the clock before it moved still holds period 4 a
+	// minute from its end. It is let finish before a is back in the group:
+	// the second turn from here read the clock after it moved.
+	turns(t, grp, 2)
 	streams := a.n.Counters.LinkStreams.Load()
 	grp.set(a.id, true)
 	wait(t, "period 5 handed", func() bool { return holds(b1.n, a.id, 5) != nil })
 	time.Sleep(10 * sealEvery)
-	if holds(b1.n, a.id, 4) != nil || a.n.Counters.LinkStreams.Load() != streams {
-		t.Fatal("a period about to end was handed, or the link was made again")
+	if holds(b1.n, a.id, 4) != nil {
+		t.Fatal("a period about to end was handed")
+	}
+	if got := a.n.Counters.LinkStreams.Load(); got != streams {
+		t.Fatalf("the link was made again: %d streams, %d before", got, streams)
 	}
 	if a.n.Counters.RunsStarted.Load() != 1 {
 		t.Fatalf("%d runs", a.n.Counters.RunsStarted.Load())
+	}
+}
+
+// turns waits until the group was read n times, each by a seal turn of the
+// one gateway that reads it.
+func turns(t *testing.T, g *group, n int) {
+	t.Helper()
+	for range n {
+		read := make(chan struct{})
+		g.onRead(func() { close(read) })
+		select {
+		case <-read:
+		case <-time.After(10 * time.Second):
+			t.Fatal("no seal turn read the group")
+		}
 	}
 }
 
@@ -907,5 +929,40 @@ func TestHandoverErrorWaits(t *testing.T) {
 	wait(t, "the handover an interval later", func() bool { return holds(b1.n, a.id, 1) != nil })
 	if s := a.n.Snapshot(); s["handover_errors"] != 1 || s["handovers_sent"] != 1 {
 		t.Fatalf("%d errors, %d handed", s["handover_errors"], s["handovers_sent"])
+	}
+}
+
+// One seal turn judges this gateway and its peers by one reading of the
+// group. The group changes right after a turn read it: the sender leaves
+// and its peer joins. No state of the group has both in it, so no secret is
+// handed, in that turn or after it.
+func TestSealTurnOneGroupView(t *testing.T) {
+	w, a, b1, _, tab := three(t, "tm_site_sealed", false, 0x84)
+	tab.Grants, tab.Routes = tab.Grants[:2], tab.Routes[:2]
+	grp := &group{in: map[[33]byte]bool{a.id: true}}
+	w.group = grp
+	sink := newCapture(t)
+	w.start(a, tab, false, sink.ln.Addr().String())
+	w.group = nil
+	w.start(b1, tab, false)
+	linked(t, a, b1)
+	for range 20 {
+		read := make(chan struct{})
+		grp.onRead(func() {
+			grp.set(a.id, false)
+			grp.set(b1.id, true)
+			close(read)
+		})
+		select {
+		case <-read:
+		case <-time.After(10 * time.Second):
+			t.Fatal("no seal turn read the group")
+		}
+		time.Sleep(3 * sealEvery)
+		if a.n.Counters.HandoversSent.Load() != 0 || holds(b1.n, a.id, 1) != nil {
+			t.Fatal("a turn that read the group twice handed a secret to a peer that was never in the group with its sender")
+		}
+		grp.set(b1.id, false)
+		grp.set(a.id, true)
 	}
 }

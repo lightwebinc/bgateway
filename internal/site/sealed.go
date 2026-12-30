@@ -318,13 +318,22 @@ func (n *Network) sealTurn(ctx context.Context) {
 		hs = hs[:k]
 	}
 	n.send.mu.Unlock()
-	if len(hs) == 0 || !n.Member(n.cfg.Identity, now) {
+	if len(hs) == 0 {
 		return
 	}
-	for _, p := range n.view.Load().peers {
+	// One view of the peers and the table, and one reading of the group,
+	// for the whole turn: this gateway and every peer are judged by the
+	// same membership. Read apart, a change between the two could hand a
+	// secret where no state of the group allowed it.
+	v := n.view.Load()
+	m := n.membersOf(v.table, now)
+	if !m.holds(n.cfg.Identity) {
+		return
+	}
+	for _, p := range v.peers {
 		// A link is made on the grant and the route alone: the group is
 		// asked here.
-		if !p.up() || !n.Member(p.key, now) {
+		if !p.up() || !m.holds(p.key) {
 			continue
 		}
 		for i := range hs {
