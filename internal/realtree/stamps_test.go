@@ -302,6 +302,43 @@ func TestStampsAhead(t *testing.T) {
 	}
 }
 
+// TestStampsCrashBound: a run that ends without Release (a crash, a
+// SIGKILL) leaves its reservation on disk, so the next run starts past it.
+// What is lost beyond the stamps handed out is under 2*DefaultReserve: the
+// reservation in use and the one written ahead. Nothing is handed out twice.
+func TestStampsCrashBound(t *testing.T) {
+	ctx := context.Background()
+	for _, taken := range []int{1, DefaultReserve - 1, DefaultReserve, DefaultReserve + 1, 2 * DefaultReserve, 100} {
+		h, dir := sheetHome(t, 600)
+		s := h.Stamps()
+		top := -1
+		for range taken {
+			st, err := s.Next(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			top = int(st.Vout)
+		}
+		s.Settle() // a write in flight lands, as it would before a kill
+		h.Close()
+		h2, err := Open(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s2 := h2.Stamps()
+		lost := 600 - taken - s2.Left()
+		st, err := s2.Next(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h2.Close()
+		if lost < 0 || lost >= 2*DefaultReserve || int(st.Vout) <= top {
+			t.Fatalf("%d taken before the crash: %d more lost (want under %d), next output %d after %d", taken, lost, 2*DefaultReserve, st.Vout, top)
+		}
+		t.Logf("%d taken before the crash: %d more lost", taken, lost)
+	}
+}
+
 // TestStampsSaveFails: a reservation that cannot be written hands out
 // nothing, then or later, and the next run repeats no stamp.
 func TestStampsSaveFails(t *testing.T) {

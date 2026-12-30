@@ -992,6 +992,15 @@ names held go on working. `records_names` counts the names held and
 floors is to move `state/records/` away and start once with
 `records.reset_floors`, which gives up what they protect.
 
+A crash or a SIGKILL keeps the stamps of the home safe and loses a few.
+Stamps are taken from a sheet 32 at a time, the next 32 written ahead once
+32 or fewer are left, and each reservation is on disk before a stamp of it
+is handed out. A clean end gives back what was reserved and not used; after
+a crash the next run starts past the last reservation on disk. So
+`stamps_left` falls by up to 63 more than `stamps_spent` across a crash,
+for each network, and no stamp is ever used twice (`TestStampsCrashBound`).
+The lab saw about 45 for gateway b1 across a SIGKILL.
+
 ### The network record
 
 On records, what every gateway of the network agrees on comes from the
@@ -1562,7 +1571,7 @@ One JSON line per network. Each counter is one cause.
 | `links_stalled` | a stream ended because a write to the peer took longer than the write timeout, counted at the end that wrote. A busy link whose path is cut ends this way, before the want of a sign of life is noticed, and moves to another locator by the usual wait, not as a `failovers` |
 | `failovers` | a link opened again at once at another locator after such an end |
 | `link_late` | a checked record made too long ago, or ahead of the clock, to count as a sign of life. It is still acted on as what it is |
-| `stamps_spent` | a stamp taken from the home, for a batch, an offer, a probe or a handover: what `stamps_left` fell by |
+| `stamps_spent` | a stamp taken from the home, for a batch, an offer, a probe or a handover: what `stamps_left` fell by in this run. Across a crash `stamps_left` falls by up to 63 more ([What is kept on disk](#what-is-kept-on-disk)) |
 | `stamp_waits`, `stamp_wait_millis` | a batch that waited for a stamp because the network's `bounds.stamps_per_second` were spent, and how long such batches waited in all. The packets behind it wait in the queue and are counted in `out_queue_full` when it is full |
 | `stamps_pruned`, `stamps_prune_errors` | records dropped from the record of stamps used as older than `max_age`, at start and every 10 minutes; prunes that failed, each also said on stderr. A periodic prune that succeeds says nothing. A transit station carries both in its line, for its two records |
 | `stamp_refused` | an offer, a probe or a handover not sent: the network had spent a second's worth of stamps ahead of its bound. No stamp was taken, and it is tried again one probe interval later |
