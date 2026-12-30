@@ -503,6 +503,9 @@ func TestConfigRefused(t *testing.T) {
 		"a retry that spends stamps":       {with(base(), "link", m{"retry": "10ms"})},
 		"a probe that spends stamps":       {with(base(), "link", m{"probe": "1s"})},
 		"a probe too seldom to tell":       {with(base(), "link", m{"probe": "2h"})},
+		"a segment size too small":         {with(base(), "link", m{"mss": 100})},
+		"a segment size too large":         {with(base(), "link", m{"mss": 70000})},
+		"a negative segment size":          {with(base(), "link", m{"mss": -1})},
 		"no networks":                      {},
 	} {
 		if err := load(nets...); err == nil {

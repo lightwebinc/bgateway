@@ -31,6 +31,7 @@ import (
 
 	"github.com/lightwebinc/bgateway/internal/fwd"
 	"github.com/lightwebinc/bgateway/internal/link"
+	"github.com/lightwebinc/bgateway/internal/linksock"
 	"github.com/lightwebinc/bgateway/internal/record"
 	"github.com/lightwebinc/bgateway/internal/stamp"
 )
@@ -78,6 +79,13 @@ type Config struct {
 	// Period, Probe and Retry are the links': zero is link.DefaultPeriod,
 	// link.DefaultProbe and DefaultRetry.
 	Period, Probe, Retry time.Duration
+	// MSS is the segment size of the hop links this end opens, as
+	// site.Config.MSS: zero is linksock.DefaultMSS, negative none. The
+	// listener's is its maker's.
+	MSS int
+	// MSSSetting names the setting MSS comes from, for the log: "transit.mss"
+	// when empty (a station); a gateway's hop links take "link.mss".
+	MSSSetting string
 	// Turn, when set, bounds the checks in flight (link.Config.Turn).
 	Turn func(ctx context.Context) (done func())
 	// Hop is handed each hop carrier's body that a neighbor sent and that
@@ -105,6 +113,8 @@ type Counters struct {
 	Sent      atomic.Uint64 // hop carriers sent
 	NoPath    atomic.Uint64 // hop carriers not sent: the hop link was not up
 	SendErrs  atomic.Uint64 // hop carriers not sent for another cause
+
+	OpeningStalled atomic.Uint64 // tries whose opening sat unacknowledged after retransmission: the path, likely
 }
 
 // hop is the link to one neighbor.
@@ -117,8 +127,10 @@ type hop struct {
 	cur    atomic.Pointer[session]
 	taken  time.Time
 	gone   atomic.Bool
-	stop   context.CancelFunc
-	done   chan struct{}
+	// stallSaid: a stalled opening was logged and no stream answered since.
+	stallSaid atomic.Bool
+	stop      context.CancelFunc
+	done      chan struct{}
 }
 
 type session struct {
@@ -565,6 +577,17 @@ func (l *Links) opening(ctx context.Context, sheets [][]byte, car []byte) (*hop,
 	return h, st.Payload
 }
 
+// mss is the hop links' segment size, 0 for none.
+func (l *Links) mss() int { return linksock.Size(l.cfg.MSS) }
+
+// mssSetting is the name of the setting the segment size comes from.
+func (l *Links) mssSetting() string {
+	if l.cfg.MSSSetting == "" {
+		return "transit.mss"
+	}
+	return l.cfg.MSSSetting
+}
+
 // dial keeps h's link open: each try goes to one locator, the lowest
 // priority drawn by weight; a try that does not connect moves to the next.
 // The wait between tries doubles after tries left unanswered.
@@ -586,7 +609,7 @@ func (l *Links) dial(ctx context.Context, h *hop) {
 			if !ok || op == nil {
 				break
 			}
-			conn, err := (&net.Dialer{Timeout: 10 * time.Second}).DialContext(ctx, "tcp", ls[i].Addr.String())
+			conn, err := (&net.Dialer{Timeout: 10 * time.Second, Control: linksock.Control(l.mss())}).DialContext(ctx, "tcp", ls[i].Addr.String())
 			if err != nil {
 				skip[ls[i].Place()] = true
 				continue
@@ -595,6 +618,12 @@ func (l *Links) dial(ctx context.Context, h *hop) {
 			late := time.AfterFunc(link.DefaultFirstFrame, func() {
 				defer l.cfg.Guard()
 				if h.g.Counters.Offers.Load() == taken {
+					if s, stalled := linksock.Stalled(conn); stalled {
+						l.Counters.OpeningStalled.Add(1)
+						if !h.stallSaid.Swap(true) {
+							l.cfg.Logf("the hop link to %x at %v: no answer in %v and the opening is stuck on the path: %v. %s (docs/site.md, Path MTU)", h.key[:8], ls[i].Addr, link.DefaultFirstFrame, s, linksock.Hint(l.mss(), l.mssSetting()))
+						}
+					}
 					_ = conn.Close()
 				}
 			})
@@ -607,6 +636,7 @@ func (l *Links) dial(ctx context.Context, h *hop) {
 				unanswered++
 			} else {
 				unanswered = 0
+				h.stallSaid.Store(false)
 			}
 			if ctx.Err() == nil {
 				l.cfg.Logf("the hop link to %x at %v ended: %v", h.key[:8], ls[i].Addr, err)

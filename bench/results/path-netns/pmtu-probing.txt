@@ -1,0 +1,43 @@
+# TestNetnsPathMTU with a phase added for this record only (not committed): link.mss 0 and net.ipv4.tcp_mtu_probing=1 at both gateways' namespaces.
+# First a plain TCP echo of 50 KB across the same black hole, then the gateways for 60 s, gateway a's link socket every 3 s.
+path_netns_test.go:223: DEBUG plain TCP 50 KB echo with probing: <nil> after 12.81173051s: label plain
+DEBUG 3.023387481s
+cubic wscale:13,13 rto:203 rtt:0.021/0.01 mss:1428 pmtu:1500 rcvmss:536 advmss:1428 cwnd:10 segs_in:2 send 5440000000bps lastsnd:2957 lastrcv:2957 lastack:2957 pacing_rate 10880000000bps delivered:1 app_limited rcv_space:14280 rcv_ssthresh:129644 minrtt:0.021 snd_wnd:131072 rcv_wnd:129948
+DEBUG 6.047420563s
+cubic wscale:13,13 rto:203 rtt:0.021/0.01 mss:1428 pmtu:1500 rcvmss:536 advmss:1428 cwnd:10 segs_in:2 send 5440000000bps lastsnd:5980 lastrcv:5980 lastack:5980 pacing_rate 10880000000bps delivered:1 app_limited rcv_space:14280 rcv_ssthresh:129644 minrtt:0.021 snd_wnd:131072 rcv_wnd:129948
+DEBUG 9.078548109s
+cubic wscale:13,13 rto:1624 backoff:3 rtt:0.021/0.01 ato:40 mss:1428 pmtu:1500 rcvmss:1024 advmss:1428 cwnd:1 ssthresh:7 bytes_sent:19992 bytes_retrans:4284 bytes_received:49774 segs_out:36 segs_in:53 data_segs_out:14 data_segs_in:51 send 544000000bps lastsnd:1137 lastrcv:2609 lastack:2609 pacing_rate 10880000000bps delivered:1 app_limited busy:2570ms unacked:11 retrans:1/3 lost:11 rcv_rtt:6402 rcv_space:45404 rcv_ss
+DEBUG 12.100966949s
+cubic wscale:13,13 rto:3248 backoff:4 rtt:0.021/0.01 ato:40 mss:1428 pmtu:1500 rcvmss:1024 advmss:1428 cwnd:1 ssthresh:7 bytes_sent:21420 bytes_retrans:5712 bytes_received:49775 segs_out:38 segs_in:54 data_segs_out:15 data_segs_in:51 send 544000000bps lastsnd:2496 lastrcv:5632 lastack:2033 pacing_rate 11968000000bps delivered:1 app_limited busy:5593ms unacked:11 retrans:1/4 lost:11 rcv_rtt:6402 rcv_space:45404 rcv_ss
+cubic wscale:13,13 rto:203 rtt:0.024/0.012 mss:1428 pmtu:1500 rcvmss:536 advmss:1428 cwnd:10 segs_in:2 send 4760000000bps lastsnd:1027 lastrcv:1027 lastack:1027 pacing_rate 9520000000bps delivered:1 app_limited rcv_space:14280 rcv_ssthresh:129644 minrtt:0.024 snd_wnd:131072 rcv_wnd:129948                                                                                                                                   
+DEBUG 15.128813581s
+cubic wscale:13,13 rto:203 rtt:0.024/0.012 mss:1428 pmtu:1500 rcvmss:536 advmss:1428 cwnd:10 segs_in:2 send 4760000000bps lastsnd:4054 lastrcv:4054 lastack:4054 pacing_rate 9520000000bps delivered:1 app_limited rcv_space:14280 rcv_ssthresh:129644 minrtt:0.024 snd_wnd:131072 rcv_wnd:129948
+DEBUG 18.151260033s
+cubic wscale:13,13 rto:406 backoff:1 rtt:0.024/0.012 ato:40 mss:1428 pmtu:1500 rcvmss:1024 advmss:1428 cwnd:1 ssthresh:7 bytes_sent:17136 bytes_retrans:1428 bytes_received:49774 segs_out:33 segs_in:53 data_segs_out:12 data_segs_in:51 send 476000000bps lastsnd:380 lastrcv:612 lastack:612 pacing_rate 9520000000bps delivered:1 app_limited busy:590ms unacked:11 retrans:1/1 lost:11 rcv_rtt:6466 rcv_space:14280 rcv_ssthres
+DEBUG 21.174962219s
+cubic wscale:13,13 rto:3248 backoff:4 rtt:0.024/0.012 ato:40 mss:1428 pmtu:1500 rcvmss:1024 advmss:1428 cwnd:1 ssthresh:7 bytes_sent:21420 bytes_retrans:5712 bytes_received:49775 segs_out:37 segs_in:54 data_segs_out:15 data_segs_in:51 send 476000000bps lastsnd:501 lastrcv:3636 lastack:101 pacing_rate 10472000000bps delivered:1 app_limited busy:3614ms unacked:11 retrans:1/4 lost:11 rcv_rtt:6466 rcv_space:14280 rcv_sst
+DEBUG 24.198898948s
+cubic wscale:13,13 rto:203 rtt:0.023/0.011 mss:1428 pmtu:1500 rcvmss:536 advmss:1428 cwnd:10 segs_in:2 send 4966956522bps lastsnd:1946 lastrcv:1946 lastack:1946 pacing_rate 9933913040bps delivered:1 app_limited rcv_space:14280 rcv_ssthresh:129644 minrtt:0.023 snd_wnd:131072 rcv_wnd:129948
+DEBUG 27.223172745s
+cubic wscale:13,13 rto:203 rtt:0.023/0.011 mss:1428 pmtu:1500 rcvmss:536 advmss:1428 cwnd:10 segs_in:2 send 4966956522bps lastsnd:4970 lastrcv:4970 lastack:4970 pacing_rate 9933913040bps delivered:1 app_limited rcv_space:14280 rcv_ssthresh:129644 minrtt:0.023 snd_wnd:131072 rcv_wnd:129948
+DEBUG 30.244960801s
+cubic wscale:13,13 rto:1624 backoff:3 rtt:0.023/0.011 ato:40 mss:1428 pmtu:1500 rcvmss:1024 advmss:1428 cwnd:1 ssthresh:7 bytes_sent:19992 bytes_retrans:4284 bytes_received:49773 segs_out:35 segs_in:53 data_segs_out:14 data_segs_in:51 send 496695652bps lastsnd:37 lastrcv:1510 lastack:1510 pacing_rate 9933913040bps delivered:1 app_limited busy:1487ms unacked:11 retrans:1/3 lost:11 rcv_rtt:6482 rcv_space:14280 rcv_ssth
+DEBUG 33.268947455s
+cubic wscale:13,13 rto:3248 backoff:4 rtt:0.023/0.011 ato:40 mss:1428 pmtu:1500 rcvmss:1024 advmss:1428 cwnd:1 ssthresh:7 bytes_sent:21420 bytes_retrans:5712 bytes_received:49774 segs_out:37 segs_in:54 data_segs_out:15 data_segs_in:51 send 496695652bps lastsnd:1398 lastrcv:4534 lastack:1015 pacing_rate 10927304344bps delivered:1 app_limited busy:4511ms unacked:11 retrans:1/4 lost:11 rcv_rtt:6482 rcv_space:14280 rcv_s
+DEBUG 36.292638711s
+cubic wscale:13,13 rto:203 rtt:0.023/0.011 mss:1428 pmtu:1500 rcvmss:536 advmss:1428 cwnd:10 segs_in:2 send 4966956522bps lastsnd:2932 lastrcv:2932 lastack:2932 pacing_rate 9933913040bps delivered:1 app_limited rcv_space:14280 rcv_ssthresh:129644 minrtt:0.023 snd_wnd:131072 rcv_wnd:129948
+DEBUG 39.316383547s
+cubic wscale:13,13 rto:203 rtt:0.023/0.011 mss:1428 pmtu:1500 rcvmss:536 advmss:1428 cwnd:10 segs_in:2 send 4966956522bps lastsnd:5956 lastrcv:5956 lastack:5956 pacing_rate 9933913040bps delivered:1 app_limited rcv_space:14280 rcv_ssthresh:129644 minrtt:0.023 snd_wnd:131072 rcv_wnd:129948
+DEBUG 42.340329364s
+cubic wscale:13,13 rto:1624 backoff:3 rtt:0.023/0.011 ato:40 mss:1428 pmtu:1500 rcvmss:1024 advmss:1428 cwnd:1 ssthresh:7 bytes_sent:19992 bytes_retrans:4284 bytes_received:49772 segs_out:41 segs_in:55 data_segs_out:14 data_segs_in:53 send 496695652bps lastsnd:1053 lastrcv:2525 lastack:2525 pacing_rate 9933913040bps delivered:1 app_limited busy:2502ms unacked:11 retrans:1/3 lost:11 rcv_rtt:6454 rcv_space:18780 rcv_ss
+DEBUG 45.36512663s
+cubic wscale:13,13 rto:3248 backoff:4 rtt:0.023/0.011 ato:40 mss:1428 pmtu:1500 rcvmss:1024 advmss:1428 cwnd:1 ssthresh:7 bytes_sent:21420 bytes_retrans:5712 bytes_received:49773 segs_out:43 segs_in:56 data_segs_out:15 data_segs_in:53 send 496695652bps lastsnd:2414 lastrcv:5550 lastack:2003 pacing_rate 10927304344bps delivered:1 app_limited busy:5527ms unacked:11 retrans:1/4 lost:11 rcv_rtt:6454 rcv_space:18780 rcv_s
+DEBUG 48.387299495s
+cubic wscale:13,13 rto:203 rtt:0.025/0.012 mss:1428 pmtu:1500 rcvmss:536 advmss:1428 cwnd:10 segs_in:2 send 4569600000bps lastsnd:2572 lastrcv:2572 lastack:2572 pacing_rate 9139200000bps delivered:1 app_limited rcv_space:14280 rcv_ssthresh:129644 minrtt:0.025 snd_wnd:131072 rcv_wnd:129948
+DEBUG 51.409793716s
+cubic wscale:13,13 rto:203 rtt:0.025/0.012 mss:1428 pmtu:1500 rcvmss:536 advmss:1428 cwnd:10 segs_in:2 send 4569600000bps lastsnd:5594 lastrcv:5594 lastack:5594 pacing_rate 9139200000bps delivered:1 app_limited rcv_space:14280 rcv_ssthresh:129644 minrtt:0.025 snd_wnd:131072 rcv_wnd:129948
+DEBUG 54.432460053s
+cubic wscale:13,13 rto:1624 backoff:3 rtt:0.025/0.012 ato:40 mss:1428 pmtu:1500 rcvmss:1024 advmss:1428 cwnd:1 ssthresh:7 bytes_sent:19992 bytes_retrans:4284 bytes_received:49773 segs_out:37 segs_in:53 data_segs_out:14 data_segs_in:51 send 456960000bps lastsnd:671 lastrcv:2143 lastack:2143 pacing_rate 9139200000bps delivered:1 app_limited busy:2120ms unacked:11 retrans:1/3 lost:11 rcv_rtt:6474 rcv_space:14280 rcv_sst
+DEBUG 57.456335697s
+cubic wscale:13,13 rto:3248 backoff:4 rtt:0.025/0.012 ato:40 mss:1428 pmtu:1500 rcvmss:1024 advmss:1428 cwnd:1 ssthresh:7 bytes_sent:21420 bytes_retrans:5712 bytes_received:49774 segs_out:39 segs_in:54 data_segs_out:15 data_segs_in:51 send 456960000bps lastsnd:2031 lastrcv:5167 lastack:1641 pacing_rate 10053120000bps delivered:1 app_limited busy:5144ms unacked:11 retrans:1/4 lost:11 rcv_rtt:6474 rcv_space:14280 rcv_s
+path_netns_test.go:234: timed out waiting for a link with probing on

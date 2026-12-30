@@ -214,6 +214,10 @@ func helper(a []string) error {
 		return sniffHelper(a[1], a[2], a[3])
 	case "forge": // forge HOME HEADERS T-ADDR T-KEY LISTEN B-KEY A-KEY TOPIC TRANSIT-TOPIC (TestNetnsTransit)
 		return forgeHelper(a)
+	case "useq-send": // useq-send SRC DST DEV RATE SECS SIZE (TestNetnsLinkDelay)
+		return useqSend(a)
+	case "useq-recv": // useq-recv ADDR DEV SECS (TestNetnsLinkDelay)
+		return useqRecv(a)
 	case "get": // get URL FILE: fetch a URL into a file (TestPerf)
 		return perfGet(a[1], a[2])
 	case "connect": // connect ADDR: say whether a TCP connection opens

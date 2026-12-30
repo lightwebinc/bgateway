@@ -58,6 +58,7 @@ func TestStationPayConfig(t *testing.T) {
 		"no networks":          {func(c *stationConfig) { c.Neighbors[1].Networks = nil }, `each neighbor's "networks"`},
 		"a network twice":      {func(c *stationConfig) { c.Neighbors[1].Networks = []string{"tm_x", "tm_x"} }, "named twice"},
 		"a network empty":      {func(c *stationConfig) { c.Neighbors[1].Networks = []string{""} }, "empty"},
+		"a segment size":       {func(c *stationConfig) { v := 100; c.MSS = &v }, `"mss"`},
 		"too many links": {func(c *stationConfig) {
 			for i := range 1023 {
 				c.Neighbors[1].Networks = append(c.Neighbors[1].Networks, fmt.Sprintf("tm_n%d", i))

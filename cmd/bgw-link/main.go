@@ -44,6 +44,7 @@ import (
 	"github.com/lightwebinc/bgateway/internal/emit"
 	"github.com/lightwebinc/bgateway/internal/lab"
 	"github.com/lightwebinc/bgateway/internal/link"
+	"github.com/lightwebinc/bgateway/internal/linksock"
 	"github.com/lightwebinc/bgateway/internal/pubsink"
 	"github.com/lightwebinc/bgateway/internal/realtree"
 	"github.com/lightwebinc/bgateway/internal/record"
@@ -70,6 +71,7 @@ type config struct {
 	certified, allowOneChain                            bool
 	chain                                               certFiles
 	labBits                                             int
+	mss                                                 int
 }
 
 // certFiles is -cert given more than once.
@@ -135,6 +137,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&c.source, "source", "", "with -count: the made packets' source address (default: a documentation address)")
 	fs.StringVar(&c.listen, "listen", "", "accept the peer's stream on this TCP address, one at a time")
 	fs.StringVar(&c.dial, "dial", "", "open the stream to the peer at this TCP address")
+	fs.IntVar(&c.mss, "mss", linksock.DefaultMSS, "the stream's TCP segment size, both ways: the default crosses a path that drops ICMP \"packet too big\"; 0 leaves it to path MTU discovery")
 	fs.StringVar(&c.headers, "headers", "", `file of "HEIGHT MERKLE_ROOT_HEX" or "HEIGHT HEADER_HEX" lines: the blocks this gateway trusts (required)`)
 	fs.StringVar(&c.seen, "seen", "", "the record of stamps used: a file this gateway alone holds (required)")
 	fs.Uint64Var(&c.minValue, "min-value", 1, "least face value of a stamp, in satoshis")
@@ -178,6 +181,8 @@ func serve(ctx context.Context, c config, stdout, stderr io.Writer) error {
 		return fmt.Errorf("-batch-packets must be 1 to %d", record.MaxPackets)
 	case c.retry < time.Second:
 		return errors.New("-retry must be at least 1s: every stream costs a stamp")
+	case c.mss != 0 && (c.mss < linksock.MinMSS || c.mss > linksock.MaxMSS):
+		return fmt.Errorf("-mss is 0 or %d to %d", linksock.MinMSS, linksock.MaxMSS)
 	case c.maxAge > 1<<31:
 		return errors.New("-max-age is out of range")
 	case c.period < 2*link.Skew:
@@ -418,7 +423,7 @@ func serve(ctx context.Context, c config, stdout, stderr io.Writer) error {
 		var ln net.Listener
 		if c.listen != "" {
 			var err error
-			if ln, err = (&net.ListenConfig{}).Listen(ctx, "tcp", c.listen); err != nil {
+			if ln, err = (&net.ListenConfig{Control: linksock.Control(c.mss)}).Listen(ctx, "tcp", c.listen); err != nil {
 				fail(err)
 				return
 			}
@@ -433,7 +438,7 @@ func serve(ctx context.Context, c config, stdout, stderr io.Writer) error {
 			if ln != nil {
 				conn, err = ln.Accept()
 			} else {
-				conn, err = (&net.Dialer{Timeout: 10 * time.Second}).DialContext(ctx, "tcp", c.dial)
+				conn, err = (&net.Dialer{Timeout: 10 * time.Second, Control: linksock.Control(c.mss)}).DialContext(ctx, "tcp", c.dial)
 			}
 			if err == nil {
 				fmt.Fprintf(stderr, "bgw-link: stream with %s\n", conn.RemoteAddr())

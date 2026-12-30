@@ -76,6 +76,7 @@ import (
 	"github.com/lightwebinc/bgateway/internal/grants"
 	"github.com/lightwebinc/bgateway/internal/lab"
 	"github.com/lightwebinc/bgateway/internal/link"
+	"github.com/lightwebinc/bgateway/internal/linksock"
 	"github.com/lightwebinc/bgateway/internal/members"
 	"github.com/lightwebinc/bgateway/internal/realtree"
 	"github.com/lightwebinc/bgateway/internal/record"
@@ -183,9 +184,12 @@ type network struct {
 	mtuSet, deviceSet bool
 	Link              struct {
 		Listen string `json:"listen"`
-		Period dur    `json:"period"`
-		Retry  dur    `json:"retry"`
-		Probe  dur    `json:"probe"`
+		// MSS is the links' TCP segment size: nil is
+		// linksock.DefaultMSS, 0 none (mssOf).
+		MSS    *int `json:"mss"`
+		Period dur  `json:"period"`
+		Retry  dur  `json:"retry"`
+		Probe  dur  `json:"probe"`
 	} `json:"link"`
 	Plane struct {
 		Submit         string   `json:"submit"`
@@ -584,6 +588,8 @@ func loadConfig(path string) (*config, error) {
 			return nil, fmt.Errorf(`%s: "link.retry" must be at least 1s: every stream costs a stamp`, who)
 		case time.Duration(n.Link.Probe) != 0 && (time.Duration(n.Link.Probe) < link.MinProbe || time.Duration(n.Link.Probe) > link.MaxProbe):
 			return nil, fmt.Errorf(`%s: "link.probe" must be %s to %s: a quiet link costs a stamp each interval`, who, link.MinProbe, link.MaxProbe)
+		case !mssOK(n.Link.MSS):
+			return nil, fmt.Errorf(`%s: "link.mss" is 0 (none) or %d to %d`, who, linksock.MinMSS, linksock.MaxMSS)
 		case n.BatchPackets < 0 || n.BatchPackets > site.MaxBatch || n.SheetEvery < 0 || n.BatchWait < 0:
 			return nil, fmt.Errorf(`%s: "batch_packets" is 1 to %d; "sheet_every" and "batch_wait" are not negative`, who, site.MaxBatch)
 		case n.bounds().Check() != nil:
@@ -1646,7 +1652,7 @@ func serve(ctx context.Context, path string, check bool, stats time.Duration, me
 				Topic: n.Topic, Wallet: r.home.Wallet(), Originator: realtree.Originator, Identity: r.id, Table: r.fwd,
 				Verifier: &postage.Verifier{Headers: tracker, MaxBytes: stamp.MaxProof,
 					Policy: postage.Policy{MinValue: minValue(c), MaxAge: maxAge(c), MinConf: 1, Seen: r.seen}},
-				Stamps: r.stamps, Device: r.dev, MTU: n.MTU, Address: n.Address, Listen: n.Link.Listen,
+				Stamps: r.stamps, Device: r.dev, MTU: n.MTU, Address: n.Address, Listen: n.Link.Listen, MSS: mssOf(n.Link.MSS),
 				Plane: site.Plane{Topic: n.Plane.Topic, Submit: n.Plane.Submit, Deliver: n.Plane.Deliver, Copies: n.Plane.Copies,
 					MaxConnections: n.Plane.MaxConnections, Shared: c.Plane.Deliver != "" && (n.carry() != "" || n.fromRecords())},
 				ClearTopic: n.AllowClearTopic, Period: time.Duration(n.Link.Period), Retry: time.Duration(n.Link.Retry), Probe: time.Duration(n.Link.Probe),
@@ -2131,4 +2137,21 @@ func certParamsFor(ctx context.Context, n *network, tracker chain.Headers) (bca.
 		return bca.Params{}, err
 	}
 	return p, nil
+}
+
+// mssOf is a configured "mss" as site.Config.MSS takes it: none given is
+// the default (0 there), 0 is no clamp (negative there).
+func mssOf(v *int) int {
+	switch {
+	case v == nil:
+		return 0
+	case *v == 0:
+		return -1
+	}
+	return *v
+}
+
+// mssOK reports whether a configured "mss" is one a gateway runs with.
+func mssOK(v *int) bool {
+	return v == nil || *v == 0 || (*v >= linksock.MinMSS && *v <= linksock.MaxMSS)
 }

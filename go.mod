@@ -9,6 +9,7 @@ require (
 	github.com/lightwebinc/borg v0.17.0
 	github.com/lightwebinc/bvpc v0.10.3
 	github.com/lightwebinc/shard-common v0.34.0
+	golang.org/x/sys v0.51.0
 )
 
 require (
