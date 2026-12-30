@@ -1948,16 +1948,25 @@ func (n *Network) dial(ctx context.Context, p *peer) {
 			began := n.cfg.Now()
 			stop := context.AfterFunc(ctx, func() { defer n.guard(); _ = conn.Close() })
 			taken := p.g.Counters.Offers.Load()
-			late := time.AfterFunc(firstAnswer, func() {
+			// A stuck opening is told before the end that answers gives
+			// up on its first frame (also firstAnswer) and closes, which
+			// would leave nothing to read the stall from.
+			tell := time.AfterFunc(firstAnswer*4/5, func() {
 				defer n.guard()
 				if p.g.Counters.Offers.Load() == taken {
 					n.unanswered(p, locators[i], conn)
+				}
+			})
+			late := time.AfterFunc(firstAnswer, func() {
+				defer n.guard()
+				if p.g.Counters.Offers.Load() == taken {
 					_ = conn.Close() // the peer did not answer
 					return
 				}
 				linksock.Keep(conn) // answered: the kernel's watch tightens to linksock.Watch
 			})
 			err := n.serve(ctx, p, conn, nil, nil, op)
+			tell.Stop()
 			late.Stop()
 			stop()
 			p.g.Discard(op) // if the stream ended before it was written
@@ -2146,7 +2155,7 @@ func (n *Network) unanswered(p *peer, at fwd.Locator, conn net.Conn) {
 		return
 	}
 	hint := linksock.Hint(n.mss(), "link.mss")
-	n.cfg.Logf("link to %x at %v: no answer in %v and the opening is stuck on the path: %v. %s (docs/site.md, Path MTU)", p.key[:8], at.Addr, firstAnswer, s, hint)
+	n.cfg.Logf("link to %x at %v: no answer in %v and the opening is stuck on the path: %v. %s (docs/site.md, Path MTU)", p.key[:8], at.Addr, firstAnswer*4/5, s, hint)
 }
 
 // errNoTransit is a via locator with no hop link to its station.
