@@ -1,0 +1,38 @@
+# TestNetnsLinkDelay with the change (link.mss 1220), a change of sheet placed about 10 s into each stream (BGW_DELAY_WARM=auto)
+## sheets of 1,023 stamps (the lab's): BGW_DELAY_MS='20 80 200'
+path_netns_test.go:274: warm-up: 900 datagrams
+path_netns_test.go:300: delay 20 ms each way: received 300 of 300; delay ms p50 27.3 p99 38.3 max 137.9; largest gap 0.210 s at 12.0 s
+path_netns_test.go:301: a counters moved: link_probes_taken +1, out_packets +301, out_scope +1, out_unicast +300, stamps_left +-300, stamps_spent +300
+path_netns_test.go:302: b counters moved: in_delivered +300, in_packets +300, link_forwarded +300, link_packets +300, link_probes_sent +1, out_packets +1, out_scope +1, stamps_left +-1, stamps_spent +1
+path_netns_test.go:274: warm-up: 700 datagrams
+path_netns_test.go:300: delay 80 ms each way: received 300 of 300; delay ms p50 87.3 p99 244.1 max 442.4; largest gap 0.456 s at 14.2 s
+path_netns_test.go:301: a counters moved: link_probes_taken +1, out_packets +301, out_scope +1, out_unicast +300, stamps_left +-300, stamps_spent +300
+path_netns_test.go:302: b counters moved: in_delivered +300, in_packets +300, link_forwarded +300, link_packets +300, link_probes_sent +1, out_packets +1, out_scope +1, stamps_left +-1, stamps_spent +1
+path_netns_test.go:274: warm-up: 700 datagrams
+path_netns_test.go:300: delay 200 ms each way: received 300 of 300; delay ms p50 207.3 p99 439.2 max 637.7; largest gap 0.530 s at 16.4 s
+path_netns_test.go:301: a counters moved: link_probes_taken +1, out_packets +301, out_scope +1, out_unicast +300, stamps_left +-300, stamps_spent +300
+path_netns_test.go:302: b counters moved: in_delivered +300, in_packets +300, link_forwarded +300, link_packets +300, link_probes_sent +1, out_packets +1, out_scope +1, stamps_left +-1, stamps_spent +1
+largest Send-Q at gateway a, 20 ms: 51930 bytes
+largest Send-Q at gateway a, 80 ms: 53418 bytes
+largest Send-Q at gateway a, 200 ms: 56395 bytes
+
+## sheets of 100 stamps (the control): BGW_DELAY_OUTPUTS=100 BGW_DELAY_MS='20 200'; a change of sheet every 10 s
+path_netns_test.go:325: delay 20 ms each way: received 300 of 300; delay ms p50 27.2 p99 38.3 max 41.3; largest gap 0.114 s at 9.7 s
+path_netns_test.go:326: a counters moved: link_probes_taken +1, out_packets +302, out_scope +2, out_unicast +300, stamps_left +-300, stamps_spent +300
+path_netns_test.go:327: b counters moved: in_delivered +300, in_packets +300, link_forwarded +300, link_packets +300, link_probes_sent +1, out_packets +2, out_scope +2, stamps_left +-1, stamps_spent +1
+path_netns_test.go:325: delay 200 ms each way: received 300 of 300; delay ms p50 207.3 p99 223.6 max 306.4; largest gap 0.200 s at 0.4 s
+path_netns_test.go:326: a counters moved: link_probes_taken +1, out_packets +302, out_scope +2, out_unicast +300, stamps_left +-300, stamps_spent +300
+path_netns_test.go:327: b counters moved: in_delivered +300, in_packets +300, link_forwarded +300, link_packets +300, link_probes_sent +1, out_packets +2, out_scope +2, stamps_left +-1, stamps_spent +1
+largest Send-Q at gateway a, 20 ms: 6702 bytes
+largest Send-Q at gateway a, 200 ms: 11168 bytes
+
+# gateway a's link socket around the change of sheet, 1,023 stamps, 200 ms each way
+@ 1798590054.273298173 Send-Q 5951 rto:601 rtt:400.049/0.003 mss:1208 cwnd:20 bytes_sent:775974 bytes_acked:768537 unacked:8 retrans:0/2
+@ 1798590054.355396197 Send-Q 56394 rto:601 rtt:400.049/0.002 mss:1208 cwnd:20 bytes_sent:792886 bytes_acked:770025 unacked:20 retrans:0/2 notsent:35019
+@ 1798590054.434220973 Send-Q 56395 rto:601 rtt:400.048/0.002 mss:1208 cwnd:22 bytes_sent:797718 bytes_acked:771512 unacked:22 retrans:0/2 notsent:31675
+@ 1798590054.515625846 Send-Q 56395 rto:601 rtt:400.048/0.002 mss:1208 cwnd:24 bytes_sent:802550 bytes_acked:773000 unacked:24 retrans:0/2 notsent:28331
+@ 1798590054.596664918 Send-Q 56395 rto:601 rtt:400.048/0.002 mss:1208 cwnd:24 bytes_sent:802550 bytes_acked:773000 unacked:24 retrans:0/2 notsent:28331
+@ 1798590054.680048011 Send-Q 56395 rto:601 rtt:400.049/0.003 mss:1208 cwnd:26 bytes_sent:807382 bytes_acked:774488 unacked:26 retrans:0/2 notsent:24987
+@ 1798590054.762013133 Send-Q 40971 rto:601 rtt:400.051/0.005 mss:1208 cwnd:40 bytes_sent:833857 bytes_acked:791400 unacked:34 retrans:0/2
+@ 1798590054.843749764 Send-Q 37627 rto:601 rtt:400.049/0.005 mss:1208 cwnd:44 bytes_sent:835345 bytes_acked:796232 unacked:32 retrans:0/2
+@ 1798590054.924450015 Send-Q 34283 rto:601 rtt:400.05/0.006 mss:1208 cwnd:48 bytes_sent:836833 bytes_acked:801064 unacked:30 retrans:0/2

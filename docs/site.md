@@ -192,7 +192,7 @@ and is read as a rate over the window.
 | Openings | `openings_busy` / `bound_openings` | `link_check_busy_total`, `link_evicted_total` | `link_strangers_total` | | | |
 | Records from the shared listener | `in_queued` / (2 x `bound_deliver_queue`) | `in_queue_full_total` | `topic_framing_total`, `topic_refused_malformed_total` | | | |
 | Its own delivery connections | `topic_conns` / `plane.max_connections` | `topic_evicted_total` | `topic_framing_total` | | | |
-| Links | `links_up` / `links` | `links_held_total` | `links_dead_total`, `links_stalled_total`, `link_errors_total` | | | |
+| Links | `links_up` / `links` | `links_held_total` | `links_dead_total`, `links_stalled_total`, `link_opening_stalled_total`, `link_errors_total` | | | |
 | Usage leaves | sum of the network's leaves against `out_unicast_total` (and what arrived on links) | | `meter_records_dropped_total` (the gateway's) | | | |
 
 And once for the gateway, the same for every tenant:
@@ -290,6 +290,16 @@ The inner size limit is `mtu`, 1280 by default and never less. A larger
 packet from the site is answered with ICMPv6 "packet too big" (type 2)
 carrying the limit, from the gateway's `address`, at most 100 a second; a
 larger packet from the network is dropped (`in_oversize`).
+
+That answer is the standard one, and the first packet over the limit of a
+flow is lost to it, as anywhere a path narrows: a host learns the limit from
+the answer and fits its later packets (UDP by fragments, TCP by smaller
+segments), but nothing sends the first one again. With `device_mtu` at its
+default, the limit, the host's own stack fits its packets from the first
+and nothing is lost; set `device_mtu` higher only when the network's limit
+may rise ([The network record](#the-network-record)). In the lab, with
+`device_mtu` 1500 and the limit 1280, the first 1,400-byte datagram of
+each stream was answered (`out_too_big`) and every later one arrived.
 
 ## Two gateways, one site
 
@@ -485,6 +495,42 @@ from one source, an IPv4 address or an IPv6 /64. One more closes the
 connection that has been silent longest, of that source's own when it is
 the source that is full (`topic_evicted`).
 
+### Path MTU
+
+A link's first exchange is about 50 KB each way (with sheets of 1,023
+stamps), in full segments. On a path narrower than the hosts' own links, TCP
+learns the path MTU from ICMPv6 "packet too big" (ICMP "fragmentation
+needed" on IPv4). A path that drops those messages is a black hole: the full
+segments never arrive, nobody says why, and with nothing more no link
+forms.
+
+| Point | Rule |
+|---|---|
+| The clamp | every link socket, opened or accepted, and every hop link to or at a transit station, holds its TCP segment size to `link.mss` (a station's `transit.mss`), 1220 by default: the IPv6 minimum MTU of 1280 less the IPv6 and TCP headers. Every IPv6 path carries such a segment, and so does an IPv4 path of 1260 bytes or more, whatever it does with ICMP |
+| Both ways from one end | the size is set before the connection opens and is advertised in the SYN and the SYN-ACK, so the peer keeps to it too. One end with the clamp is enough, also against a peer that has none |
+| What it costs | about 1 % more bytes on the wire than full 1500-byte segments (72 bytes of headers on 1,208 bytes of data, against 1,428), and more segments on a path of jumbo frames (the kernel's segmentation offload carries most of that). A gateway's link is bound by its checks, not by its segments ([measurements.md](measurements.md), section 26) |
+| No clamp | `"mss": 0` leaves the size to the kernel's path MTU discovery alone, as before. On a path that is a black hole no link forms. The host's `net.ipv4.tcp_mtu_probing` set to 1 (it serves IPv6 too) does not save it: the kernel shrinks its segments only after several timeouts, which took about 13 s for 50 KB in namespaces, and the link's opening needs that once each way inside the 10 s the end that opens waits. No link formed in 60 s |
+| What the gateway says | a stream it opened that brought no answer in 10 s, with its opening sent and not acknowledged after retransmission, counts `link_opening_stalled` and is logged once until a stream is answered again: `link to <key> at <locator>: no answer in 10s and the opening is stuck on the path: <bytes acknowledged, segments unacknowledged, retransmitted, segment size, path MTU>`, and what to do. The end that answers sees only a stream that stopped short |
+
+The black hole was run in namespaces: a path of 1500, 1280, 1500 between two
+gateways whose routers drop "packet too big" (`TestNetnsPathMTU`, in CI).
+Without the clamp no link formed; with it the link formed in under a second
+([measurements.md](measurements.md), section 26).
+
+### A new sheet on a link
+
+A gateway sends its peer each sheet it spends from, once a stream, just
+before the first carrier that uses it: the sheet's transaction and its
+proof, about 48 KB for 1,023 stamps. A link's TCP is one ordered stream, so
+the batches written after it wait until those bytes are through, and a
+link that carries a trickle has a small congestion window that takes a few
+round trips to pass them. Once a sheet (every 1,023 stamps) a batch waits:
+in namespaces up to about 0.1 s more on a path of 40 ms round trip, 0.35 s
+at 160 ms and 0.43 s at 400 ms; in the lab 0.7 s at about 420 ms. Nothing
+is lost. Smaller sheets make the wait smaller (`bgw-pub chain mint
+-outputs`), at the cost of a mint more often; removing it takes a change
+to the link's frames ([measurements.md](measurements.md), section 26).
+
 ## Transit
 
 A gateway may reach another through a transit station, a host that runs
@@ -645,7 +691,7 @@ from the file's own directory.
 | `min_value` | `1` | least face value of a stamp, in satoshis |
 | `max_age` | `144` | how many blocks below the tip a sheet may lie; 0 is any. At start and every 10 minutes the record of stamps used forgets stamps older than this, counted from the lowest tip the header sources report, so it stays bounded; with 0 it is never pruned |
 | `networks` | required | 1 to 64 networks; none with `transit` |
-| `transit` | none | runs this host as a transit station and no network: `topic` and `topic_proof` (the transit topic, owned by the home's identity), `home`, `state`, `listen` (where neighbors open hop links), `neighbors` (1 to 64: `key`; `address` where the station opens the link itself, to another station; `reach`, the gateways beyond that neighbor; `channel`, the channel id the neighbor pays on, with `funded`; `networks`, the topics of the networks carried for the neighbor, at least one each with `meter`), and `period`, `retry`, `probe` as under `link`. `meter` (`listen`, a loopback address; `period`; `ring`, as the top-level `meter`) meters what it carries; `funded` (`feed`, the bflow station's `/v1/funded` at a loopback address, or a file; `poll`, default `1s`, at most `1m`; `credit_window_ms` and `throttle` as the router's funded rule) gates each neighbor on its channel and needs `meter` and a `channel` for every neighbor. Not with the top-level `plane`, `meter` or `interest` ([Transit](#transit), [Transit paid](#transit-paid)) |
+| `transit` | none | runs this host as a transit station and no network: `topic` and `topic_proof` (the transit topic, owned by the home's identity), `home`, `state`, `listen` (where neighbors open hop links), `mss` (the hop links' TCP segment size, as `link.mss`), `neighbors` (1 to 64: `key`; `address` where the station opens the link itself, to another station; `reach`, the gateways beyond that neighbor; `channel`, the channel id the neighbor pays on, with `funded`; `networks`, the topics of the networks carried for the neighbor, at least one each with `meter`), and `period`, `retry`, `probe` as under `link`. `meter` (`listen`, a loopback address; `period`; `ring`, as the top-level `meter`) meters what it carries; `funded` (`feed`, the bflow station's `/v1/funded` at a loopback address, or a file; `poll`, default `1s`, at most `1m`; `credit_window_ms` and `throttle` as the router's funded rule) gates each neighbor on its channel and needs `meter` and a `channel` for every neighbor. Not with the top-level `plane`, `meter` or `interest` ([Transit](#transit), [Transit paid](#transit-paid)) |
 | `plane.deliver` | none | one delivery listener for the whole gateway: each record goes to the network whose `plane.topic` (or `topic`) it names, or whose control topic it names. For a plane that brings every topic down one connection |
 | `plane.max_connections` | `256` | connections held at the gateway's `plane.deliver`, 1 to 4096, with the same share for one source as a network's own |
 | `meter.listen` | none | the link meter's loopback address (an IP literal and a port): what each link carried, both ways, per network, as bflow `flow5-v1` leaves ([bflow-seam.md](bflow-seam.md#the-link-meter-flow5-v1)) |
@@ -687,6 +733,7 @@ Each network:
 | `route_protocol` | `201` | the mark on the routes it installs; a number a routing daemon holds is refused ([the table above](#routes-and-the-loop-rule)) |
 | `attachments` | required | at least one; see [Attachments](#attachments) |
 | `link.listen` | none | where gateways with a lower identity key open their links. Of two gateways, the lower key dials |
+| `link.mss` | `1220` | the TCP segment size of the network's links, opened and accepted, and of its hop links: 536 to 65495, or 0 for none (the kernel's path MTU discovery alone). The default crosses a path that drops ICMP "packet too big" ([Path MTU](#path-mtu)) |
 | `link.period`, `link.retry` | `1h`, `5s` | the period, 2 minutes to 24 h (a value outside is refused, at `-check` too): how often a new one-time key is offered and how long one topic key is sealed under (on records the network record's period is used); how long before a failed dial is tried again |
 | `link.probe` | `30s` | this gateway's probe interval, 5 s to 1 h. A link runs on the longer of its two ends' intervals: how long an end may send nothing before it sends a probe, and two of them with no sign of life end the link ([Several locators, and liveness](#several-locators-and-liveness)). A shorter interval moves a link off a dead path sooner and costs more ([What probes cost](#what-probes-cost)) |
 | `transit` | none | the transit stations the network may reach gateways through: each a `station` key in hex and its transit `topic`, at most 16 ([Transit](#transit)) |
@@ -1561,6 +1608,7 @@ One JSON line per network. Each counter is one cause.
 | `links_dead` | a stream ended because the peer gave no sign of life for two probe intervals (three at the end that answers), counted at each end |
 | `links_stalled` | a stream ended because a write to the peer took longer than the write timeout, counted at the end that wrote. A busy link whose path is cut ends this way, before the want of a sign of life is noticed, and moves to another locator by the usual wait, not as a `failovers` |
 | `failovers` | a link opened again at once at another locator after such an end |
+| `link_opening_stalled` | a stream this gateway opened that brought no answer in 10 s while its opening sat unacknowledged after retransmission: a path that drops large segments, or the ICMP that would explain them ([Path MTU](#path-mtu)) |
 | `link_late` | a checked record made too long ago, or ahead of the clock, to count as a sign of life. It is still acted on as what it is |
 | `stamps_spent` | a stamp taken from the home, for a batch, an offer, a probe or a handover: what `stamps_left` fell by |
 | `stamp_waits`, `stamp_wait_millis` | a batch that waited for a stamp because the network's `bounds.stamps_per_second` were spent, and how long such batches waited in all. The packets behind it wait in the queue and are counted in `out_queue_full` when it is full |

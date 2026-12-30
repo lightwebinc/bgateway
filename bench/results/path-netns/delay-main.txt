@@ -1,0 +1,32 @@
+# TestNetnsLinkDelay on main cde7734 (before the change), sheets of 1,000 stamps, 10 datagrams/s for 30 s, netem delay each way on the routers' link
+path_netns_test.go:244: delay 0 ms each way: received 300 of 300; delay ms p50 7.3 p99 12.4 max 30.5; largest gap 0.124 s at 24.1 s
+path_netns_test.go:245: a counters moved: link_probes_taken +1, out_packets +302, out_scope +2, out_unicast +300, stamps_left +-300, stamps_spent +300
+path_netns_test.go:246: b counters moved: in_delivered +300, in_packets +300, link_forwarded +300, link_packets +300, link_probes_sent +1, out_packets +2, out_scope +2, stamps_left +-1, stamps_spent +1
+path_netns_test.go:244: delay 20 ms each way: received 300 of 300; delay ms p50 27.3 p99 29.9 max 112.4; largest gap 0.186 s at 9.1 s
+path_netns_test.go:245: a counters moved: link_probes_taken +1, out_packets +302, out_scope +2, out_unicast +300, stamps_left +-300, stamps_spent +300
+path_netns_test.go:246: b counters moved: in_delivered +300, in_packets +300, link_forwarded +300, link_packets +300, link_probes_sent +1, out_packets +2, out_scope +2, stamps_left +-1, stamps_spent +1
+path_netns_test.go:244: delay 80 ms each way: received 300 of 300; delay ms p50 87.3 p99 90.1 max 147.2; largest gap 0.144 s at 19.7 s
+path_netns_test.go:245: a counters moved: link_probes_taken +1, out_packets +302, out_scope +2, out_unicast +300, stamps_left +-300, stamps_spent +300
+path_netns_test.go:246: b counters moved: in_delivered +300, in_packets +300, link_forwarded +300, link_packets +300, link_probes_sent +1, out_packets +2, out_scope +2, stamps_left +-1, stamps_spent +1
+path_netns_test.go:244: delay 200 ms each way: received 300 of 300; delay ms p50 207.4 p99 442.1 max 640.3; largest gap 0.533 s at 9.7 s
+path_netns_test.go:245: a counters moved: link_probes_taken +1, out_packets +302, out_scope +2, out_unicast +300, stamps_left +-300, stamps_spent +300
+path_netns_test.go:246: b counters moved: in_delivered +300, in_packets +300, link_forwarded +300, link_packets +300, link_probes_sent +1, out_packets +2, out_scope +2, stamps_left +-1, stamps_spent +1
+
+# gateway a's link socket around the 200 ms stall (ss -tin, about every 80 ms); datagram 96 was sent at 1798589430.462
+@ 1798589430.219216516 Send-Q 5947 rto:607 rtt:400.059/0.011 mss:1428 cwnd:24 bytes_sent:191019 bytes_acked:183587 unacked:8 retrans:0/2
+@ 1798589430.299914340 Send-Q 5947 rto:607 rtt:400.057/0.011 mss:1428 cwnd:24 bytes_sent:192506 bytes_acked:185074 unacked:8 retrans:0/2
+@ 1798589430.379689280 Send-Q 5947 rto:607 rtt:400.057/0.009 mss:1428 cwnd:24 bytes_sent:193993 bytes_acked:186561 unacked:8 retrans:0/2
+@ 1798589430.463287897 Send-Q 55263 rto:607 rtt:400.057/0.007 mss:1428 cwnd:24 bytes_sent:219697 bytes_acked:188047 unacked:24 retrans:0/2 notsent:25098
+@ 1798589430.544773750 Send-Q 53776 rto:606 rtt:400.055/0.007 mss:1428 cwnd:26 bytes_sent:225409 bytes_acked:189534 unacked:26 retrans:0/2 notsent:19386
+@ 1798589430.628906266 Send-Q 55264 rto:606 rtt:400.055/0.007 mss:1428 cwnd:26 bytes_sent:225409 bytes_acked:189534 unacked:26 retrans:0/2 notsent:20874
+@ 1798589430.709345381 Send-Q 55263 rto:606 rtt:400.054/0.007 mss:1428 cwnd:28 bytes_sent:231121 bytes_acked:191021 unacked:28 retrans:0/2 notsent:16648
+@ 1798589430.788221292 Send-Q 55263 rto:606 rtt:400.055/0.007 mss:1428 cwnd:30 bytes_sent:236833 bytes_acked:192508 unacked:30 retrans:0/2 notsent:12423
+@ 1798589430.875633536 Send-Q 31045 rto:606 rtt:400.056/0.009 mss:1428 cwnd:48 bytes_sent:250742 bytes_acked:218212 unacked:22 retrans:0/2
+@ 1798589430.954836605 Send-Q 26820 rto:604 rtt:400.054/0.009 mss:1428 cwnd:52 bytes_sent:252229 bytes_acked:223924 unacked:20 retrans:0/2
+
+# receiver: datagrams delayed over 300 ms at 200 ms each way (seq, delay ms)
+3 306.2
+96 640.3
+97 540.6
+98 442.1
+99 342.6

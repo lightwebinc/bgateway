@@ -1,0 +1,102 @@
+== before 2026-12-30T00:26:36.695925907Z
+/proc/loadavg: 3.87 4.28 3.78 7/4119 391455
+/proc/pressure/cpu: some avg10=0.33 avg60=0.63 avg300=0.76 total=25194073333
+full avg10=0.00 avg60=0.00 avg300=0.00 total=0
+/proc/pressure/memory: some avg10=0.00 avg60=0.00 avg300=0.00 total=98088689
+full avg10=0.00 avg60=0.00 avg300=0.00 total=90795771
+ip netns exec pid 390203 utime 112 stime 14 (ticks)
+ip netns exec pid 390204 utime 91 stime 13 (ticks)
+bgwma nstat:
+#kernel
+TcpRetransSegs                  0                  0.0
+Ip6InDiscards                   0                  0.0
+TcpExtTCPSlowStartRetrans       0                  0.0
+TcpExtTCPTimeouts               0                  0.0
+TcpExtTCPLossProbes             0                  0.0
+TcpExtTCPSpuriousRTOs           0                  0.0
+IpExtInNoRoutes                 0                  0.0
+bgwmb nstat:
+#kernel
+TcpRetransSegs                  0                  0.0
+Ip6InDiscards                   0                  0.0
+TcpExtTCPSlowStartRetrans       0                  0.0
+TcpExtTCPTimeouts               0                  0.0
+TcpExtTCPLossProbes             0                  0.0
+TcpExtTCPSpuriousRTOs           0                  0.0
+IpExtInNoRoutes                 0                  0.0
+bgwmr1 e1 qdisc:
+qdisc netem 801c: root refcnt 33 limit 1000 delay 200ms seed 99297070610418571
+ Sent 0 bytes 0 pkt (dropped 0, overlimits 0 requeues 0) 
+ backlog 0b 0p requeues 0
+bgwmr2 e0 qdisc:
+qdisc netem 801d: root refcnt 33 limit 1000 delay 200ms seed 14034918944914891497
+ Sent 0 bytes 0 pkt (dropped 0, overlimits 0 requeues 0) 
+ backlog 0b 0p requeues 0
+== during 2026-12-30T00:26:54.820361848Z
+/proc/loadavg: 3.44 4.16 3.75 4/4150 393850
+/proc/pressure/cpu: some avg10=0.48 avg60=0.58 avg300=0.74 total=25194263200
+full avg10=0.00 avg60=0.00 avg300=0.00 total=0
+/proc/pressure/memory: some avg10=0.00 avg60=0.00 avg300=0.00 total=98088689
+full avg10=0.00 avg60=0.00 avg300=0.00 total=90795772
+ip netns exec pid 390203 utime 135 stime 17 (ticks)
+ip netns exec pid 390204 utime 109 stime 21 (ticks)
+bgwma nstat:
+#kernel
+TcpRetransSegs                  2                  0.0
+Ip6InDiscards                   0                  0.0
+TcpExtTCPSlowStartRetrans       0                  0.0
+TcpExtTCPTimeouts               1                  0.0
+TcpExtTCPLossProbes             1                  0.0
+TcpExtTCPSpuriousRTOs           0                  0.0
+IpExtInNoRoutes                 0                  0.0
+bgwmb nstat:
+#kernel
+TcpRetransSegs                  1                  0.0
+Ip6InDiscards                   0                  0.0
+TcpExtTCPSlowStartRetrans       0                  0.0
+TcpExtTCPTimeouts               0                  0.0
+TcpExtTCPLossProbes             1                  0.0
+TcpExtTCPSpuriousRTOs           0                  0.0
+IpExtInNoRoutes                 0                  0.0
+bgwmr1 e1 qdisc:
+qdisc netem 801c: root refcnt 33 limit 1000 delay 200ms seed 99297070610418571
+ Sent 301238 bytes 338 pkt (dropped 0, overlimits 0 requeues 0) 
+ backlog 3320b 2p requeues 0
+bgwmr2 e0 qdisc:
+qdisc netem 801d: root refcnt 33 limit 1000 delay 200ms seed 14034918944914891497
+ Sent 13874 bytes 151 pkt (dropped 0, overlimits 0 requeues 0) 
+ backlog 172b 2p requeues 0
+== after 2026-12-30T00:27:14.773029865Z
+/proc/loadavg: 3.36 4.10 3.74 6/4260 397047
+/proc/pressure/cpu: some avg10=0.54 avg60=0.61 avg300=0.74 total=25194509077
+full avg10=0.00 avg60=0.00 avg300=0.00 total=0
+/proc/pressure/memory: some avg10=0.00 avg60=0.00 avg300=0.00 total=98088689
+full avg10=0.00 avg60=0.00 avg300=0.00 total=90795772
+ip netns exec pid 390203 utime 159 stime 19 (ticks)
+ip netns exec pid 390204 utime 122 stime 31 (ticks)
+bgwma nstat:
+#kernel
+TcpRetransSegs                  2                  0.0
+Ip6InDiscards                   0                  0.0
+TcpExtTCPSlowStartRetrans       0                  0.0
+TcpExtTCPTimeouts               1                  0.0
+TcpExtTCPLossProbes             1                  0.0
+TcpExtTCPSpuriousRTOs           0                  0.0
+IpExtInNoRoutes                 0                  0.0
+bgwmb nstat:
+#kernel
+TcpRetransSegs                  1                  0.0
+Ip6InDiscards                   0                  0.0
+TcpExtTCPSlowStartRetrans       0                  0.0
+TcpExtTCPTimeouts               0                  0.0
+TcpExtTCPLossProbes             1                  0.0
+TcpExtTCPSpuriousRTOs           0                  0.0
+IpExtInNoRoutes                 0                  0.0
+bgwmr1 e1 qdisc:
+qdisc netem 801c: root refcnt 33 limit 1000 delay 200ms seed 99297070610418571
+ Sent 553555 bytes 642 pkt (dropped 0, overlimits 0 requeues 0) 
+ backlog 0b 0p requeues 0
+bgwmr2 e0 qdisc:
+qdisc netem 801d: root refcnt 33 limit 1000 delay 200ms seed 14034918944914891497
+ Sent 27118 bytes 305 pkt (dropped 0, overlimits 0 requeues 0) 
+ backlog 0b 0p requeues 0
