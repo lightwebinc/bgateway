@@ -5,8 +5,10 @@ package linksock
 import (
 	"context"
 	"net"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -117,5 +119,89 @@ func TestHint(t *testing.T) {
 		if h := Hint(mss, "link.mss"); !strings.Contains(h, want) {
 			t.Errorf("Hint(%d) = %q, want %q in it", mss, h, want)
 		}
+	}
+}
+
+// TestKeepAndHeard: Keep sets the kernel's watch on a connection, and
+// Heard and RTO read the kernel's state of it (Linux).
+func TestKeepAndHeard(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	got := make(chan net.Conn, 1)
+	go func() { c, _ := ln.Accept(); got <- c }()
+	c, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	s := <-got
+	defer func() { _ = s.Close() }()
+	Keep(c)
+	if _, err := s.Write([]byte("x")); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(50 * time.Millisecond)
+	h, ok := Heard(c)
+	if runtime.GOOS != "linux" {
+		if ok {
+			t.Fatal("kernel state read off Linux")
+		}
+		return
+	}
+	if !ok || h > time.Second {
+		t.Fatalf("heard %v ago (%v), want just now", h, ok)
+	}
+	if r, ok := RTO(c); !ok || r <= 0 {
+		t.Fatalf("rto %v %v", r, ok)
+	}
+	if a, ok := Acked(s); !ok || a != 1 {
+		t.Fatalf("acked %d %v, want 1", a, ok)
+	}
+}
+
+// TestWatchFor: the kernel's watch is Dead, eight RTOs where longer, and
+// never past MaxWatch.
+func TestWatchFor(t *testing.T) {
+	for _, c := range []struct{ rto, want time.Duration }{
+		{0, Dead}, {200 * time.Millisecond, Dead}, {time.Second, 8 * time.Second}, {10 * time.Second, MaxWatch},
+	} {
+		if got := WatchFor(c.rto); got != c.want {
+			t.Fatalf("WatchFor(%v) = %v, want %v", c.rto, got, c.want)
+		}
+	}
+}
+
+// TestRetime: the watch set on a connection is the one the kernel holds
+// (Linux).
+func TestRetime(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("TCP_USER_TIMEOUT is Linux's")
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	c, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	read := func() int {
+		rc, _ := c.(*net.TCPConn).SyscallConn()
+		var v int
+		_ = rc.Control(func(fd uintptr) { v, _ = unix.GetsockoptInt(int(fd), unix.IPPROTO_TCP, unix.TCP_USER_TIMEOUT) })
+		return v
+	}
+	Keep(c)
+	if v := read(); v != int(Watch(c)/time.Millisecond) {
+		t.Fatalf("after Keep the kernel holds %d ms", v)
+	}
+	Retime(c, 9*time.Second)
+	if v := read(); v != 9000 {
+		t.Fatalf("after Retime the kernel holds %d ms, want 9000", v)
 	}
 }

@@ -5,6 +5,7 @@ package linksock
 import (
 	"errors"
 	"syscall"
+	"time"
 )
 
 // setMSS clamps where the kernel lets it. The BSD kernels (macOS among
@@ -21,3 +22,5 @@ func setMSS(fd uintptr, mss int) error {
 }
 
 func info(uintptr) (Stall, bool) { return Stall{}, false }
+
+func setUserTimeout(uintptr, time.Duration) error { return nil }

@@ -161,8 +161,21 @@ func (l *Lane) Serve(ctx context.Context, ln net.Listener) {
 	})
 }
 
+// inboxWait is how long a record waits for room in its network's line
+// before it is dropped (in_queue_full), and stuckFor how long after such a
+// drop the network's records are dropped at once when the line is full.
+// While a record waits its connection is not read, so the sender's TCP is
+// held back: a carrier that writes at once what a cut held back loses
+// nothing to a line that is only busy. A network whose line stays full is
+// stuck, and holds a connection it shares with others back for one wait
+// in stuckFor at most. Variables for the tests.
+var (
+	inboxWait = 250 * time.Millisecond
+	stuckFor  = 5 * time.Second
+)
+
 // take hands one whole record to its network.
-func (l *Lane) take(_ context.Context, rec []byte) {
+func (l *Lane) take(ctx context.Context, rec []byte) {
 	l.Counters.Records.Add(1)
 	var id [32]byte
 	copy(id[:], rec) // a record read whole begins with the name
@@ -193,8 +206,22 @@ func (l *Lane) take(_ context.Context, rec []byte) {
 	}
 	select {
 	case q <- rec:
+		return
 	default:
+	}
+	if time.Now().UnixNano() < n.stuck.Load() {
 		n.Counters.InQueueFull.Add(1)
+		return
+	}
+	n.Counters.InQueueWaits.Add(1)
+	t := time.NewTimer(inboxWait)
+	defer t.Stop()
+	select {
+	case q <- rec:
+	case <-t.C:
+		n.Counters.InQueueFull.Add(1)
+		n.stuck.Store(time.Now().Add(stuckFor).UnixNano())
+	case <-ctx.Done():
 	}
 }
 

@@ -190,6 +190,10 @@ type network struct {
 		Period dur  `json:"period"`
 		Retry  dur  `json:"retry"`
 		Probe  dur  `json:"probe"`
+		// Beat is the beat interval (link.DefaultBeat when not given, a
+		// negative value none) and BeatMult the detect multiplier.
+		Beat     dur `json:"beat"`
+		BeatMult int `json:"beat_mult"`
 	} `json:"link"`
 	Plane struct {
 		Submit         string   `json:"submit"`
@@ -588,6 +592,10 @@ func loadConfig(path string) (*config, error) {
 			return nil, fmt.Errorf(`%s: "link.retry" must be at least 1s: every stream costs a stamp`, who)
 		case time.Duration(n.Link.Probe) != 0 && (time.Duration(n.Link.Probe) < link.MinProbe || time.Duration(n.Link.Probe) > link.MaxProbe):
 			return nil, fmt.Errorf(`%s: "link.probe" must be %s to %s: a quiet link costs a stamp each interval`, who, link.MinProbe, link.MaxProbe)
+		case time.Duration(n.Link.Beat) > 0 && (time.Duration(n.Link.Beat) < link.MinBeat || time.Duration(n.Link.Beat) > link.MaxBeat):
+			return nil, fmt.Errorf(`%s: "link.beat" must be %s to %s, or below zero for none`, who, link.MinBeat, link.MaxBeat)
+		case n.Link.BeatMult < 0 || n.Link.BeatMult > link.MaxBeatMult:
+			return nil, fmt.Errorf(`%s: "link.beat_mult" must be 1 to %d`, who, link.MaxBeatMult)
 		case !mssOK(n.Link.MSS):
 			return nil, fmt.Errorf(`%s: "link.mss" is 0 (none) or %d to %d`, who, linksock.MinMSS, linksock.MaxMSS)
 		case n.BatchPackets < 0 || n.BatchPackets > site.MaxBatch || n.SheetEvery < 0 || n.BatchWait < 0:
@@ -1656,6 +1664,7 @@ func serve(ctx context.Context, path string, check bool, stats time.Duration, me
 				Plane: site.Plane{Topic: n.Plane.Topic, Submit: n.Plane.Submit, Deliver: n.Plane.Deliver, Copies: n.Plane.Copies,
 					MaxConnections: n.Plane.MaxConnections, Shared: c.Plane.Deliver != "" && (n.carry() != "" || n.fromRecords())},
 				ClearTopic: n.AllowClearTopic, Period: time.Duration(n.Link.Period), Retry: time.Duration(n.Link.Retry), Probe: time.Duration(n.Link.Probe),
+				Beat: time.Duration(n.Link.Beat), BeatMult: n.Link.BeatMult,
 				Batch: n.BatchPackets, BatchWait: time.Duration(n.BatchWait), SheetEvery: n.SheetEvery,
 				Routes: binding.Sync, Meter: tap, Bounds: n.bounds(),
 				Transit: transitOf(n), HopLimit: n.HopLimit,
