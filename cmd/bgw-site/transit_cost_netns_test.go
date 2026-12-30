@@ -196,6 +196,10 @@ func transitCostInner(t *testing.T) {
 	rate, secs, size := envInt("BGW_COST_RATE", 500), envInt("BGW_COST_SECONDS", 10), envInt("BGW_COST_SIZE", 1000)
 	l.sh("mount", "-t", "tmpfs", "tmpfs", "/run")
 	l.sh("ip", "link", "set", "lo", "up")
+	// Before the cleanup that stops the processes: cleanups run last
+	// first, so the processes are gone before the fixture's directory is
+	// removed (R374).
+	x := newFixture(t)
 	const ga, gb, gt = "bgwca", "bgwcb", "bgwct"
 	all := []string{ga, gb, gt}
 	t.Cleanup(func() {
@@ -223,7 +227,6 @@ func transitCostInner(t *testing.T) {
 	}
 	const tAddr, aLink, bLink = "[2001:db8:ffff::c]:8770", "[2001:db8:ffff::a]:8760", "[2001:db8:ffff::b]:8760"
 
-	x := newFixture(t)
 	// Each phase has homes of its own, so both start with the same stamps;
 	// the owner's home only signs.
 	oHome, _ := x.home("o", 64, 1)

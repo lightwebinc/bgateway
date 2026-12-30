@@ -93,6 +93,10 @@ func transitPaidInner(t *testing.T) {
 	}
 	l.sh("mount", "-t", "tmpfs", "tmpfs", "/run")
 	l.sh("ip", "link", "set", "lo", "up")
+	// Before the cleanup that stops the processes: cleanups run last
+	// first, so the processes are gone before the fixture's directory is
+	// removed (R374).
+	x := newFixture(t)
 	const ga, gb, gc, gt = "bgwpa", "bgwpb", "bgwpc", "bgwpt"
 	all := []string{ga, gb, gc, gt}
 	t.Cleanup(func() {
@@ -120,7 +124,6 @@ func transitPaidInner(t *testing.T) {
 	}
 	const tAddr = "[2001:db8:ffff::c]:8770"
 
-	x := newFixture(t)
 	aHome, idA := x.home("a", 1000, 12)
 	bHome, idB := x.home("b", 1000, 12)
 	cHome, idC := x.home("c", 1000, 12)
@@ -249,21 +252,67 @@ func transitPaidInner(t *testing.T) {
 	gate := func(ns string) *proc { return l.spawn(ns, nil, bin, "-config", cfgs[ns], "-stats", "500ms") }
 	pT := gate(gt)
 	pA, pB, pC := gate(ga), gate(gb), gate(gc)
-	st := func() map[string]float64 { return lastOf(pT.err.String(), "transit", tTopic) }
-	ping := func(from, to string, n int, size int) (int, error) {
-		out, err := l.try("ip", "netns", "exec", from, "ping", "-6", "-c", strconv.Itoa(n), "-i", "0.05", "-W", "1", "-s", strconv.Itoa(size), "-I", "bgwpv", to)
-		var sent, got int
-		if i := strings.Index(out, " packets transmitted, "); i >= 0 {
-			j := strings.LastIndex(out[:i], "\n")
-			_, _ = fmt.Sscanf(out[j+1:], "%d packets transmitted, %d", &sent, &got)
+	t.Cleanup(func() {
+		for n, p := range map[string]*proc{"a": pA, "b": pB, "c": pC, "t": pT} {
+			keep("bgw-site-"+n+".full.log", p.err.String()+p.out.String())
 		}
-		return got, err
+		keep("bflow-station.full.log", station.err.String())
+	})
+	st := func() map[string]float64 { return lastOf(pT.err.String(), "transit", tTopic) }
+	// ping sends n echo requests 50 ms apart and counts the requests among
+	// them that were answered (R374). With -c alone, once a reply has come
+	// ping exits twice the largest round trip so far after its last request,
+	// whatever -W says: on a loaded host the last replies through three
+	// gateways come later than that, and ping counts them lost though
+	// nothing was. With -w it waits for them until the deadline. It also
+	// goes on sending past n while replies are missing; replies to those
+	// extra requests are not counted.
+	var late int // replies ping -c n alone would have missed (estimated)
+	var lateLog strings.Builder
+	t.Cleanup(func() { keep("late-replies.txt", lateLog.String()) })
+	ping := func(from, to string, n int, size int) (int, error) {
+		deadline := 5 + n/20
+		out, _ := l.try("ip", "netns", "exec", from, "ping", "-6", "-c", strconv.Itoa(n), "-i", "0.05", "-w", strconv.Itoa(deadline), "-s", strconv.Itoa(size), "-I", "bgwpv", to)
+		if !strings.Contains(out, " packets transmitted, ") {
+			return 0, fmt.Errorf("ping %s: %s", to, out)
+		}
+		answered := map[int]bool{}
+		var tmax float64
+		for _, line := range strings.Split(out, "\n") {
+			k, r := strings.Index(line, "icmp_seq="), strings.Index(line, " time=")
+			if k < 0 || r < 0 {
+				continue
+			}
+			var seq int
+			var rtt float64
+			if _, err := fmt.Sscanf(line[k:], "icmp_seq=%d", &seq); err != nil || seq < 1 || seq > n || answered[seq] {
+				continue
+			}
+			if _, err := fmt.Sscanf(line[r+1:], "time=%f", &rtt); err != nil {
+				continue
+			}
+			answered[seq] = true
+			wait := 1.0 // -W 1 before any reply, twice the largest round trip after
+			if tmax > 0 {
+				wait = 2 * tmax / 1000
+			}
+			if float64(seq-1)*0.05+rtt/1000 > float64(n-1)*0.05+wait {
+				late++
+				fmt.Fprintf(&lateLog, "%s to %s: request %d of %d answered after %.0f ms (largest before %.0f ms)\n", from, to, seq, n, rtt, tmax)
+			}
+			tmax = max(tmax, rtt)
+		}
+		return len(answered), nil
+	}
+	// send is traffic only: nothing is counted, so it does not wait.
+	send := func(from, to string, n int) {
+		_, _ = l.try("ip", "netns", "exec", from, "ping", "-6", "-q", "-c", strconv.Itoa(n), "-i", "0.05", "-W", "1", "-s", "1000", "-I", "bgwpv", to)
 	}
 	const toB, toC, toA = "2001:db8:b::10", "2001:db8:d::10", "2001:db8:a::10"
 	l.until("a reaches b, b reaches c", 90*time.Second, func() bool {
-		_, e1 := ping(ga, toB, 1, 100)
-		_, e2 := ping(gb, toC, 1, 100)
-		return e1 == nil && e2 == nil
+		n1, _ := ping(ga, toB, 1, 100)
+		n2, _ := ping(gb, toC, 1, 100)
+		return n1 == 1 && n2 == 1
 	})
 	use := func(phase string) {
 		var b strings.Builder
@@ -288,8 +337,8 @@ func transitPaidInner(t *testing.T) {
 	// Before: everyone funded, the same traffic as below for four periods,
 	// so that each payer's spend estimate (its headroom) has seen it.
 	for end := time.Now().Add(20 * time.Second); time.Now().Before(end); {
-		_, _ = ping(ga, toB, 40, 1000)
-		_, _ = ping(gb, toC, 5, 1000)
+		send(ga, toB, 40)
+		send(gb, toC, 5)
 	}
 	if f := feed(); f["a"] != "funded" || f["b"] != "funded" || f["c"] != "funded" {
 		t.Fatalf("not funded under steady traffic: %v\n%v\n%s", f, st(), station.err.String())
@@ -314,7 +363,7 @@ func transitPaidInner(t *testing.T) {
 	var slowAt, stoppedAt time.Time
 	var during bool
 	for time.Since(stopAt) < 4*time.Minute && stoppedAt.IsZero() {
-		_, _ = ping(ga, toB, 40, 1000)
+		send(ga, toB, 40)
 		if got, err := ping(gb, toC, 5, 1000); err != nil || got < 4 {
 			t.Fatalf("b to c while a lapses: %d of 5: %v\n%v\nfeed %v\n%s", got, err, st(), feed(), station.err.String())
 		}
@@ -374,6 +423,7 @@ func transitPaidInner(t *testing.T) {
 		t.Fatalf("the leaves do not sum to t's counters: %v", s)
 	}
 	t.Logf("t: %v", s)
+	t.Logf("replies ping -c alone would have missed: %d", late)
 	t.Logf("a slowed %.1fs and stopped %.1fs after its payer stopped", slowAt.Sub(stopAt).Seconds(), stoppedAt.Sub(stopAt).Seconds())
 	t.Logf("a stayed stopped 20 s quiet; lifted %.1fs after its payer restarted", liftedAt.Sub(stillAt).Seconds())
 	keep("summary.txt", fmt.Sprintf("slowed_after_s %.1f\nstopped_after_s %.1f\nstopped_quiet_s 20\nlifted_after_restart_s %.1f\nstation %v\n",

@@ -74,6 +74,9 @@ func newPathRig(t *testing.T, narrow string, outputs, sheets int) *pathRig {
 	l := &nslab{t: t}
 	l.sh("mount", "-t", "tmpfs", "tmpfs", "/run")
 	l.sh("ip", "link", "set", "lo", "up")
+	// Before the cleanup that stops the processes, so they are gone before
+	// the fixture's directory is removed (R374).
+	x := newFixture(t)
 	all := []string{pmGA, pmR1, pmR2, pmGB}
 	t.Cleanup(func() {
 		for _, p := range l.procs {
@@ -116,7 +119,7 @@ func newPathRig(t *testing.T, narrow string, outputs, sheets int) *pathRig {
 		return err == nil
 	})
 
-	r := &pathRig{l: l, x: newFixture(t), bin: os.Getenv(envBin)}
+	r := &pathRig{l: l, x: x, bin: os.Getenv(envBin)}
 	var idA, idB string
 	r.aHome, idA = r.x.home("a", outputs, sheets)
 	r.bHome, idB = r.x.home("b", outputs, sheets)

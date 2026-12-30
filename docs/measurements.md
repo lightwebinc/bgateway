@@ -2606,6 +2606,14 @@ Findings:
   `funded` 7 s after the stop with no payment, its spend estimate decayed
   (the first run of this section). bflow now holds an escalated stop until
   a commitment above the one held at the escalation.
+- The test's ping checks count requests answered by a deadline, not what
+  `ping -c` alone reports (R374). With `-c` alone, once one reply has come
+  ping exits twice the largest round trip so far after its last request,
+  whatever `-W` says. On a loaded host the last replies came later than
+  that, and runs failed with 37 of 40 while every gateway counter showed
+  each packet delivered. The test also stops its processes before it
+  removes its fixture directory: it removed it first, and a gateway still
+  writing there failed a passing run.
 
 ## 25. The cost of a batch at a transit station, against a direct link (2026-12-25)
 
