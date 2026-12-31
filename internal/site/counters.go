@@ -80,6 +80,7 @@ func (n *Network) Snapshot() map[string]uint64 {
 	if n.chk != nil {
 		out["topic_accepted"] = n.chk.Counters.Accepted.Load()
 		out["topic_sheets"] = n.chk.Counters.Sheets.Load()
+		out["topic_sheets_reorged"] = n.chk.Counters.Reorged.Load()
 		for _, r := range fabric.Reasons() {
 			if r == fabric.Closed {
 				continue // counted as topic_closed

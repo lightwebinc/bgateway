@@ -67,13 +67,13 @@ add or remove one.
 
 | Flag | Default | Notes |
 | --- | --- | --- |
-| `-stamps-log` | none | the file that records the stamps used, so a restart does not take a batch twice. Required with `-listen`; without it (`-in` only) the record lives in memory. One router holds the file at a time (a lock file sits beside it) |
-| `-stamps-max-age` | `144` | how many blocks below the tip a stamp's sheet may lie; 0 is any. Older stamps are refused, and their records are dropped from `-stamps-log` at start and every 10 minutes, so the file stays bounded; with 0 it is never pruned. The prune counts from the lowest tip the header sources report, so one source with a high tip cannot raise the floor |
+| `-stamps-log` | none | the file that records the stamps used, so a restart does not take a batch twice. Required with `-listen`; without it (`-in` only) the record lives in memory. One router holds the file at a time (a lock file sits beside it). The sheets held are kept in a file beside it too, `FILE.sheets` ([below](#park-and-sheet-fetch)) |
+| `-stamps-max-age` | `144` | how many blocks below the tip a stamp's sheet may lie; 0 is any. Older stamps are refused, and their records are dropped from `-stamps-log` at start and every 10 minutes, so the file stays bounded; with 0 it is never pruned. A sheet of which a stamp was used counts from the block it was in when its first stamp was used: when a reorg puts it in a later block, its used stamps stay refused, and its unused ones are refused as `stale` early by the blocks it moved, all of them at once when it moved up by more than this limit. Each such sheet's height is kept in `FILE.mined` for 30 days of blocks after that; keep the file with `-stamps-log`, since losing it, or stamps pruned by v0.2.0 or earlier, leaves used stamps without this cover ([architecture.md](architecture.md)). A start that finds the file missing beside a pruned record says so on stderr. The prune counts from the lowest tip the header sources report, so one source with a high tip cannot raise the floor |
 | `-stamps-sync` | `1s` | how often the record of stamps used is written through to disk. A stop that is not a clean exit forgets the stamps used since the last write: those batches could be taken once more after the restart |
 
 The record grows by one entry (72 bytes) for every batch taken; entries for
 sheets older than `-stamps-max-age` are pruned (`bgw_router_stamps_pruned_total`,
-`bgw_router_stamps_prune_errors_total`). When a write to it fails, every later batch is refused as
+`bgw_router_stamps_prune_errors_total`). When a write to it, or to `FILE.mined`, fails, one line on stderr says so, every later batch is refused as
 `unavailable` until the router is restarted, and
 `bgw_router_stamps_sync_errors_total` climbs.
 
@@ -84,8 +84,8 @@ sheets older than `-stamps-max-age` are pruned (`bgw_router_stamps_pruned_total`
 | `-park-max-age` | `2s` | at most `1m0s` | how long a batch whose sheet is not held waits for it (a batch that carries it, or a fetch) before it is refused as `sheet_miss`; sized from the measured repair tail |
 | `-park-max` | `4096` | at most 1048576 | batches parked at once; past it the oldest is refused as `park_full` |
 | `-park-max-bytes` | `33554432` (32 MiB) | at most 1073741824 (1 GiB) | bytes the parked batches hold |
-| `-park-max-per-publisher` | `1024` | at most `-park-max` | parked batches of one claimed publisher |
-| `-park-max-per-tree` | `256` | at most `-park-max` | parked batches waiting for one sheet |
+| `-park-max-per-publisher` | `1024` | at most `-park-max` | parked batches of one publisher |
+| `-park-max-per-tree` | `256` | at most `-park-max` | parked batches waiting for one sheet; past it the oldest batch of the publisher with the most of them is refused as `park_full`, a publisher without a share of its own first |
 | `-tree-fetch-url` | none | | on a miss, `GET <url>/tree/<txid>` (Atomic BEEF) while the batches wait, which `bgw-pub -tree-listen` serves; the sheet gets the full check before use |
 | `-tree-fetch-timeout` | `1s` | at most `1m0s` | one sheet fetch, response included |
 | `-tree-fetch-attempts` | `3` | at most 16 | fetches of one sheet while its batches wait: the first, then retries of a failed one |
@@ -100,32 +100,56 @@ is refused.
   unused; a batch that passes the check and is then dropped by policy has
   used its stamp. Batches of one sheet may be emitted out of arrival order
   across a park.
-- At most 8 sheets are fetched at once (built in). With every slot busy,
-  the next batch that parks for the sheet asks again. A fetch that fails is
-  tried again after an eighth of `-park-max-age` (at least 10 ms), then
-  double that; a sheet the source does not have is not asked for again
-  in that wait.
+- At most 8 sheets are fetched at once (built in), and at most 2 of them
+  for publishers the policy does not list. A sheet past that waits its turn,
+  those of listed publishers first; past `-park-max` sheets in turn a new one
+  is not asked for (`bgw_router_sheet_fetch_busy_total`). A fetch that fails
+  is tried again after an eighth of `-park-max-age` (at least 10 ms), then
+  double that, and takes no slot while it waits. One held back by a rate
+  below is tried again after the first of these waits and does not count
+  against `-tree-fetch-attempts`. A sheet the source does not have is not
+  asked for again in that wait.
+- When batches of several publishers wait for one sheet, its fetch counts
+  against a listed publisher's rate, each in turn, whoever named the sheet
+  first. A sheet on which none of them has a stamp is not held
+  (`bgw_router_sheet_fetch_refused_total`); it is fetched again only for a
+  batch that parked meanwhile.
 - The HTTP fetch sends one request per txid at a time, remembers misses
   for 5 s, and is rate limited per publisher the policy lists (4 per
-  second, burst 8), across every other claim together (2 per second,
+  second, burst 8), across all other publishers together (2 per second,
   burst 4) and globally (32 per second, burst 32); those rates are built
   in, not flags.
-- When a batch parks, its publisher is only claimed: the sheet that would
-  prove it is what is missing. A record forged under an admitted
-  publisher's key therefore parks and starts a fetch under that
-  publisher's share, and can crowd out that publisher's own waiting
-  batches and fetches until its sheets are held. Carry sheets in band
-  (`bgw-pub -tree-every`) where forged input is possible. A publisher gets
-  its own park share when the policy lists it or a batch of its passed
-  here; every other claim shares a quarter of the park.
+- Nothing is kept for a publisher that did not prove itself. When a
+  batch's sheet is not held, the router first checks the publisher's two
+  signatures on the batch, without the sheet: over the record, and over the
+  stamp it says it spends. Only a batch that passes parks, starts a fetch,
+  or has the sheet it brought held. One that fails is refused as `claim`. A
+  record forged under an admitted publisher's key therefore takes none of
+  that publisher's room.
+- The same carrier parks once at a time. A copy that arrives while it waits
+  is refused as `duplicate`.
+- A publisher gets its own park share when the policy lists it or a batch
+  of its passed here; all other publishers share a quarter of the park.
 - A sheet needs one confirmation and a face value of at least 1 satoshi a
-  stamp. At most 4096 sheets are held; the oldest goes first, its batches
-  then wait for it to be shown again, and the record of stamps used still
-  refuses a second use. The bound is one for all publishers together. So
-  under `any_funded`, one publisher that shows many valid sheets can push
-  out the sheets of others, whose batches then park until their sheet is
-  shown again (in a batch or by a fetch). An allow list keeps strangers'
-  sheets out.
+  stamp. The router holds at most 4096 sheets and 128 MiB of them, as they
+  travel. One publisher holds at most a quarter of each, 1024 sheets and
+  32 MiB: past it that publisher's own oldest sheet goes. When all of them
+  together pass a bound, the oldest sheet of the publisher that holds the
+  most goes. Batches on a sheet that went wait for it to be shown again (in
+  a batch or by a fetch), and the record of stamps used still refuses a
+  second use.
+- The headers file is read once, at start, and the tip a sheet's age counts
+  from is its highest block. A reorg, like any new block, takes effect when
+  the router is started again with a new file: every sheet kept is then
+  checked against it, and one whose block left the chain is not held.
+- With `-stamps-log FILE` the sheets held are written to `FILE.sheets`
+  (mode 0600) once a minute when they changed, and at a clean stop, so a
+  restart does not wait for them to be shown again. The file holds at most
+  16 MiB, the newest sheets first, and at most a quarter of that for one
+  publisher. At a start every sheet in it gets the full check, for at most
+  10 seconds in all. A sheet that fails is left out, and a file that is
+  missing, cut short or changed never stops the start. Removing it costs
+  only the wait for the sheets.
 
 ### Policy, emit and metrics
 
@@ -266,6 +290,7 @@ bgw-pub chain cert    -home DIR [-modifier N] [-count N] [-out FILE]
 bgw-pub chain topic   -home DIR -out FILE [-n N]
 bgw-pub chain mint    -home DIR -asset URL -settle arcade:URL|rpc [-rpc URL] [-topic-sheet] [flags]
 bgw-pub chain prove   -home DIR -asset URL [flags]
+bgw-pub chain prove   -home DIR -asset URL -forget TXID [-settle arcade:URL]
 bgw-pub chain status  -home DIR [-asset URL]
 bgw-pub chain headers -asset URL -from HEIGHT [-to HEIGHT] [-out FILE]
 ```
@@ -280,11 +305,11 @@ only through `fund`, which mines it or has a wallet on the chain pay it.
 | --- | --- |
 | `init` | creates the home: a new lab identity key and an empty coin pool. The directory must not exist, or be empty and 0700; it must not be inside a repository. Prints the identity key and the funding address |
 | `fund` | With `-from-wallet`: a BRC-100 wallet on the lab's chain pays `-sats` to the home's funding key and broadcasts; the payment is taken into the pool once it mines, its proof checked against `-header-source`. Nothing is mined and no node credentials are needed. Before the wallet is asked, three things must be on one chain: the node's tip and the block below it must carry the regtest target (`207fffff`), the header source must hold that block, and the wallet must say it is on a test network and answer that block's header byte for byte. A payment is written down in the home before its block is waited for; one not taken when the wait ends is named by its txid, is not paid again (a second `-from-wallet` is refused while one waits; `status` lists it), and is taken once mined with `-take TXID`. `-take` takes any mined payment to the home's funding key on that chain, once. A payment that never reached a block (the wallet's transaction was dropped, or the chain was reset) would block `-from-wallet` for good: `-forget TXID` ends the wait, and is refused while the node shows the payment mined. The four ways (`-from-wallet`, `-take`, `-forget`, `-blocks`) do not mix: a flag of another way is an error. Without them: coinbase: only on a regtest chain you run (development and tests). Mines `-blocks` blocks through the node's `generatetoaddress`, paying the home's funding key (a testnet and regtest address, version 0x6f; a mainnet form is refused), and adds their coinbase to the pool. A coinbase is spendable once 100 blocks bury it |
-| `register` | mints the station's one registration (bcommon `bca`): a transaction of its own whose output commits to `-modifiers` random modifiers for `-prefix`, locked and signed under the station's registration key. Fee from the pool, settled, its proof awaited, the block's header read from the node, the first address verified under the lab rule. A second `register` is refused. One that was settled, or whose settlement had no verdict (it may yet mine), is kept pending and finished by `prove`, which proves pending sheets first so a stuck registration holds none back; `register -forget` ends one that will never mine (dropped, double-spent, or the chain reset), refused while the node shows it mined or still holds it, and returns its fee coin to the pool when the node shows that coin unspent. A sheet carries stamps only: the registration is apart from every sheet |
+| `register` | mints the station's one registration (bcommon `bca`): a transaction of its own whose output commits to `-modifiers` random modifiers for `-prefix`, locked and signed under the station's registration key. Fee from the pool, settled, its proof awaited, the block's header read from the node, the first address verified under the lab rule. A second `register` is refused. One that was settled, or whose settlement had no verdict (it may yet mine), is kept pending and finished by `prove`, which proves pending sheets first so a stuck registration holds none back; `register -forget` ends one that will never mine (dropped, double-spent, or the chain reset), refused while the node shows it mined or still holds it, or the broadcaster given with `-settle arcade:URL` still holds it, and returns its fee coin to the pool when the node shows that coin unspent. A sheet carries stamps only: the registration is apart from every sheet |
 | `cert` | writes the station's certificate (bcommon `bca` encoding, magic `cac` 0x02, carrying the station's acceptance of the registration's outpoint) for modifier `-modifier` at collision count `-count`, to `-out` or as hex to stdout, and prints the address it certifies |
 | `mint` | mints one sheet of stamps under a key of its own: fee from the pool, settled, its proof awaited. Prints the sheet's txid, height, block, stamps and fee. With `-topic-sheet`, a sheet whose stamps prove topics (`chain topic`); a publishing run and the link never spend it |
 | `topic` | proves topic `-n` of the home's topic sheet to the home's identity: prints its name (`tm_pt_...`) and its prefix, and writes the ownership proof to `-out` |
-| `prove` | waits again for a sheet or registration whose mint ended after it was settled but before its proof arrived, and finishes it (sheets first) |
+| `prove` | waits again for a sheet or registration whose mint ended after it was settled but before its proof arrived, and finishes it (sheets first). `prove -forget TXID` ends a pending sheet that will never mine, so another can be minted, under the same refusals as `register -forget` |
 | `status` | the identity, the funding address, the pool (spendable and immature at the node's tip with `-asset`) the registration, and every sheet with its reserved stamps |
 | `headers` | writes whole headers for heights `-from` to `-to` as a router's `-headers` file, after checking each (its hash, its link to the next, its work against its own nBits, both ends against the heights the node names); reports the headers' nBits and leading zero bits |
 
@@ -294,7 +319,7 @@ only through `fund`, which mines it or has a wallet on the chain pay it.
 | `-rpc` | `fund`, `mint`, `register` | none | the node's JSON-RPC URL; `mint` needs it only with `-settle rpc` |
 | `-rpc-auth` | `fund`, `mint`, `register` | the home's `rpc-auth` when it exists | a file holding the node's RPC credentials as one line `user:password`, mode 0600 (a file with any group or other permission is refused). Read, never printed or logged; no credentials at all is allowed |
 | `-asset` | `fund`, `mint`, `register`, `prove`, `headers`; optional for `status` | none | the node's asset API base URL |
-| `-settle` | `mint`, `register` | none, required | `arcade:URL` (an ARC-compatible arcade: `POST /tx`, `GET /tx/{id}`) or `rpc` (the node's `sendrawtransaction` at `-rpc`) |
+| `-settle` | `mint`, `register`; `prove` with `-forget` | none, required but with `-forget` | `arcade:URL` (an ARC-compatible arcade: `POST /tx`, `GET /tx/{id}`) or `rpc` (the node's `sendrawtransaction` at `-rpc`) |
 | `-from-wallet` | `fund` | none | a BRC-100 wallet that pays the home: `json+http://127.0.0.1:PORT` (a desktop wallet's JSON interface) or `http://127.0.0.1:PORT` (the wallet wire), on this host only: the gated form for a wallet on another machine is refused |
 | `-take` | `fund` | none | the txid of a mined payment to the home's funding key to take into the pool; needs `-header-source` |
 | `-sats` | `fund` | none, required with `-from-wallet` | satoshis the wallet pays |
@@ -310,7 +335,8 @@ only through `fund`, which mines it or has a wallet on the chain pay it.
 | `-prefix` | `register` | `2001:db8:0:1::/64` | the /64 the station's certified addresses sit in |
 | `-modifiers` | `register` | `8` | modifiers the registration commits to, 1 to 32: one address each |
 | `-lab-bits` | `register`, `prove` | `1` | LAB ONLY: the lab work rule the registration's first address is verified under against the real header. A router's `-bca-lab-bits` must not ask for more than the header carries |
-| `-forget` | `register` | off | end a pending registration that will never mine; needs only `-home` and `-asset` |
+| `-forget` | `register` | off | end a pending registration that will never mine; needs only `-home` and `-asset`. Give `-settle arcade:URL` too when it was settled there: the broadcaster is asked (`GET /tx/{id}`), and one that still holds it, or does not answer, keeps it. A "not found" counts only when the same address also answers `GET /policy`, so a wrong URL keeps it too. After a chain reset the broadcaster's own record may be stale: leave `-settle` out |
+| `-forget` | `prove` | none | the txid of a pending sheet that will never mine: end it, as `register -forget` does |
 | `-modifier`, `-count` | `cert` | `0`, `0` | the modifier (by its place in the registration) and the collision count (0 to 2) |
 | `-out` | `cert`, `topic` | `cert`: stdout, as hex; `topic`: required | the certificate file, or the ownership proof (a gateway's `-topic-proof`). Both are public data and are written with mode 0644 |
 | `-timeout` | `mint`, `register`, `prove`; `fund` with `-from-wallet` | `10m0s` | the wait for the proof |
@@ -403,7 +429,7 @@ ones in the table has a default that reaches outside the host.
 | `-source` | a documentation address | with `-count`: the made packets' source address |
 | `-period` | `1h` | how often a new one-time key is offered, at least 2 minutes. The same at both ends |
 | `-min-value` | `1` | least face value of a stamp, in satoshis |
-| `-max-age` | `144` | how many blocks below the tip a sheet may lie; 0 is any. The tip is the highest block in `-headers`. This gateway's own sheets older than that are not spent (the peer is taken to hold the same headers and limit), and the command says how many stamps that leaves unused. The `-seen` record drops stamps older than that at start and every 10 minutes; with 0 it is never pruned |
+| `-max-age` | `144` | how many blocks below the tip a sheet may lie; 0 is any. The tip is the highest block in `-headers`. This gateway's own sheets older than that are not spent (the peer is taken to hold the same headers and limit), and the command says how many stamps that leaves unused. The `-seen` record drops stamps older than that at start and every 10 minutes; with 0 it is never pruned. As in `bgw-router`, `FILE.mined` beside it keeps a used stamp refused when a reorg moves its sheet to a later block, with the same exceptions. When either file cannot be written, one line on stderr says so, `sync_failed` or `stamps_prune_errors` counts it, and nothing more is taken until a restart. A prune that cannot write the shorter file counts in `stamps_prune_errors` too, but stops nothing and is tried again |
 | `-allow-clear` | off | deliver a batch that is not sealed |
 | `-tun` | none | read packets from this TUN device and write delivered packets to it (Linux). Traffic the link cannot take is dropped, not queued. Not with `-count` |
 | `-count`, `-rate`, `-packet-size` | `0`, `1000`, `1280` | with no `-tun`: make this many IPv6/UDP packets, at this many a second (0 is as fast as the link takes them) |
@@ -645,7 +671,7 @@ anyone who reaches it reads the counters. Every series is `bgw_router_*`:
 | Area | Series |
 | --- | --- |
 | Input | `records_total`, `framing_errors_total`, `connections`, `connections_refused_total`, `accept_errors_total`, `stream_timeouts_total`, `budget_refused_total`, `inflight_bytes` |
-| Check | `accepted_total`, `refused_total{reason}`, `sheets_total`, `sheets_evicted_total`, `stamps_recorded`, `stamps_sync_errors_total`, `stamps_pruned_total`, `stamps_prune_errors_total` |
+| Check | `accepted_total`, `refused_total{reason}`, `sheets_total`, `sheets_held`, `sheets_held_bytes`, `sheets_evicted_total`, and with `-stamps-log` `sheets_loaded_total`, `sheets_load_refused_total`, `sheets_save_errors_total`; `stamps_recorded`, `stamps_sync_errors_total`, `stamps_pruned_total`, `stamps_prune_errors_total` |
 | Park and fetch | `parked_total`, `park_released_total`, `park_released_refused_total`, `park_expired_total`, `park_batches`, `park_bytes`, `sheet_fetches_total`, `sheet_fetched_total`, `sheet_fetch_errors_total`, `sheet_fetch_refused_total`, `sheet_fetch_busy_total`, `tree_fetch_http_total{result}`, `tree_fetch_http_requests_total` |
 | Policy and emit | `policy_allowed_packets_total`, `policy_dropped_packets_total{reason}`, `rewrite_dropped_packets_total{reason}`, `emitted_packets_total`, `emit_errors_total`, `beef_through_errors_total`, `seq_gaps_total`, `seq_regressions_total` |
 | Per publisher | `publisher_batches_forwarded_total`, `publisher_packets_forwarded_total`, `publisher_bytes_forwarded_total`, `publisher_batches_refused_total`, `publisher_batch_bytes_refused_total`, `publisher_packets_refused_total`, `publisher_bytes_refused_total`, `meter_publisher_slots`, `meter_slot_promotions_total` |
@@ -653,7 +679,7 @@ anyone who reaches it reads the counters. Every series is `bgw_router_*`:
 | bflow seam | `usage_records_total`, `usage_records_dropped_total`, `usage_overflow_total`, `usage_keys`, `usage_ring_records`, `funded_feed_polls_total{result}`, `funded_feed_stale`, `funded_feed_age_seconds`, `funded_credit_window_seconds`, `funded_publishers{state}`, `channel_publishers`, `channel_decisions_total{result}` |
 
 The refusal reasons before policy: `delivery`, `oversize`, `malformed`,
-`shape`, `sheet_miss`, `bad_sheet`, `not_allowed`, `duplicate`,
+`shape`, `claim`, `sheet_miss`, `bad_sheet`, `not_allowed`, `duplicate`,
 `double_use`, `stale`, `refused`, `wrong_network`, `type`, `sealed`,
 `bad_body`, `unavailable`, `no_key`, `unopened`, `closed`, `park_full`,
 `panic`. The router holds no topic key and takes clear batches, so the

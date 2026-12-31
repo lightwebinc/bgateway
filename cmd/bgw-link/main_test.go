@@ -147,6 +147,9 @@ func TestTwoEnds(t *testing.T) {
 			t.Fatalf("round %d: sent %d batches (%d packets), delivered %d (%d)\nsender: %s\nreceiver: %s",
 				round, a.Sent, a.SentPackets, b.Forwarded, b.Packets, errA.String(), errB.String())
 		}
+		if _, err := os.Stat(filepath.Join(work, "seen-b.mined")); err != nil { // a used stamp stays used across a reorg
+			t.Fatal(err)
+		}
 		if bad := b.Duplicates + b.DoubleUse + b.Stale + b.Refused + b.Unopened + b.NotAllowed + b.SyncFailed; bad != 0 {
 			t.Fatalf("round %d: the receiver refused something: %+v", round, b)
 		}

@@ -1,14 +1,15 @@
-// Package stampslog keeps a record of stamps used (postage.Log) from
-// growing for the life of a gateway: it drops the records of stamps on
+// Package stampslog is a gateway's record of stamps used (Record), kept from
+// growing for the life of the gateway: it drops the records of stamps on
 // sheets older than the age limit, at start and then on a period.
 //
 // A stamp on a sheet mined more than age blocks below the lowest tip (Low)
 // is refused for its age, so its record is no longer needed; the record's
 // floor (postage.Log.Prune) refuses it should a later tip be lower, and the
-// floor never falls. Prune takes
-// the log's own lock, so it is safe beside the verifier's Add and the
-// door's Sync, and the file lock taken by postage.OpenLog keeps a second
-// process off the file.
+// floor never falls. A sheet that a reorg puts in a later block is young
+// again, and Record refuses it all the same (Record.Add). Prune takes the
+// record's own lock, so it is safe beside the verifier's Add and the door's
+// Sync, and the file lock taken by postage.OpenLog keeps a second process
+// off the file.
 package stampslog
 
 import (
@@ -20,7 +21,7 @@ import (
 // DefaultEvery is how often a running gateway prunes its record.
 const DefaultEvery = 10 * time.Minute
 
-// Log is the part of postage.Log the pruner uses.
+// Log is the part of a record the pruner uses.
 type Log interface {
 	Prune(height uint32) (int, error)
 }

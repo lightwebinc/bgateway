@@ -388,12 +388,12 @@ func serveStation(ctx context.Context, c *config, check bool, stats time.Duratio
 	}
 	// Two records of stamps used: the hop links' (the neighbors' hop
 	// carriers) and the origins' (the carriers inside), each its own.
-	hopSeen, err := postage.OpenLog(filepath.Join(s.State, "stamps-used.log"))
+	hopSeen, err := openRecord(stderr, "transit", filepath.Join(s.State, "stamps-used.log"))
 	if err != nil {
 		return err
 	}
 	defer func() { _ = hopSeen.Close() }()
-	originSeen, err := postage.OpenLog(filepath.Join(s.State, "origin-stamps-used.log"))
+	originSeen, err := openRecord(stderr, "transit", filepath.Join(s.State, "origin-stamps-used.log"))
 	if err != nil {
 		return err
 	}
@@ -401,7 +401,7 @@ func serveStation(ctx context.Context, c *config, check bool, stats time.Duratio
 	// Both records' prunes are counted in the station's line
 	// (stamps_pruned, stamps_prune_errors); only a failure is said.
 	var pruned, pruneErrs atomic.Uint64
-	for _, l := range []*postage.Log{hopSeen, originSeen} {
+	for _, l := range []*stampslog.Record{hopSeen, originSeen} {
 		n, err := forget(ctx, l, tracker, maxAge(c))
 		if err != nil {
 			return fmt.Errorf("the record of stamps used: %w", err)

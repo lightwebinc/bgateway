@@ -380,7 +380,7 @@ type Counters struct {
 	OutRouteEnded   atomic.Uint64 // queued for a gateway that a new table no longer routes them to
 	OutNoOffer      atomic.Uint64 // the link went down under a batch
 	OutSendErrors   atomic.Uint64 // a batch was not sent
-	TopicWriteErrs  atomic.Uint64 // a batch was not written to a carrier of the topic: its queue was full, or it waited unacknowledged past the bound
+	TopicWriteErrs  atomic.Uint64 // a batch was let go before it was written to a carrier of the topic: its queue was full, or it waited past the bound
 	TopicResent     atomic.Uint64 // batches written again to a carrier of the topic on a new connection: the last one ended before the peer acknowledged them
 	TopicRelinks    atomic.Uint64 // connections to a carrier of the topic opened again after one failed
 
@@ -534,17 +534,39 @@ type outlet struct {
 	wrap bool // write a delivery record, not a submission record
 	mss  int  // the TCP segment size, 0 for none (Config.MSS)
 	q    chan []byte
-	// bytes is what o.q and the outlet's held records hold together,
-	// bounded by outletMaxBytes.
+	// mu guards held, bytes and the marks of a held record.
+	mu sync.Mutex
+	// held are the records the loop took from q and keeps until they are
+	// acknowledged, oldest first.
+	held []*pending
+	// bytes is what q and held hold together, bounded by outletMaxBytes.
 	bytes atomic.Int64
 }
 
-// offer queues b on o. Past outletMaxBytes the oldest queued records are
-// dropped to make room (the outlet's loop drops the oldest it holds); a
-// queue full of records refuses b. It returns the records dropped and
-// whether b was queued.
+// pending is a record an outlet's loop holds: end is the stream offset
+// after it on the connection that runs, 0 when it is still to be written
+// there.
+type pending struct {
+	b   []byte
+	end uint64
+	// writing is set while the loop writes it; gone once it is held no more.
+	writing, gone bool
+}
+
+// offer queues b on o. Past outletMaxBytes the oldest records are let go to
+// make room, those held first; a queue full of records refuses b, and so
+// does the bound when b alone is over it. It returns how many records were
+// lost to make room (one already written is not) and whether b was queued.
 func (o *outlet) offer(b []byte) (dropped int, ok bool) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
 	for o.bytes.Load()+int64(len(b)) > outletMaxBytes {
+		if len(o.held) > 0 {
+			if o.releaseLocked() {
+				dropped++
+			}
+			continue
+		}
 		select {
 		case old := <-o.q:
 			o.bytes.Add(-int64(len(old)))
@@ -552,16 +574,84 @@ func (o *outlet) offer(b []byte) (dropped int, ok bool) {
 			continue
 		default:
 		}
-		break // nothing queued: the loop drops from what it holds
-	}
-	o.bytes.Add(int64(len(b)))
-	select {
-	case o.q <- b:
-		return dropped, true
-	default:
-		o.bytes.Add(-int64(len(b)))
 		return dropped, false
 	}
+	select {
+	case o.q <- b:
+		o.bytes.Add(int64(len(b)))
+		return dropped, true
+	default:
+		return dropped, false
+	}
+}
+
+// releaseLocked lets the oldest held record go, and reports whether that
+// loses it: it was not written to the connection that runs. The caller
+// holds mu.
+func (o *outlet) releaseLocked() (lost bool) {
+	p := o.held[0]
+	o.held[0], o.held = nil, o.held[1:]
+	o.bytes.Add(-int64(len(p.b)))
+	p.gone = true
+	return p.end == 0 && !p.writing
+}
+
+// hold keeps b, which the loop took from q, letting the oldest go past
+// limit records. It returns how many of those were lost.
+func (o *outlet) hold(b []byte, limit int) (p *pending, lost int) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	for len(o.held) > 0 && len(o.held) >= limit {
+		if o.releaseLocked() {
+			lost++
+		}
+	}
+	p = &pending{b: b}
+	o.held = append(o.held, p)
+	return p, lost
+}
+
+// next is the oldest held record not written to the connection that runs.
+func (o *outlet) next() *pending {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	for _, p := range o.held {
+		if p.end == 0 {
+			return p
+		}
+	}
+	return nil
+}
+
+// begin marks p as being written, and reports whether it still is to be: a
+// record let go before that is lost and counted, and is not written.
+func (o *outlet) begin(p *pending) bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	p.writing = !p.gone
+	return p.writing
+}
+
+// trim lets go of the held records written up to acked (all of the written
+// ones with known unset) and returns how many are left.
+func (o *outlet) trim(acked uint64, known bool) int {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	for len(o.held) > 0 && o.held[0].end > 0 && (!known || o.held[0].end <= acked) {
+		o.releaseLocked()
+	}
+	return len(o.held)
+}
+
+// unwrite marks every held record as still to be written, on the next
+// connection, and returns how many there are.
+func (o *outlet) unwrite() int {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	for _, p := range o.held {
+		p.end = 0
+	}
+	return len(o.held)
 }
 
 // Network is one network at a gateway.
@@ -1334,6 +1424,9 @@ func (n *Network) Run(ctx context.Context) error {
 	if n.pub != nil || n.chk != nil {
 		start(func() { n.sealLoop(ctx) })
 	}
+	if n.chk != nil {
+		start(func() { n.sheetsLoop(ctx) })
+	}
 	start(func() { n.egress(ctx) })
 	if n.hops != nil {
 		n.vmu.Lock()
@@ -1365,7 +1458,7 @@ func (n *Network) Run(ctx context.Context) error {
 		wg.Wait()
 		n.unroute()
 		if n.chk != nil {
-			_ = n.chk.Sync()
+			_ = n.chk.Sync() // as in keep
 		}
 	}()
 	select {
@@ -1420,6 +1513,24 @@ func (n *Network) routes(ctx context.Context) {
 	}
 }
 
+// recheckEvery is fabric.RecheckEvery; a test makes it shorter.
+var recheckEvery = fabric.RecheckEvery
+
+// sheetsLoop asks the headers again about the topic's sheets held near the
+// tip, and drops one whose block left the chain.
+func (n *Network) sheetsLoop(ctx context.Context) {
+	t := time.NewTicker(recheckEvery)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			_, _ = n.chk.Recheck(ctx) // counted by the checker
+		}
+	}
+}
+
 // keep is the housekeeping: routes that have ended leave the table, the
 // record of stamps used by the topic's batches is made durable, and the end
 // of the static file is said ahead of time and then ends the gateway.
@@ -1445,6 +1556,8 @@ func (n *Network) keep(ctx context.Context) {
 			n.routes(ctx)
 		case <-flush.C:
 			if n.chk != nil {
+				// A record that failed says so itself, once, and
+				// refuses every stamp from then on (stampslog.Record).
 				_ = n.chk.Sync()
 			}
 		case <-expiry.C:
@@ -2326,21 +2439,13 @@ func (n *Network) topicLoop(ctx context.Context) {
 	})
 }
 
-// pending is a record written to an outlet's connection and not known to
-// be acknowledged: end is the stream offset after it, 0 when it is still
-// to be written on the connection that runs.
-type pending struct {
-	b   []byte
-	end uint64
-}
-
 // Variables for the tests: the least and most wait between two tries to
 // connect to a carrier, and how the bytes a connection's peer
 // acknowledged are read.
 var (
 	// outletMaxBytes bounds the bytes an outlet's queue and its held
-	// records keep together; past it the oldest held are dropped and new
-	// ones refused (topic_write_errs).
+	// records keep together; past it the oldest are let go, and those not
+	// written counted (topic_write_errs).
 	outletMaxBytes = int64(64 << 20)
 	outletRetry    = 100 * time.Millisecond
 	outletRetryMax = time.Second
@@ -2363,12 +2468,12 @@ var (
 // writes) checks each batch's stamp single-use and counts it
 // topic_refused_duplicate, and what plane.submit takes reaches gateways
 // through that same check. At most the queue's bound of records, and
-// outletMaxBytes of bytes, are held; past either the oldest are dropped
-// (topic_write_errs). Where acknowledgment cannot be read a record is held
-// only until it is written.
+// outletMaxBytes of bytes, are held; past either the oldest are let go. One
+// not written yet is lost and counted (topic_write_errs); one written is
+// not, and is only not written again should its connection fail. Where
+// acknowledgment cannot be read a record is held only until it is written.
 func (n *Network) outletLoop(ctx context.Context, o *outlet) {
 	var conn net.Conn
-	var held []pending
 	var wrote uint64
 	var last time.Time
 	wait := time.Duration(0)
@@ -2380,15 +2485,9 @@ func (n *Network) outletLoop(ctx context.Context, o *outlet) {
 			return
 		}
 		acked, ok := ackedOf(conn)
-		k := 0
-		for k < len(held) && held[k].end > 0 && (!ok || held[k].end <= acked) {
-			o.bytes.Add(-int64(len(held[k].b)))
-			k++
-		}
-		held = held[k:]
 		// All acknowledged: the path is heard well, so its RTO now is the
 		// one the kernel's watch follows.
-		if len(held) == 0 {
+		if o.trim(acked, ok) == 0 {
 			if r, ok := rtoOf(conn); ok {
 				if w := linksock.WatchFor(r); w != watch {
 					linksock.Retime(conn, w)
@@ -2404,37 +2503,54 @@ func (n *Network) outletLoop(ctx context.Context, o *outlet) {
 		trim()
 		_ = conn.Close() // gracefully: what the peer took stays taken
 		conn = nil
-		for i := range held {
-			held[i].end = 0
-		}
-		wait, failed = outletRetry, len(held) > 0
+		wait, failed = outletRetry, o.unwrite() > 0
 	}
 	write := func(p *pending) bool {
+		if !o.begin(p) {
+			return true // let go since the loop took it, and counted then
+		}
 		_ = conn.SetWriteDeadline(time.Now().Add(recordTimeout))
-		if _, err := conn.Write(p.b); err != nil {
+		_, err := conn.Write(p.b)
+		o.mu.Lock()
+		p.writing = false
+		lost := err != nil && p.gone // let go while it was written, and it was not
+		if err == nil {
+			wrote += uint64(len(p.b))
+			p.end, last = wrote, time.Now()
+		}
+		o.mu.Unlock()
+		if lost {
+			n.Counters.TopicWriteErrs.Add(1)
+		}
+		if err != nil {
 			drop()
 			return false
 		}
-		wrote += uint64(len(p.b))
-		p.end, last = wrote, time.Now()
 		return true
+	}
+	take := func(b []byte) *pending {
+		p, lost := o.hold(b, limit)
+		n.Counters.TopicWriteErrs.Add(uint64(lost)) //nolint:gosec // a count
+		return p
 	}
 	defer func() {
 		if conn != nil {
 			_ = conn.Close()
 		}
-		for _, p := range held {
-			o.bytes.Add(-int64(len(p.b)))
+		o.mu.Lock()
+		defer o.mu.Unlock()
+		for len(o.held) > 0 {
+			o.releaseLocked()
 		}
 	}()
 	for ctx.Err() == nil {
-		if conn == nil && len(held) == 0 {
+		if conn == nil && o.next() == nil {
 			// Nothing to write: connect when there is.
 			select {
 			case <-ctx.Done():
 				return
 			case b := <-o.q:
-				held = append(held, pending{b: b})
+				take(b)
 			}
 		}
 		if conn == nil {
@@ -2458,12 +2574,8 @@ func (n *Network) outletLoop(ctx context.Context, o *outlet) {
 			resend := failed
 			conn, wrote, last, wait, failed = c, 0, time.Now(), 0, false
 			again := true
-			for i := range held {
-				if !write(&held[i]) {
-					again = false
-					break
-				}
-				if resend {
+			for p := o.next(); p != nil && again; p = o.next() {
+				if again = write(p); again && resend && p.end > 0 {
 					n.Counters.TopicResent.Add(1)
 				}
 			}
@@ -2487,13 +2599,7 @@ func (n *Network) outletLoop(ctx context.Context, o *outlet) {
 			continue
 		case b := <-o.q:
 			idle.Stop()
-			for len(held) > 0 && (len(held) >= limit || o.bytes.Load() > outletMaxBytes) {
-				o.bytes.Add(-int64(len(held[0].b)))
-				held = held[1:]
-				n.Counters.TopicWriteErrs.Add(1)
-			}
-			held = append(held, pending{b: b})
-			write(&held[len(held)-1])
+			write(take(b))
 		}
 	}
 }

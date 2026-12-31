@@ -121,7 +121,7 @@ func TestSheet(t *testing.T) {
 		var id, pid [33]byte
 		copy(id[:], h.Signer().Identity.Compressed())
 		copy(pid[:], peer.Signer().Identity.Compressed())
-		src := h.Stamps()
+		src := stampsOf(t, h)
 		srcs = append(srcs, src)
 		g, err := link.New(link.Config{
 			Wallet: h.Wallet(), Originator: "bgateway", Identity: id, Peer: pid, Network: network,
@@ -189,7 +189,7 @@ func TestSheet(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer again.Close()
-	st := again.Stamps()
+	st := stampsOf(t, again)
 	if left := st.Left(); left != 0 {
 		t.Fatalf("%d stamps left for the second run, want 0", left)
 	}
@@ -197,6 +197,16 @@ func TestSheet(t *testing.T) {
 		t.Fatalf("a spent sheet: %v", err)
 	}
 	_ = recB
+}
+
+// stampsOf is h's stamps, settled before the test's directories are removed:
+// a reservation written ahead runs on its own, and a removal that meets it
+// half written fails.
+func stampsOf(t *testing.T, h *Home) *Stamps {
+	t.Helper()
+	s := h.Stamps()
+	t.Cleanup(s.Settle)
+	return s
 }
 
 // sheetHome is a home holding version 2 sheets of the given sizes, oldest
@@ -222,7 +232,7 @@ func TestStampsHoldOneSheet(t *testing.T) {
 	h, _ := sheetHome(t, 20, 20, 20, 20, 20)
 	defer h.Close()
 	ctx := context.Background()
-	s := h.Stamps()
+	s := stampsOf(t, h)
 	used := map[postage.Outpoint]bool{}
 	var sheet string
 	for i := range 100 {
@@ -259,7 +269,7 @@ func TestStampsAhead(t *testing.T) {
 	h, dir := sheetHome(t, 600)
 	defer h.Close()
 	ctx := context.Background()
-	s := h.Stamps()
+	s := stampsOf(t, h)
 	onDisk := func() int {
 		raw, err := os.ReadFile(filepath.Join(dir, stampFile))
 		if err != nil {
@@ -312,7 +322,7 @@ func TestStampsCrashBound(t *testing.T) {
 	ctx := context.Background()
 	for _, taken := range []int{1, DefaultReserve - 1, DefaultReserve, DefaultReserve + 1, 2 * DefaultReserve, 100} {
 		h, dir := sheetHome(t, 600)
-		s := h.Stamps()
+		s := stampsOf(t, h)
 		top := -1
 		for range taken {
 			st, err := s.Next(ctx)
@@ -330,7 +340,7 @@ func TestStampsCrashBound(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		s2 := h2.Stamps()
+		s2 := stampsOf(t, h2)
 		lost := 600 - taken - s2.Left()
 		st, err := s2.Next(ctx)
 		if err != nil {
@@ -352,7 +362,7 @@ func TestStampsSaveFails(t *testing.T) {
 	}
 	h, dir := sheetHome(t, 200)
 	ctx := context.Background()
-	s := h.Stamps()
+	s := stampsOf(t, h)
 	for i := range 16 {
 		st, err := s.Next(ctx)
 		if err != nil || st.Vout != uint32(i) {
@@ -400,13 +410,8 @@ func TestStampsSaveFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer h2.Close()
-	s2 := h2.Stamps()
+	s2 := stampsOf(t, h2)
 	st, err := s2.Next(ctx)
-	// The reservation written ahead runs on its own; let it finish before
-	// the home is removed, or the removal races a file being written.
-	s2.mu.Lock()
-	s2.waitLocked()
-	s2.mu.Unlock()
 	if err != nil || st.Vout != 2*DefaultReserve {
 		t.Fatalf("next run: output %d, %v; want %d, never handed out", st.Vout, err, 2*DefaultReserve)
 	}
@@ -427,7 +432,7 @@ func TestStampsReleaseSinceVersion(t *testing.T) {
 		t.Fatal("a sheet over the bound was accepted")
 	}
 
-	s := h.Stamps()
+	s := stampsOf(t, h)
 	for range 3 {
 		if _, err := s.Next(ctx); err != nil {
 			t.Fatal(err)
@@ -448,7 +453,7 @@ func TestStampsReleaseSinceVersion(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer h2.Close()
-	s2 := h2.Stamps()
+	s2 := stampsOf(t, h2)
 	if s2.Left() != 37 {
 		t.Fatalf("after release: %d left, want 37", s2.Left())
 	}
@@ -602,7 +607,7 @@ func TestStampFile(t *testing.T) {
 	h, dir := sheetHome(t, 200)
 	ctx := context.Background()
 	state := filepath.Join(dir, stateFile)
-	s := h.Stamps()
+	s := stampsOf(t, h)
 	if _, err := s.Next(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -645,7 +650,7 @@ func TestStampFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s2 := h2.Stamps()
+	s2 := stampsOf(t, h2)
 	if st, err := s2.Next(ctx); err != nil || st.Vout != 3*r {
 		t.Fatalf("next run: output %d, %v; want %d", st.Vout, err, 3*r)
 	}
@@ -662,7 +667,7 @@ func TestStampFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s3 := h3.Stamps()
+	s3 := stampsOf(t, h3)
 	if st, err := s3.Next(ctx); err != nil || st.Vout != 3*r+1 {
 		t.Fatalf("after a release: output %d, %v; want %d", st.Vout, err, 3*r+1)
 	}
@@ -695,7 +700,7 @@ func TestStampsSettleRefuses(t *testing.T) {
 	h, _ := sheetHome(t, 600)
 	defer h.Close()
 	ctx := context.Background()
-	s := h.Stamps()
+	s := stampsOf(t, h)
 	if _, err := s.Next(ctx); err != nil {
 		t.Fatalf("Next before Settle: %v", err)
 	}

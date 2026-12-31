@@ -324,6 +324,8 @@ func (n *Node) serve(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case path == "/rpc" && r.Method == http.MethodPost:
 		n.serveRPC(w, r)
+	case path == "/arc/policy" && r.Method == http.MethodGet:
+		writeJSON(w, map[string]any{"policy": map[string]any{}})
 	case path == "/arc/tx" && r.Method == http.MethodPost:
 		body, _ := io.ReadAll(io.LimitReader(r.Body, 16<<20))
 		tx, err := transaction.NewTransactionFromBytes(body)

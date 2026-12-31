@@ -147,8 +147,13 @@ every refusal is a reason with its own counter
 5. **The sheet**: held already, or it came with the object and is checked
    once (its Merkle path against the router's headers, one confirmation,
    a face value of at least 1 satoshi a stamp) and then held
-   (`bad_sheet`). A sheet neither held nor carried is a miss
-   (`sheet_miss`): the router parks the batch (below).
+   (`bad_sheet`). When it is not held, the publisher's claim is proven
+   first, with or without the sheet: its two signatures on the carrier are
+   checked against the stamp the record names (bcommon `postage`, claim
+   check; the script engine judges the spend). One that fails is refused
+   as `claim`, and nothing is kept for it. A sheet neither held nor
+   carried is then a miss (`sheet_miss`): the router parks the batch
+   (below).
 6. **The stamp**, by bcommon's postage verifier: the carrier cannot be
    mined, the record and stamp keys derive from the publisher, and the
    script engine judges the spend of the stamp. The stamp is then looked
@@ -161,9 +166,27 @@ every refusal is a reason with its own counter
 A panic anywhere in the intake is recovered and counted (`panic`); the
 parse guards come first.
 
-The checker holds at most 4,096 sheets, the oldest going first. A sheet
-that was refused is remembered for a moment, so copies of an object with a
-bad sheet do not each cost a sheet check.
+The checker holds at most 4,096 sheets and 128 MiB of them, each in the
+name of the publisher whose proven batch it came with or was fetched for.
+One publisher holds at most a quarter of each bound, its own oldest going
+first; past the whole bound the oldest sheet of the publisher that holds
+the most goes. A batch whose stamp was used here already, or whose key is
+not held, has the sheet it brings held only where there is room: old
+batches shown again do not push the current sheets out. A sheet that was refused is remembered for a moment, so
+copies of an object with a bad sheet do not each cost a sheet check. The
+memory is of the sheet with its Merkle path, so a false path shown first
+does not keep the true one out. In `bgw-site` the headers are asked again
+once a minute about the sheets held within 100 blocks of the tip, and a
+sheet whose block left the chain is dropped. A source that does not answer,
+or whose tip is below the sheet, gives no verdict, and the sheet stays. This
+needs a header source that follows the chain (`header_source`). The router,
+and a gateway on a headers file, read the file once: there a reorg takes
+effect at a restart with a new one.
+
+With `-stamps-log` the router writes the sheets it holds to a file beside
+that record, and holds them again at its next start after the full check
+of each. The file is not trusted: whoever can write it can only choose
+which genuine sheets are held at the start.
 
 **The record of stamps used** (`-stamps-log`) is what makes a batch count
 once. It is a file one router holds at a time, written through every
@@ -172,6 +195,36 @@ the last one, and those batches could be taken once more after the
 restart, which IP allows. With `-in` and no `-stamps-log` it lives in
 memory. Stamps on sheets older than `-stamps-max-age` are refused and
 their records pruned, so the file stays bounded.
+
+A record is pruned by its sheet's height, and a reorg can put the sheet in
+a later block, where it is young again. So the router keeps, in a small file
+beside the record (`FILE.mined`), the height each sheet had when a stamp of
+it was first used. Once the prune has passed that height the whole sheet is
+refused as `stale`, wherever it now lies; a sheet of which nothing was used
+is judged by its own height alone. A sheet mined again more than
+`-stamps-max-age` blocks above its first height therefore has all its unused
+stamps refused as soon as the tip is there. `bgw-link` and `bgw-site` keep
+their records the same way.
+
+A reorg could still get a used stamp taken again in these cases, each only
+once the stamp's record is pruned:
+
+- the sheet was in no block for so long that its height is gone too: heights
+  are kept for 4,320 blocks, about 30 days, after the prune has passed them;
+- `FILE.mined` was lost: the heights of sheets still in the record are made
+  again from it, those of sheets already pruned are not;
+- the stamp was pruned before `FILE.mined` was first kept (v0.2.0 and
+  earlier), or it was used and pruned while such an older version ran after a
+  downgrade.
+
+At a start that finds a pruned record and no `FILE.mined`, as at the first
+start after an upgrade, the command says so on stderr.
+
+When either file cannot be written, the gateway takes no more batches until
+it is restarted (`unavailable`), and says so once on stderr: a stamp taken
+on a record that is not kept could be used again. A prune that cannot write
+the shorter file is no such failure: the record stays whole and in use, and
+the next prune tries again.
 
 The ECDSA backend is go-sdk's default, the decred verifier (`-backend
 decred`), or the BSV node's native secp256k1 through GoBDK (`-backend bdk`,
@@ -186,19 +239,19 @@ arrive before the one that carries the sheet. The park (`internal/park`)
 holds it until the sheet arrives, inside a later batch or from a fetch,
 for at most `-park-max-age` (default 2 s, sized from the measured repair
 tail; [measurements.md](measurements.md) section 11.2). It is bounded by
-entries, bytes, per claimed publisher and per sheet; a batch a bound
-evicts is refused as `park_full`, and one whose sheet never came is
+entries, bytes, per publisher and per sheet; a batch a bound
+evicts is refused as `park_full` (at the bound of one sheet, the oldest
+batch of the publisher with the most batches waiting for it), and one whose sheet never came is
 refused as `sheet_miss`.
 
-When a batch parks, its publisher is only claimed: the sheet that would
-prove it is what is missing. A claim gets its own share of the park when
-the policy lists the publisher or a batch of the publisher's passed here;
-every other claim shares a quarter of the park and evicts only other such
-claims, so a flood of records under random claims cannot evict a listed
-publisher's parked batches. A record forged under a listed publisher's key
-does park under that publisher's share until the sheet is held; carrying
-sheets in band (`bgw-pub -tree-every`) is the remedy where forged input is
-possible.
+A batch parks only once its publisher's claim is proven, which needs no
+sheet (step 5 above), so a record forged under a publisher's key takes no
+room and starts no fetch. The same carrier parks once at a time: a copy
+that arrives while it waits is a `duplicate`. A publisher gets its own
+share of the park when the policy lists it or a batch of its passed here.
+All others share a quarter of the park and evict only each other's
+batches: a key costs nothing to make, so a proven claim alone earns no
+share under a policy that admits any publisher.
 
 A parked batch is checked again, in full, when its sheet arrives. A batch
 that arrives while others wait for its sheet is not held behind them, so
@@ -212,10 +265,13 @@ batches wait: `GET <-tree-fetch-url>/tree/<txid>`, which returns the sheet
 as Atomic BEEF (the form `bgw-pub -tree-listen` serves). Every fetch is
 bounded: the response by `-limit`, the time by `-tree-fetch-timeout`, one
 request in flight per txid, a negative cache for misses, a rate per listed
-publisher, one shared rate for every other claim, and a global rate. At
-most 8 sheets are fetched at once; a fetch that fails for a reason other
-than a definite miss is retried after a backoff that doubles, up to
-`-tree-fetch-attempts` (default 3). The source is not trusted: a fetched
+publisher, one shared rate for every other publisher, and a global rate. At
+most 8 sheets are fetched at once, 2 of them for publishers the policy does
+not list, and the others wait their turn, listed publishers' first. A fetch
+that fails for a reason other than a definite miss gives its slot back and
+is retried after a backoff that doubles, up to `-tree-fetch-attempts`
+(default 3). A listed publisher whose batch waits for a sheet pays for its
+fetch, even when a stranger named the sheet first. The source is not trusted: a fetched
 sheet gets the full sheet check before it is held.
 
 ## Policy B
@@ -432,7 +488,7 @@ grant ([site.md](site.md#transit)).
 
 ## What comes from bcommon
 
-bgateway builds on bcommon v0.69.0 (`github.com/lightwebinc/bcommon`, the
+bgateway builds on bcommon v0.70.0 (`github.com/lightwebinc/bcommon`, the
 overlay applications' common library) for what the two share:
 
 | From bcommon | Used for |
@@ -460,7 +516,7 @@ BEEF guard a fetched sheet is walked with before go-sdk parses it
 (`internal/treesource`), and the whole-header reads and the headers
 export, because a certificate binds the whole header byte for byte.
 
-go-sdk is pinned at exactly v1.7.11, the version bcommon v0.69.0 requires.
+go-sdk is pinned at exactly v1.7.11, the version bcommon v0.70.0 requires.
 
 ## Package map
 

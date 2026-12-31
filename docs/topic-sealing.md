@@ -391,7 +391,7 @@ The checker's order for a batch on the topic, with the new steps in bold:
 | **5** | suite 0: clear traffic is allowed here by owner and operator. Suite 2: go on. Any other suite | `topic_closed`; `sealed` | untouched |
 | **6** | suite 2: a key is held for (publisher, key reference). One map lookup on 53 bytes | `no_key` | untouched |
 | 7 | suite 0: the body is packets | `bad_body` | untouched |
-| 8 | the sheet is held or came along and checks | `sheet_miss`, `bad_sheet`, `stale` | untouched |
+| 8 | the sheet is held. If it is not: the publisher's signatures on the batch, which need no sheet, and then the sheet that came along | `claim`; `sheet_miss`, `bad_sheet`, `stale` | untouched |
 | 9 | postage: signature, stamp, one use | `duplicate`, `double_use`, `stale`, `refused` | recorded |
 | **10** | suite 2: the body opens under the key found at step 6 | `unopened` | used |
 | **11** | suite 2: the opened body is packets | `bad_body` | used |
@@ -406,8 +406,8 @@ so `no_key` comes before the stamp and leaves it unused.
 
 | Case | Outcome |
 |---|---|
-| A batch whose key is not held | `no_key`. No signature is checked and the stamp is not recorded. If the key arrives while the batch is shown again, it is delivered then, once |
-| A batch whose key is not held and that carries its sender's sheet | `no_key` all the same, and the sheet is taken: checked on its own Merkle proof, once, and held. Nothing about a bad sheet is counted against the batch. See "The sheet and the handover" in section 9 |
+| A batch whose key is not held | `no_key`. No signature is checked (unless it brings a sheet not held, next row) and the stamp is not recorded. If the key arrives while the batch is shown again, it is delivered then, once |
+| A batch whose key is not held and that carries its sender's sheet | `no_key` all the same, and the sheet is taken: once the signatures show that the batch is its sender's, the sheet is checked on its own Merkle proof, once, and held where there is room without dropping another. Nothing about a bad sheet is counted against the batch. See "The sheet and the handover" in section 9 |
 | A sealed batch shown again after it was delivered | `duplicate` at step 9 |
 | The exception to "once" | the one every batch has: a stamp reaches the disk within 100 ms (A34). A gateway that crashes inside that time has no record of the stamp when it starts again. If the same batch is shown again after its key was handed again, and before the key ends, it is delivered once more |
 | A sealed batch shown again after `unopened` | `duplicate`: its stamp was used |
@@ -433,7 +433,7 @@ so `no_key` comes before the stamp and leaves it unused.
 | This gateway has nowhere to write a topic batch (no `plane.submit` and no `plane.copies`) | it sends nothing to the topic, so it starts no run and hands nothing. It still takes handovers and opens what the others send |
 | A network with no carry name (`plane.topic` unset and a name over 64 bytes) | does not use its topic: no checker, no run, and it hands nothing. A handover a peer sends it is not taken: it has nothing to open and nothing that would destroy a key on schedule. The link counts it (`link_skipped`) |
 | A network whose topic is not a provable name, whole (`tm_pt_<sheet txid>_<n>`) | does not use its topic at `bgw-site`, whatever the plane says: the start says so, and a configuration that asks for the topic there is refused |
-| The sheet and the handover | at a fresh start the batch that carries a sender's sheet can reach a member before the handover does. The receiver takes the sheet from a `no_key` batch, so the batches after the handover do not wait up to `sheet_every` batches for the next sheet. This was chosen over sending the sheet again after each handover: the sender cannot know when a handover was taken, so that rule still loses the race it is meant to win. It adds no work a stranger could cause: the sheet check already ran before the signature for every batch that passes the grant check, clear or sealed with a key held, it runs once a sheet, and a sheet refused is remembered and not checked again for a while |
+| The sheet and the handover | at a fresh start the batch that carries a sender's sheet can reach a member before the handover does. The receiver takes the sheet from a `no_key` batch, so the batches after the handover do not wait up to `sheet_every` batches for the next sheet. This was chosen over sending the sheet again after each handover: the sender cannot know when a handover was taken, so that rule still loses the race it is meant to win. It adds no work a stranger could cause: a sheet not held is checked only after the batch's signatures are, clear or sealed, it runs once a sheet, and a sheet refused is remembered and not checked again for a while |
 | A handover that cannot be signed or written | is counted (`handover_errors`), and that peer is not tried again for one probe interval (30 s where the link has none): the same wait a failed offer has. A stream that is not proven, or has no offer of the peer's to seal to, costs nothing and is asked again at the next turn |
 | Proof and the stream | the link checks that the stream is proven under the lock that reads the stream it seals for, so a stream that replaced a proven one is never handed on the old one's proof |
 | Copies of secrets in memory | a member's key holds the cipher and the SHA-256 of `K`, which is all that telling two keys apart needs. A sender's `H` is copied once for a handover, into bytes that are cleared when the turn ends. The cipher's own copy of `K` cannot be cleared in Go and is left to the collector |

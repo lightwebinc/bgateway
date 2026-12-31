@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/netip"
+	"strings"
 	"testing"
 	"time"
 
@@ -236,4 +237,29 @@ func TestSwapDropsQueuedForEndedRoute(t *testing.T) {
 	before := b.n.Counters.InDelivered.Load()
 	a.n.Out(udp("2001:db8:a::10", "2001:db8:b::10", 1, 100))
 	wait(t, "a packet for the route that stayed", func() bool { return b.n.Counters.InDelivered.Load() == before+1 })
+}
+
+// TestRunRechecksSheets: a network that runs drops a sheet of the topic
+// whose block has left the chain.
+func TestRunRechecksSheets(t *testing.T) {
+	was := recheckEvery
+	t.Cleanup(func() { recheckEvery = was })
+	recheckEvery = 5 * time.Millisecond
+	const topic = "tm_site_recheck"
+	w := &world{t: t, tr: &goldentest.Tracker{Roots: map[uint32]string{}, Tip: 1000}, height: 940}
+	net := objfmt.TopicID(topic)
+	a := w.gateway(0x7e, topic)
+	a.n = w.network(a, &grants.Table{Network: net, Sequence: 1, Issued: 1, Expiry: 1 << 40,
+		Grants: []grants.Grant{grantOf(net, a, "2001:db8:a::/48")}, Routes: []grants.Route{routeOf(net, a, "a", "2001:db8:a::/64")}}, true)
+	proof, err := a.st.sheet.AtomicBEEF(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, rf := a.n.chk.AddSheet(context.Background(), proof)
+	if rf != nil {
+		t.Fatal(rf)
+	}
+	w.tr.Roots[a.st.sheet.MerklePath.BlockHeight] = strings.Repeat("ee", 32) // before it runs
+	w.run(a)
+	wait(t, "the sheet to be dropped", func() bool { return !a.n.chk.Holds(id) && a.n.chk.Counters.Reorged.Load() == 1 })
 }

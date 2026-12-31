@@ -1270,10 +1270,19 @@ func openHeaders(ctx context.Context, c *config) (chain.Headers, func(context.Co
 	return s, s.Run, nil
 }
 
+// openRecord opens the record of stamps used at path for who. What the
+// record has to say goes to stderr: its loss of a file, and once, that it
+// failed and so takes no more batches.
+func openRecord(stderr io.Writer, who, path string) (*stampslog.Record, error) {
+	return stampslog.Open(path, func(m string) {
+		_, _ = fmt.Fprintf(stderr, "bgw-site: %s: %s: %s\n", who, filepath.Base(path), m)
+	})
+}
+
 // forget drops from the record of stamps used every stamp on a sheet older
 // than age blocks below the tip (stampslog.Forget). It is done at start, and
 // stampslog.Start repeats it while the network runs.
-func forget(ctx context.Context, l *postage.Log, headers stampslog.Headers, age uint32) (int, error) {
+func forget(ctx context.Context, l stampslog.Log, headers stampslog.Headers, age uint32) (int, error) {
 	return stampslog.Forget(ctx, l, headers, age)
 }
 
@@ -1426,7 +1435,7 @@ func forwarding() bool {
 // running is a network that is up.
 type running struct {
 	*ready
-	seen  *postage.Log
+	seen  *stampslog.Record
 	prune func() // stops the periodic prune of seen; nil when none
 	// pruned and pruneErrs count the records of stamps used dropped as
 	// older than max_age, and the prunes that failed.
@@ -1614,7 +1623,7 @@ func serve(ctx context.Context, path string, check bool, stats time.Duration, me
 					return fmt.Errorf("network %s: %w", n.Name, err)
 				}
 			}
-			if r.seen, err = postage.OpenLog(filepath.Join(n.State, "stamps-used.log")); err != nil {
+			if r.seen, err = openRecord(stderr, "network "+n.Name, filepath.Join(n.State, "stamps-used.log")); err != nil {
 				return fmt.Errorf("network %s: %w", n.Name, err)
 			}
 			if k, err := forget(ctx, r.seen, tracker, maxAge(c)); err != nil {

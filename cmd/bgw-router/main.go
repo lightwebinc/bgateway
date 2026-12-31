@@ -26,7 +26,8 @@
 //	-headers        file of lines the router trusts: "HEIGHT MERKLE_ROOT_HEX", or
 //	                "HEIGHT HEADER_HEX" (the whole 80-byte header, which a
 //	                certificate needs)
-//	-stamps-log     the file that records the stamps used; required with -listen
+//	-stamps-log     the file that records the stamps used; required with
+//	                -listen. The sheets held are kept in FILE.sheets beside it
 //	-stamps-sync    how often that record is written through
 //	-stamps-max-age how many blocks below the tip a stamp's sheet may lie;
 //	                older stamps are refused and their records pruned
@@ -101,6 +102,7 @@ import (
 	"github.com/lightwebinc/bgateway/internal/park"
 	"github.com/lightwebinc/bgateway/internal/policy"
 	"github.com/lightwebinc/bgateway/internal/stamp"
+	"github.com/lightwebinc/bgateway/internal/stampslog"
 	"github.com/lightwebinc/bgateway/internal/treesource"
 	"github.com/lightwebinc/bgateway/internal/version"
 )
@@ -129,6 +131,7 @@ type config struct {
 	stampsSync                                                 time.Duration
 	stampsMaxAge                                               uint
 	stampsPruneEvery                                           time.Duration // 0 = stampslog.DefaultEvery; no flag
+	sheetsEvery                                                time.Duration // 0 = DefaultSheetsEvery; no flag
 	certs                                                      certFiles
 	chain                                                      certFiles
 	allowOneChain                                              bool
@@ -213,7 +216,7 @@ func parseArgs(args []string, stderr io.Writer) (config, error) {
 	fs.DurationVar(&c.parkMaxAge, "park-max-age", park.DefaultMaxAge, fmt.Sprintf("how long a batch whose sheet is not held waits for it (a batch that carries it, or a fetch) before it is refused as sheet_miss; sized from the measured repair tail (0 = the default, at most %v)", capParkMaxAge))
 	fs.IntVar(&c.parkMax, "park-max", park.DefaultMaxEntries, fmt.Sprintf("batches parked at once; past it the oldest is refused as park_full (0 = the default, at most %d)", capMaxParked))
 	fs.Int64Var(&c.parkMaxBytes, "park-max-bytes", park.DefaultMaxBytes, fmt.Sprintf("bytes the parked batches may hold (0 = the default, at most %d)", capMaxParkedBytes))
-	fs.IntVar(&c.parkMaxPerPub, "park-max-per-publisher", park.DefaultMaxPerPublisher, "parked batches one claimed publisher may hold (at most -park-max; 0 = the default)")
+	fs.IntVar(&c.parkMaxPerPub, "park-max-per-publisher", park.DefaultMaxPerPublisher, "parked batches one publisher may hold (at most -park-max; 0 = the default)")
 	fs.IntVar(&c.parkMaxPerTree, "park-max-per-tree", park.DefaultMaxPerTree, "parked batches waiting for one sheet (at most -park-max; 0 = the default)")
 	fs.StringVar(&c.treeFetchURL, "tree-fetch-url", "", "on a miss, fetch the sheet with GET <url>/tree/<txid> (Atomic BEEF) while the batches wait; the sheet gets the full check before use (empty = no fetch)")
 	fs.DurationVar(&c.treeFetchTimeout, "tree-fetch-timeout", treesource.DefaultFetchTimeout, fmt.Sprintf("bound on one sheet fetch, response included (0 = the default, at most %v)", capParkMaxAge))
@@ -384,13 +387,14 @@ func build(c config, stderr io.Writer) (*Router, error) {
 // used.
 func openIntake(r *Router, c config, tracker chaintracker.ChainTracker, src treesource.TreeSource, known func([33]byte) bool, maxObj int) error {
 	var seen postage.Seen = &memSeen{m: map[postage.Outpoint][32]byte{}}
-	var lg *postage.Log
+	var lg *stampslog.Record
+	var sheets string
 	if c.stampsLog != "" {
 		var err error
-		if lg, err = postage.OpenLog(c.stampsLog); err != nil {
+		if lg, err = stampslog.Open(c.stampsLog, func(m string) { _, _ = fmt.Fprintln(os.Stderr, "bgw-router: -stamps-log: "+m) }); err != nil {
 			return fmt.Errorf("-stamps-log: %w", err)
 		}
-		seen = lg
+		seen, sheets = lg, c.stampsLog+sheetsFile
 	}
 	in, err := newIntake(r, intakeOptions{
 		Verifier: &postage.Verifier{Headers: tracker, MaxBytes: stamp.MaxProof,
@@ -402,6 +406,7 @@ func openIntake(r *Router, c config, tracker chaintracker.ChainTracker, src tree
 		},
 		FetchTimeout: c.treeFetchTimeout, Attempts: c.treeFetchAttempts, SyncEvery: c.stampsSync,
 		MaxAge: uint32(c.stampsMaxAge), PruneEvery: c.stampsPruneEvery, //nolint:gosec // bounded in parse
+		SheetsPath: sheets, SheetsEvery: c.sheetsEvery,
 	})
 	if err != nil {
 		if lg != nil {
@@ -527,7 +532,7 @@ func closeIntake(r *Router, c config) {
 	ctx, cancel := context.WithTimeout(context.Background(), c.treeFetchTimeout+time.Second)
 	defer cancel()
 	if err := r.in.close(ctx); err != nil {
-		fmt.Fprintln(os.Stderr, "bgw-router: record of stamps used:", err)
+		fmt.Fprintln(os.Stderr, "bgw-router: closing the record of stamps used:", err)
 	}
 }
 

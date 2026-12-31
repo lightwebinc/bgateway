@@ -388,7 +388,7 @@ func TestMintPendingThenProve(t *testing.T) {
 	if _, err := h.Mint(ctx, n, p); err == nil || !strings.Contains(err.Error(), "pending") {
 		t.Fatalf("mint while pending: %v", err)
 	}
-	if _, err := h.Stamps().Next(ctx); !errors.Is(err, ErrNoTree) {
+	if _, err := stampsOf(t, h).Next(ctx); !errors.Is(err, ErrNoTree) {
 		t.Fatalf("a pending sheet was handed out: %v", err)
 	}
 	f.Mine(1)
@@ -399,7 +399,7 @@ func TestMintPendingThenProve(t *testing.T) {
 	if ps := h.Pool(f.Tip()); ps.Outputs != 1 {
 		t.Fatalf("change not taken back: %+v", ps)
 	}
-	if st, err := h.Stamps().Next(ctx); err != nil || st.Sheet.TxID().String() != done[0].Txid {
+	if st, err := stampsOf(t, h).Next(ctx); err != nil || st.Sheet.TxID().String() != done[0].Txid {
 		t.Fatalf("the proven sheet's stamp: %v", err)
 	}
 }

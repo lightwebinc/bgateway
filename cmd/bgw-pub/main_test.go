@@ -200,6 +200,19 @@ func TestChainCommands(t *testing.T) {
 	if !strings.Contains(out, "\nsheet ") || !strings.Contains(out, " proven height ") || !strings.Contains(out, "reserved 0") {
 		t.Fatalf("status:\n%s", out)
 	}
+	// Ending a sheet that will never mine: its flags, and one that did mine.
+	for want, args := range map[string][]string{
+		"-forget needs a txid":            {"-forget", ""},
+		"-poll does not go with -forget":  {"-forget", strings.Repeat("ab", 32), "-poll", "1s"},
+		"-settle goes with -forget":       {"-settle", "arcade:" + f.ArcadeURL()},
+		"-settle must be":                 {"-forget", strings.Repeat("ab", 32), "-settle", "elsewhere"},
+		"no pending sheet":                {"-forget", strings.Repeat("AB", 32), "-settle", "arcade:" + f.ArcadeURL()},
+		"bgw-pub: no broadcaster asked: ": {"-forget", strings.Repeat("ab", 32)},
+	} {
+		if out := must(1, append([]string{"prove", "-home", home, "-asset", f.AssetURL()}, args...)...); !strings.Contains(out, want) {
+			t.Fatalf("prove %v: want %q in:\n%s", args, want, out)
+		}
+	}
 	// The station's one registration, and its certificates.
 	must(1, "cert", "-home", home) // none yet
 	out = must(0, "register", "-home", home, "-asset", f.AssetURL(), "-settle", "arcade:"+f.ArcadeURL(), "-prefix", "2001:db8:0:9::/64", "-modifiers", "3", "-poll", "10ms")
