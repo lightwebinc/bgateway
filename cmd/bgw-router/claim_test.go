@@ -18,10 +18,12 @@ import (
 
 	"github.com/bsv-blockchain/go-sdk/chainhash"
 	"github.com/bsv-blockchain/go-sdk/script"
+	"github.com/bsv-blockchain/go-sdk/transaction"
 
 	"github.com/lightwebinc/bgateway/internal/carrier"
 	"github.com/lightwebinc/bgateway/internal/fabric"
 	"github.com/lightwebinc/bgateway/internal/stamp"
+	"github.com/lightwebinc/bgateway/internal/treesource"
 )
 
 var plainPkt = udp6("[2001:db8:1::10]:4000", "[2001:db8:2::20]:5000", 64, "a batch")
@@ -473,4 +475,64 @@ func TestFetchedSheetTakesAnyWaitingClaim(t *testing.T) {
 	close(answer)
 	recv(1)
 	wait2(t, r, "bgw_router_accepted_total 1", "bgw_router_sheet_fetched_total 1", "bgw_router_sheets_held 1", "bgw_router_sheet_fetch_refused_total 0")
+}
+
+// stuck is a sheet source with no rate of its own: it holds every request
+// of a publisher other than listed until it ends.
+type stuck struct {
+	listed  [33]byte
+	proof   []byte
+	holding atomic.Int64
+	most    atomic.Int64
+}
+
+func (s *stuck) FetchTree(ctx context.Context, txid chainhash.Hash, by [33]byte) (*transaction.Transaction, error) {
+	if by == s.listed {
+		return treesource.DecodeTreeBEEF(s.proof, txid, len(s.proof))
+	}
+	n := s.holding.Add(1)
+	defer s.holding.Add(-1)
+	for m := s.most.Load(); n > m && !s.most.CompareAndSwap(m, n); m = s.most.Load() {
+	}
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// TestStrangersHoldTwoSlots: whatever the source's own rates, publishers
+// the policy does not list hold two fetches at once, and one that ends gives
+// its slot to the next sheet in turn.
+func TestStrangersHoldTwoSlots(t *testing.T) {
+	p := newPub2(t, 0x36)
+	st := p.sheet(t, 8)
+	proof, err := st.Sheet.AtomicBEEF(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := restarted(t, p)
+	c.policy, c.treeFetchTimeout, c.parkMaxAge = anyPolicy(t, p), 200*time.Millisecond, 20*time.Second
+	r, err := build(c, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeIntake(r, c)
+	hs, err := loadHeaders(c.headers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := &stuck{listed: p.id, proof: proof}
+	if err := openIntake(r, c, hs, src, func(id [33]byte) bool { return id == p.id }, carrier.MaxObjectOpen); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { closeIntake(r, c); _ = r.out.Close() }()
+	ctx := context.Background()
+	for i := range 20 {
+		r.Handle(ctx, invented(t, byte(0x40+i)))
+	}
+	waitFor(t, "strangers' fetches", func() bool { return src.holding.Load() == strangerSlots })
+	r.Handle(ctx, p.delivery(t, st, 0, false, plainPkt))
+	wait2(t, r, "bgw_router_accepted_total 1", "bgw_router_sheet_fetched_total 1")
+	waitFor(t, "the next sheets in turn", func() bool { return r.in.fetch.fetches.Load() > 7 })
+	if n := src.most.Load(); n != strangerSlots {
+		t.Fatalf("strangers held %d slots", n)
+	}
 }
