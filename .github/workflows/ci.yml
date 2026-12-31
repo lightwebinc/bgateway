@@ -59,7 +59,7 @@ jobs:
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           for tool in unshare ip ping sysctl mount ip6tables; do command -v "$tool"; done
           # A user namespace cannot load a kernel module.
-          for module in tun bridge 8021q vrf veth nf_tables; do sudo modprobe "$module"; done
+          for module in tun bridge 8021q vrf veth nf_tables xfrm_user esp6 ah6; do sudo modprobe "$module"; done
 
       - name: Build bflow
         env:
