@@ -390,6 +390,31 @@ func TestPruneThatCannotRewrite(t *testing.T) {
 	}
 }
 
+// TestPruneThatCannotReopen: with no open file behind it the record takes
+// no stamp.
+func TestPruneThatCannotReopen(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "stamps.log")
+	l, err := Open(path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+	if err := l.Add(op(1), [32]byte{1}, 900); err != nil {
+		t.Fatal(err)
+	}
+	// A directory at path: the new file cannot replace it, and it does not
+	// open for writing.
+	if err := errors.Join(os.Remove(path), os.Mkdir(path, 0o700)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.Prune(905); !errors.Is(err, ErrFailed) {
+		t.Fatalf("pruned: %v", err)
+	}
+	if err := l.Add(op(2), [32]byte{2}, 950); !errors.Is(err, ErrFailed) {
+		t.Fatalf("a stamp is taken with no file open: %v", err)
+	}
+}
+
 // TestStampUsedLowerDown: a stamp used while its sheet lay below its first
 // height is kept as long as the sheet can be taken.
 func TestStampUsedLowerDown(t *testing.T) {

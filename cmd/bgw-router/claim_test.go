@@ -610,6 +610,20 @@ func TestBatchThatParksAsItsFetchEnds(t *testing.T) {
 	}
 }
 
+// TestRefusedSheetIsAskedForOnce: a sheet that came and is refused, with no
+// batch parked for it since, is not asked for again.
+func TestRefusedSheetIsAskedForOnce(t *testing.T) {
+	p := newPub2(t, 0x3c)
+	st := p.sheet(t, 8)
+	src := &scripted{proof: proofOf(t, st), answer: func(context.Context, int64, [33]byte) error { return nil }}
+	r := sourced(t, p, src, nil, func(c *config) { c.treeFetchAttempts, c.parkMaxAge = 5, time.Second })
+	r.Handle(context.Background(), newPub2(t, 0x7e).naming(t, st.Sheet.TxID()))
+	wait2(t, r, "bgw_router_sheet_fetch_refused_total 1", "bgw_router_park_expired_total 1")
+	if n := src.n.Load(); n != 1 {
+		t.Fatalf("asked %d times, want 1", n)
+	}
+}
+
 // TestRateIsNoAttempt: a fetch the rate holds back is tried again however
 // few attempts there are.
 func TestRateIsNoAttempt(t *testing.T) {

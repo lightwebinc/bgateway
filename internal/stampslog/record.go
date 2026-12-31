@@ -36,6 +36,7 @@ const markKeep = 30 * 144
 // passed them.
 type Record struct {
 	*postage.Log
+	path string
 	// mu makes the look at a sheet's first height and the record of its
 	// stamp one step beside a prune.
 	mu     sync.Mutex
@@ -66,7 +67,7 @@ func Open(path string, say func(string)) (*Record, error) {
 	if err != nil {
 		return nil, errors.Join(err, l.Close())
 	}
-	r := &Record{Log: l, mined: m, say: say}
+	r := &Record{Log: l, path: path, mined: m, say: say}
 	first, err := firstHeights(path)
 	for id, h := range first {
 		if err != nil {
@@ -183,7 +184,8 @@ func (r *Record) Add(o postage.Outpoint, carrier [32]byte, height uint32) error 
 // postage.Log.Prune does, and long after them the sheets' heights. The
 // heights that stand in for what is dropped are on disk before it goes. A
 // file that could not be written anew stays as it was, whole and in use, so
-// that alone stops nothing: the next Prune tries again.
+// that alone stops nothing: the next Prune tries again. One that cannot be
+// opened again is a failure.
 func (r *Record) Prune(height uint32) (int, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -197,10 +199,17 @@ func (r *Record) Prune(height uint32) (int, error) {
 	if err == nil && height > markKeep {
 		_, err = r.mined.Prune(height - markKeep)
 	}
-	if errors.Is(err, postage.ErrLogFailed) {
+	if errors.Is(err, postage.ErrLogFailed) || r.closed(err) {
 		return n, r.fail(err)
 	}
 	return n, err
+}
+
+// closed reports whether a prune failed to open either file again, which
+// leaves nothing to write the next stamp to.
+func (r *Record) closed(err error) bool {
+	var p *os.PathError
+	return errors.As(err, &p) && p.Op == "open" && (p.Path == r.path || p.Path == r.path+minedFile)
 }
 
 // Sync makes every record added so far durable, the sheets' heights first.
