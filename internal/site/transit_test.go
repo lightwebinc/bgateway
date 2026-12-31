@@ -75,6 +75,7 @@ func (w *world) startVia(g *gw, tab *grants.Table, st *gw, limit uint8) {
 	g.n = w.network(g, tab, false)
 	g.n.cfg.Transit = []TransitStation{{Key: st.id, Network: objfmt.TopicID(transitTopic)}}
 	g.n.cfg.HopLimit = limit
+	g.n.cfg.Meter = w.meters[g]
 	if err := g.n.newHops(); err != nil {
 		w.t.Fatal(err)
 	}

@@ -166,6 +166,22 @@ record and its exit line hold everything it counted. A gateway that
 crashes loses the open period: that side counts less than the other for
 it, and the lower settles.
 
+**A hop link.** A gateway that reaches others through a transit station
+also meters its link with the station, for each network, under the ids
+`LinkID(network, gateway, station)` and `LinkID(network, station, gateway)`.
+The station meters the same two ([below](#a-transit-stations-channels)), so
+the payer of the gateway's channel reads the gateway's own meter, and the
+lower of the two settles. What is counted here is what the station bills:
+each whole carrier of the end-to-end links, its bytes, and one "packet" a
+carrier, offers and probes included. A sheet, and a request for one, is not
+counted on either side.
+
+- Out is counted when the hop link took the carrier. What the station then
+  refuses (its door, a send cap, a stamp) only the gateway counts: that
+  shows as divergence, and the station's lower count settles.
+- In is counted when the end-to-end link has verified the carrier. What the
+  station made up, bent or sent twice is not counted, so it is not paid for.
+
 **The leaf.** One leaf stands for the whole directed link, not for one
 flow: `src` and `dst` are `::`, ports and protocol 0, meaning every inner
 packet. `a` is always the sender, so `bytes_ab` and `packets_ab` carry the

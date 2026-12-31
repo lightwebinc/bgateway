@@ -14,6 +14,7 @@ import (
 
 	"github.com/lightwebinc/bcommon/postage"
 
+	"github.com/lightwebinc/bgateway/internal/flowtap"
 	"github.com/lightwebinc/bgateway/internal/fwd"
 	"github.com/lightwebinc/bgateway/internal/link"
 	"github.com/lightwebinc/bgateway/internal/record"
@@ -75,6 +76,33 @@ type hopRun struct {
 	spawn func(func())
 }
 
+// viaKey is the context key of the station an end-to-end stream runs
+// through.
+type viaKey struct{}
+
+// hopMeter is the two directed links with one transit station, at the
+// gateway's own meter. A paid station meters the same two on its side, under
+// the same ids and in the same bytes: whole carriers of the end-to-end
+// links, whatever they hold. So the gateway's payer reads its own count of
+// what it pays for, and the lower of the two settles.
+//
+// Out is counted once the hop link took the carrier. In is counted once the
+// end-to-end link has verified the carrier: what a station made up, sent
+// twice or bent is not.
+type hopMeter struct{ out, in *flowtap.Link }
+
+// meterVia counts one carrier on a link with a station.
+func (n *Network) meterVia(l *flowtap.Link, size int) {
+	n.cfg.Meter.Add(l, uint64(size), 1) //nolint:gosec // a length
+}
+
+// tookVia counts a verified carrier that came through a station.
+func (n *Network) tookVia(ctx context.Context, size int) {
+	if st, ok := ctx.Value(viaKey{}).([33]byte); ok {
+		n.meterVia(n.hopMeters[st].in, size)
+	}
+}
+
 // newHops makes the network's hop links, when it uses transit.
 func (n *Network) newHops() error {
 	if len(n.cfg.Transit) == 0 {
@@ -86,11 +114,23 @@ func (n *Network) newHops() error {
 	n.vconns = map[streamKey]*vconn{}
 	n.vpend = map[streamKey]*waiting{}
 	n.stations = map[[33]byte][32]byte{}
+	n.hopMeters = map[[33]byte]hopMeter{}
 	for _, s := range n.cfg.Transit {
 		if s.Key == n.cfg.Identity {
 			return fmt.Errorf("%w: a transit station that is this gateway", ErrConfig)
 		}
 		n.stations[s.Key] = s.Network
+		if n.cfg.Meter != nil {
+			var m hopMeter
+			var err error
+			if m.out, err = n.cfg.Meter.Link(n.network, n.cfg.Identity, s.Key); err != nil {
+				return err
+			}
+			if m.in, err = n.cfg.Meter.Link(n.network, s.Key, n.cfg.Identity); err != nil {
+				return err
+			}
+			n.hopMeters[s.Key] = m
+		}
 	}
 	h, err := transit.New(transit.Config{Wallet: n.cfg.Wallet, Originator: n.cfg.Originator, Identity: n.cfg.Identity,
 		Verifier: n.cfg.Verifier, Stamps: n.stamps, Period: n.cfg.Period, Probe: n.cfg.Probe, Retry: n.cfg.Retry, MSS: n.cfg.MSS, MSSSetting: "link.mss",
@@ -259,6 +299,7 @@ func (n *Network) newStream(k streamKey, p *peer, h *record.Hop) *vconn {
 			return
 		}
 		n.Counters.TransitStreams.Add(1)
+		n.meterVia(n.hopMeters[k.station].in, len(car)) // verified as the opening, not by the link
 		if err := n.serve(run.ctx, p, vc, held, first, nil); err != nil && run.ctx.Err() == nil {
 			n.cfg.Logf("link from %x through %x ended: %v", p.key[:8], k.station[:8], err)
 		}
@@ -467,6 +508,9 @@ func (v *vconn) Write(b []byte) (int, error) {
 			}
 			_ = v.Close()
 			return 0, err
+		}
+		if kind == link.KindCarrier {
+			v.n.meterVia(v.n.hopMeters[v.k.station].out, len(obj))
 		}
 	}
 }

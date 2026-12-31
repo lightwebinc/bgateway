@@ -269,6 +269,10 @@ type Config struct {
 	// runs several links bounds the checks in flight with it. It may wait;
 	// the stream is not read meanwhile.
 	Turn func(ctx context.Context) (done func())
+	// Took, when set, is told the size of each carrier of the peer's whose
+	// stamp and signature verified, before its record is acted on. ctx is
+	// Run's, or one derived from it.
+	Took func(ctx context.Context, n int)
 	// Guard, when set, is deferred in every goroutine the link starts for
 	// a stream: whoever runs the link recovers a panic there with it.
 	Guard func()
@@ -1934,6 +1938,9 @@ func (g *Gateway) carrier(ctx context.Context, raw []byte) {
 	if code != verify.Verified {
 		g.count(code)
 		return
+	}
+	if g.cfg.Took != nil {
+		g.cfg.Took(ctx, len(raw))
 	}
 	// The verifier wrote the stamp to its record. The record reaches the
 	// disk every SyncEvery, and packets are not held for it (Config).

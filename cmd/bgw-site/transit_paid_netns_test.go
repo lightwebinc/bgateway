@@ -226,8 +226,9 @@ func transitPaidInner(t *testing.T) {
 			// The station here settles with no delay; the payer's default
 			// (30 s) is refused under a 5 s period since bflow v0.8.0.
 			"-payee-settle-delay", "0s",
-			// A gateway does not meter its hop links yet: each payer reads
-			// t's tap, keeping only its contract's two links.
+			// Each payer reads t's tap, keeping only its contract's two
+			// links: it runs in t's namespace, and a gateway serves its
+			// own meter of the same links on its own loopback only.
 			"-meter", "flow5-tap:http://127.0.0.1:18790")
 	}
 	feed := func() map[string]string {

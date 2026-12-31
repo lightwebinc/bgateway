@@ -144,6 +144,7 @@ func (d *device) Close() error {
 }
 
 type world struct {
+	meters map[*gw]*flowtap.Tap // a gateway's own meter, for startVia
 	t      *testing.T
 	tr     *goldentest.Tracker
 	height uint32

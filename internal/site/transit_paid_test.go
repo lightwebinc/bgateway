@@ -119,6 +119,12 @@ func TestTransitPaid(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := w.paidStation(st, door, tap, a, b, c)
+	w.meters = map[*gw]*flowtap.Tap{}
+	for _, g := range []*gw{a, b, c} {
+		if w.meters[g], err = flowtap.New(flowtap.Config{Period: time.Second}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	for _, g := range []*gw{a, b, c} {
 		w.startVia(g, tab, st, 0)
 	}
@@ -160,6 +166,24 @@ func TestTransitPaid(t *testing.T) {
 	in, out := sums()
 	if in != s.Counters.MeteredInBytes.Load() || out != s.Counters.MeteredOutBytes.Load() || in == 0 || in != out {
 		t.Fatalf("leaves in %d out %d, counters in %d out %d", in, out, s.Counters.MeteredInBytes.Load(), s.Counters.MeteredOutBytes.Load())
+	}
+	// Each gateway's own meter counts its two links with the station as the
+	// station does, under the same ids: offers and probes, as packets.
+	totals := func(tap *flowtap.Tap, id string) flowtap.Totals {
+		for _, l := range tap.Links() {
+			if l.ID == id {
+				return tap.Totals(&l)
+			}
+		}
+		return flowtap.Totals{}
+	}
+	for _, g := range []*gw{a, b, c} {
+		for _, id := range []string{flowtap.LinkID(net, g.id, st.id), flowtap.LinkID(net, st.id, g.id)} {
+			wait(t, "the two meters of one link to agree", func() bool {
+				mine, theirs := totals(w.meters[g], id), totals(tap, id)
+				return mine == theirs && mine.Packets > 0
+			})
+		}
 	}
 	for _, g := range []*gw{a, b, c} {
 		for _, id := range []string{flowtap.LinkID(net, g.id, st.id), flowtap.LinkID(net, st.id, g.id)} {
