@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/netip"
+	"strings"
 	"time"
 
 	"github.com/bsv-blockchain/go-sdk/chainhash"
@@ -19,6 +20,7 @@ import (
 	"github.com/lightwebinc/bcommon/headerwork"
 	"github.com/lightwebinc/bcommon/mint"
 	"github.com/lightwebinc/bcommon/nodeapi"
+	"github.com/lightwebinc/bcommon/publish"
 )
 
 // stateVersionRegistration is the version of a state file that holds the
@@ -210,41 +212,88 @@ func (p *RegisterParams) note(format string, args ...any) {
 
 // ForgetRegistration ends a pending registration that will never mine (it
 // was dropped, double-spent, or the lab's chain was reset), so the station
-// can register again. It is refused while the node shows it mined (prove
-// finishes it) or cannot say, and while the node still holds it unmined
-// (its fee coin spent by it). The fee coin goes back to the pool only when
-// the node shows it unspent; it reports whether it did.
+// can register again. See neverMined for when it is refused. It reports
+// whether the fee coin went back to the pool.
 func (h *Home) ForgetRegistration(ctx context.Context, n Node) (bool, error) {
 	r := h.st.Registration
 	if r == nil || !r.Pending {
 		return false, errors.New("realtree: no pending registration")
 	}
-	if n.Asset == nil {
-		return false, errors.New("realtree: forgetting a registration needs the node's asset API")
-	}
-	switch _, _, err := n.Asset.Proof(ctx, r.Txid); {
-	case err == nil:
-		return false, fmt.Errorf("%w: registration %s; prove it", ErrMined, r.Txid)
-	case !errors.Is(err, nodeapi.ErrNotMined) && !nodeapi.IsNotFound(err):
-		return false, fmt.Errorf("realtree: the node could not say whether registration %s is mined, so it is kept: %w", r.Txid, err)
-	}
-	returned := false
-	if fi := r.FeeInput; fi != nil {
-		by, err := n.Asset.Spender(ctx, fi.TxID, fi.Vout)
-		switch {
-		case err != nil:
-			return false, fmt.Errorf("realtree: the node could not say whether the registration's fee coin is spent, so it is kept: %w", err)
-		case by == r.Txid:
-			return false, fmt.Errorf("realtree: the node holds registration %s unmined; wait for it (chain prove)", r.Txid)
-		case by == "":
-			if _, err := h.wallet.Pool.Add(*fi); err != nil {
-				return false, err
-			}
-			returned = true
-		}
+	returned, err := h.neverMined(ctx, n, "registration", r.Txid, r.FeeInput)
+	if err != nil {
+		return false, err
 	}
 	h.st.Registration = nil
 	return returned, h.save()
+}
+
+// ForgetTree ends a pending sheet that will never mine, as
+// ForgetRegistration ends a registration, so another can be minted.
+func (h *Home) ForgetTree(ctx context.Context, n Node, txid string) (bool, error) {
+	txid = strings.ToLower(strings.TrimSpace(txid))
+	if r := h.st.Registration; r != nil && r.Pending && r.Txid == txid {
+		return false, fmt.Errorf("realtree: %s is the station's registration, not a sheet (chain register -forget)", txid)
+	}
+	t, ok := h.tree(txid)
+	if !ok || !t.Pending {
+		return false, fmt.Errorf("realtree: no pending sheet %s", txid)
+	}
+	returned, err := h.neverMined(ctx, n, "sheet", txid, t.FeeInput)
+	if err != nil {
+		return false, err
+	}
+	h.forget(txid)
+	return returned, h.save()
+}
+
+// broadcaster is a settlement leg that keeps what it took and says what
+// became of it (publish.Arcade).
+type broadcaster interface {
+	Status(ctx context.Context, txid string) (*publish.ArcadeStatus, error)
+}
+
+// neverMined checks that the settled transaction txid can be forgotten, and
+// gives its fee coin back to the pool when the node shows that unspent; it
+// reports whether it did. It is refused while the node shows txid mined
+// (prove finishes it), while the broadcaster holds it (it may still be
+// sent), while the node holds it unmined (its fee coin spent by it), and
+// while either cannot say. The node's word on the coin is asked last: a
+// transaction the broadcaster let go of a moment ago is seen there.
+func (h *Home) neverMined(ctx context.Context, n Node, what, txid string, fee *bwallet.Output) (returned bool, err error) {
+	if n.Asset == nil {
+		return false, fmt.Errorf("realtree: forgetting a %s needs the node's asset API", what)
+	}
+	switch _, _, err := n.Asset.Proof(ctx, txid); {
+	case err == nil:
+		return false, fmt.Errorf("%w: %s %s; prove it", ErrMined, what, txid)
+	case !errors.Is(err, nodeapi.ErrNotMined) && !nodeapi.IsNotFound(err):
+		return false, fmt.Errorf("realtree: the node could not say whether %s %s is mined, so it is kept: %w", what, txid, err)
+	}
+	if b, ok := n.Settler.(broadcaster); ok {
+		switch st, err := b.Status(ctx, txid); {
+		case errors.Is(err, publish.ErrArcadeUnknown):
+		case err != nil:
+			return false, fmt.Errorf("realtree: the broadcaster could not say whether it holds %s %s, so it is kept: %w", what, txid, err)
+		case !st.Refused():
+			return false, fmt.Errorf("realtree: the broadcaster holds %s %s as %q and may still send it; wait for it (chain prove)", what, txid, st.TxStatus)
+		}
+	}
+	if fee == nil {
+		return false, nil
+	}
+	by, err := n.Asset.Spender(ctx, fee.TxID, fee.Vout)
+	switch {
+	case err != nil:
+		return false, fmt.Errorf("realtree: the node could not say whether the fee coin of %s %s is spent, so it is kept: %w", what, txid, err)
+	case by == txid:
+		return false, fmt.Errorf("realtree: the node holds %s %s unmined; wait for it (chain prove)", what, txid)
+	case by != "":
+		return false, nil // spent elsewhere
+	}
+	if _, err := h.wallet.Pool.Add(*fee); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // buildRegistration is the registration transaction: the coin in, output 0

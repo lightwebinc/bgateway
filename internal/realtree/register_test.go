@@ -163,7 +163,7 @@ func TestRegisterSettlement(t *testing.T) {
 	if !ok || !r.Pending {
 		t.Fatalf("an unresolved registration was not kept pending: %+v %v", r, ok)
 	}
-	if _, err := h.ForgetRegistration(ctx, n); err == nil || !strings.Contains(err.Error(), "unmined") {
+	if _, err := h.ForgetRegistration(ctx, Node{Asset: n.Asset}); err == nil || !strings.Contains(err.Error(), "unmined") {
 		t.Fatalf("forgot a registration the node holds: %v", err)
 	}
 	f.Mine(1)

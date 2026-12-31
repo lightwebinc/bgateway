@@ -57,7 +57,8 @@ source must both hold the node's own block).
   topic    prove a topic of the home's topic sheet to the home's identity:
            print its name (tm_pt_...) and write its ownership proof
   prove    wait again for the proof of a sheet or registration whose mint
-           stopped after it was settled, and finish it (sheets first)
+           stopped after it was settled, and finish it (sheets first);
+           -forget ends a sheet that will never mine
   status   the home's identity, coin and sheets
   headers  export whole headers for a height range as a router's -headers file
 
@@ -154,6 +155,26 @@ func (nf *nodeFlags) node(needRPC, needAsset, needSettle bool) (realtree.Node, e
 		}
 	}
 	return n, nil
+}
+
+// forgetNode is the endpoints a -forget asks: the node, and the broadcaster
+// when -settle names one.
+func (nf *nodeFlags) forgetNode(stderr io.Writer) (realtree.Node, error) {
+	kind, _, _ := strings.Cut(nf.settle, ":")
+	if kind == "arcade" {
+		return nf.node(false, true, true)
+	}
+	if nf.settle != "" && nf.settle != "rpc" {
+		return realtree.Node{}, errors.New("-settle must be arcade:URL or rpc")
+	}
+	if nf.settle == "" {
+		fmt.Fprintln(stderr, "bgw-pub: no broadcaster asked: one that still holds the transaction could send it yet (-settle arcade:URL asks it)")
+	}
+	return nf.node(false, true, false)
+}
+
+func forgotten(w io.Writer, what, txid string, returned bool) {
+	fmt.Fprintf(w, "%s %s is forgotten; its fee coin %s\n", what, txid, map[bool]string{true: "is back in the pool", false: "was spent elsewhere and is not returned"}[returned])
 }
 
 // credentials reads -rpc-auth, or the home's rpc-auth file when there is
@@ -551,12 +572,12 @@ func chainRegister(ctx context.Context, args []string, stdout, stderr io.Writer)
 	fs.IntVar(&labBits, "lab-bits", 1, "LAB ONLY: verify the first address under the lab work rule with this many leading zero header bits")
 	fs.DurationVar(&timeout, "timeout", defaultChainTimeout, "how long to wait for the registration's proof")
 	fs.DurationVar(&poll, "poll", 5*time.Second, "how often to ask the node whether it mined")
-	forget := fs.Bool("forget", false, "end a pending registration that will never mine (dropped, double-spent, or the chain reset); refused while the node shows it mined or holds it; needs only -home and -asset")
+	forget := fs.Bool("forget", false, "end a pending registration that will never mine (dropped, double-spent, or the chain reset); refused while the node shows it mined or holds it, or the broadcaster at -settle holds it; needs only -home and -asset, and -settle arcade:URL when it was settled there")
 	if err := parseChainFlags(fs, args); err != nil {
 		return err
 	}
 	if *forget {
-		n, err := nf.node(false, true, false)
+		n, err := nf.forgetNode(stderr)
 		if err != nil {
 			return err
 		}
@@ -570,7 +591,7 @@ func chainRegister(ctx context.Context, args []string, stdout, stderr io.Writer)
 		if err != nil {
 			return err
 		}
-		fmt.Fprintf(stdout, "registration %s is forgotten; its fee coin %s\n", r.Txid, map[bool]string{true: "is back in the pool", false: "was spent elsewhere and is not returned"}[returned])
+		forgotten(stdout, "registration", r.Txid, returned)
 		return nil
 	}
 	pfx, err := netip.ParsePrefix(prefix)
@@ -707,11 +728,19 @@ func chainMint(ctx context.Context, args []string, stdout, stderr io.Writer) err
 func chainProve(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	var nf nodeFlags
 	var mf mintFlags
-	fs := newFlagSet("prove", "prove -home DIR -asset URL [flags]", stderr)
+	fs := newFlagSet("prove", "prove -home DIR -asset URL [flags]\n       prove -home DIR -asset URL -forget TXID [-settle arcade:URL]", stderr)
 	nf.register(fs, false, true, false)
 	mf.register(fs, false)
+	fs.StringVar(&nf.settle, "settle", "", "with -forget: the broadcaster the sheet was settled at (arcade:URL), asked whether it still holds it")
+	forget := fs.String("forget", "", "end a pending sheet that will never mine (dropped, double-spent, or the chain reset), by its txid, so another can be minted; refused while the node shows it mined or holds it, or the broadcaster at -settle holds it")
 	if err := parseChainFlags(fs, args); err != nil {
 		return err
+	}
+	if isSet(fs, "forget") {
+		return chainForget(ctx, fs, &nf, *forget, stdout, stderr)
+	}
+	if isSet(fs, "settle") {
+		return errors.New("-settle goes with -forget")
 	}
 	p, err := mf.params(stderr, false)
 	if err != nil {
@@ -734,6 +763,33 @@ func chainProve(ctx context.Context, args []string, stdout, stderr io.Writer) er
 		fmt.Fprintln(stdout, "no pending sheet or registration")
 	}
 	return err
+}
+
+// chainForget is prove -forget.
+func chainForget(ctx context.Context, fs *flag.FlagSet, nf *nodeFlags, txid string, stdout, stderr io.Writer) error {
+	if !isTxid(txid) {
+		return errors.New("-forget needs a txid (64 hex characters)")
+	}
+	for _, name := range []string{"timeout", "poll", "lab-bits"} {
+		if isSet(fs, name) {
+			return fmt.Errorf("-%s does not go with -forget", name)
+		}
+	}
+	n, err := nf.forgetNode(stderr)
+	if err != nil {
+		return err
+	}
+	h, err := realtree.Open(nf.home)
+	if err != nil {
+		return err
+	}
+	defer h.Close()
+	returned, err := h.ForgetTree(ctx, n, txid)
+	if err != nil {
+		return err
+	}
+	forgotten(stdout, "sheet", strings.ToLower(txid), returned)
+	return nil
 }
 
 func chainHeaders(ctx context.Context, args []string, stdout, stderr io.Writer) error {

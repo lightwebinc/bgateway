@@ -139,7 +139,7 @@ func (h *Home) Mint(ctx context.Context, n Node, p MintParams) (*TreeRecord, err
 	}
 	for _, t := range h.st.Trees {
 		if t.Pending {
-			return nil, fmt.Errorf("realtree: tree %s is still pending; prove it first", t.Txid)
+			return nil, fmt.Errorf("realtree: tree %s is still pending; prove it first, or, if it will never mine, end it (bgw-pub chain prove -forget)", t.Txid)
 		}
 	}
 	tip, err := n.Asset.BestHeader(ctx)
