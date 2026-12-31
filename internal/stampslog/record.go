@@ -38,24 +38,35 @@ type Record struct {
 	*postage.Log
 	// mu makes the look at a sheet's first height and the record of its
 	// stamp one step beside a prune.
-	mu    sync.Mutex
-	mined *postage.Log
+	mu     sync.Mutex
+	mined  *postage.Log
+	failed error // the first failure of either file
+	say    func(string)
 }
 
 // Open opens the record at path, creating it when it is not there, and the
 // file of the sheets' heights beside it (path with ".mined" appended). A
 // sheet the record knows and that file does not, as after an upgrade, is
-// taken from the record.
-func Open(path string) (*Record, error) {
+// taken from the record; the heights of sheets it has dropped are gone.
+//
+// say, when not nil, is told what the operator must know: at once, that the
+// file of heights is missing beside a record that was pruned, and later,
+// once, that a file failed. It must not call the Record.
+func Open(path string, say func(string)) (*Record, error) {
+	if say == nil {
+		say = func(string) {}
+	}
 	l, err := postage.OpenLog(path)
 	if err != nil {
 		return nil, err
 	}
+	_, serr := os.Stat(path + minedFile)
+	missing := errors.Is(serr, os.ErrNotExist)
 	m, err := postage.OpenLog(path + minedFile)
 	if err != nil {
 		return nil, errors.Join(err, l.Close())
 	}
-	r := &Record{Log: l, mined: m}
+	r := &Record{Log: l, mined: m, say: say}
 	first, err := firstHeights(path)
 	for id, h := range first {
 		if err != nil {
@@ -72,6 +83,9 @@ func Open(path string) (*Record, error) {
 	}
 	if err != nil {
 		return nil, errors.Join(fmt.Errorf("%s: %w", path+minedFile, err), r.Close())
+	}
+	if missing && l.Floor() > 0 {
+		say(fmt.Sprintf("%s was not there, and the record beside it has dropped stamps on sheets mined below height %d: a stamp dropped before now could be taken again if a reorg moved its sheet to a later block", path+minedFile, l.Floor()))
 	}
 	return r, nil
 }
@@ -120,12 +134,29 @@ func (r *Record) mark(id chainhash.Hash, height uint32) error {
 	return r.mined.Add(markOf(id), h, height)
 }
 
+// ErrFailed is a Record that could not be written: it takes no more stamps.
+// Opened again, it reads back what reached the disk.
+var ErrFailed = errors.New("the record of stamps used failed, and no batch is taken until a restart")
+
+// fail remembers the first failure of either file. The caller holds mu.
+func (r *Record) fail(err error) error {
+	if r.failed == nil {
+		r.failed = fmt.Errorf("%w: %w", ErrFailed, err)
+		r.say(r.failed.Error())
+	}
+	return r.failed
+}
+
 // Add records a carrier accepted on a stamp of a sheet mined at height, as
 // postage.Log.Add does, and refuses with postage.ErrBelowFloor every stamp
-// of a sheet whose records may have been dropped.
+// of a sheet whose records may have been dropped. After a failure of either
+// file it refuses every stamp: what it took would not be kept.
 func (r *Record) Add(o postage.Outpoint, carrier [32]byte, height uint32) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.failed != nil {
+		return r.failed
+	}
 	floor := r.Floor()
 	if height < floor {
 		return postage.ErrBelowFloor
@@ -134,35 +165,52 @@ func (r *Record) Add(o postage.Outpoint, carrier [32]byte, height uint32) error 
 	first, ok := r.first(id)
 	switch {
 	case !ok:
-		if err := r.mark(id, height); err != nil {
+		if err := r.mark(id, height); errors.Is(err, postage.ErrBelowFloor) {
 			return err
+		} else if err != nil {
+			return r.fail(err)
 		}
 	case first < floor:
 		return postage.ErrBelowFloor
 	}
-	return r.Log.Add(o, carrier, max(height, first))
+	if err := r.Log.Add(o, carrier, max(height, first)); err != nil {
+		return r.fail(err)
+	}
+	return nil
 }
 
 // Prune drops the records of stamps on sheets mined below height, as
-// postage.Log.Prune does, and long after them the sheets' heights.
+// postage.Log.Prune does, and long after them the sheets' heights. The
+// heights that stand in for what is dropped are on disk before it goes.
 func (r *Record) Prune(height uint32) (int, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	n, err := r.Log.Prune(height)
-	if err != nil || height <= markKeep {
-		return n, err
+	if r.failed != nil {
+		return 0, r.failed
 	}
-	_, err = r.mined.Prune(height - markKeep)
-	return n, err
+	if err := r.mined.Sync(); err != nil {
+		return 0, r.fail(err)
+	}
+	n, err := r.Log.Prune(height)
+	if err == nil && height > markKeep {
+		_, err = r.mined.Prune(height - markKeep)
+	}
+	if err != nil {
+		return n, r.fail(err)
+	}
+	return n, nil
 }
 
-// Sync makes every record added so far durable, the sheets' heights first:
-// a crash never leaves a stamp without its sheet's.
+// Sync makes every record added so far durable, the sheets' heights first.
+// When those fail the record is written all the same: Open makes a height
+// that is missing from it.
 func (r *Record) Sync() error {
-	if err := r.mined.Sync(); err != nil {
-		return err
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if err := errors.Join(r.mined.Sync(), r.Log.Sync()); err != nil {
+		return r.fail(err)
 	}
-	return r.Log.Sync()
+	return r.failed
 }
 
 // Close syncs and releases both files.

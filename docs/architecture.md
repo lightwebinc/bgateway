@@ -201,10 +201,28 @@ a later block, where it is young again. So the router keeps, in a small file
 beside the record (`FILE.mined`), the height each sheet had when a stamp of
 it was first used. Once the prune has passed that height the whole sheet is
 refused as `stale`, wherever it now lies; a sheet of which nothing was used
-is judged by its own height alone. The heights are kept for 4,320 blocks,
-about 30 days, after the prune has passed them: only a sheet that was in no
-block for longer than that could have a used stamp taken again. `bgw-link`
-and `bgw-site` keep their records the same way.
+is judged by its own height alone. A sheet mined again more than
+`-stamps-max-age` blocks above its first height therefore has all its unused
+stamps refused as soon as the tip is there. `bgw-link` and `bgw-site` keep
+their records the same way.
+
+A reorg could still get a used stamp taken again in these cases, each only
+once the stamp's record is pruned:
+
+- the sheet was in no block for so long that its height is gone too: heights
+  are kept for 4,320 blocks, about 30 days, after the prune has passed them;
+- `FILE.mined` was lost: the heights of sheets still in the record are made
+  again from it, those of sheets already pruned are not;
+- the stamp was pruned before `FILE.mined` was first kept (v0.2.0 and
+  earlier), or it was used and pruned while such an older version ran after a
+  downgrade.
+
+At a start that finds a pruned record and no `FILE.mined`, as at the first
+start after an upgrade, the command says so on stderr.
+
+When either file cannot be written, the gateway takes no more batches until
+it is restarted (`unavailable`), and says so once on stderr: a stamp taken
+on a record that is not kept could be used again.
 
 The ECDSA backend is go-sdk's default, the decred verifier (`-backend
 decred`), or the BSV node's native secp256k1 through GoBDK (`-backend bdk`,

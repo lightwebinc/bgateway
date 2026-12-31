@@ -388,12 +388,12 @@ func serveStation(ctx context.Context, c *config, check bool, stats time.Duratio
 	}
 	// Two records of stamps used: the hop links' (the neighbors' hop
 	// carriers) and the origins' (the carriers inside), each its own.
-	hopSeen, err := stampslog.Open(filepath.Join(s.State, "stamps-used.log"))
+	hopSeen, err := openRecord(stderr, "transit", filepath.Join(s.State, "stamps-used.log"))
 	if err != nil {
 		return err
 	}
 	defer func() { _ = hopSeen.Close() }()
-	originSeen, err := stampslog.Open(filepath.Join(s.State, "origin-stamps-used.log"))
+	originSeen, err := openRecord(stderr, "transit", filepath.Join(s.State, "origin-stamps-used.log"))
 	if err != nil {
 		return err
 	}

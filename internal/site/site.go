@@ -1458,7 +1458,7 @@ func (n *Network) Run(ctx context.Context) error {
 		wg.Wait()
 		n.unroute()
 		if n.chk != nil {
-			_ = n.chk.Sync()
+			_ = n.chk.Sync() // as in keep
 		}
 	}()
 	select {
@@ -1556,6 +1556,8 @@ func (n *Network) keep(ctx context.Context) {
 			n.routes(ctx)
 		case <-flush.C:
 			if n.chk != nil {
+				// A record that failed says so itself, once, and
+				// refuses every stamp from then on (stampslog.Record).
 				_ = n.chk.Sync()
 			}
 		case <-expiry.C:

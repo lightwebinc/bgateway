@@ -391,7 +391,7 @@ func openIntake(r *Router, c config, tracker chaintracker.ChainTracker, src tree
 	var sheets string
 	if c.stampsLog != "" {
 		var err error
-		if lg, err = stampslog.Open(c.stampsLog); err != nil {
+		if lg, err = stampslog.Open(c.stampsLog, func(m string) { _, _ = fmt.Fprintln(os.Stderr, "bgw-router: -stamps-log: "+m) }); err != nil {
 			return fmt.Errorf("-stamps-log: %w", err)
 		}
 		seen, sheets = lg, c.stampsLog+sheetsFile
