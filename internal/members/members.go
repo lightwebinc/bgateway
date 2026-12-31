@@ -231,8 +231,19 @@ func (g *Group) current(now time.Time) *proven {
 // state proven. It never waits for a host. It answers no when no state is
 // in use.
 func (g *Group) Holds(key [33]byte, now time.Time) bool {
+	return g.View(now)(key)
+}
+
+// View is the group's current epoch at now, by the last state proven: one
+// reading that answers for any number of keys, and that a later read of
+// the group does not change. It never waits for a host. It answers no for
+// every key when no state is in use.
+func (g *Group) View(now time.Time) func(key [33]byte) bool {
 	p := g.current(now)
-	return p != nil && p.state.Holds(key[:])
+	if p == nil {
+		return func([33]byte) bool { return false }
+	}
+	return func(key [33]byte) bool { return p.state.Holds(key[:]) }
 }
 
 // asked is one host for one read. Its answer to the first question (the

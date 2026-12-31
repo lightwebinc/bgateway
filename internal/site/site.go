@@ -338,10 +338,12 @@ type Config struct {
 	LinkListener, DeliverListener net.Listener
 }
 
-// Group answers whether a key is in the network's group now. It answers
-// no when it cannot tell.
+// Group answers who is in the network's group now.
 type Group interface {
-	Holds(key [33]byte, now time.Time) bool
+	// View is the group as it stands at now: one reading, which answers
+	// for any number of keys and does not change afterwards. It answers no
+	// for every key when it cannot tell.
+	View(now time.Time) func(key [33]byte) bool
 }
 
 // Control is where the records of a network's control topic go.
@@ -975,18 +977,44 @@ func (n *Network) Apply(s Settings) error {
 // for the time no network record is in force.
 func (n *Network) BarTopic() { n.clear.Store(false) }
 
+// membership is who is a member at one moment: one table and one reading of
+// the group. A decision that asks about more than one key asks one
+// membership, so that a change between two questions cannot give it an
+// answer that was true at no moment.
+type membership struct {
+	table *fwd.Table
+	group func(key [33]byte) bool // nil when the network's group is not read
+	now   time.Time
+}
+
+// holds reports whether key is a member: it holds a live grant and, when
+// the network's group is read, is in the group. This is the one place that
+// says who a member is.
+func (m membership) holds(key [33]byte) bool {
+	return m.table.Member(key, m.now) && (m.group == nil || m.group(key))
+}
+
+// membersOf is the membership at now by the table given.
+func (n *Network) membersOf(t *fwd.Table, now time.Time) membership {
+	m := membership{table: t, now: now}
+	if n.cfg.Group != nil {
+		m.group = n.cfg.Group.View(now)
+	}
+	return m
+}
+
 // Member reports whether key is a member of the network now: it holds a
-// live grant and, when the network's group is read, is in the group. This
-// is the one place that says who a member is.
+// live grant and, when the network's group is read, is in the group.
 func (n *Network) Member(key [33]byte, now time.Time) bool {
-	return n.table().Member(key, now) && (n.cfg.Group == nil || n.cfg.Group.Holds(key, now))
+	return n.membersOf(n.table(), now).holds(key)
 }
 
 // Members lists the members of the network now, in key order.
 func (n *Network) Members(now time.Time) [][33]byte {
+	m := n.membersOf(n.table(), now)
 	var out [][33]byte
-	for _, k := range n.table().Holders(now) {
-		if n.Member(k, now) {
+	for _, k := range m.table.Holders(now) {
+		if m.holds(k) {
 			out = append(out, k)
 		}
 	}

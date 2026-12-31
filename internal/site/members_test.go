@@ -2,6 +2,7 @@ package site
 
 import (
 	"context"
+	"maps"
 	"sync"
 	"testing"
 	"time"
@@ -16,12 +17,27 @@ import (
 type group struct {
 	mu sync.Mutex
 	in map[[33]byte]bool
+	// read, when set, is called once after the next view is taken.
+	read func()
 }
 
-func (g *group) Holds(key [33]byte, _ time.Time) bool {
+func (g *group) View(time.Time) func([33]byte) bool {
+	g.mu.Lock()
+	in, read := maps.Clone(g.in), g.read
+	g.read = nil
+	g.mu.Unlock()
+	if read != nil {
+		read()
+	}
+	return func(key [33]byte) bool { return in[key] }
+}
+
+// onRead has f called once, after the next view of the group is taken and
+// before the reader uses it.
+func (g *group) onRead(f func()) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	return g.in[key]
+	g.read = f
 }
 
 func (g *group) set(key [33]byte, in bool) {
