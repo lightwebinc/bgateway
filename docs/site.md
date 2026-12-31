@@ -225,6 +225,12 @@ The kind is a field of the configuration, not a different gateway.
 
 A network needs at least one attachment.
 
+Hosts behind the attachments may protect their own packets end to end. A
+gateway carries any IPv6 packet unchanged, so IPsec between two hosts, ESP
+or AH, crosses both sites' gateways (tested with AES-GCM, with ESP that
+signs without encrypting, and with AH). The packets still have to fit the
+network's packet size with the IPsec header added.
+
 The gateway marks each VLAN sub-interface it makes with the alias
 `bgw-site:<parent>.<vlan>`. A sub-interface of that name that already
 exists is refused, unless it carries that mark for the same parent and

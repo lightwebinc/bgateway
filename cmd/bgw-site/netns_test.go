@@ -660,6 +660,9 @@ func netnsInner(t *testing.T) {
 	l.until("the answer to be counted", 5*time.Second, func() bool { return last(pA.err.String(), "blue")["out_too_big"] >= 1 })
 	l.ns(ha, "ping", "-6", "-c", "2", "-i", "0.2", "-W", "2", "-s", "1400", "2001:db8:b::10")
 
+	// Hosts that protect their own packets, end to end across both sites.
+	ipsecAcross(t, l, ha, hb, "2001:db8:a::10", "2001:db8:b::10")
+
 	if fromRecords {
 		// A third site joins, with no gateway restarted. Nothing reaches it
 		// before its records are published.
