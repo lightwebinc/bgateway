@@ -10,6 +10,7 @@ FUZZTIME ?= 30s
 # The container image, tagged locally. Nothing here pushes it.
 IMAGE   ?= bgateway
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+COMMIT  ?= $(shell git rev-parse HEAD 2>/dev/null)
 
 all: vet test
 
@@ -50,7 +51,7 @@ fuzz:
 # modules from the public proxy. Tagged $(IMAGE):$(VERSION) and
 # $(IMAGE):latest locally; never pushed.
 docker-build:
-	docker build --build-arg VERSION=$(VERSION) -t $(IMAGE):$(VERSION) -t $(IMAGE):latest .
+	docker build --build-arg VERSION=$(VERSION) --build-arg COMMIT=$(COMMIT) -t $(IMAGE):$(VERSION) -t $(IMAGE):latest .
 
 # bgw-bench for a short phase in one container (a publisher's batches
 # checked, policed and emitted over loopback), then every command's usage.

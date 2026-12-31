@@ -47,11 +47,11 @@ func OpenTUN(name string) (*TUN, error) {
 	copy(ifr.name[:], name)
 	ifr.flags = iffTun | iffNoPI
 	if _, _, e := syscall.Syscall(syscall.SYS_IOCTL, uintptr(fd), tunSetIff, uintptr(unsafe.Pointer(&ifr))); e != 0 {
-		syscall.Close(fd)
+		_ = syscall.Close(fd)
 		return nil, fmt.Errorf("emit: TUNSETIFF %s: %w", name, e)
 	}
 	if err := syscall.SetNonblock(fd, true); err != nil {
-		syscall.Close(fd)
+		_ = syscall.Close(fd)
 		return nil, fmt.Errorf("emit: %w", err)
 	}
 	return &TUN{f: os.NewFile(uintptr(fd), name), name: name}, nil

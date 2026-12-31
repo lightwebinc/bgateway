@@ -535,7 +535,7 @@ func (r *Router) writeMeter(bw *bufio.Writer) {
 	fmt.Fprintf(bw, "# HELP bgw_router_meter_slot_promotions_total Publisher label slots handed to a heavier publisher (the lighter one's counts fold into other and its series stop).\n# TYPE bgw_router_meter_slot_promotions_total counter\nbgw_router_meter_slot_promotions_total %d\n", promoted)
 
 	// Sequence gaps: labeled samples only (top N publishers plus other, at
-	// most maxTopicLabels topics plus other). There is no unlabelled total
+	// most maxTopicLabels topics plus other). There is no unlabeled total
 	// sample in the family, so a sum over it counts every gap once, and a
 	// demoted slot's gaps fold into other, so that sum never goes down.
 	family("bgw_router_seq_gaps_total", "Batch sequence numbers skipped, per publisher (top N plus other) and topic (bounded, plus other); sum the family for the total (a demoted publisher's gaps fold into other).")

@@ -25,6 +25,10 @@ jobs:
       gofmt: true
       tidy-check: true
       licences-check: true
+      # internal/site alone takes more than half of Go's default of 10m
+      # under the race detector.
+      test-timeout: 20m
+      golangci-lint-version: v2.16.0
 
   # The network namespace tests: real routing tables, TUN devices, VRFs and
   # 802.1Q sub-interfaces in namespaces of the test's own. They skip unless
@@ -39,7 +43,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: lightwebinc/bflow
-          ref: v0.10.2
+          ref: 14bc5379740eea116f915d35f8ae21a357d984ba # v0.10.2
           path: bflow-src
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0

@@ -172,7 +172,7 @@ func connect(t *testing.T, ctx context.Context, a, b *Gateway) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { ln.Close() })
+	t.Cleanup(func() { _ = ln.Close() })
 	accepted := make(chan net.Conn, 1)
 	go func() { c, _ := ln.Accept(); accepted <- c }()
 	ca, err := net.Dial("tcp", ln.Addr().String())
@@ -180,7 +180,7 @@ func connect(t *testing.T, ctx context.Context, a, b *Gateway) {
 		t.Fatal(err)
 	}
 	cb := <-accepted
-	t.Cleanup(func() { ca.Close(); cb.Close() })
+	t.Cleanup(func() { _ = ca.Close(); _ = cb.Close() })
 	go func() { _ = a.Run(ctx, ca) }()
 	go func() { _ = b.Run(ctx, cb) }()
 }
@@ -408,7 +408,7 @@ func TestParkedThenAsked(t *testing.T) {
 	b.g.carrier(ctx, offer)
 	ck.Add(ParkAge + time.Second)
 	b.g.offered = ck.Now() // no offer is due
-	b.g.keep(ctx)
+	_ = b.g.keep(ctx)
 	if b.g.nPark != 0 || len(b.g.parked) != 0 {
 		t.Fatal("a carrier outlived its wait")
 	}
@@ -598,7 +598,7 @@ func TestReconnect(t *testing.T) {
 		cancel()
 		<-done
 		<-done
-		ln.Close()
+		_ = ln.Close()
 		a.g.mu.Lock()
 		running := a.g.running
 		a.g.mu.Unlock()
@@ -677,8 +677,8 @@ func TestIdleKeys(t *testing.T) {
 	ck.Add(2*time.Hour + time.Second)
 	// Housekeeping destroys what has ended. Whether it then offers again
 	// is the running link's business, checked below.
-	a.g.keep(ctx)
-	b.g.keep(ctx)
+	_ = a.g.keep(ctx)
+	_ = b.g.keep(ctx)
 	a.g.mu.Lock()
 	gone := a.g.peer == nil || a.g.peer.e != e
 	a.g.mu.Unlock()
@@ -739,7 +739,8 @@ func TestPeerStopsReading(t *testing.T) {
 	wait(t, "the stamp of the opening offer", func() bool { a.st.mu.Lock(); defer a.st.mu.Unlock(); return a.st.next == 1 })
 	cancel()
 	select {
-	case <-done:
+	case err := <-done:
+		t.Logf("Run returned: %v", err)
 	case <-time.After(5 * time.Second):
 		t.Fatal("Run did not return when its context ended")
 	}
@@ -852,8 +853,8 @@ func TestAnswer(t *testing.T) {
 		if d := time.Since(began); d > 3*time.Second {
 			t.Fatalf("a silent stream held the link for %s", d)
 		}
-		stranger.Close()
-		conn.Close()
+		_ = stranger.Close()
+		_ = conn.Close()
 	}
 	b.st.mu.Lock()
 	spent := b.st.next
@@ -944,7 +945,7 @@ func TestAnswerOldOffer(t *testing.T) {
 	}
 	acancel()
 	<-done
-	tap.Close()
+	_ = tap.Close()
 
 	ck.Add(FirstFrameSkew(b.g) + time.Second)
 	stranger, err := net.Dial("tcp", ln.Addr().String())
@@ -1308,8 +1309,8 @@ func TestOpening(t *testing.T) {
 	if err := a.g.RunOpening(ctx, a1, gone); !errors.Is(err, ErrNoOffer) {
 		t.Fatalf("a stream on a discarded opening: %v", err)
 	}
-	a1.Close()
-	a2.Close()
+	_ = a1.Close()
+	_ = a2.Close()
 
 	op, err := a.g.Prepare(ctx)
 	if err != nil {
