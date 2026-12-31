@@ -194,7 +194,10 @@ once. It is a file one router holds at a time, written through every
 the last one, and those batches could be taken once more after the
 restart, which IP allows. With `-in` and no `-stamps-log` it lives in
 memory. Stamps on sheets older than `-stamps-max-age` are refused and
-their records pruned, so the file stays bounded.
+their records pruned, so the file stays bounded. Keep the file on a disk
+that outlasts restarts and login sessions, never in shared memory or a
+temporary directory: the delivery plane can bring an old batch again, and
+a router that lost its record takes it a second time.
 
 A record is pruned by its sheet's height, and a reorg can put the sheet in
 a later block, where it is young again. So the router keeps, in a small file

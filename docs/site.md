@@ -711,7 +711,9 @@ bucket is one for all of them). Senders that flood together can still fill the
 cap: 100 / `sender_share` of them, two at the default. A lower share takes
 more of them, and leaves each less. A carrier past the cap or the share is
 refused (`transit_refused_cap`) before the origin's stamp is used here and
-before it is metered, so nobody is billed for it. A forged carrier, and one
+before it is metered, so nobody is billed for it. Its sender has spent the
+two stamps it carries, one end to end and one for the hop, and gets no word
+of the refusal: read the station's counter. A forged carrier, and one
 dropped on its way out, uses none of the cap.
 
 A share must come to at least 131,072 bytes a period, room for one full

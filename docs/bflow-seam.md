@@ -443,6 +443,11 @@ channel with a neighbor from that neighbor's `meter` (`flow5-tap:` and the
 station's tap URL), so one tap serves every neighbor and each channel
 keeps only its contract's link ids: [site.md](site.md#transit-paid).
 
+A payer may read its own gateway's meter in place of the station's. Choose
+when the channel is opened: a payer moved to another meter later reads that
+meter's whole history as one period's use. The lower of the two counts
+settles, so it is not billed, but the period is flagged.
+
 ## Running it over loopback
 
 `bgw-pub -deliver` writes each submission as the delivery record the plane
