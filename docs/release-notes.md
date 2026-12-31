@@ -10,6 +10,14 @@ Since v0.2.0.
 | --- | --- |
 | `bgw-site` | A paid transit station bounds what it sends each neighbor in a meter period. **A `transit` block with `funded` now needs `send_cap` for every neighbor** (bytes a period, or `"unlimited"` for the earlier behavior) and is refused without it. `sender_share` (default 50) is the percent of the cap any one sender may use. What is past either is refused before its stamp is used and is not billed (`transit_refused_cap`) ([site.md](site.md#transit-paid)) |
 | `bgw-site` | A gateway with `meter` and `transit` also meters its links with each transit station, under the ids the station uses. The payer of its channel can read the gateway's own meter in place of the station's (`-meter flow5-tap:` and the gateway's `meter.listen`), so the lower of two counts settles; the station's gate still runs on its own meter, so a gap that keeps growing slows and stops the neighbor. Each station adds two links a network to the meter's 2,048 ([bflow-seam.md](bflow-seam.md#the-link-meter-flow5-v1)) |
+| `bgw-router`, `bgw-site` | When a batch's sheet is not held, the publisher's signatures on the batch are checked before anything is kept for it. One that fails is refused as `claim` (`bgw_router_refused_total{reason="claim"}`, `topic_refused_claim`): it does not park, starts no fetch and has no sheet held, so forged records no longer crowd out the publisher they name |
+| `bgw-router`, `bgw-site` | Sheets held are bounded by bytes (128 MiB) as well as by number (4,096), and one publisher holds at most a quarter of each: its own oldest sheet goes first |
+| `bgw-router`, `bgw-site` | A held sheet whose block leaves the chain is dropped: the headers are asked again once a minute, 100 blocks back (`bgw_router_sheets_reorged_total`, `bgw_router_sheets_unasked_total`, `topic_sheets_reorged`) |
+| `bgw-router`, `bgw-site` | An object that holds anything beside a carrier and its sheet is refused as `malformed` |
+| `bgw-router` | A carrier that waits for its sheet already is refused as `duplicate` when shown again, and does not park twice |
+| `bgw-router` | With `-stamps-log FILE` the sheets held are kept in `FILE.sheets` across a restart, each checked again at the start (`bgw_router_sheets_loaded_total`, `bgw_router_sheets_load_refused_total`, `bgw_router_sheets_save_errors_total`). New gauges `bgw_router_sheets_held` and `bgw_router_sheets_held_bytes` |
+| `bgw-pub` | `chain prove -forget TXID` ends a pending sheet that will never mine. It and `chain register -forget` ask the broadcaster too when `-settle arcade:URL` is given, and keep a transaction it still holds |
+| `bgw-site` | A topic carrier's 64 MiB bound now holds at every moment, and `topic_write_errs` counts only records let go before they were written |
 
 ## v0.2.0
 

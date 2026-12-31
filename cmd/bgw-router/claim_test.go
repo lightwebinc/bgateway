@@ -1,0 +1,270 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/bsv-blockchain/go-sdk/chainhash"
+	"github.com/bsv-blockchain/go-sdk/script"
+	"github.com/bsv-blockchain/go-sdk/transaction/chaintracker"
+
+	"github.com/lightwebinc/bgateway/internal/carrier"
+	"github.com/lightwebinc/bgateway/internal/fabric"
+)
+
+var plainPkt = udp6("[2001:db8:1::10]:4000", "[2001:db8:2::20]:5000", 64, "a batch")
+
+// spoiled is a batch of p's on stamp vout, sheet left out, with one change
+// made to its carrier after it was signed.
+func (p *pub2) spoiled(t testing.TB, st fabric.Stamp, vout uint32, change func(us []byte, sheet *chainhash.Hash)) []byte {
+	t.Helper()
+	tx, _, _, err := carrier.DecodeBEEFWithID(p.object(t, st, vout, topic, false, plainPkt), carrier.MaxObjectOpen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	us, sheet := append([]byte{}, *tx.Inputs[0].UnlockingScript...), *tx.Inputs[0].SourceTXID
+	change(us, &sheet)
+	tx.Inputs[0].UnlockingScript, tx.Inputs[0].SourceTXID = (*script.Script)(&us), &sheet
+	tx.Inputs[0].SourceTransaction = nil
+	obj, err := carrier.BEEFTxidOnly(tx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return deliver(t, obj)
+}
+
+// counted is a sheet source that counts what it is asked for.
+func counted(t *testing.T, sheets ...fabric.Stamp) (string, *atomic.Int64) {
+	t.Helper()
+	proofs := map[string][]byte{}
+	for _, st := range sheets {
+		b, err := st.Sheet.AtomicBEEF(false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		proofs["/tree/"+st.Sheet.TxID().String()] = b
+	}
+	var asked atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
+		asked.Add(1)
+		b, ok := proofs[q.URL.Path]
+		if !ok {
+			http.NotFound(w, q)
+			return
+		}
+		_, _ = w.Write(b)
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL, &asked
+}
+
+// TestForgedBatchesTakeNoRoom: records forged under the listed key, each
+// naming a sheet of its own, are refused as claims: none parks, nothing is
+// fetched for them, and the publisher's own batch, waiting in a park they
+// would have filled, goes out when its sheet comes.
+func TestForgedBatchesTakeNoRoom(t *testing.T) {
+	p := newPub2(t, 0x2b)
+	st := p.sheet(t, 8)
+	url, asked := counted(t)
+	r, recv := router2(t, p, func(c *config) {
+		c.treeFetchURL, c.treeFetchAttempts, c.parkMax = url, 1, 2
+		c.parkMaxAge = time.Minute
+	})
+	ctx := context.Background()
+	r.Handle(ctx, p.delivery(t, st, 0, false, plainPkt))
+	wait2(t, r, "bgw_router_park_batches 1", "bgw_router_sheet_fetch_errors_total 1")
+	const flood = 200
+	for i := range flood {
+		r.Handle(ctx, p.spoiled(t, st, 1, func(us []byte, sheet *chainhash.Hash) {
+			if i%2 == 0 {
+				us[10] ^= 1 // the signature
+			} else {
+				sheet[0], sheet[1] = byte(i), 0xaa // the sheet it names
+			}
+		}))
+	}
+	wait2(t, r, `bgw_router_refused_total{reason="claim"} 200`, `bgw_router_refused_total{reason="park_full"} 0`,
+		"bgw_router_parked_total 1", "bgw_router_park_batches 1", "bgw_router_sheets_held 0", "bgw_router_sheet_fetches_total 1")
+	if n := asked.Load(); n != 1 {
+		t.Fatalf("the source was asked %d times, want once", n)
+	}
+	r.Handle(ctx, p.delivery(t, st, 2, true, plainPkt))
+	recv(2)
+	wait2(t, r, "bgw_router_accepted_total 2", "bgw_router_park_released_total 1")
+}
+
+// TestForgedSheetsAreNotHeld: a mined sheet of a stranger's own, shown under
+// the listed publisher's name, is not held.
+func TestForgedSheetsAreNotHeld(t *testing.T) {
+	p := newPubWith(t, nil, 0x2c, 4)
+	thief := newPubWith(t, p, 0x2d, 4)
+	r, _ := router2(t, p.pub2, nil)
+	thief.id = p.id // its key, p's name
+	r.Handle(context.Background(), thief.delivery(t, 0, 1, true, plainPkt))
+	r.Handle(context.Background(), p.forged(t, 0, 1, plainPkt))
+	wait2(t, r, `bgw_router_refused_total{reason="claim"} 2`, "bgw_router_sheets_held 0", "bgw_router_accepted_total 0")
+}
+
+// TestReplayedCarrierParksOnce: a genuine batch shown again and again while
+// its sheet is missing waits once, and goes out once.
+func TestReplayedCarrierParksOnce(t *testing.T) {
+	p := newPub2(t, 0x2e)
+	st := p.sheet(t, 8)
+	r, recv := router2(t, p, func(c *config) { c.parkMaxAge = time.Minute })
+	ctx := context.Background()
+	rec := p.delivery(t, st, 0, false, plainPkt)
+	for range 20 {
+		r.Handle(ctx, append([]byte{}, rec...))
+	}
+	wait2(t, r, "bgw_router_parked_total 1", "bgw_router_park_batches 1", `bgw_router_refused_total{reason="duplicate"} 19`)
+	r.Handle(ctx, p.delivery(t, st, 1, true, plainPkt))
+	recv(2)
+	wait2(t, r, "bgw_router_accepted_total 2", "bgw_router_park_batches 0", `bgw_router_refused_total{reason="duplicate"} 19`)
+}
+
+// restarted is a config for p with a record of stamps used, and so a sheets
+// file beside it.
+func restarted(t *testing.T, p *pub2) config {
+	t.Helper()
+	sink := listenUDP(t)
+	return with(func(c *config) {
+		c.policy, c.headers, c.emit = p.policyFile(t, plainSrc), p.headersFile(t), "udp:"+sink.LocalAddr().String()
+		c.stampsLog = filepath.Join(t.TempDir(), "stamps.log")
+	})
+}
+
+// TestRestartKeepsSheets: after a restart a batch that leaves its sheet out
+// is taken at once.
+func TestRestartKeepsSheets(t *testing.T) {
+	p := newPub2(t, 0x2f)
+	st := p.sheet(t, 8)
+	c := restarted(t, p)
+	ctx := context.Background()
+	r, err := build(c, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Handle(ctx, p.delivery(t, st, 0, true, plainPkt))
+	closeIntake(r, c)
+	_ = r.out.Close()
+	fi, err := os.Stat(c.stampsLog + sheetsFile)
+	if err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("the sheets file: %v, %v", fi, err)
+	}
+	if r, err = build(c, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { closeIntake(r, c); _ = r.out.Close() }()
+	r.Handle(ctx, p.delivery(t, st, 1, false, plainPkt))
+	wait2(t, r, "bgw_router_sheets_loaded_total 1", "bgw_router_accepted_total 1", "bgw_router_parked_total 0")
+}
+
+// TestBadSheetsFileNeverStopsAStart: whatever lies at the sheets file's
+// path, the router starts, holds nothing it did not check, and takes a batch
+// that brings its sheet.
+func TestBadSheetsFileNeverStopsAStart(t *testing.T) {
+	p := newPub2(t, 0x30)
+	st := p.sheet(t, 8)
+	c := restarted(t, p)
+	ctx := context.Background()
+	r, err := build(c, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Handle(ctx, p.delivery(t, st, 0, true, plainPkt))
+	closeIntake(r, c)
+	_ = r.out.Close()
+	path := c.stampsLog + sheetsFile
+	good, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	flipped := bytes.Clone(good)
+	flipped[len(flipped)-40] ^= 1
+	for i, tc := range []struct {
+		name string
+		put  func() error
+	}{
+		{"empty", func() error { return os.WriteFile(path, nil, 0o600) }},
+		{"cut short", func() error { return os.WriteFile(path, good[:len(good)/2], 0o600) }},
+		{"changed", func() error { return os.WriteFile(path, flipped, 0o600) }},
+		{"noise", func() error { return os.WriteFile(path, bytes.Repeat([]byte{0xff}, 1<<16), 0o600) }},
+		{"a directory", func() error { return errors.Join(os.Remove(path), os.Mkdir(path, 0o700)) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := tc.put(); err != nil {
+				t.Fatal(err)
+			}
+			r, err := build(c, io.Discard)
+			if err != nil {
+				t.Fatalf("the router did not start: %v", err)
+			}
+			defer func() { closeIntake(r, c); _ = r.out.Close() }()
+			if text := metrics2(r); !metric(t, text, "bgw_router_sheets_held 0") || !metric(t, text, "bgw_router_sheets_loaded_total 0") ||
+				metric(t, text, "bgw_router_sheets_load_refused_total 0") {
+				t.Fatalf("a bad sheets file:\n%s", text)
+			}
+			r.Handle(ctx, p.delivery(t, st, uint32(i+1), true, plainPkt)) //nolint:gosec // small
+			wait2(t, r, "bgw_router_accepted_total 1")
+		})
+	}
+}
+
+// forked is a header source whose answer about every root the test sets.
+type forked struct {
+	chaintracker.ChainTracker
+	gone, down atomic.Bool
+}
+
+func (f *forked) IsValidRootForHeight(ctx context.Context, root *chainhash.Hash, height uint32) (bool, error) {
+	if f.down.Load() {
+		return false, errors.New("header source down")
+	}
+	if f.gone.Load() {
+		return false, nil
+	}
+	return f.ChainTracker.IsValidRootForHeight(ctx, root, height)
+}
+
+// TestReorgDropsTheSheet: the tick drops a sheet whose block left the chain,
+// and keeps it while the header source only fails.
+func TestReorgDropsTheSheet(t *testing.T) {
+	p := newPub2(t, 0x31)
+	st := p.sheet(t, 8)
+	c := restarted(t, p)
+	c.sheetsEvery = 5 * time.Millisecond
+	r, err := build(c, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeIntake(r, c)
+	store, err := loadHeaders(c.headers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hs := &forked{ChainTracker: store}
+	if err := openIntake(r, c, hs, nil, nil, carrier.MaxObjectOpen); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { closeIntake(r, c); _ = r.out.Close() }()
+	ctx := context.Background()
+	r.Handle(ctx, p.delivery(t, st, 0, true, plainPkt))
+	wait2(t, r, "bgw_router_accepted_total 1", "bgw_router_sheets_held 1")
+	hs.down.Store(true)
+	waitFor(t, "the source to be asked and fail", func() bool { return r.in.chk.Counters.Unasked.Load() > 2 })
+	wait2(t, r, "bgw_router_sheets_held 1", "bgw_router_sheets_reorged_total 0")
+	hs.gone.Store(true)
+	hs.down.Store(false)
+	wait2(t, r, "bgw_router_sheets_held 0", "bgw_router_sheets_reorged_total 1")
+	r.Handle(ctx, p.delivery(t, st, 1, false, plainPkt))
+	wait2(t, r, "bgw_router_accepted_total 1", "bgw_router_parked_total 1")
+}

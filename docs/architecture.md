@@ -147,8 +147,13 @@ every refusal is a reason with its own counter
 5. **The sheet**: held already, or it came with the object and is checked
    once (its Merkle path against the router's headers, one confirmation,
    a face value of at least 1 satoshi a stamp) and then held
-   (`bad_sheet`). A sheet neither held nor carried is a miss
-   (`sheet_miss`): the router parks the batch (below).
+   (`bad_sheet`). When it is not held, the publisher's claim is proven
+   first, with or without the sheet: its two signatures on the carrier are
+   checked against the stamp the record names (bcommon `postage`, claim
+   check; the script engine judges the spend). One that fails is refused
+   as `claim`, and nothing is kept for it. A sheet neither held nor
+   carried is then a miss (`sheet_miss`): the router parks the batch
+   (below).
 6. **The stamp**, by bcommon's postage verifier: the carrier cannot be
    mined, the record and stamp keys derive from the publisher, and the
    script engine judges the spend of the stamp. The stamp is then looked
@@ -161,9 +166,22 @@ every refusal is a reason with its own counter
 A panic anywhere in the intake is recovered and counted (`panic`); the
 parse guards come first.
 
-The checker holds at most 4,096 sheets, the oldest going first. A sheet
-that was refused is remembered for a moment, so copies of an object with a
-bad sheet do not each cost a sheet check.
+The checker holds at most 4,096 sheets and 128 MiB of them, each in the
+name of the publisher whose proven batch it came with or was fetched for.
+One publisher holds at most a quarter of each bound, its own oldest going
+first; past the whole bound the oldest sheet of the publisher that holds
+the most goes. A sheet that was refused is remembered for a moment, so
+copies of an object with a bad sheet do not each cost a sheet check. The
+memory is of the sheet with its Merkle path, so a false path shown first
+does not keep the true one out. Once a minute the headers are asked again
+about the sheets held within 100 blocks of the tip, and a sheet whose block
+left the chain is dropped. A source that does not answer, or whose tip is
+below the sheet, gives no verdict, and the sheet stays.
+
+With `-stamps-log` the router writes the sheets it holds to a file beside
+that record, and holds them again at its next start after the full check
+of each. The file is not trusted: whoever can write it can only choose
+which genuine sheets are held at the start.
 
 **The record of stamps used** (`-stamps-log`) is what makes a batch count
 once. It is a file one router holds at a time, written through every
@@ -186,19 +204,18 @@ arrive before the one that carries the sheet. The park (`internal/park`)
 holds it until the sheet arrives, inside a later batch or from a fetch,
 for at most `-park-max-age` (default 2 s, sized from the measured repair
 tail; [measurements.md](measurements.md) section 11.2). It is bounded by
-entries, bytes, per claimed publisher and per sheet; a batch a bound
+entries, bytes, per publisher and per sheet; a batch a bound
 evicts is refused as `park_full`, and one whose sheet never came is
 refused as `sheet_miss`.
 
-When a batch parks, its publisher is only claimed: the sheet that would
-prove it is what is missing. A claim gets its own share of the park when
-the policy lists the publisher or a batch of the publisher's passed here;
-every other claim shares a quarter of the park and evicts only other such
-claims, so a flood of records under random claims cannot evict a listed
-publisher's parked batches. A record forged under a listed publisher's key
-does park under that publisher's share until the sheet is held; carrying
-sheets in band (`bgw-pub -tree-every`) is the remedy where forged input is
-possible.
+A batch parks only once its publisher's claim is proven, which needs no
+sheet (step 5 above), so a record forged under a publisher's key takes no
+room and starts no fetch. The same carrier parks once at a time: a copy
+that arrives while it waits is a `duplicate`. A publisher gets its own
+share of the park when the policy lists it or a batch of its passed here.
+All others share a quarter of the park and evict only each other's
+batches: a key costs nothing to make, so a proven claim alone earns no
+share under a policy that admits any publisher.
 
 A parked batch is checked again, in full, when its sheet arrives. A batch
 that arrives while others wait for its sheet is not held behind them, so
@@ -212,7 +229,7 @@ batches wait: `GET <-tree-fetch-url>/tree/<txid>`, which returns the sheet
 as Atomic BEEF (the form `bgw-pub -tree-listen` serves). Every fetch is
 bounded: the response by `-limit`, the time by `-tree-fetch-timeout`, one
 request in flight per txid, a negative cache for misses, a rate per listed
-publisher, one shared rate for every other claim, and a global rate. At
+publisher, one shared rate for every other publisher, and a global rate. At
 most 8 sheets are fetched at once; a fetch that fails for a reason other
 than a definite miss is retried after a backoff that doubles, up to
 `-tree-fetch-attempts` (default 3). The source is not trusted: a fetched

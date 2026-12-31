@@ -77,7 +77,7 @@ What each network has for itself:
 | Batches and records checked at once | `bounds.checks` (4), over the carriers that arrive on the network's links, its topic batches and its control records. Each is checked where it is read: on its link's one read loop, on its delivery connection's goroutine, or on the network's one worker for the shared listener | `internal/site/bounds.go`, `internal/link/link.go`, `internal/site/site.go` |
 | Connections at the network's own `plane.deliver` | `plane.max_connections` (256), a quarter from one source | `internal/site/lane.go` |
 | Delivery records handed over by the shared listener | `bounds.deliver_queue` (64) topic batches and as many control records wait to be checked; one more is dropped | `internal/site/lane.go`, `internal/site/bounds.go` |
-| Sheets held | 4,096 for the topic, the oldest out first, and 4,096 refused ones remembered; on each link 64 of the peer's, 64 of its own and 64 carriers parked for a sheet | `internal/fabric/fabric.go`, `internal/link/link.go` |
+| Sheets held | 4,096 and 128 MiB for the topic, a quarter of each for one gateway, its own oldest out first, and 4,096 refused ones remembered; on each link 64 of the peer's, 64 of its own and 64 carriers parked for a sheet | `internal/fabric/sheets.go`, `internal/link/link.go` |
 | Topic keys of other senders | 8 a sender | `internal/site/sealed.go` |
 | Records, their hosts, the group | 8,192 record names, 16 hosts; each has its own files under `state` | `internal/records/records.go` |
 | Links | one for each gateway the table names. No bound of its own: the table is as large as the tenant's records make it. A link is one connection, a queue, a send loop and a read loop | `internal/site/site.go` |
@@ -107,7 +107,7 @@ What a network can take of the shared host at its bounds:
 | CPU to check | `bounds.checks` cores, and 4 more for openings; a check costs about 0.7 ms (0.57 to 0.61 of a core at the same rate, section 20.5) | `bounds.checks` |
 | Memory, queued packets | `bounds.queue` times the size limit for each link and the topic: 1.25 MiB each at 1,280 bytes, 8.8 MiB at 9,000 | `bounds.queue`, and the number of links |
 | Memory, delivery records waiting | twice `bounds.deliver_queue` records; a record of 8 packets of 1,280 bytes is a little over 10 KiB, and the largest a plane may bring is about 1.1 MiB | `bounds.deliver_queue` |
-| Memory, sheets | a parsed sheet of 1,023 stamps is about 80 KB (section 22.1): 4,096 of them are about 330 MB for a topic that shows that many | the 4,096 |
+| Memory, sheets | a parsed sheet of 1,023 stamps is about 80 KB (section 22.1): 4,096 of them are about 330 MB for a topic that shows that many | the 4,096, and 128 MiB of them as they travel |
 | Memory, stamps used | about 150 bytes a stamp taken, for `max_age` blocks | `max_age`, and the peers' own stamps |
 | Descriptors | one a link, one a stream awaited (16), one a delivery connection (`plane.max_connections`), one a `plane.copies` address and one for `plane.submit`, the device, two listeners | those bounds; the process's limit is not shared out, and a gateway out of descriptors waits and tries again for every network |
 | Disk | the record of stamps used and the stamp reservations, each network in its own files on one disk (up to 27 % busy for one stream, section 20.4) | `bounds.stamps_per_second` for what is sent; nothing for what arrives |
@@ -1650,6 +1650,8 @@ One JSON line per network. Each counter is one cause.
 | `link_*`, `topic_refused_*` | the link's and the topic checker's own refusals, summed over the network's links |
 | `topic_wrong_net`, `topic_framing` | a delivery record under another name, or one that did not parse |
 | `topic_closed` | a batch in the clear on the topic while the owner or this gateway's `allow_clear_topic` does not allow clear traffic |
+| `topic_refused_claim` | a batch on a sheet not held whose signatures do not show it was made by the gateway it names: nothing is kept for it |
+| `topic_sheets_reorged` | sheets of the topic dropped because their block left the chain (asked once a minute, 100 blocks back) |
 | `topic_refused_no_key`, `topic_refused_unopened` | a sealed batch whose period key is not held, refused before its stamp; one whose stamp was good and whose body the key held does not open |
 | `handovers_sent`, `link_handovers`, `link_handover_kept` | period secrets handed to members, one a member and stream; taken from a peer; shown again and already held |
 | `handover_errors` | a handover that could not be signed or written: that gateway is tried again one probe interval later (30 s where the link has none), so a write that keeps failing costs one stamp an interval |

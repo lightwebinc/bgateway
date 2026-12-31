@@ -56,9 +56,9 @@ type Options struct {
 	// MaxBytes bounds the bytes the entries hold (the caller's size of
 	// each). An entry larger than MaxBytes alone is never parked.
 	MaxBytes int64
-	// MaxPerPublisher bounds the entries of one claimed publisher. The
-	// claim is unverified while an entry waits, so this bounds what one
-	// claim can occupy; it authenticates nothing.
+	// MaxPerPublisher bounds the entries of one publisher. The park
+	// authenticates nothing: the caller proves a claim before it parks under
+	// it.
 	MaxPerPublisher int
 	// MaxPerTree bounds the entries waiting for one tree.
 	MaxPerTree int
@@ -128,6 +128,7 @@ type Stats struct {
 
 type parkEntry[T any] struct {
 	v      T
+	id     chainhash.Hash
 	tree   chainhash.Hash
 	pub    [33]byte
 	known  bool
@@ -194,6 +195,7 @@ type Park[T any] struct {
 	unknown   *list.List
 	unkBytes  int64
 	byTree    map[chainhash.Hash]*parkTree
+	ids       map[chainhash.Hash]struct{}
 	byPub     map[[33]byte]*list.List
 	releasing map[chainhash.Hash]struct{}
 	bytes     int64
@@ -223,6 +225,7 @@ func New[T any](o Options, drop func(v T, why Reason)) *Park[T] {
 		all:       list.New(),
 		unknown:   list.New(),
 		byTree:    make(map[chainhash.Hash]*parkTree),
+		ids:       make(map[chainhash.Hash]struct{}),
 		byPub:     make(map[[33]byte]*list.List),
 		releasing: make(map[chainhash.Hash]struct{}),
 		idle:      idle,
@@ -232,22 +235,39 @@ func New[T any](o Options, drop func(v T, why Reason)) *Park[T] {
 // Options returns the bounds as the park applies them.
 func (p *Park[T]) Options() Options { return p.o }
 
+// Verdict is Put's answer.
+type Verdict uint8
+
+// Verdicts.
+const (
+	// Parked: the entry waits.
+	Parked Verdict = iota
+	// NoRoom: the entry cannot be parked; the caller refuses it as Full.
+	NoRoom
+	// Waits: an entry of the same id is parked already.
+	Waits
+)
+
 // Put parks v, waiting for tree, claimed by pub, holding size bytes; known
-// says whether the claim is known (see Park). It evicts, within the bounds'
-// scopes and the shares' rules, until every bound holds with v in. It
-// returns false, and evicts nothing, when v cannot be parked: larger than
-// the byte bound, or an unknown claim's entry that would have to evict a
-// known claim's; the caller refuses v as Full (counted here as
-// Refused).
-func (p *Park[T]) Put(tree chainhash.Hash, pub [33]byte, known bool, size int64, v T) bool {
+// says whether the claim is known (see Park). id names what v is: an id is
+// parked once at a time, so showing one thing many times takes one place. It
+// evicts, within the bounds' scopes and the shares' rules, until every bound
+// holds with v in. It evicts nothing when v is not parked: NoRoom when it is
+// larger than the byte bound, or an unknown claim's entry that would have to
+// evict a known claim's (counted here as Refused), and Waits.
+func (p *Park[T]) Put(id, tree chainhash.Hash, pub [33]byte, known bool, size int64, v T) Verdict {
 	size = max(size, 0)
 	now := time.Now()
 	var evicted []T
 	p.mu.Lock()
+	if _, ok := p.ids[id]; ok {
+		p.mu.Unlock()
+		return Waits
+	}
 	if !p.fitsLocked(tree, known, size) {
 		p.mu.Unlock()
 		p.refused.Add(1)
-		return false
+		return NoRoom
 	}
 	// The tree's bound: an unknown claim's entry evicts only unknown
 	// claims' (fitsLocked checked one exists).
@@ -278,7 +298,8 @@ func (p *Park[T]) Put(tree chainhash.Hash, pub [33]byte, known bool, size int64,
 		evicted = append(evicted, p.removeLocked(p.largestClaimLocked().Front().Value.(*parkEntry[T])))
 	}
 	p.seq++
-	e := &parkEntry[T]{v: v, tree: tree, pub: pub, known: known, size: size, at: now, seq: p.seq}
+	p.ids[id] = struct{}{}
+	e := &parkEntry[T]{v: v, id: id, tree: tree, pub: pub, known: known, size: size, at: now, seq: p.seq}
 	e.el = p.all.PushBack(e)
 	pt := p.byTree[tree]
 	if pt == nil {
@@ -307,7 +328,7 @@ func (p *Park[T]) Put(tree chainhash.Hash, pub [33]byte, known bool, size int64,
 	p.mu.Unlock()
 	p.parked.Add(1)
 	p.dropAll(evicted, Full)
-	return true
+	return Parked
 }
 
 // fitsLocked reports whether an entry can be parked at all: it fits the
@@ -363,6 +384,7 @@ func (p *Park[T]) largestClaimLocked() *list.List {
 // the entry stays busy until whoever took it has handled it (finish).
 func (p *Park[T]) removeLocked(e *parkEntry[T]) T {
 	p.all.Remove(e.el)
+	delete(p.ids, e.id)
 	if pt := p.byTree[e.tree]; pt != nil {
 		pt.l.Remove(e.treeEl)
 		if !e.known {
@@ -639,6 +661,22 @@ func (p *Park[T]) Claims(tree chainhash.Hash) (pubs [][33]byte, known []bool) {
 		}
 	}
 	return pubs, known
+}
+
+// Values returns the entries waiting for tree, oldest first (at most
+// MaxPerTree). They stay parked.
+func (p *Park[T]) Values(tree chainhash.Hash) []T {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	pt := p.byTree[tree]
+	if pt == nil {
+		return nil
+	}
+	out := make([]T, 0, pt.l.Len())
+	for f := pt.l.Front(); f != nil; f = f.Next() {
+		out = append(out, f.Value.(*parkEntry[T]).v)
+	}
+	return out
 }
 
 // Wait blocks until nothing is parked and every release, expiry and

@@ -489,6 +489,10 @@ func TestRefusedBatchBringsSheet(t *testing.T) {
 	r.Handle(ctx, append([]byte{}, first...))
 	same(t, recv(1), [][]byte{expect(t, a)})
 	closeIntake(r, config{})
+	// A router that kept its sheets would not wait: this one lost the file.
+	if err := os.Remove(path + sheetsFile); err != nil {
+		t.Fatal(err)
+	}
 	r, recv = router2(t, p, func(c *config) { c.stampsLog = path })
 	r.Handle(ctx, p.delivery(t, st, 1, false, b))
 	wait2(t, r, "bgw_router_park_batches 1")

@@ -67,7 +67,7 @@ add or remove one.
 
 | Flag | Default | Notes |
 | --- | --- | --- |
-| `-stamps-log` | none | the file that records the stamps used, so a restart does not take a batch twice. Required with `-listen`; without it (`-in` only) the record lives in memory. One router holds the file at a time (a lock file sits beside it) |
+| `-stamps-log` | none | the file that records the stamps used, so a restart does not take a batch twice. Required with `-listen`; without it (`-in` only) the record lives in memory. One router holds the file at a time (a lock file sits beside it). The sheets held are kept in a file beside it too, `FILE.sheets` ([below](#park-and-sheet-fetch)) |
 | `-stamps-max-age` | `144` | how many blocks below the tip a stamp's sheet may lie; 0 is any. Older stamps are refused, and their records are dropped from `-stamps-log` at start and every 10 minutes, so the file stays bounded; with 0 it is never pruned. The prune counts from the lowest tip the header sources report, so one source with a high tip cannot raise the floor |
 | `-stamps-sync` | `1s` | how often the record of stamps used is written through to disk. A stop that is not a clean exit forgets the stamps used since the last write: those batches could be taken once more after the restart |
 
@@ -84,7 +84,7 @@ sheets older than `-stamps-max-age` are pruned (`bgw_router_stamps_pruned_total`
 | `-park-max-age` | `2s` | at most `1m0s` | how long a batch whose sheet is not held waits for it (a batch that carries it, or a fetch) before it is refused as `sheet_miss`; sized from the measured repair tail |
 | `-park-max` | `4096` | at most 1048576 | batches parked at once; past it the oldest is refused as `park_full` |
 | `-park-max-bytes` | `33554432` (32 MiB) | at most 1073741824 (1 GiB) | bytes the parked batches hold |
-| `-park-max-per-publisher` | `1024` | at most `-park-max` | parked batches of one claimed publisher |
+| `-park-max-per-publisher` | `1024` | at most `-park-max` | parked batches of one publisher |
 | `-park-max-per-tree` | `256` | at most `-park-max` | parked batches waiting for one sheet |
 | `-tree-fetch-url` | none | | on a miss, `GET <url>/tree/<txid>` (Atomic BEEF) while the batches wait, which `bgw-pub -tree-listen` serves; the sheet gets the full check before use |
 | `-tree-fetch-timeout` | `1s` | at most `1m0s` | one sheet fetch, response included |
@@ -107,25 +107,40 @@ is refused.
   in that wait.
 - The HTTP fetch sends one request per txid at a time, remembers misses
   for 5 s, and is rate limited per publisher the policy lists (4 per
-  second, burst 8), across every other claim together (2 per second,
+  second, burst 8), across all other publishers together (2 per second,
   burst 4) and globally (32 per second, burst 32); those rates are built
   in, not flags.
-- When a batch parks, its publisher is only claimed: the sheet that would
-  prove it is what is missing. A record forged under an admitted
-  publisher's key therefore parks and starts a fetch under that
-  publisher's share, and can crowd out that publisher's own waiting
-  batches and fetches until its sheets are held. Carry sheets in band
-  (`bgw-pub -tree-every`) where forged input is possible. A publisher gets
-  its own park share when the policy lists it or a batch of its passed
-  here; every other claim shares a quarter of the park.
+- Nothing is kept for a publisher that did not prove itself. When a
+  batch's sheet is not held, the router first checks the publisher's two
+  signatures on the batch, without the sheet: over the record, and over the
+  stamp it says it spends. Only a batch that passes parks, starts a fetch,
+  or has the sheet it brought held. One that fails is refused as `claim`. A
+  record forged under an admitted publisher's key therefore takes none of
+  that publisher's room.
+- The same carrier parks once at a time. A copy that arrives while it waits
+  is refused as `duplicate`.
+- A publisher gets its own park share when the policy lists it or a batch
+  of its passed here; all other publishers share a quarter of the park.
 - A sheet needs one confirmation and a face value of at least 1 satoshi a
-  stamp. At most 4096 sheets are held; the oldest goes first, its batches
-  then wait for it to be shown again, and the record of stamps used still
-  refuses a second use. The bound is one for all publishers together. So
-  under `any_funded`, one publisher that shows many valid sheets can push
-  out the sheets of others, whose batches then park until their sheet is
-  shown again (in a batch or by a fetch). An allow list keeps strangers'
-  sheets out.
+  stamp. The router holds at most 4096 sheets and 128 MiB of them, as they
+  travel. One publisher holds at most a quarter of each, 1024 sheets and
+  32 MiB: past it that publisher's own oldest sheet goes. When all of them
+  together pass a bound, the oldest sheet of the publisher that holds the
+  most goes. Batches on a sheet that went wait for it to be shown again (in
+  a batch or by a fetch), and the record of stamps used still refuses a
+  second use.
+- Once a minute the header source is asked again about each sheet held
+  whose block is within 100 blocks of the tip. A sheet whose block left the
+  chain is dropped (`bgw_router_sheets_reorged_total`). When the source does
+  not answer the sheet stays held (`bgw_router_sheets_unasked_total`).
+- With `-stamps-log FILE` the sheets held are written to `FILE.sheets`
+  (mode 0600) once a minute when they changed, and at a clean stop, so a
+  restart does not wait for them to be shown again. The file holds at most
+  16 MiB, the newest sheets first, and at most a quarter of that for one
+  publisher. At a start every sheet in it gets the full check, for at most
+  10 seconds in all. A sheet that fails is left out, and a file that is
+  missing, cut short or changed never stops the start. Removing it costs
+  only the wait for the sheets.
 
 ### Policy, emit and metrics
 
@@ -647,7 +662,7 @@ anyone who reaches it reads the counters. Every series is `bgw_router_*`:
 | Area | Series |
 | --- | --- |
 | Input | `records_total`, `framing_errors_total`, `connections`, `connections_refused_total`, `accept_errors_total`, `stream_timeouts_total`, `budget_refused_total`, `inflight_bytes` |
-| Check | `accepted_total`, `refused_total{reason}`, `sheets_total`, `sheets_evicted_total`, `stamps_recorded`, `stamps_sync_errors_total`, `stamps_pruned_total`, `stamps_prune_errors_total` |
+| Check | `accepted_total`, `refused_total{reason}`, `sheets_total`, `sheets_held`, `sheets_held_bytes`, `sheets_evicted_total`, `sheets_reorged_total`, `sheets_unasked_total`, and with `-stamps-log` `sheets_loaded_total`, `sheets_load_refused_total`, `sheets_save_errors_total`; `stamps_recorded`, `stamps_sync_errors_total`, `stamps_pruned_total`, `stamps_prune_errors_total` |
 | Park and fetch | `parked_total`, `park_released_total`, `park_released_refused_total`, `park_expired_total`, `park_batches`, `park_bytes`, `sheet_fetches_total`, `sheet_fetched_total`, `sheet_fetch_errors_total`, `sheet_fetch_refused_total`, `sheet_fetch_busy_total`, `tree_fetch_http_total{result}`, `tree_fetch_http_requests_total` |
 | Policy and emit | `policy_allowed_packets_total`, `policy_dropped_packets_total{reason}`, `rewrite_dropped_packets_total{reason}`, `emitted_packets_total`, `emit_errors_total`, `beef_through_errors_total`, `seq_gaps_total`, `seq_regressions_total` |
 | Per publisher | `publisher_batches_forwarded_total`, `publisher_packets_forwarded_total`, `publisher_bytes_forwarded_total`, `publisher_batches_refused_total`, `publisher_batch_bytes_refused_total`, `publisher_packets_refused_total`, `publisher_bytes_refused_total`, `meter_publisher_slots`, `meter_slot_promotions_total` |
@@ -655,7 +670,7 @@ anyone who reaches it reads the counters. Every series is `bgw_router_*`:
 | bflow seam | `usage_records_total`, `usage_records_dropped_total`, `usage_overflow_total`, `usage_keys`, `usage_ring_records`, `funded_feed_polls_total{result}`, `funded_feed_stale`, `funded_feed_age_seconds`, `funded_credit_window_seconds`, `funded_publishers{state}`, `channel_publishers`, `channel_decisions_total{result}` |
 
 The refusal reasons before policy: `delivery`, `oversize`, `malformed`,
-`shape`, `sheet_miss`, `bad_sheet`, `not_allowed`, `duplicate`,
+`shape`, `claim`, `sheet_miss`, `bad_sheet`, `not_allowed`, `duplicate`,
 `double_use`, `stale`, `refused`, `wrong_network`, `type`, `sealed`,
 `bad_body`, `unavailable`, `no_key`, `unopened`, `closed`, `park_full`,
 `panic`. The router holds no topic key and takes clear batches, so the

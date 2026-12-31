@@ -1415,6 +1415,9 @@ func (n *Network) Run(ctx context.Context) error {
 	if n.pub != nil || n.chk != nil {
 		start(func() { n.sealLoop(ctx) })
 	}
+	if n.chk != nil {
+		start(func() { n.sheetsLoop(ctx) })
+	}
 	start(func() { n.egress(ctx) })
 	if n.hops != nil {
 		n.vmu.Lock()
@@ -1498,6 +1501,21 @@ func (n *Network) routes(ctx context.Context) {
 	if err := n.cfg.Routes(ctx, n.table().Prefixes(n.cfg.Now())); err != nil {
 		n.Counters.RouteErrors.Add(1)
 		n.cfg.Logf("routes: %v", err)
+	}
+}
+
+// sheetsLoop asks the headers again about the topic's sheets held near the
+// tip, and drops one whose block left the chain.
+func (n *Network) sheetsLoop(ctx context.Context) {
+	t := time.NewTicker(fabric.RecheckEvery)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			_, _ = n.chk.Recheck(ctx) // counted by the checker
+		}
 	}
 }
 
