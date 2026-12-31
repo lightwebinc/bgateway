@@ -85,7 +85,7 @@ sheets older than `-stamps-max-age` are pruned (`bgw_router_stamps_pruned_total`
 | `-park-max` | `4096` | at most 1048576 | batches parked at once; past it the oldest is refused as `park_full` |
 | `-park-max-bytes` | `33554432` (32 MiB) | at most 1073741824 (1 GiB) | bytes the parked batches hold |
 | `-park-max-per-publisher` | `1024` | at most `-park-max` | parked batches of one publisher |
-| `-park-max-per-tree` | `256` | at most `-park-max` | parked batches waiting for one sheet |
+| `-park-max-per-tree` | `256` | at most `-park-max` | parked batches waiting for one sheet; past it the oldest batch of the publisher with the most of them is refused as `park_full`, a publisher without a share of its own first |
 | `-tree-fetch-url` | none | | on a miss, `GET <url>/tree/<txid>` (Atomic BEEF) while the batches wait, which `bgw-pub -tree-listen` serves; the sheet gets the full check before use |
 | `-tree-fetch-timeout` | `1s` | at most `1m0s` | one sheet fetch, response included |
 | `-tree-fetch-attempts` | `3` | at most 16 | fetches of one sheet while its batches wait: the first, then retries of a failed one |

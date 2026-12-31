@@ -166,7 +166,10 @@ type parkTree struct {
 // entry. A known claim's entry evicts an unknown claim's first, and
 // otherwise the oldest entry of the claim that holds the most, so a forger
 // using a real publisher's claim is held to that claim's quota. Within one
-// tree an unknown claim's entry likewise evicts only unknown claims'.
+// tree an unknown claim's entry likewise evicts only unknown claims', and a
+// known one's evicts those first; the entry that goes is the oldest of the
+// publisher with the most entries there, so no publisher pushes out another
+// that takes less of the tree.
 //
 // An evicted entry is dropped with Full; an entry that cannot be
 // parked (larger than the byte bound alone, or an unknown claim's entry
@@ -269,11 +272,12 @@ func (p *Park[T]) Put(id, tree chainhash.Hash, pub [33]byte, known bool, size in
 		p.refused.Add(1)
 		return NoRoom
 	}
-	// The tree's bound: an unknown claim's entry evicts only unknown
-	// claims' (fitsLocked checked one exists).
+	// The tree's bound: the publisher that takes most of it gives way, among
+	// unknown claims first (for an unknown one's entry fitsLocked checked that
+	// there is one).
 	if pt := p.byTree[tree]; pt != nil {
 		for pt.l.Len() >= p.o.MaxPerTree {
-			evicted = append(evicted, p.removeLocked(p.oldestInTreeLocked(pt, !known)))
+			evicted = append(evicted, p.removeLocked(p.victimInTreeLocked(pt, pub)))
 		}
 	}
 	// The claim's own bound: its own oldest.
@@ -351,18 +355,27 @@ func (p *Park[T]) fitsLocked(tree chainhash.Hash, known bool, size int64) bool {
 	return knownLen < p.o.MaxEntries && knownBytes+size <= p.o.MaxBytes
 }
 
-// oldestInTreeLocked is the tree's oldest entry, or with unknownOnly its
-// oldest unknown claim's entry (at most MaxPerTree are walked).
-func (p *Park[T]) oldestInTreeLocked(pt *parkTree, unknownOnly bool) *parkEntry[T] {
-	if !unknownOnly || pt.unknown == 0 {
-		return pt.l.Front().Value.(*parkEntry[T])
-	}
+// victimInTreeLocked is the entry of pt that gives way to one more of
+// pub's: the oldest of the publisher with the most entries there, the
+// newcomer counted; on a tie, of the one whose oldest entry is older. While
+// unknown claims' entries wait there, only those are looked at: a key costs
+// nothing to make, so any number of them never evicts a known claim's. At
+// most MaxPerTree entries are walked.
+func (p *Park[T]) victimInTreeLocked(pt *parkTree, pub [33]byte) *parkEntry[T] {
+	counts := map[[33]byte]int{pub: 1}
+	look := func(e *parkEntry[T]) bool { return pt.unknown == 0 || !e.known }
 	for f := pt.l.Front(); f != nil; f = f.Next() {
-		if e := f.Value.(*parkEntry[T]); !e.known {
-			return e
+		if e := f.Value.(*parkEntry[T]); look(e) {
+			counts[e.pub]++
 		}
 	}
-	return pt.l.Front().Value.(*parkEntry[T])
+	var out *parkEntry[T]
+	for f := pt.l.Front(); f != nil; f = f.Next() {
+		if e := f.Value.(*parkEntry[T]); look(e) && (out == nil || counts[e.pub] > counts[out.pub]) {
+			out = e
+		}
+	}
+	return out
 }
 
 // largestClaimLocked is the entries of the claim holding the most; on a

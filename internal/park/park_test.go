@@ -176,6 +176,39 @@ func TestParkBounds(t *testing.T) {
 			t.Fatalf("claims %x", got)
 		}
 	})
+	t.Run("per tree, by who holds the most", func(t *testing.T) {
+		for _, known := range []bool{true, false} {
+			var d dropRec
+			p := New(Options{MaxAge: time.Hour, MaxPerTree: 8, MaxUnknownEntries: 100}, d.drop)
+			p.Put(nextID(), hashN(1), pubN(1), known, 1, 0)
+			p.Put(nextID(), hashN(1), pubN(1), known, 1, 1)
+			for i := range 50 { // another floods the same sheet
+				p.Put(nextID(), hashN(1), pubN(2), known, 1, 100+i)
+			}
+			for i := range 2 {
+				if _, dropped := d.reason(i); dropped {
+					t.Fatalf("known %v: another's flood evicted entry %d", known, i)
+				}
+			}
+			// The one that was there first gets more room up to an even share.
+			p.Put(nextID(), hashN(1), pubN(1), known, 1, 2)
+			if r, _ := d.reason(144); r != Full || p.Stats().Len != 8 {
+				t.Fatalf("known %v: %v", known, d.ord)
+			}
+		}
+	})
+	t.Run("per tree, unknown claims first", func(t *testing.T) {
+		var d dropRec
+		p := New(Options{MaxAge: time.Hour, MaxPerTree: 4, MaxUnknownEntries: 100}, d.drop)
+		for i := range 3 {
+			p.Put(nextID(), hashN(1), pubN(1), true, 1, i)
+		}
+		p.Put(nextID(), hashN(1), pubN(2), false, 1, 3)
+		p.Put(nextID(), hashN(1), pubN(1), true, 1, 4)
+		if !slices.Equal(d.ord, []int{3}) {
+			t.Fatalf("evicted %v, want the unknown claim's", d.ord)
+		}
+	})
 	t.Run("defaults and caps", func(t *testing.T) {
 		o := New(Options{MaxEntries: 3}, func(int, Reason) {}).Options()
 		if o.MaxAge != DefaultMaxAge || o.MaxBytes != DefaultMaxBytes || o.MaxPerPublisher != 3 || o.MaxPerTree != 3 ||

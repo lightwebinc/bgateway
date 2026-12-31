@@ -215,7 +215,8 @@ holds it until the sheet arrives, inside a later batch or from a fetch,
 for at most `-park-max-age` (default 2 s, sized from the measured repair
 tail; [measurements.md](measurements.md) section 11.2). It is bounded by
 entries, bytes, per publisher and per sheet; a batch a bound
-evicts is refused as `park_full`, and one whose sheet never came is
+evicts is refused as `park_full` (at the bound of one sheet, the oldest
+batch of the publisher with the most batches waiting for it), and one whose sheet never came is
 refused as `sheet_miss`.
 
 A batch parks only once its publisher's claim is proven, which needs no
