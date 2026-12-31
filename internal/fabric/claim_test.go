@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -19,6 +20,8 @@ import (
 	"github.com/lightwebinc/bcommon/postage"
 
 	"github.com/lightwebinc/bgateway/internal/carrier"
+	"github.com/lightwebinc/bgateway/internal/record"
+	"github.com/lightwebinc/bgateway/internal/seal"
 	"github.com/lightwebinc/bgateway/internal/stamp"
 )
 
@@ -326,6 +329,145 @@ func TestPublisherShare(t *testing.T) {
 	}
 	if n, _ := c.Held(); n != 8 {
 		t.Fatalf("%d held", n)
+	}
+}
+
+// TestReplaysMoveNoSheet: a publisher's old carriers shown again with their
+// sheets do not push its current sheets out, whatever the refusal. With
+// room left, a replay's sheet is held.
+func TestReplaysMoveNoSheet(t *testing.T) {
+	ctx := context.Background()
+	for _, sealedToo := range []bool{false, true} {
+		tr := &goldentest.Tracker{Roots: map[uint32]string{}, Tip: 1000}
+		p := newPub(t, tr, 0x61)
+		var s *seal.TopicSender
+		if sealedToo {
+			var err error
+			var count atomic.Uint64
+			if s, err = seal.NewTopicSender(p.id, net1, &count); err != nil {
+				t.Fatal(err)
+			}
+		}
+		c := newChecker(t, tr, func(cfg *Config) {
+			cfg.MaxSheets = 8 // two for one publisher
+			cfg.Key = func([33]byte, [record.KeyRefSuite2]byte) Opener { return nil }
+		})
+		var old [][]byte
+		var ids []chainhash.Hash
+		take := func() {
+			t.Helper()
+			st := p.sheet(t, 2)
+			obj := p.mint(t, st, net1, packets(1, 60), true)
+			if _, r := c.Check(ctx, obj, net1); r != nil {
+				t.Fatal(r)
+			}
+			ids = append(ids, *st.Sheet.TxID())
+			if s != nil { // a batch no key is held for, on the sheet's other stamp
+				st.Vout = 1
+				obj = sealedObj(t, p, s, st, net1, packets(1, 60), true)
+			}
+			old = append(old, obj)
+		}
+		for range 5 {
+			take()
+		}
+		want := Duplicate
+		if sealedToo {
+			want = NoKey
+		}
+		for _, obj := range old[:3] {
+			if _, r := c.Check(ctx, obj, net1); r == nil || r.Reason != want {
+				t.Fatalf("replay: %v, want %v", r, want)
+			}
+		}
+		if !c.Holds(ids[4]) || !c.Holds(ids[3]) || c.Holds(ids[0]) || c.Counters.Evicted.Load() != 3 {
+			t.Fatalf("sealed %v: replays moved the current sheets out (%d evicted)", sealedToo, c.Counters.Evicted.Load())
+		}
+		c.sheets.drop(ids[3], c.sheets.get(ids[3]))
+		if _, r := c.Check(ctx, old[0], net1); r == nil || r.Reason != want || !c.Holds(ids[0]) {
+			t.Fatalf("with room, the replay's sheet is not held: %v", r)
+		}
+	}
+}
+
+// TestWholeByteBound: publishers each inside their own share are held to
+// the byte bound together.
+func TestWholeByteBound(t *testing.T) {
+	ctx := context.Background()
+	tr := &goldentest.Tracker{Roots: map[uint32]string{}, Tip: 1000}
+	probe := newPub(t, tr, 0x60).sheet(t, 2)
+	b, err := probe.Sheet.AtomicBEEF(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bound := int64(len(b))*5 + 100
+	c := newChecker(t, tr, func(cfg *Config) { cfg.MaxSheetBytes = bound })
+	for i := range 8 {
+		p := newPub(t, tr, byte(0x70+i))
+		if _, r := c.Check(ctx, p.mint(t, p.sheet(t, 2), net1, packets(1, 60), true), net1); r != nil {
+			t.Fatal(r)
+		}
+		if _, size := c.Held(); size > bound {
+			t.Fatalf("%d bytes held, bound %d", size, bound)
+		}
+	}
+	if n, _ := c.Held(); n != 5 {
+		t.Fatalf("%d held, want 5", n)
+	}
+}
+
+// TestDropLeavesAReplacedSheet: a recheck that judged the sheet as it was
+// does not drop the one that came with its new path meanwhile.
+func TestDropLeavesAReplacedSheet(t *testing.T) {
+	ctx := context.Background()
+	tr := &goldentest.Tracker{Roots: map[uint32]string{}, Tip: 1000}
+	p := newPub(t, tr, 0x61)
+	c := newChecker(t, tr, nil)
+	st := p.sheet(t, 2)
+	proof, err := st.Sheet.AtomicBEEF(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, r := c.AddSheet(ctx, proof)
+	if r != nil {
+		t.Fatal(r)
+	}
+	was := c.sheets.get(id)
+	if _, r := c.AddSheet(ctx, proof); r != nil {
+		t.Fatal(r)
+	}
+	if c.sheets.drop(id, was) || !c.Holds(id) {
+		t.Fatal("the replaced sheet was dropped")
+	}
+	if !c.sheets.drop(id, c.sheets.get(id)) || c.Holds(id) {
+		t.Fatal("the sheet held was not dropped")
+	}
+}
+
+// panics is a header source that faults.
+type panics struct{ *goldentest.Tracker }
+
+func (panics) IsValidRootForHeight(context.Context, *chainhash.Hash, uint32) (bool, error) {
+	panic("a fault")
+}
+
+// TestLoadSurvivesAFault: an entry whose check faults is left out, and the
+// load ends.
+func TestLoadSurvivesAFault(t *testing.T) {
+	ctx := context.Background()
+	tr := &goldentest.Tracker{Roots: map[uint32]string{}, Tip: 1000}
+	p := newPub(t, tr, 0x61)
+	c := newChecker(t, tr, nil)
+	if _, r := c.Check(ctx, p.mint(t, p.sheet(t, 2), net1, packets(1, 60), true), net1); r != nil {
+		t.Fatal(r)
+	}
+	path := filepath.Join(t.TempDir(), "s.sheets")
+	if err := c.SaveSheets(path); err != nil {
+		t.Fatal(err)
+	}
+	bad := newChecker(t, tr, func(cfg *Config) { cfg.Verifier.Headers = panics{tr} })
+	if held, refused, err := bad.LoadSheets(ctx, path); held != 0 || refused != 1 || err != nil {
+		t.Fatalf("%d held, %d refused, %v", held, refused, err)
 	}
 }
 

@@ -170,7 +170,9 @@ The checker holds at most 4,096 sheets and 128 MiB of them, each in the
 name of the publisher whose proven batch it came with or was fetched for.
 One publisher holds at most a quarter of each bound, its own oldest going
 first; past the whole bound the oldest sheet of the publisher that holds
-the most goes. A sheet that was refused is remembered for a moment, so
+the most goes. A batch whose stamp was used here already, or whose key is
+not held, has the sheet it brings held only where there is room: old
+batches shown again do not push the current sheets out. A sheet that was refused is remembered for a moment, so
 copies of an object with a bad sheet do not each cost a sheet check. The
 memory is of the sheet with its Merkle path, so a false path shown first
 does not keep the true one out. Once a minute the headers are asked again

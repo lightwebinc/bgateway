@@ -64,12 +64,19 @@ func (c *Checker) SaveSheets(path string) error {
 		if e.by.Publisher == ([33]byte{}) {
 			continue
 		}
+		// What has no room is not serialized. The size held under is that of
+		// the proof as it came, so the bound is checked again on what is
+		// written.
+		room := min(MaxSheetsFile-len(b), MaxSheetsFile/PublisherShare-used[e.by.Publisher]) - entryHead
+		if e.size > int64(room) {
+			continue
+		}
 		proof, err := e.s.Proof()
 		if err != nil {
 			return err
 		}
 		n := entryHead + len(proof)
-		if len(b)+n > MaxSheetsFile || used[e.by.Publisher]+n > MaxSheetsFile/PublisherShare {
+		if len(proof) > room {
 			continue
 		}
 		used[e.by.Publisher] += n
@@ -145,7 +152,7 @@ func (c *Checker) LoadSheets(ctx context.Context, path string) (held, refused in
 			continue
 		}
 		held++
-		c.hold(list[i].s, list[i].by, len(list[i].proof))
+		c.hold(list[i].s, list[i].by, len(list[i].proof), false)
 	}
 	return held, refused, err
 }

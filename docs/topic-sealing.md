@@ -407,7 +407,7 @@ so `no_key` comes before the stamp and leaves it unused.
 | Case | Outcome |
 |---|---|
 | A batch whose key is not held | `no_key`. No signature is checked (unless it brings a sheet not held, next row) and the stamp is not recorded. If the key arrives while the batch is shown again, it is delivered then, once |
-| A batch whose key is not held and that carries its sender's sheet | `no_key` all the same, and the sheet is taken: once the signatures show that the batch is its sender's, the sheet is checked on its own Merkle proof, once, and held. Nothing about a bad sheet is counted against the batch. See "The sheet and the handover" in section 9 |
+| A batch whose key is not held and that carries its sender's sheet | `no_key` all the same, and the sheet is taken: once the signatures show that the batch is its sender's, the sheet is checked on its own Merkle proof, once, and held where there is room without dropping another. Nothing about a bad sheet is counted against the batch. See "The sheet and the handover" in section 9 |
 | A sealed batch shown again after it was delivered | `duplicate` at step 9 |
 | The exception to "once" | the one every batch has: a stamp reaches the disk within 100 ms (A34). A gateway that crashes inside that time has no record of the stamp when it starts again. If the same batch is shown again after its key was handed again, and before the key ends, it is delivered once more |
 | A sealed batch shown again after `unopened` | `duplicate`: its stamp was used |

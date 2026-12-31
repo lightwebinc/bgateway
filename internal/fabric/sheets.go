@@ -64,10 +64,13 @@ func (h *sheets) get(id chainhash.Hash) *postage.Sheet {
 // hold holds s. A sheet held already is replaced in place: it keeps its
 // publisher and its turn. A sheet larger than a bound alone is held, with
 // nothing beside it under that bound; an object's own bound keeps that
-// small.
-func (h *sheets) hold(s *postage.Sheet, by *Claim, size int64) (added bool, evicted int) {
+// small. With onlyRoom the sheet is held only when no other has to go for it.
+func (h *sheets) hold(s *postage.Sheet, by *Claim, size int64, onlyRoom bool) (added bool, evicted int) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if onlyRoom && !h.roomLocked(s.ID(), by.Publisher, size) {
+		return false, 0
+	}
 	h.changes++
 	id := s.ID()
 	if e := h.held[id]; e != nil {
@@ -95,6 +98,24 @@ func (h *sheets) hold(s *postage.Sheet, by *Claim, size int64) (added bool, evic
 	h.bytes += size
 	h.held[id] = e
 	return true, evicted
+}
+
+// room reports whether a sheet of pub's is held already or can be held with
+// no other dropped for it.
+func (h *sheets) room(id chainhash.Hash, pub [33]byte, size int64) bool {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return h.roomLocked(id, pub, size)
+}
+
+func (h *sheets) roomLocked(id chainhash.Hash, pub [33]byte, size int64) bool {
+	if h.held[id] != nil {
+		return true
+	}
+	if p := h.by[pub]; p != nil && (p.l.Len() >= h.maxPub || p.bytes+size > h.maxPubBytes) {
+		return false
+	}
+	return len(h.held) == 0 || len(h.held) < h.max && h.bytes+size <= h.maxBytes
 }
 
 // mostLocked is the oldest sheet of the publisher that holds the most, in

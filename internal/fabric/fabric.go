@@ -359,7 +359,7 @@ func (c *Checker) AddSheet(ctx context.Context, proof []byte, claims ...*Claim) 
 		}
 		owner = claims[i]
 	}
-	c.hold(s, owner, len(proof))
+	c.hold(s, owner, len(proof), false)
 	return s.ID(), nil
 }
 
@@ -379,8 +379,8 @@ func (c *Checker) checkSheet(ctx context.Context, proof []byte) (*postage.Sheet,
 	return s, OK, ""
 }
 
-func (c *Checker) hold(s *postage.Sheet, by *Claim, size int) {
-	added, evicted := c.sheets.hold(s, by, int64(size))
+func (c *Checker) hold(s *postage.Sheet, by *Claim, size int, onlyRoom bool) {
+	added, evicted := c.sheets.hold(s, by, int64(size), onlyRoom)
 	if added {
 		c.Counters.Sheets.Add(1)
 	}
@@ -416,7 +416,13 @@ func (c *Checker) remember(proof [32]byte, lag bool) {
 // takeSheet is the sheet that came with an object: the publisher's claim is
 // proven first, then the sheet on its own Merkle path, once, and it is held
 // in that publisher's name.
-func (c *Checker) takeSheet(ctx context.Context, o *postage.Object) (*postage.Sheet, Reason, string) {
+//
+// Anyone can show a publisher's old carriers again. One whose stamp was used
+// here already, or whose stamp is never judged (noKey), therefore moves no
+// other sheet out: its sheet is held only where there is room. Where there is
+// none, the record of stamps used refuses the first kind without a look at
+// the sheet.
+func (c *Checker) takeSheet(ctx context.Context, o *postage.Object, noKey bool) (*postage.Sheet, Reason, string) {
 	proof, err := o.SheetProof()
 	if err != nil {
 		return nil, BadSheet, err.Error()
@@ -425,9 +431,20 @@ func (c *Checker) takeSheet(ctx context.Context, o *postage.Object) (*postage.Sh
 	if c.refused(id) {
 		return nil, BadSheet, fmt.Sprintf("sheet %s was refused a moment ago", o.Sheet)
 	}
+	by, used := c.cfg.Verifier.Policy.Seen.Lookup(postage.NewOutpoint(o.Sheet, o.Vout))
 	cl, r, why := c.prove(ctx, o)
 	if cl == nil {
 		return nil, r, why
+	}
+	onlyRoom := used || noKey
+	if onlyRoom && !c.sheets.room(o.Sheet, cl.Publisher, int64(len(proof))) {
+		switch {
+		case !used:
+			return nil, NoKey, "no room for its sheet"
+		case by == [32]byte(o.Carrier):
+			return nil, Duplicate, "the same carrier was taken here before"
+		}
+		return nil, DoubleUse, fmt.Sprintf("the stamp was used here by another carrier %s", chainhash.Hash(by))
 	}
 	s, r, why := c.checkSheet(ctx, proof)
 	if s == nil {
@@ -439,7 +456,7 @@ func (c *Checker) takeSheet(ctx context.Context, o *postage.Object) (*postage.Sh
 	if !cl.on(s) {
 		return nil, BadSheet, "the sheet that came does not have the stamp the carrier is signed for"
 	}
-	c.hold(s, cl, len(proof))
+	c.hold(s, cl, len(proof), onlyRoom)
 	return s, OK, ""
 }
 
@@ -533,7 +550,7 @@ func (c *Checker) Check(ctx context.Context, obj []byte, network [32]byte) (*Bat
 		// that carries it. What is wrong with the sheet is not this batch's
 		// refusal, and is not counted as one.
 		if s == nil && o.HasSheet() {
-			_, _, _ = c.takeSheet(ctx, o)
+			_, _, _ = c.takeSheet(ctx, o, true)
 		}
 		r := c.refuse(NoKey, "no key for %x", rec.KeyRef)
 		r.Publisher, r.Claimed = pub, true
@@ -546,7 +563,7 @@ func (c *Checker) Check(ctx context.Context, obj []byte, network [32]byte) (*Bat
 		var r Reason
 		var why string
 		if o.HasSheet() {
-			s, r, why = c.takeSheet(ctx, o)
+			s, r, why = c.takeSheet(ctx, o, false)
 		} else {
 			cl, r, why = c.missed(ctx, o)
 		}
