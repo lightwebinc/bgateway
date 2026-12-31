@@ -277,11 +277,108 @@ func TestOutletByteCap(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { defer close(done); (&Network{}).outletLoop(ctx, o) }()
-	time.Sleep(100 * time.Millisecond) // it took the queued record and holds it, unwritten
+	wait(t, "the loop to take the queued record and hold it, unwritten", func() bool {
+		o.mu.Lock()
+		defer o.mu.Unlock()
+		return len(o.held) == 1 && len(o.q) == 0
+	})
 	cancel()
 	<-done
 	if got := o.bytes.Load(); got != 0 {
 		t.Fatalf("bytes %d after the loop ended, want 0", got)
+	}
+}
+
+// TestOutletCapHoldsWithoutTheLoop: the bound counts what is held too, so a
+// record offered while the loop takes nothing makes its own room at once.
+// What is let go unwritten is lost and counted; what was written is not.
+func TestOutletCapHoldsWithoutTheLoop(t *testing.T) {
+	was := outletMaxBytes
+	t.Cleanup(func() { outletMaxBytes = was })
+	outletMaxBytes = 30
+	o := &outlet{q: make(chan []byte, 16)}
+	offer := func(size, dropped int, ok bool) {
+		t.Helper()
+		if d, got := o.offer(make([]byte, size)); d != dropped || got != ok {
+			t.Fatalf("dropped %d, queued %v; want %d, %v", d, got, dropped, ok)
+		}
+		n := int64(0)
+		for _, p := range o.held {
+			n += int64(len(p.b))
+		}
+		if got := o.bytes.Load(); got > outletMaxBytes || got < n {
+			t.Fatalf("%d bytes held, bound %d, %d with the loop", got, outletMaxBytes, n)
+		}
+	}
+	held := func() *pending {
+		p, lost := o.hold(<-o.q, 16)
+		if lost != 0 {
+			t.Fatalf("%d lost under the bound of records", lost)
+		}
+		return p
+	}
+	offer(10, 0, true)
+	offer(10, 0, true)
+	offer(10, 0, true)
+	written, unwritten := held(), held()
+	written.end = 10
+	offer(10, 0, true) // the oldest was written: let go, not lost
+	if !written.gone || unwritten.gone {
+		t.Fatal("not the oldest was let go")
+	}
+	offer(10, 1, true) // the next was not
+	if !unwritten.gone || len(o.held) != 0 || len(o.q) != 3 {
+		t.Fatalf("%d held, %d queued", len(o.held), len(o.q))
+	}
+	offer(31, 3, false) // no room for it at all
+	if o.bytes.Load() != 0 {
+		t.Fatalf("bytes %d", o.bytes.Load())
+	}
+}
+
+// TestOutletLetGoWhileWriting: a record let go while it is being written is
+// counted once if the write then fails, and not if it does not.
+func TestOutletLetGoWhileWriting(t *testing.T) {
+	was, wasDial := outletMaxBytes, dialOutlet
+	t.Cleanup(func() { outletMaxBytes, dialOutlet = was, wasDial })
+	outletMaxBytes = 10
+	for _, fails := range []bool{true, false} {
+		near, far := net.Pipe() // a write blocks until the far end reads
+		dials := 0
+		dialOutlet = func(context.Context, string, int) (net.Conn, error) {
+			if dials++; dials > 1 {
+				return nil, errors.New("no path")
+			}
+			return near, nil
+		}
+		o := &outlet{q: make(chan []byte, 4)}
+		n := &Network{}
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() { defer close(done); n.outletLoop(ctx, o) }()
+		o.offer(make([]byte, 10))
+		wait(t, "the write", func() bool {
+			o.mu.Lock()
+			defer o.mu.Unlock()
+			return len(o.held) == 1 && o.held[0].writing
+		})
+		if d, ok := o.offer(make([]byte, 10)); d != 0 || !ok {
+			t.Fatalf("dropped %d, queued %v", d, ok)
+		}
+		if fails {
+			_ = far.Close()
+			wait(t, "the lost record to be counted", func() bool { return n.Counters.TopicWriteErrs.Load() == 1 })
+		} else {
+			if _, err := io.ReadFull(far, make([]byte, 20)); err != nil { // both, whole
+				t.Fatal(err)
+			}
+		}
+		cancel()
+		_ = far.Close()
+		<-done
+		if got := n.Counters.TopicWriteErrs.Load(); (got == 1) != fails || o.bytes.Load() != 0 {
+			t.Fatalf("fails %v: %d counted, %d bytes left", fails, got, o.bytes.Load())
+		}
 	}
 }
 
