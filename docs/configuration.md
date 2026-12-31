@@ -333,7 +333,7 @@ only through `fund`, which mines it or has a wallet on the chain pay it.
 | `-prefix` | `register` | `2001:db8:0:1::/64` | the /64 the station's certified addresses sit in |
 | `-modifiers` | `register` | `8` | modifiers the registration commits to, 1 to 32: one address each |
 | `-lab-bits` | `register`, `prove` | `1` | LAB ONLY: the lab work rule the registration's first address is verified under against the real header. A router's `-bca-lab-bits` must not ask for more than the header carries |
-| `-forget` | `register` | off | end a pending registration that will never mine; needs only `-home` and `-asset`. Give `-settle arcade:URL` too when it was settled there: the broadcaster is asked (`GET /tx/{id}`), and one that still holds it, or does not answer, keeps it. After a chain reset the broadcaster's own record may be stale: leave `-settle` out |
+| `-forget` | `register` | off | end a pending registration that will never mine; needs only `-home` and `-asset`. Give `-settle arcade:URL` too when it was settled there: the broadcaster is asked (`GET /tx/{id}`), and one that still holds it, or does not answer, keeps it. A "not found" counts only when the same address also answers `GET /policy`, so a wrong URL keeps it too. After a chain reset the broadcaster's own record may be stale: leave `-settle` out |
 | `-forget` | `prove` | none | the txid of a pending sheet that will never mine: end it, as `register -forget` does |
 | `-modifier`, `-count` | `cert` | `0`, `0` | the modifier (by its place in the registration) and the collision count (0 to 2) |
 | `-out` | `cert`, `topic` | `cert`: stdout, as hex; `topic`: required | the certificate file, or the ownership proof (a gateway's `-topic-proof`). Both are public data and are written with mode 0644 |

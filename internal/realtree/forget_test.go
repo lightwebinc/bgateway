@@ -18,7 +18,10 @@ import (
 type queue struct {
 	status string
 	err    error
+	ping   error
 }
+
+func (q *queue) Ping(context.Context) error { return q.ping }
 
 func (*queue) Name() string { return "queue" }
 
@@ -58,7 +61,8 @@ func TestForget(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), "kept pending") {
 				t.Fatalf("%s: %v", what, err)
 			}
-			for _, held := range []queue{{status: "RECEIVED"}, {status: "SENT_TO_NETWORK"}, {status: "SEEN_ON_NETWORK"}, {status: ""}, {err: errors.New("no route")}} {
+			for _, held := range []queue{{status: "RECEIVED"}, {status: "SENT_TO_NETWORK"}, {status: "SEEN_ON_NETWORK"}, {status: ""}, {err: errors.New("no route")},
+				{err: fmt.Errorf("%w: it", publish.ErrArcadeUnknown), ping: errors.New("policy answered 404")}} {
 				*q = held
 				if back, err := forget(); err == nil || back || !strings.Contains(err.Error(), "the broadcaster") {
 					t.Fatalf("%s forgotten with the broadcaster at %+v: %v", what, held, err)
@@ -99,6 +103,10 @@ func TestForgetTreeRefused(t *testing.T) {
 	noBroadcaster := Node{Asset: n.Asset}
 	if _, err := h.ForgetTree(ctx, noBroadcaster, id); err == nil || !strings.Contains(err.Error(), "the node holds") {
 		t.Fatalf("held by the node: %v", err)
+	}
+	wrongURL := Node{Asset: n.Asset, Settler: &publish.Arcade{Base: f.ArcadeURL() + "/nowhere"}} // answers 404 to everything
+	if _, err := h.ForgetTree(ctx, wrongURL, id); err == nil || !strings.Contains(err.Error(), "no broadcaster answers") {
+		t.Fatalf("a wrong URL: %v", err)
 	}
 	if _, err := h.ForgetTree(ctx, noBroadcaster, strings.Repeat("ab", 32)); err == nil || !strings.Contains(err.Error(), "no pending sheet") {
 		t.Fatalf("not a sheet: %v", err)

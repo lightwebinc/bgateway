@@ -19,7 +19,7 @@ Since v0.2.0.
 | `bgw-router`, `bgw-site` | An object that holds anything beside a carrier and its sheet is refused as `malformed` |
 | `bgw-router` | A carrier that waits for its sheet already is refused as `duplicate` when shown again, and does not park twice |
 | `bgw-router` | With `-stamps-log FILE` the sheets held are kept in `FILE.sheets` across a restart, each checked again at the start (`bgw_router_sheets_loaded_total`, `bgw_router_sheets_load_refused_total`, `bgw_router_sheets_save_errors_total`). New gauges `bgw_router_sheets_held` and `bgw_router_sheets_held_bytes` |
-| `bgw-pub` | `chain prove -forget TXID` ends a pending sheet that will never mine. It and `chain register -forget` ask the broadcaster too when `-settle arcade:URL` is given, and keep a transaction it still holds |
+| `bgw-pub` | `chain prove -forget TXID` ends a pending sheet that will never mine. It and `chain register -forget` ask the broadcaster too when `-settle arcade:URL` is given, and keep a transaction it still holds. A "not found" from an address that does not also answer `GET /policy` is not taken for an answer |
 | `bgw-site` | A topic carrier's 64 MiB bound now holds at every moment, and `topic_write_errs` counts only records let go before they were written |
 
 ## v0.2.0

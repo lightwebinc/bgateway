@@ -250,14 +250,18 @@ func (h *Home) ForgetTree(ctx context.Context, n Node, txid string) (bool, error
 // became of it (publish.Arcade).
 type broadcaster interface {
 	Status(ctx context.Context, txid string) (*publish.ArcadeStatus, error)
+	Ping(ctx context.Context) error
 }
+
+var _ broadcaster = (*publish.Arcade)(nil)
 
 // neverMined checks that the settled transaction txid can be forgotten, and
 // gives its fee coin back to the pool when the node shows that unspent; it
 // reports whether it did. It is refused while the node shows txid mined
 // (prove finishes it), while the broadcaster holds it (it may still be
 // sent), while the node holds it unmined (its fee coin spent by it), and
-// while either cannot say. The node's word on the coin is asked last: a
+// while either cannot say, which a "not found" from an address that is no
+// broadcaster's is not taken for. The node's word on the coin is asked last: a
 // transaction the broadcaster let go of a moment ago is seen there.
 func (h *Home) neverMined(ctx context.Context, n Node, what, txid string, fee *bwallet.Output) (returned bool, err error) {
 	if n.Asset == nil {
@@ -272,6 +276,11 @@ func (h *Home) neverMined(ctx context.Context, n Node, what, txid string, fee *b
 	if b, ok := n.Settler.(broadcaster); ok {
 		switch st, err := b.Status(ctx, txid); {
 		case errors.Is(err, publish.ErrArcadeUnknown):
+			// Any server answers 404 to a path it does not have: the answer
+			// counts only from one that shows it is a broadcaster.
+			if err := b.Ping(ctx); err != nil {
+				return false, fmt.Errorf("realtree: the broadcaster could not say whether it holds %s %s, so it is kept: no broadcaster answers at that address: %w", what, txid, err)
+			}
 		case err != nil:
 			return false, fmt.Errorf("realtree: the broadcaster could not say whether it holds %s %s, so it is kept: %w", what, txid, err)
 		case !st.Refused():
