@@ -175,10 +175,13 @@ not held, has the sheet it brings held only where there is room: old
 batches shown again do not push the current sheets out. A sheet that was refused is remembered for a moment, so
 copies of an object with a bad sheet do not each cost a sheet check. The
 memory is of the sheet with its Merkle path, so a false path shown first
-does not keep the true one out. Once a minute the headers are asked again
-about the sheets held within 100 blocks of the tip, and a sheet whose block
-left the chain is dropped. A source that does not answer, or whose tip is
-below the sheet, gives no verdict, and the sheet stays.
+does not keep the true one out. In `bgw-site` the headers are asked again
+once a minute about the sheets held within 100 blocks of the tip, and a
+sheet whose block left the chain is dropped. A source that does not answer,
+or whose tip is below the sheet, gives no verdict, and the sheet stays. This
+needs a header source that follows the chain (`header_source`). The router,
+and a gateway on a headers file, read the file once: there a reorg takes
+effect at a restart with a new one.
 
 With `-stamps-log` the router writes the sheets it holds to a file beside
 that record, and holds them again at its next start after the full check

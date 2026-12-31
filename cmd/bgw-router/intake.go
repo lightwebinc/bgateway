@@ -55,9 +55,10 @@ const DefaultStampsSync = time.Second
 // bgw-site keep.
 const DefaultStampsMaxAge = 144
 
-// DefaultSheetsEvery is how often the sheets held are checked against the
-// headers again and written to their file.
-const DefaultSheetsEvery = fabric.RecheckEvery
+// DefaultSheetsEvery is how often the sheets held are written to their file.
+// The headers file is read once, at start, so nothing about them changes
+// while the router runs: the start checks each one read back.
+const DefaultSheetsEvery = time.Minute
 
 // sheetsFile is the sheets file's name beside -stamps-log.
 const sheetsFile = ".sheets"
@@ -146,8 +147,8 @@ type intakeOptions struct {
 	PruneEvery time.Duration
 	// SheetsPath, when set, is the file the sheets held are kept in.
 	SheetsPath string
-	// SheetsEvery is how often the sheets held are checked against the
-	// headers again and written (0 = DefaultSheetsEvery).
+	// SheetsEvery is how often the sheets held are written (0 =
+	// DefaultSheetsEvery).
 	SheetsEvery time.Duration
 }
 
@@ -208,11 +209,13 @@ func newIntake(r *Router, o intakeOptions) (*intake, error) {
 	}
 	in.sheetsPath = o.SheetsPath
 	in.loadSheets()
-	if o.SheetsEvery <= 0 {
-		o.SheetsEvery = DefaultSheetsEvery
+	if in.sheetsPath != "" {
+		if o.SheetsEvery <= 0 {
+			o.SheetsEvery = DefaultSheetsEvery
+		}
+		in.wg.Add(1)
+		go in.sheetsLoop(o.SheetsEvery)
 	}
-	in.wg.Add(1)
-	go in.sheetsLoop(o.SheetsEvery)
 	return in, nil
 }
 
@@ -245,7 +248,6 @@ func (in *intake) sheetsLoop(every time.Duration) {
 		case <-in.ctx.Done():
 			return
 		case <-t.C:
-			_, _ = in.chk.Recheck(in.ctx) // counted by the checker
 			_ = in.saveSheets()
 		}
 	}
@@ -495,8 +497,6 @@ func (in *intake) writeMetrics(w io.Writer) {
 	}
 	counter("bgw_router_sheets_total", "Sheets checked and held.", in.chk.Counters.Sheets.Load())
 	counter("bgw_router_sheets_evicted_total", "Sheets dropped for room.", in.chk.Counters.Evicted.Load())
-	counter("bgw_router_sheets_reorged_total", "Sheets dropped because their block left the chain.", in.chk.Counters.Reorged.Load())
-	counter("bgw_router_sheets_unasked_total", "Questions about held sheets' blocks the header source did not answer; the sheets stay held.", in.chk.Counters.Unasked.Load())
 	n, size := in.chk.Held()
 	gauge("bgw_router_sheets_held", "Sheets held now.", int64(n))
 	gauge("bgw_router_sheets_held_bytes", "Bytes of the sheets held, as they travel.", size)

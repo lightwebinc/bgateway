@@ -18,7 +18,6 @@ import (
 
 	"github.com/bsv-blockchain/go-sdk/chainhash"
 	"github.com/bsv-blockchain/go-sdk/script"
-	"github.com/bsv-blockchain/go-sdk/transaction/chaintracker"
 
 	"github.com/lightwebinc/bgateway/internal/carrier"
 	"github.com/lightwebinc/bgateway/internal/fabric"
@@ -223,25 +222,10 @@ func TestBadSheetsFileNeverStopsAStart(t *testing.T) {
 	}
 }
 
-// forked is a header source whose answer about every root the test sets.
-type forked struct {
-	chaintracker.ChainTracker
-	gone, down atomic.Bool
-}
-
-func (f *forked) IsValidRootForHeight(ctx context.Context, root *chainhash.Hash, height uint32) (bool, error) {
-	if f.down.Load() {
-		return false, errors.New("header source down")
-	}
-	if f.gone.Load() {
-		return false, nil
-	}
-	return f.ChainTracker.IsValidRootForHeight(ctx, root, height)
-}
-
-// TestReorgDropsTheSheet: the tick drops a sheet whose block left the chain,
-// and keeps it while the header source only fails.
-func TestReorgDropsTheSheet(t *testing.T) {
+// TestRestartOnNewHeadersDropsTheSheet: the headers file is read at start
+// alone. A router started again with a file in which a reorg took a sheet's
+// block does not hold the sheet, and its batches wait for it to be shown.
+func TestRestartOnNewHeadersDropsTheSheet(t *testing.T) {
 	p := newPub2(t, 0x31)
 	st := p.sheet(t, 8)
 	c := restarted(t, p)
@@ -250,27 +234,21 @@ func TestReorgDropsTheSheet(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	closeIntake(r, c)
-	store, err := loadHeaders(c.headers)
-	if err != nil {
-		t.Fatal(err)
-	}
-	hs := &forked{ChainTracker: store}
-	if err := openIntake(r, c, hs, nil, nil, carrier.MaxObjectOpen); err != nil {
-		t.Fatal(err)
-	}
-	defer func() { closeIntake(r, c); _ = r.out.Close() }()
 	ctx := context.Background()
 	r.Handle(ctx, p.delivery(t, st, 0, true, plainPkt))
 	wait2(t, r, "bgw_router_accepted_total 1", "bgw_router_sheets_held 1")
-	hs.down.Store(true)
-	waitFor(t, "the source to be asked and fail", func() bool { return r.in.chk.Counters.Unasked.Load() > 2 })
-	wait2(t, r, "bgw_router_sheets_held 1", "bgw_router_sheets_reorged_total 0")
-	hs.gone.Store(true)
-	hs.down.Store(false)
-	wait2(t, r, "bgw_router_sheets_held 0", "bgw_router_sheets_reorged_total 1")
+	waitFor(t, "the sheets file", func() bool { fi, err := os.Stat(c.stampsLog + sheetsFile); return err == nil && fi.Size() > 0 })
+	closeIntake(r, c)
+	_ = r.out.Close()
+	other := chainhash.Hash{0xee}
+	writeFile(t, c.headers, []byte("900 "+other.String()+"\n"))
+	if r, err = build(c, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { closeIntake(r, c); _ = r.out.Close() }()
+	wait2(t, r, "bgw_router_sheets_held 0", "bgw_router_sheets_loaded_total 0", "bgw_router_sheets_load_refused_total 1")
 	r.Handle(ctx, p.delivery(t, st, 1, false, plainPkt))
-	wait2(t, r, "bgw_router_accepted_total 1", "bgw_router_parked_total 1")
+	wait2(t, r, "bgw_router_accepted_total 0", "bgw_router_parked_total 1")
 }
 
 // moving is a header source whose blocks and tip the test sets while the

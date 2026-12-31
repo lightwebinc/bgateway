@@ -1651,7 +1651,7 @@ One JSON line per network. Each counter is one cause.
 | `topic_wrong_net`, `topic_framing` | a delivery record under another name, or one that did not parse |
 | `topic_closed` | a batch in the clear on the topic while the owner or this gateway's `allow_clear_topic` does not allow clear traffic |
 | `topic_refused_claim` | a batch on a sheet not held whose signatures do not show it was made by the gateway it names: nothing is kept for it |
-| `topic_sheets_reorged` | sheets of the topic dropped because their block left the chain (asked once a minute, 100 blocks back) |
+| `topic_sheets_reorged` | sheets of the topic dropped because their block left the chain (asked once a minute, 100 blocks back). With a `headers` file, which is read once at start, it stays 0 |
 | `topic_refused_no_key`, `topic_refused_unopened` | a sealed batch whose period key is not held, refused before its stamp; one whose stamp was good and whose body the key held does not open |
 | `handovers_sent`, `link_handovers`, `link_handover_kept` | period secrets handed to members, one a member and stream; taken from a peer; shown again and already held |
 | `handover_errors` | a handover that could not be signed or written: that gateway is tried again one probe interval later (30 s where the link has none), so a write that keeps failing costs one stamp an interval |

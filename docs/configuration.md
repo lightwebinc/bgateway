@@ -136,10 +136,10 @@ is refused.
   most goes. Batches on a sheet that went wait for it to be shown again (in
   a batch or by a fetch), and the record of stamps used still refuses a
   second use.
-- Once a minute the header source is asked again about each sheet held
-  whose block is within 100 blocks of the tip. A sheet whose block left the
-  chain is dropped (`bgw_router_sheets_reorged_total`). When the source does
-  not answer the sheet stays held (`bgw_router_sheets_unasked_total`).
+- The headers file is read once, at start, and the tip a sheet's age counts
+  from is its highest block. A reorg, like any new block, takes effect when
+  the router is started again with a new file: every sheet kept is then
+  checked against it, and one whose block left the chain is not held.
 - With `-stamps-log FILE` the sheets held are written to `FILE.sheets`
   (mode 0600) once a minute when they changed, and at a clean stop, so a
   restart does not wait for them to be shown again. The file holds at most
@@ -669,7 +669,7 @@ anyone who reaches it reads the counters. Every series is `bgw_router_*`:
 | Area | Series |
 | --- | --- |
 | Input | `records_total`, `framing_errors_total`, `connections`, `connections_refused_total`, `accept_errors_total`, `stream_timeouts_total`, `budget_refused_total`, `inflight_bytes` |
-| Check | `accepted_total`, `refused_total{reason}`, `sheets_total`, `sheets_held`, `sheets_held_bytes`, `sheets_evicted_total`, `sheets_reorged_total`, `sheets_unasked_total`, and with `-stamps-log` `sheets_loaded_total`, `sheets_load_refused_total`, `sheets_save_errors_total`; `stamps_recorded`, `stamps_sync_errors_total`, `stamps_pruned_total`, `stamps_prune_errors_total` |
+| Check | `accepted_total`, `refused_total{reason}`, `sheets_total`, `sheets_held`, `sheets_held_bytes`, `sheets_evicted_total`, and with `-stamps-log` `sheets_loaded_total`, `sheets_load_refused_total`, `sheets_save_errors_total`; `stamps_recorded`, `stamps_sync_errors_total`, `stamps_pruned_total`, `stamps_prune_errors_total` |
 | Park and fetch | `parked_total`, `park_released_total`, `park_released_refused_total`, `park_expired_total`, `park_batches`, `park_bytes`, `sheet_fetches_total`, `sheet_fetched_total`, `sheet_fetch_errors_total`, `sheet_fetch_refused_total`, `sheet_fetch_busy_total`, `tree_fetch_http_total{result}`, `tree_fetch_http_requests_total` |
 | Policy and emit | `policy_allowed_packets_total`, `policy_dropped_packets_total{reason}`, `rewrite_dropped_packets_total{reason}`, `emitted_packets_total`, `emit_errors_total`, `beef_through_errors_total`, `seq_gaps_total`, `seq_regressions_total` |
 | Per publisher | `publisher_batches_forwarded_total`, `publisher_packets_forwarded_total`, `publisher_bytes_forwarded_total`, `publisher_batches_refused_total`, `publisher_batch_bytes_refused_total`, `publisher_packets_refused_total`, `publisher_bytes_refused_total`, `meter_publisher_slots`, `meter_slot_promotions_total` |
