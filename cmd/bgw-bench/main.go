@@ -80,6 +80,7 @@ import (
 	"github.com/lightwebinc/bgateway/internal/policy/packet"
 	"github.com/lightwebinc/bgateway/internal/realtree"
 	"github.com/lightwebinc/bgateway/internal/record"
+	"github.com/lightwebinc/bgateway/internal/version"
 )
 
 const topic = "tm_bgw_lab"
@@ -143,10 +144,19 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs.StringVar(&pubTo, "publish-to", "", "internal: run as the publisher process, writing to this loopback address")
 	fs.StringVar(&pubFile, "publish-file", "", "internal: the cycle file the publisher process replays")
 	fs.IntVar(&streams, "streams", 1, "internal: the publisher process's stream count")
+	showVersion := fs.Bool("version", false, "print the version and exit")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
 		}
+		return 2
+	}
+	if *showVersion {
+		fmt.Fprintln(stdout, version.String("bgw-bench"))
+		return 0
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintf(stderr, "bgw-bench: unexpected argument %q\n", fs.Arg(0))
 		return 2
 	}
 	if pubTo != "" {
@@ -316,7 +326,7 @@ func publish(ctx context.Context, addr string, cycle []byte) error {
 		return err
 	}
 	defer c.Close()
-	stop := context.AfterFunc(ctx, func() { c.Close() })
+	stop := context.AfterFunc(ctx, func() { _ = c.Close() })
 	defer stop()
 	for ctx.Err() == nil {
 		if _, err := c.Write(cycle); err != nil {
@@ -460,7 +470,7 @@ func phase(c config, w *workload, be backends.Name, cores int) (result, error) {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				stop := context.AfterFunc(ctx, func() { conn.Close() })
+				stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 				defer stop()
 				s.serveConn(ctx, conn)
 			}()
@@ -481,14 +491,14 @@ func phase(c config, w *workload, be backends.Name, cores int) (result, error) {
 		exe, err := os.Executable()
 		if err != nil {
 			cancel()
-			ln.Close()
+			_ = ln.Close()
 			return result{}, err
 		}
 		child = exec.Command(exe, "-publish-to", ln.Addr().String(), "-publish-file", w.file, "-streams", strconv.Itoa(cores))
 		child.Stderr = os.Stderr
 		if err := child.Start(); err != nil {
 			cancel()
-			ln.Close()
+			_ = ln.Close()
 			return result{}, fmt.Errorf("publisher process: %w", err)
 		}
 		go func() {
@@ -511,13 +521,13 @@ func phase(c config, w *workload, be backends.Name, cores int) (result, error) {
 	b1, p1, cpu1, pc1, t1 := s.batches.Load(), s.packets.Load(), cpuTime(), pubCPU(), time.Now()
 	hb1, ht1 := hostTicks()
 	cancel()
-	ln.Close()
+	_ = ln.Close()
 	wg.Wait()
 	if child != nil {
 		select {
 		case <-childDone:
 		case <-time.After(5 * time.Second):
-			child.Process.Kill()
+			_ = child.Process.Kill()
 			<-childDone
 		}
 	}
@@ -564,7 +574,7 @@ func bench(c config, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(dir)
+	defer func() { _ = os.RemoveAll(dir) }()
 	loads := make(map[string]*workload)
 	for i, sh := range c.shapes {
 		t := time.Now()

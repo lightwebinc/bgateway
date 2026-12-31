@@ -157,7 +157,7 @@ func TestUsageTapPeriods(t *testing.T) {
 		t.Fatal(err)
 	}
 	body, _ := io.ReadAll(resp.Body)
-	resp.Body.Close()
+	_ = resp.Body.Close()
 	lines := strings.Split(strings.TrimSuffix(string(body), "\n"), "\n")
 	if len(lines) != 3 || resp.Header.Get("Bgw-Usage-Cursor") != "2" || resp.Header.Get("Bgw-Usage-Epoch") == "" {
 		t.Fatalf("json lines: %d lines, headers %v", len(lines), resp.Header)
@@ -167,7 +167,7 @@ func TestUsageTapPeriods(t *testing.T) {
 		t.Fatal(err)
 	}
 	body, _ = io.ReadAll(resp.Body)
-	resp.Body.Close()
+	_ = resp.Body.Close()
 	var doc struct {
 		Cursor, Epoch, V uint64
 		Records          []struct {
@@ -189,7 +189,7 @@ func TestUsageTapPeriods(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		resp.Body.Close()
+		_ = resp.Body.Close()
 		if resp.StatusCode != http.StatusBadRequest {
 			t.Errorf("%s: status %d", q, resp.StatusCode)
 		}
@@ -198,7 +198,7 @@ func TestUsageTapPeriods(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp.Body.Close()
+	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusMethodNotAllowed {
 		t.Fatalf("POST: %d", resp.StatusCode)
 	}

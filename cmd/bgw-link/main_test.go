@@ -122,7 +122,7 @@ func TestTwoEnds(t *testing.T) {
 		// A stranger who connects costs the listener nothing.
 		for range 2 {
 			if c, err := net.Dial("tcp", addr); err == nil {
-				c.Close()
+				_ = c.Close()
 			}
 		}
 		// Five full batches: -batch-wait is long enough that a loaded

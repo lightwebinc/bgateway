@@ -55,7 +55,7 @@ func listenUDP(t *testing.T) *net.UDPConn {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { c.Close() })
+	t.Cleanup(func() { _ = c.Close() })
 	return c
 }
 
@@ -115,10 +115,10 @@ func checkMetrics(t *testing.T, text string, p *pub) {
 			t.Fatalf("metrics lack %q:\n%s", line, text)
 		}
 	}
-	// The gap family is labeled only: no unlabelled total beside the
+	// The gap family is labeled only: no unlabeled total beside the
 	// split, so summing the family counts each gap once.
 	if strings.Contains(text, "\nbgw_router_seq_gaps_total ") {
-		t.Fatal("unlabelled seq gap total sample present")
+		t.Fatal("unlabeled seq gap total sample present")
 	}
 	if got := familySum(t, text, "bgw_router_seq_gaps_total"); got != 2 {
 		t.Fatalf("seq gap family sums to %d, want 2", got)
@@ -165,7 +165,7 @@ func TestEndToEndTCP(t *testing.T) {
 	if _, err := conn.Write(stream); err != nil {
 		t.Fatal(err)
 	}
-	conn.Close()
+	_ = conn.Close()
 
 	got := receive(t, sink, len(want))
 	for i := range want {
@@ -182,7 +182,7 @@ func TestEndToEndTCP(t *testing.T) {
 		t.Fatal(err)
 	}
 	body, _ := io.ReadAll(resp.Body)
-	resp.Body.Close()
+	_ = resp.Body.Close()
 	checkMetrics(t, string(body), p)
 	checkExposition(t, string(body))
 	cancel()
@@ -306,7 +306,7 @@ func TestBoundFlags(t *testing.T) {
 			t.Fatalf("%v: %d fetch attempts, want %d", c.args, r.in.attempts, c.attempts)
 		}
 		closeIntake(r, cfg)
-		r.out.Close()
+		_ = r.out.Close()
 	}
 	for name, args := range map[string][]string{
 		"age < 0":        {"-park-max-age", "-1s"},

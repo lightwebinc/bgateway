@@ -120,7 +120,7 @@ func Derive(mine *ec.PrivateKey, theirs [33]byte, n Names) (*Key, error) {
 	var own [33]byte
 	copy(own[:], freshPub.Compressed())
 	defer Zero(fresh)
-	if !(own == n.SenderOneTime && theirs == n.ReceiverOneTime) && !(own == n.ReceiverOneTime && theirs == n.SenderOneTime) {
+	if (own != n.SenderOneTime || theirs != n.ReceiverOneTime) && (own != n.ReceiverOneTime || theirs != n.SenderOneTime) {
 		return nil, fmt.Errorf("%w: the one-time keys are not the two the names carry", ErrKey)
 	}
 	for _, k := range [][]byte{n.SenderOneTime[:], n.ReceiverOneTime[:], n.Sender[:], n.Receiver[:]} {

@@ -99,7 +99,7 @@ func TestServeTrees(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		resp.Body.Close()
+		_ = resp.Body.Close()
 		if resp.StatusCode != want {
 			t.Fatalf("%s: %d, want %d", path, resp.StatusCode, want)
 		}

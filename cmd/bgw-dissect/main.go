@@ -51,6 +51,7 @@ import (
 	"github.com/lightwebinc/bgateway/internal/pubsink"
 	"github.com/lightwebinc/bgateway/internal/record"
 	"github.com/lightwebinc/bgateway/internal/stamp"
+	"github.com/lightwebinc/bgateway/internal/version"
 )
 
 func main() {
@@ -66,7 +67,16 @@ func main() {
 	flag.StringVar(&match, "match", "", "only records whose inner packets contain this text")
 	flag.BoolVar(&redact, "redact", false, `print the outer addresses as "edge" and "lane"`)
 	flag.StringVar(&color, "color", "auto", "auto, always or never")
+	showVersion := flag.Bool("version", false, "print the version and exit")
+	flag.Usage = func() {
+		fmt.Fprint(flag.CommandLine.Output(), "usage: bgw-dissect -pcap FILE -topic NAME [flags]\n\nFlags:\n")
+		flag.PrintDefaults()
+	}
 	flag.Parse()
+	if *showVersion {
+		fmt.Println(version.String("bgw-dissect"))
+		return
+	}
 	if pcap == "" || topic == "" {
 		log.Fatal("-pcap and -topic are required")
 	}
@@ -349,8 +359,8 @@ func (r *rec) print(w io.Writer, st style, num int) {
 		if h == *txid {
 			continue
 		}
-		switch {
-		case e.Transaction == nil:
+		switch e.Transaction {
+		case nil:
 			p(6, "%s sheet %s  (txid only: the router holds it)", st.dim("·"), h)
 		default:
 			proof := "no BUMP"

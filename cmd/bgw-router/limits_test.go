@@ -238,7 +238,7 @@ func TestAcceptErrorRetried(t *testing.T) {
 	if _, err := c.Write(rec); err != nil {
 		t.Fatal(err)
 	}
-	c.Close()
+	_ = c.Close()
 	waitFor(t, "record handled after accept errors", func() bool { return r.records.Load() == 1 })
 	if r.acceptErrors.Load() != 3 {
 		t.Fatalf("accept errors %d", r.acceptErrors.Load())

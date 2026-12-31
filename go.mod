@@ -1,6 +1,6 @@
 module github.com/lightwebinc/bgateway
 
-go 1.27.2
+go 1.27.5
 
 require (
 	github.com/bsv-blockchain/go-sdk v1.7.11

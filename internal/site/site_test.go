@@ -180,6 +180,7 @@ type gw struct {
 	n       *Network
 	cancel  context.CancelFunc
 	done    chan error
+	ended   error // what the run returned when it was stopped
 	seen    *memSeen
 	network string
 	tap     *flowtap.Tap // the link meter, when the test sets one
@@ -306,7 +307,7 @@ func (w *world) network(g *gw, t *grants.Table, clearTopic bool, copies ...strin
 func (g *gw) stop() {
 	if g.cancel != nil {
 		g.cancel()
-		<-g.done
+		g.ended = <-g.done
 		g.cancel = nil
 	}
 }
@@ -532,7 +533,7 @@ func newCapture(t *testing.T) *capture {
 		t.Fatal(err)
 	}
 	c := &capture{ln: ln}
-	t.Cleanup(func() { ln.Close() })
+	t.Cleanup(func() { _ = ln.Close() })
 	go func() {
 		conn, err := ln.Accept()
 		if err != nil {
@@ -742,7 +743,7 @@ func TestStrangers(t *testing.T) {
 		_, _ = c.Write(hello)
 		_ = c.(*net.TCPConn).CloseWrite()
 		_, _ = io.ReadAll(c)
-		c.Close()
+		_ = c.Close()
 	}
 	wait(t, "the strangers", func() bool { return a.n.Counters.LinkStrangers.Load() == 3 })
 	if a.st.next != left {
@@ -880,7 +881,7 @@ func show(t *testing.T, to *gw, frames ...[]byte) net.Conn {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { c.Close() })
+	t.Cleanup(func() { _ = c.Close() })
 	for i, f := range frames {
 		kind := link.KindSheet
 		if i == len(frames)-1 {
@@ -1299,7 +1300,7 @@ func from(t *testing.T, to net.Listener, src string) net.Conn {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { c.Close() })
+	t.Cleanup(func() { _ = c.Close() })
 	return c
 }
 
@@ -1405,7 +1406,7 @@ func flood(t *testing.T, to *gw, src func(i int) string) (stop func()) {
 		var open []net.Conn
 		defer func() {
 			for _, c := range open {
-				c.Close()
+				_ = c.Close()
 			}
 		}()
 		for i := 0; ; i++ {
@@ -1417,7 +1418,7 @@ func flood(t *testing.T, to *gw, src func(i int) string) (stop func()) {
 			d := net.Dialer{LocalAddr: &net.TCPAddr{IP: net.ParseIP(src(i))}, Timeout: time.Second}
 			if c, err := d.Dial("tcp", to.ll.Addr().String()); err == nil {
 				if open = append(open, c); len(open) > 64 {
-					open[0].Close()
+					_ = open[0].Close()
 					open = open[1:]
 				}
 			}
@@ -1734,7 +1735,7 @@ func TestSilentPeer(t *testing.T) {
 	}
 	var got [2]atomic.Int64
 	for i, ln := range []net.Listener{ans.ll, second} {
-		t.Cleanup(func() { ln.Close() })
+		t.Cleanup(func() { _ = ln.Close() })
 		go func() {
 			for {
 				c, err := ln.Accept()
@@ -1742,7 +1743,7 @@ func TestSilentPeer(t *testing.T) {
 					return
 				}
 				got[i].Add(1)
-				t.Cleanup(func() { c.Close() }) // held, and silent
+				t.Cleanup(func() { _ = c.Close() }) // held, and silent
 			}
 		}()
 	}
@@ -2035,8 +2036,8 @@ func TestLaneStopping(t *testing.T) {
 		return n.ended
 	})
 	select {
-	case <-done:
-		t.Fatal("the network had stopped already: the test shows nothing")
+	case err := <-done:
+		t.Fatalf("the network had stopped already: the test shows nothing (%v)", err)
 	default:
 	}
 	lane.take(context.Background(), rec)

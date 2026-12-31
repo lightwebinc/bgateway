@@ -551,7 +551,7 @@ func TestFloorAndMetrics(t *testing.T) {
 			resp, err := http.Get("http://127.0.0.1:" + port + "/metrics")
 			if err == nil {
 				b, _ := io.ReadAll(resp.Body)
-				resp.Body.Close()
+				_ = resp.Body.Close()
 				body = string(b)
 				break
 			}
@@ -741,14 +741,14 @@ func TestNetworksStandAlone(t *testing.T) {
 		t.Fatal("blue was taken away with red")
 	}
 	if c, err := net.Dial("tcp", lc); err == nil {
-		c.Close()
+		_ = c.Close()
 		t.Fatal("a stopped network still listens")
 	}
 	c, err := net.Dial("tcp", la)
 	if err != nil {
 		t.Fatalf("blue does not listen after red stopped: %v", err)
 	}
-	c.Close()
+	_ = c.Close()
 	select {
 	case code := <-g.done:
 		t.Fatalf("the gateway ended (%d) with a network left:\n%s", code, g.errs.String())
@@ -897,7 +897,7 @@ func TestSharedDeliver(t *testing.T) {
 	for range 500 {
 		if resp, err := http.Get("http://127.0.0.1:" + port + "/metrics"); err == nil {
 			b, _ := io.ReadAll(resp.Body)
-			resp.Body.Close()
+			_ = resp.Body.Close()
 			if body = string(b); strings.Contains(body, "bgw_site_topic_records_total{network=\"blue\"} 1\n") {
 				break
 			}
@@ -984,7 +984,7 @@ func TestProfiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	b, _ := io.ReadAll(resp.Body)
-	resp.Body.Close()
+	_ = resp.Body.Close()
 	if resp.StatusCode != 200 || !strings.Contains(string(b), "heap profile") {
 		t.Fatalf("%d %.200s", resp.StatusCode, b)
 	}
