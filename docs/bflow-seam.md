@@ -182,6 +182,17 @@ counted on either side.
 - In is counted when the end-to-end link has verified the carrier. What the
   station made up, bent or sent twice is not counted, so it is not paid for.
 
+The station's gate still runs on the station's own meter. The payer pays
+what the two meters agree on and some headroom, so whatever the station
+counted in and the gateway did not stays owed there, and adds up. A gap
+past the headroom slows the neighbor and then stops it, though the lower
+count is what settles. Other than loss, a gap comes from carriers that pass
+the station and that this gateway drops: a sender the station funds can
+make some. `send_cap` bounds how much a period. Watch `link_screened`,
+`transit_stream`, `transit_queue_full` and `transit_unverified`: when they
+rise with the divergence, that is the cause, and the sender is the
+station operator's to stop.
+
 **The leaf.** One leaf stands for the whole directed link, not for one
 flow: `src` and `dst` are `::`, ports and protocol 0, meaning every inner
 packet. `a` is always the sender, so `bytes_ab` and `packets_ab` carry the

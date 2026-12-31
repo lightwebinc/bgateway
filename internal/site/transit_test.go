@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -815,8 +816,9 @@ func TestTransitDataOnce(t *testing.T) {
 func TestStationSendCap(t *testing.T) {
 	w := &world{t: t, tr: &goldentest.Tracker{Roots: map[uint32]string{}, Tip: 1000}, height: 900}
 	a, b, x, st := w.gateway(0xe1, "tm_site_e2e"), w.gateway(0xe2, "tm_site_e2e"), w.gateway(0xe3, "tm_site_e2e"), w.gateway(0xe4, transitTopic)
-	now := time.Unix(1_800_000_000, 0)
-	tap, err := flowtap.New(flowtap.Config{Period: time.Hour, Now: func() time.Time { return now }})
+	var clock atomic.Int64
+	clock.Store(1_800_000_000)
+	tap, err := flowtap.New(flowtap.Config{Period: time.Hour, Now: func() time.Time { return time.Unix(clock.Load(), 0) }})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -827,7 +829,10 @@ func TestStationSendCap(t *testing.T) {
 	}
 	nb := paid(b)
 	nb.Cap = &transit.Cap{Bytes: 256 << 10, Share: 50}
-	s := w.runStation(st, tap, paid(a), nb, paid(x))
+	down := w.gateway(0xe5, "tm_site_e2e") // never connects
+	nd := paid(down)
+	nd.Cap = &transit.Cap{Bytes: 256 << 10, Share: 50}
+	s := w.runStation(st, tap, paid(a), nb, paid(x), nd)
 	ra, rx, rb := w.raw(a, st), w.raw(x, st), w.raw(b, st)
 	wait(t, "the hop links", func() bool { return s.Up(a.id) && s.Up(b.id) && s.Up(x.id) })
 	// A sealed batch of 40,000 bytes: three fit a share of 131,072.
@@ -880,4 +885,20 @@ func TestStationSendCap(t *testing.T) {
 	if in, out := s.Counters.MeteredInBytes.Load(), s.Counters.MeteredOutBytes.Load(); in != out {
 		t.Fatalf("metered in %d, out %d: a refused carrier was billed", in, out)
 	}
+	// What could not be sent uses none of the cap: more than a share of it.
+	for i := range 5 {
+		h := hop(a, record.HopCarrier, batch(a))
+		h.Destination = down.id
+		ra.send(t, st, h)
+		wait(t, "a carrier with no path", func() bool { return s.Counters.RefusedNoPath.Load() == uint64(i+1) })
+	}
+	if n := s.Counters.RefusedCap.Load(); n != 3 {
+		t.Fatalf("refused for the cap %d times: a carrier not sent used it", n)
+	}
+	// A new period: a has its whole share again, and no more.
+	clock.Add(3600)
+	for range 4 {
+		ra.send(t, st, hop(a, record.HopCarrier, batch(a)))
+	}
+	wait(t, "a's share in the next period", func() bool { return carriers() == 9 && s.Counters.RefusedCap.Load() == 4 })
 }

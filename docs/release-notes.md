@@ -9,7 +9,7 @@ Since v0.2.0.
 | Command | Change |
 | --- | --- |
 | `bgw-site` | A paid transit station bounds what it sends each neighbor in a meter period. **A `transit` block with `funded` now needs `send_cap` for every neighbor** (bytes a period, or `"unlimited"` for the earlier behavior) and is refused without it. `sender_share` (default 50) is the percent of the cap any one sender may use. What is past either is refused before its stamp is used and is not billed (`transit_refused_cap`) ([site.md](site.md#transit-paid)) |
-| `bgw-site` | A gateway with `meter` and `transit` also meters its links with each transit station, under the ids the station uses. The payer of its channel can read the gateway's own meter in place of the station's (`-meter flow5-tap:` and the gateway's `meter.listen`), so the lower of two counts settles. Each station adds two links a network to the meter's 2,048 ([bflow-seam.md](bflow-seam.md#the-link-meter-flow5-v1)) |
+| `bgw-site` | A gateway with `meter` and `transit` also meters its links with each transit station, under the ids the station uses. The payer of its channel can read the gateway's own meter in place of the station's (`-meter flow5-tap:` and the gateway's `meter.listen`), so the lower of two counts settles; the station's gate still runs on its own meter, so a gap that keeps growing slows and stops the neighbor. Each station adds two links a network to the meter's 2,048 ([bflow-seam.md](bflow-seam.md#the-link-meter-flow5-v1)) |
 
 ## v0.2.0
 

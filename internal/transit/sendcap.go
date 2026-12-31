@@ -3,8 +3,8 @@ package transit
 import (
 	"fmt"
 	"sync"
-	"time"
 
+	"github.com/lightwebinc/bgateway/internal/flowtap"
 	"github.com/lightwebinc/bgateway/internal/link"
 )
 
@@ -71,32 +71,31 @@ type capUse struct {
 // sendCaps are a station's caps by the neighbor sent to. A neighbor without
 // one is not capped. The senders are the station's neighbors, so the use
 // held is bounded by their number squared.
+//
+// The period is the meter's own, read from it, and what was sent is metered
+// under mu: the cap a carrier uses is always that of the period it is
+// billed in, whatever the clock does.
 type sendCaps struct {
-	period int64 // seconds
-	now    func() time.Time
+	tap *flowtap.Tap
 
 	mu  sync.Mutex
-	cur int64 // the period now, counted from the unix epoch as the meter's
+	cur int64 // the start of the period that sent counts, as the meter's
 	m   map[[33]byte]*capUse
 }
 
-func newSendCaps(period time.Duration, now func() time.Time) *sendCaps {
-	if now == nil {
-		now = time.Now
-	}
-	return &sendCaps{period: int64(period / time.Second), now: now, m: map[[33]byte]*capUse{}}
+func newSendCaps(tap *flowtap.Tap) *sendCaps {
+	return &sendCaps{tap: tap, m: map[[33]byte]*capUse{}}
 }
 
 func (c *sendCaps) set(to [33]byte, k Cap) {
 	c.m[to] = &capUse{cap: k, from: map[[33]byte]*use{}}
 }
 
-// roll starts a new period when the clock is in one: what was sent is
-// forgotten, what is held is not. Periods only move forward. The caller
-// holds mu.
-func (c *sendCaps) roll() {
-	p := c.now().Unix() / c.period
-	if p <= c.cur {
+// roll makes p the period that sent counts: what was sent in another is
+// forgotten, what is held is not. The meter goes back to an earlier period
+// only from one it billed nothing in. The caller holds mu.
+func (c *sendCaps) roll(p int64) {
+	if p == c.cur {
 		return
 	}
 	c.cur = p
@@ -116,7 +115,7 @@ func (c *sendCaps) hold(from, to [33]byte, n uint64) bool {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.roll()
+	c.roll(c.tap.Now())
 	u := c.m[to]
 	f := u.from[from]
 	if f == nil {
@@ -131,21 +130,33 @@ func (c *sendCaps) hold(from, to [33]byte, n uint64) bool {
 	return true
 }
 
-// settle ends a hold: the bytes were sent, in the period it is now, or
-// they were not and are given back.
-func (c *sendCaps) settle(from, to [33]byte, n uint64, sent bool) {
-	if c == nil || c.m[to] == nil {
+// giveBack ends a hold whose bytes were not sent. What was never held, a
+// frame that is not metered (n 0), is nothing.
+func (c *sendCaps) giveBack(from, to [33]byte, n uint64) {
+	if c == nil || c.m[to] == nil || n == 0 {
 		return
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.roll()
+	u := c.m[to]
+	u.all.held -= n
+	u.from[from].held -= n
+}
+
+// sent ends a hold whose bytes were sent: it meters them on l, and counts
+// them in the period the meter put them in.
+func (c *sendCaps) sent(from, to [33]byte, n uint64, l *flowtap.Link) {
+	if c.m[to] == nil {
+		c.tap.Add(l, n, 1)
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.roll(c.tap.Add(l, n, 1))
 	u := c.m[to]
 	f := u.from[from]
 	u.all.held -= n
 	f.held -= n
-	if sent {
-		u.all.sent += n
-		f.sent += n
-	}
+	u.all.sent += n
+	f.sent += n
 }

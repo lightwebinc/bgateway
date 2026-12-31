@@ -197,7 +197,7 @@ and is read as a rate over the window.
 | Records from the shared listener | `in_queued` / (2 x `bound_deliver_queue`) | `in_queue_full_total` | `topic_framing_total`, `topic_refused_malformed_total` | | | |
 | Its own delivery connections | `topic_conns` / `plane.max_connections` | `topic_evicted_total` | `topic_framing_total` | | | |
 | Links | `links_up` / `links` | `links_held_total` | `links_dead_total`, `links_stalled_total`, `link_opening_stalled_total`, `link_errors_total` | | | |
-| Usage leaves | sum of the network's leaves against `out_unicast_total` (and what arrived on links) | | `meter_records_dropped_total` (the gateway's) | | | |
+| Usage leaves | sum of the network's leaves, without those of its links with transit stations, against `out_unicast_total` (and what arrived on links) | | `meter_records_dropped_total` (the gateway's) | | | |
 
 And once for the gateway, the same for every tenant:
 
@@ -699,8 +699,10 @@ each neighbor in a meter period, in the bytes the channel is billed for:
 | `send_cap` | the most the station sends it in one period, in bytes, or `"unlimited"`. With `funded` every neighbor has one, or the station does not start |
 | `sender_share` | the most any one other neighbor may use of that cap, in percent (default 50) |
 
-A sender that floods a neighbor uses up its own share and no more, so the
-other senders still get through. A carrier past the cap or the share is
+One sender that floods a neighbor uses up its own share and no more, so the
+others still get through. Senders that flood together can still fill the
+cap: 100 / `sender_share` of them, two at the default. A lower share takes
+more of them, and leaves each less. A carrier past the cap or the share is
 refused (`transit_refused_cap`) before the origin's stamp is used here and
 before it is metered, so nobody is billed for it. A forged carrier, and one
 dropped on its way out, uses none of the cap.
@@ -710,6 +712,11 @@ batch. A carrier larger than the share never crosses. Where a station has
 only two neighbors, set `sender_share` to 100: there is one sender. The
 periods are the meter's. A restart starts the count again, so a station
 that restarts can send up to one more cap in that period.
+
+The offers and probes of an end-to-end link are carriers too, and count.
+Once a sender's share is used up its links to that neighbor through this
+station go quiet and are opened again, on new stamps, until the period
+turns: set the cap well above what the neighbor normally receives.
 
 Choose a cap the neighbor's channel can pay for: at most what its prepaid
 headroom covers in one period. `"unlimited"` leaves a funded neighbor free

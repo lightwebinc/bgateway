@@ -182,7 +182,7 @@ func NewStation(cfg StationConfig) (*Station, error) {
 	s := &Station{cfg: cfg, reach: map[[33]byte][][33]byte{}, shelves: map[[33]byte]*shelf{},
 		inq: map[[33]byte]chan []byte{}, outq: map[[33]byte]*outbox{}, nets: map[[33]byte]map[[record.NetworkSize]byte]bool{}}
 	if cfg.Meter != nil {
-		s.caps = newSendCaps(cfg.Meter.Period(), cfg.Links.Now)
+		s.caps = newSendCaps(cfg.Meter)
 	}
 	ns := make([]Neighbor, 0, len(cfg.Neighbors))
 	for _, n := range cfg.Neighbors {
@@ -484,7 +484,7 @@ func (s *Station) carrier(ctx context.Context, from, next [33]byte, h *record.Ho
 	passed := false
 	defer func() {
 		if !passed {
-			s.caps.settle(from, next, n, false)
+			s.caps.giveBack(from, next, n)
 		}
 	}()
 	_, code, _ := s.cfg.Origin.CheckOn(ctx, e.sh, h.Object, p)
@@ -542,7 +542,7 @@ func (s *Station) send(from, next [33]byte, h record.Hop, mt meterTo) {
 	out, err := h.Bytes()
 	if err != nil {
 		s.Counters.RefusedMalformed.Add(1)
-		s.caps.settle(from, next, mt.n, false)
+		s.caps.giveBack(from, next, mt.n)
 		return
 	}
 	s.qmu.Lock()
@@ -567,7 +567,7 @@ func (s *Station) send(from, next [33]byte, h record.Hop, mt meterTo) {
 		}
 	default:
 		s.Counters.QueueFull.Add(1)
-		s.caps.settle(from, next, mt.n, false)
+		s.caps.giveBack(from, next, mt.n)
 	}
 }
 
@@ -611,15 +611,15 @@ func (s *Station) sender(next [33]byte, ob *outbox) {
 		sctx, cancel := context.WithTimeout(ctx, sendWait)
 		err := s.links.Send(sctx, next, it.b)
 		cancel()
-		if it.n > 0 {
-			s.caps.settle(it.from, next, it.n, err == nil)
+		if err != nil {
+			s.caps.giveBack(it.from, next, it.n)
 		}
 		switch {
 		case err == nil:
 			s.Counters.Forwarded.Add(1)
 			s.Counters.ForwardedBytes.Add(uint64(len(it.b) - record.HopHeader)) //nolint:gosec // a parsed body
 			if it.l != nil {
-				s.cfg.Meter.Add(it.l, it.n, 1)
+				s.caps.sent(it.from, next, it.n, it.l)
 				s.Counters.MeteredOut.Add(1)
 				s.Counters.MeteredOutBytes.Add(it.n)
 			}
