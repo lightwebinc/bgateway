@@ -58,7 +58,7 @@ func (w *world) paidStationOn(g *gw, d *transit.Door, tap *flowtap.Tap, nets map
 		for _, name := range nets[n] {
 			ids = append(ids, objfmt.TopicID(name))
 		}
-		sn = append(sn, transit.StationNeighbor{Neighbor: transit.Neighbor{Key: n.id, Network: id}, Networks: ids})
+		sn = append(sn, transit.StationNeighbor{Neighbor: transit.Neighbor{Key: n.id, Network: id}, Networks: ids, Uncapped: true})
 	}
 	s, err := transit.NewStation(transit.StationConfig{
 		Links: transit.Config{Wallet: g.w, Originator: orig, Identity: g.id, Verifier: w.verifier(g), Stamps: g.st, Retry: time.Second},

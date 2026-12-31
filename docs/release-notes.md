@@ -2,6 +2,14 @@
 
 Changes that alter what an operator sees, newest first.
 
+## v0.3.0
+
+Since v0.2.0.
+
+| Command | Change |
+| --- | --- |
+| `bgw-site` | A paid transit station bounds what it sends each neighbor in a meter period. **A `transit` block with `funded` now needs `send_cap` for every neighbor** (bytes a period, or `"unlimited"` for the earlier behavior) and is refused without it. `sender_share` (default 50) is the percent of the cap any one sender may use. What is past either is refused before its stamp is used and is not billed (`transit_refused_cap`) ([site.md](site.md#transit-paid)) |
+
 ## v0.2.0
 
 Since v0.1.15.

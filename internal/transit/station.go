@@ -54,6 +54,11 @@ type StationNeighbor struct {
 	// and nothing is carried on a network the neighbor's channel does not
 	// bill.
 	Networks [][record.NetworkSize]byte
+	// Cap, when set, bounds what the station sends the neighbor in a meter
+	// period (sendcap.go); it needs a meter. With a door every neighbor
+	// sets it, or says Uncapped.
+	Cap      *Cap
+	Uncapped bool
 }
 
 // StationConfig configures a transit station.
@@ -99,6 +104,7 @@ type StationCounters struct {
 	RefusedSlow      atomic.Uint64 // the door slowed that neighbor and its bucket was empty
 	RefusedUnmetered atomic.Uint64 // the meter has no room for the carrier's links (its stamp is spent)
 	RefusedNetwork   atomic.Uint64 // the carrier's network is not named for the neighbor it came from or goes to
+	RefusedCap       atomic.Uint64 // past the send cap of the neighbor it goes to, or its sender's share (its stamp is not used)
 	MeteredIn        atomic.Uint64 // origin carriers metered in from a neighbor
 	MeteredInBytes   atomic.Uint64 // their bytes
 	MeteredOut       atomic.Uint64 // origin carriers metered out to a neighbor, once sent
@@ -111,6 +117,7 @@ type Station struct {
 	links *Links
 	reach map[[33]byte][][33]byte                        // destination: the neighbors that reach it
 	nets  map[[33]byte]map[[record.NetworkSize]byte]bool // neighbor: the networks carried for it, read only
+	caps  *sendCaps                                      // nil without a meter
 	ctx   atomic.Pointer[context.Context]
 
 	Counters StationCounters
@@ -126,11 +133,13 @@ type Station struct {
 // outItem is one body to send, and the link it is metered on once sent.
 type outItem struct {
 	b []byte
-	l *flowtap.Link
-	n uint64
+	meterTo
+	from [33]byte
 }
 
-// meterTo is where an origin carrier is metered out.
+// meterTo is where an origin carrier is metered out, and the bytes held
+// against the next neighbor's send cap until it is sent or dropped. Both are
+// zero for what is not metered.
 type meterTo struct {
 	l *flowtap.Link
 	n uint64
@@ -172,10 +181,24 @@ func NewStation(cfg StationConfig) (*Station, error) {
 	link.Guard(cfg.Origin)
 	s := &Station{cfg: cfg, reach: map[[33]byte][][33]byte{}, shelves: map[[33]byte]*shelf{},
 		inq: map[[33]byte]chan []byte{}, outq: map[[33]byte]*outbox{}, nets: map[[33]byte]map[[record.NetworkSize]byte]bool{}}
+	if cfg.Meter != nil {
+		s.caps = newSendCaps(cfg.Meter.Period(), cfg.Links.Now)
+	}
 	ns := make([]Neighbor, 0, len(cfg.Neighbors))
 	for _, n := range cfg.Neighbors {
 		if cfg.Meter != nil && len(n.Networks) == 0 {
 			return nil, fmt.Errorf("%w: with a meter, neighbor %x names no network", link.ErrConfig, n.Key)
+		}
+		switch {
+		case n.Cap != nil && (cfg.Meter == nil || n.Uncapped):
+			return nil, fmt.Errorf("%w: neighbor %x: a send cap needs a meter, and is not for one uncapped", link.ErrConfig, n.Key)
+		case n.Cap != nil:
+			if err := n.Cap.Check(); err != nil {
+				return nil, fmt.Errorf("neighbor %x: %w", n.Key, err)
+			}
+			s.caps.set(n.Key, *n.Cap)
+		case cfg.Door != nil && !n.Uncapped:
+			return nil, fmt.Errorf("%w: with a door, neighbor %x has no send cap and is not said to be uncapped", link.ErrConfig, n.Key)
 		}
 		m := map[[record.NetworkSize]byte]bool{}
 		for _, id := range n.Networks {
@@ -451,6 +474,19 @@ func (s *Station) carrier(ctx context.Context, from, next [33]byte, h *record.Ho
 		s.Counters.RefusedSheet.Add(1)
 		return nil, meterTo{}, false
 	}
+	// Held before the origin's stamp is used, so a carrier refused for the
+	// cap can come again, and given back unless it goes on to send.
+	n := uint64(len(h.Object))
+	if !s.caps.hold(from, next, n) {
+		s.Counters.RefusedCap.Add(1)
+		return nil, meterTo{}, false
+	}
+	passed := false
+	defer func() {
+		if !passed {
+			s.caps.settle(from, next, n, false)
+		}
+	}()
 	_, code, _ := s.cfg.Origin.CheckOn(ctx, e.sh, h.Object, p)
 	switch code {
 	case verify.Verified:
@@ -479,7 +515,7 @@ func (s *Station) carrier(ctx context.Context, from, next [33]byte, h *record.Ho
 			return nil, meterTo{}, false
 		}
 	}
-	n := uint64(len(h.Object))
+	passed = true
 	mt := meterTo{l: out, n: n}
 	if in != nil {
 		s.cfg.Meter.Add(in, n, 1)
@@ -506,6 +542,7 @@ func (s *Station) send(from, next [33]byte, h record.Hop, mt meterTo) {
 	out, err := h.Bytes()
 	if err != nil {
 		s.Counters.RefusedMalformed.Add(1)
+		s.caps.settle(from, next, mt.n, false)
 		return
 	}
 	s.qmu.Lock()
@@ -523,13 +560,14 @@ func (s *Station) send(from, next [33]byte, h record.Hop, mt meterTo) {
 	}
 	s.qmu.Unlock()
 	select {
-	case q <- outItem{b: out, l: mt.l, n: mt.n}:
+	case q <- outItem{b: out, meterTo: mt, from: from}:
 		select {
 		case ob.wake <- struct{}{}:
 		default:
 		}
 	default:
 		s.Counters.QueueFull.Add(1)
+		s.caps.settle(from, next, mt.n, false)
 	}
 }
 
@@ -573,6 +611,9 @@ func (s *Station) sender(next [33]byte, ob *outbox) {
 		sctx, cancel := context.WithTimeout(ctx, sendWait)
 		err := s.links.Send(sctx, next, it.b)
 		cancel()
+		if it.n > 0 {
+			s.caps.settle(it.from, next, it.n, err == nil)
+		}
 		switch {
 		case err == nil:
 			s.Counters.Forwarded.Add(1)
