@@ -354,6 +354,42 @@ func TestPruneNeedsTheHeights(t *testing.T) {
 	}
 }
 
+// TestPruneThatCannotRewrite: a prune with no room for the new file drops
+// nothing and stops nothing, and the next one does its work.
+func TestPruneThatCannotRewrite(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "a")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "stamps.log")
+	l, err := Open(path, func(s string) { t.Errorf("said %q", s) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+	if err := l.Add(op(1), [32]byte{1}, 900); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(dir, dir+"-away"); err != nil { // no new file can be made at path
+		t.Fatal(err)
+	}
+	if n, err := l.Prune(905); err == nil || n != 0 && l.Len() != 1 || l.Floor() != 0 {
+		t.Fatalf("pruned %d, %v; floor %d, %d recorded", n, err, l.Floor(), l.Len())
+	}
+	if err := l.Add(op(1), [32]byte{1}, 900); err != nil {
+		t.Fatalf("a prune that failed stops the record: %v", err)
+	}
+	if err := l.Sync(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(dir+"-away", dir); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := l.Prune(905); err != nil || n != 1 || l.Floor() != 905 {
+		t.Fatalf("pruned %d, %v; floor %d", n, err, l.Floor())
+	}
+}
+
 // TestStampUsedLowerDown: a stamp used while its sheet lay below its first
 // height is kept as long as the sheet can be taken.
 func TestStampUsedLowerDown(t *testing.T) {

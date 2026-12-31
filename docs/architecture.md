@@ -222,7 +222,9 @@ start after an upgrade, the command says so on stderr.
 
 When either file cannot be written, the gateway takes no more batches until
 it is restarted (`unavailable`), and says so once on stderr: a stamp taken
-on a record that is not kept could be used again.
+on a record that is not kept could be used again. A prune that cannot write
+the shorter file is no such failure: the record stays whole and in use, and
+the next prune tries again.
 
 The ECDSA backend is go-sdk's default, the decred verifier (`-backend
 decred`), or the BSV node's native secp256k1 through GoBDK (`-backend bdk`,

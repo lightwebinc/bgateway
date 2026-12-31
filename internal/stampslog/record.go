@@ -181,7 +181,9 @@ func (r *Record) Add(o postage.Outpoint, carrier [32]byte, height uint32) error 
 
 // Prune drops the records of stamps on sheets mined below height, as
 // postage.Log.Prune does, and long after them the sheets' heights. The
-// heights that stand in for what is dropped are on disk before it goes.
+// heights that stand in for what is dropped are on disk before it goes. A
+// file that could not be written anew stays as it was, whole and in use, so
+// that alone stops nothing: the next Prune tries again.
 func (r *Record) Prune(height uint32) (int, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -195,10 +197,10 @@ func (r *Record) Prune(height uint32) (int, error) {
 	if err == nil && height > markKeep {
 		_, err = r.mined.Prune(height - markKeep)
 	}
-	if err != nil {
+	if errors.Is(err, postage.ErrLogFailed) {
 		return n, r.fail(err)
 	}
-	return n, nil
+	return n, err
 }
 
 // Sync makes every record added so far durable, the sheets' heights first.
