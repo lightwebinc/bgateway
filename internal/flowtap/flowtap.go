@@ -28,9 +28,7 @@
 // The /v1/usage lines carry no period bounds: a reader that needs them
 // reads the tap document.
 //
-// bflow does not read flow5-v1 taps yet: its bgw tap reader takes gateway-v1
-// leaves, and a flow5-v1 reader is coming in bflow. Until then the tap is
-// evidence a station can fetch, not one it settles from.
+// bflow reads the tap as flow5-tap:, and settles from it.
 //
 // Periods are whole seconds aligned to the unix epoch (a period starts at
 // a unix second that is a multiple of its length), and only move forward.

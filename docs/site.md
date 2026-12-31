@@ -700,7 +700,8 @@ each neighbor in a meter period, in the bytes the channel is billed for:
 | `sender_share` | the most any one other neighbor may use of that cap, in percent (default 50) |
 
 One sender that floods a neighbor uses up its own share and no more, so the
-others still get through. Senders that flood together can still fill the
+others still get through while its channel is funded (a slowed neighbor's
+bucket is one for all of them). Senders that flood together can still fill the
 cap: 100 / `sender_share` of them, two at the default. A lower share takes
 more of them, and leaves each less. A carrier past the cap or the share is
 refused (`transit_refused_cap`) before the origin's stamp is used here and
@@ -711,7 +712,9 @@ A share must come to at least 131,072 bytes a period, room for one full
 batch. A carrier larger than the share never crosses. Where a station has
 only two neighbors, set `sender_share` to 100: there is one sender. The
 periods are the meter's. A restart starts the count again, so a station
-that restarts can send up to one more cap in that period.
+that restarts can send up to one more cap in that period. If the host's
+clock jumps ahead and is set back, the open period lasts until the clock
+reaches its end, and a cap used up stays used up: restart the station.
 
 The offers and probes of an end-to-end link are carriers too, and count.
 Once a sender's share is used up its links to that neighbor through this

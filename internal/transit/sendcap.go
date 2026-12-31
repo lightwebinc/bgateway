@@ -14,7 +14,7 @@ import (
 // did not ask for it. The cap bounds that bill: past it a carrier for the
 // neighbor is refused before the origin's stamp is used, so it can come
 // again in the next period. No one sender may use more than its share of
-// the cap, so one that floods cannot lock the others out.
+// the cap, so one that floods does not use up the cap alone.
 //
 // Bytes are counted as the meter bills them: the origin carrier's, once
 // sent. A carrier taken and not sent yet is held against the cap, whatever
