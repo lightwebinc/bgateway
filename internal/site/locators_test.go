@@ -302,14 +302,24 @@ func TestLocatorFailoverFloor(t *testing.T) {
 		return []grants.Locator{first.locator(1, 1), second.locator(2, 1)}
 	})
 	w.start(ans, tab, false)
-	began := time.Now()
 	w.start(dial, tab, false)
 	linked(t, dial, ans)
+	// Measured from the dead stream's own opening, so a slow start on a
+	// busy runner does not count against the bound.
+	opened := time.Unix(0, first.last.Load())
+	cut := time.Now()
 	first.cut.Store(true) // dead two intervals later, well inside the retry
 	wait(t, "the link at the second locator", func() bool { return second.accepts.Load() == 1 && dial.peer(t).up() })
-	took := time.Unix(0, second.last.Load()).Sub(began)
-	if took < w.retry || took > w.retry+1500*time.Millisecond {
-		t.Fatalf("the next locator was tried %s after the stream that died opened: want the retry of %s, and no more than 1.5s over", took, w.retry)
+	at := time.Unix(0, second.last.Load())
+	took := at.Sub(opened)
+	// Not sooner than the retry; not later than the retry or the death
+	// (two probes and a quarter after the cut), whichever comes last.
+	due := opened.Add(w.retry)
+	if dead := cut.Add(2*probe + probe/4); dead.After(due) {
+		due = dead
+	}
+	if took < w.retry || at.Sub(due) > 1500*time.Millisecond {
+		t.Fatalf("the next locator was tried %s after the stream that died opened, %s past due: want the retry of %s, and no more than 1.5s over", took, at.Sub(due), w.retry)
 	}
 	if n := dial.n.Counters.Failovers.Load(); n != 1 {
 		t.Fatalf("%d moves, want 1", n)
