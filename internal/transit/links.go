@@ -51,6 +51,10 @@ const (
 	// link from a stream that runs.
 	displaceEvery = 5 * time.Second
 	writeTimeout  = 5 * time.Second
+	// stallTell is when an opening that got no answer is looked at for a
+	// stall on the path: before link.DefaultFirstFrame, when the stream is
+	// closed. A site link tells at the same time.
+	stallTell = link.DefaultFirstFrame * 4 / 5
 )
 
 // ErrNoPath is a hop link that is not up: nothing was sent, and no stamp
@@ -615,20 +619,31 @@ func (l *Links) dial(ctx context.Context, h *hop) {
 				continue
 			}
 			taken := h.g.Counters.Offers.Load()
+			// A stuck opening is told before the end that answers gives
+			// up on its first frame (also link.DefaultFirstFrame) and
+			// closes, which would leave nothing to read the stall from: at
+			// the same time a site link tells it.
+			tell := time.AfterFunc(stallTell, func() {
+				defer l.cfg.Guard()
+				if h.g.Counters.Offers.Load() != taken {
+					return
+				}
+				if s, stalled := linksock.Stalled(conn); stalled {
+					l.Counters.OpeningStalled.Add(1)
+					if !h.stallSaid.Swap(true) {
+						l.cfg.Logf("the hop link to %x at %v: no answer in %v and the opening is stuck on the path: %v. %s (docs/site.md, Path MTU)", h.key[:8], ls[i].Addr, stallTell, s, linksock.Hint(l.mss(), l.mssSetting()))
+					}
+				}
+			})
 			late := time.AfterFunc(link.DefaultFirstFrame, func() {
 				defer l.cfg.Guard()
 				if h.g.Counters.Offers.Load() == taken {
-					if s, stalled := linksock.Stalled(conn); stalled {
-						l.Counters.OpeningStalled.Add(1)
-						if !h.stallSaid.Swap(true) {
-							l.cfg.Logf("the hop link to %x at %v: no answer in %v and the opening is stuck on the path: %v. %s (docs/site.md, Path MTU)", h.key[:8], ls[i].Addr, link.DefaultFirstFrame, s, linksock.Hint(l.mss(), l.mssSetting()))
-						}
-					}
-					_ = conn.Close()
+					_ = conn.Close() // the peer did not answer
 				}
 			})
 			stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 			err = l.serve(ctx, h, conn, nil, nil, op)
+			tell.Stop()
 			late.Stop()
 			stop()
 			op = nil

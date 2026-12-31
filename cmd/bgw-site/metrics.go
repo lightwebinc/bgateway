@@ -26,7 +26,10 @@ var gauges = func() map[string]bool {
 		"out_queued": true, "out_queued_max": true, "in_queued": true, "checks_busy": true, "openings_busy": true,
 		"topic_conns": true, "deliver_conns": true,
 		// The peerings in force that the table acts on.
-		"peerings": true}
+		"peerings": true,
+		// Levels, not counts of events: the period keys held, the gateways
+		// the table sets aside, and the hop links.
+		"topic_keys": true, "site_unbound": true, "routes_two_sites": true, "hop_links": true, "hop_links_up": true}
 	for _, g := range records.Gauges {
 		out[g] = true
 	}
