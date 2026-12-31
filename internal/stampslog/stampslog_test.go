@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -180,12 +181,17 @@ func TestUsedStampOutlivesAMove(t *testing.T) {
 				t.Fatal(err)
 			}
 			tp := &tip{}
-			for h := uint32(901); h <= later+age; h++ {
+			tips := []uint32{901, 903, 1043, 1044, 1045, 1046, 1047, later, later + 1, later + age - 1, later + age}
+			slices.Sort(tips)
+			for _, h := range tips { // each prunes, which writes the file
+				if h > later+age {
+					break
+				}
 				tp.h.Store(h)
 				if _, err := Forget(ctx, l, tp, age); err != nil {
 					t.Fatal(err)
 				}
-				if reopened && h%100 == 0 {
+				if reopened {
 					if err := l.Close(); err != nil {
 						t.Fatal(err)
 					}
