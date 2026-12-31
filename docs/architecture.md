@@ -468,7 +468,7 @@ grant ([site.md](site.md#transit)).
 
 ## What comes from bcommon
 
-bgateway builds on bcommon v0.69.0 (`github.com/lightwebinc/bcommon`, the
+bgateway builds on bcommon v0.70.0 (`github.com/lightwebinc/bcommon`, the
 overlay applications' common library) for what the two share:
 
 | From bcommon | Used for |
@@ -496,7 +496,7 @@ BEEF guard a fetched sheet is walked with before go-sdk parses it
 (`internal/treesource`), and the whole-header reads and the headers
 export, because a certificate binds the whole header byte for byte.
 
-go-sdk is pinned at exactly v1.7.11, the version bcommon v0.69.0 requires.
+go-sdk is pinned at exactly v1.7.11, the version bcommon v0.70.0 requires.
 
 ## Package map
 
