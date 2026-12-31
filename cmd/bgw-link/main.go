@@ -245,7 +245,7 @@ func serve(ctx context.Context, c config, stdout, stderr io.Writer) error {
 		return err
 	}
 	defer h.Close()
-	seen, err := postage.OpenLog(c.seen)
+	seen, err := stampslog.Open(c.seen)
 	if err != nil {
 		return fmt.Errorf("-seen: %w", err)
 	}

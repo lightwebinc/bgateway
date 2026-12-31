@@ -68,7 +68,7 @@ add or remove one.
 | Flag | Default | Notes |
 | --- | --- | --- |
 | `-stamps-log` | none | the file that records the stamps used, so a restart does not take a batch twice. Required with `-listen`; without it (`-in` only) the record lives in memory. One router holds the file at a time (a lock file sits beside it). The sheets held are kept in a file beside it too, `FILE.sheets` ([below](#park-and-sheet-fetch)) |
-| `-stamps-max-age` | `144` | how many blocks below the tip a stamp's sheet may lie; 0 is any. Older stamps are refused, and their records are dropped from `-stamps-log` at start and every 10 minutes, so the file stays bounded; with 0 it is never pruned. The prune counts from the lowest tip the header sources report, so one source with a high tip cannot raise the floor |
+| `-stamps-max-age` | `144` | how many blocks below the tip a stamp's sheet may lie; 0 is any. Older stamps are refused, and their records are dropped from `-stamps-log` at start and every 10 minutes, so the file stays bounded; with 0 it is never pruned. A sheet of which a stamp was used counts from the block it was in when its first stamp was used: when a reorg puts it in a later block, its used stamps stay refused, and its unused ones are refused as `stale` a little early. Each such sheet's height is kept in `FILE.mined` for 30 days of blocks after that; keep the file with `-stamps-log`. The prune counts from the lowest tip the header sources report, so one source with a high tip cannot raise the floor |
 | `-stamps-sync` | `1s` | how often the record of stamps used is written through to disk. A stop that is not a clean exit forgets the stamps used since the last write: those batches could be taken once more after the restart |
 
 The record grows by one entry (72 bytes) for every batch taken; entries for
@@ -420,7 +420,7 @@ ones in the table has a default that reaches outside the host.
 | `-source` | a documentation address | with `-count`: the made packets' source address |
 | `-period` | `1h` | how often a new one-time key is offered, at least 2 minutes. The same at both ends |
 | `-min-value` | `1` | least face value of a stamp, in satoshis |
-| `-max-age` | `144` | how many blocks below the tip a sheet may lie; 0 is any. The tip is the highest block in `-headers`. This gateway's own sheets older than that are not spent (the peer is taken to hold the same headers and limit), and the command says how many stamps that leaves unused. The `-seen` record drops stamps older than that at start and every 10 minutes; with 0 it is never pruned |
+| `-max-age` | `144` | how many blocks below the tip a sheet may lie; 0 is any. The tip is the highest block in `-headers`. This gateway's own sheets older than that are not spent (the peer is taken to hold the same headers and limit), and the command says how many stamps that leaves unused. The `-seen` record drops stamps older than that at start and every 10 minutes; with 0 it is never pruned. As in `bgw-router`, `FILE.mined` beside it keeps a used stamp refused when a reorg moves its sheet to a later block |
 | `-allow-clear` | off | deliver a batch that is not sealed |
 | `-tun` | none | read packets from this TUN device and write delivered packets to it (Linux). Traffic the link cannot take is dropped, not queued. Not with `-count` |
 | `-count`, `-rate`, `-packet-size` | `0`, `1000`, `1280` | with no `-tun`: make this many IPv6/UDP packets, at this many a second (0 is as fast as the link takes them) |

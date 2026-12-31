@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -267,4 +268,91 @@ func TestReorgDropsTheSheet(t *testing.T) {
 	wait2(t, r, "bgw_router_sheets_held 0", "bgw_router_sheets_reorged_total 1")
 	r.Handle(ctx, p.delivery(t, st, 1, false, plainPkt))
 	wait2(t, r, "bgw_router_accepted_total 1", "bgw_router_parked_total 1")
+}
+
+// moving is a header source whose blocks and tip the test sets while the
+// router asks.
+type moving struct {
+	mu    sync.Mutex
+	roots map[uint32]string
+	tip   uint32
+}
+
+func (m *moving) set(tip uint32, roots map[uint32]string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.tip, m.roots = tip, roots
+}
+
+func (m *moving) IsValidRootForHeight(_ context.Context, root *chainhash.Hash, height uint32) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.roots[height] == root.String(), nil
+}
+
+func (m *moving) CurrentHeight(context.Context) (uint32, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.tip, nil
+}
+
+// TestUsedStampStaysUsedAcrossAReorg: a stamp used on a sheet that a reorg
+// then put in a later block is refused for as long as the sheet is young
+// enough where it now lies: at once, after the record of the stamp was
+// dropped as old, and when the sheet was in no block for long.
+func TestUsedStampStaysUsedAcrossAReorg(t *testing.T) {
+	for _, later := range []uint32{903, 960, 1100, 1300} {
+		p := newPub2(t, 0x32)
+		st := p.sheet(t, 4) // height 900
+		root := p.roots[900]
+		c := restarted(t, p)
+		c.stampsMaxAge, c.stampsPruneEvery = 144, time.Hour
+		r, err := build(c, io.Discard)
+		if err != nil {
+			t.Fatal(err)
+		}
+		closeIntake(r, c)
+		hs := &moving{}
+		hs.set(901, map[uint32]string{900: root})
+		reopen := func() { // a restart prunes the record
+			t.Helper()
+			closeIntake(r, c)
+			if err := openIntake(r, c, hs, nil, nil, carrier.MaxObjectOpen); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := openIntake(r, c, hs, nil, nil, carrier.MaxObjectOpen); err != nil {
+			t.Fatal(err)
+		}
+		ctx := context.Background()
+		used := p.object(t, st, 0, topic, true, plainPkt)
+		r.Handle(ctx, deliver(t, used))
+		wait2(t, r, "bgw_router_accepted_total 1", "bgw_router_stamps_recorded 1")
+
+		tx, _, _, err := carrier.DecodeBEEFWithID(used, carrier.MaxObjectOpen)
+		if err != nil {
+			t.Fatal(err)
+		}
+		moved := *st.Sheet
+		path := *st.Sheet.MerklePath
+		path.BlockHeight = later
+		moved.MerklePath = &path
+		tx.Inputs[0].SourceTransaction = &moved
+		again, err := tx.AtomicBEEF(false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		hs.set(max(later, 1046), map[uint32]string{later: root})
+		reopen()
+		for tip := max(later, 1046); tip <= later+144; tip += 48 {
+			hs.set(tip, map[uint32]string{later: root})
+			reopen()
+			r.Handle(ctx, deliver(t, again))
+			if text := metrics2(r); !metric(t, text, "bgw_router_accepted_total 0") {
+				t.Fatalf("mined again at %d, tip %d: the used stamp was taken again", later, tip)
+			}
+		}
+		closeIntake(r, c)
+		_ = r.out.Close()
+	}
 }

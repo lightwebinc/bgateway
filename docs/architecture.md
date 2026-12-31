@@ -191,6 +191,16 @@ restart, which IP allows. With `-in` and no `-stamps-log` it lives in
 memory. Stamps on sheets older than `-stamps-max-age` are refused and
 their records pruned, so the file stays bounded.
 
+A record is pruned by its sheet's height, and a reorg can put the sheet in
+a later block, where it is young again. So the router keeps, in a small file
+beside the record (`FILE.mined`), the height each sheet had when a stamp of
+it was first used. Once the prune has passed that height the whole sheet is
+refused as `stale`, wherever it now lies; a sheet of which nothing was used
+is judged by its own height alone. The heights are kept for 4,320 blocks,
+about 30 days, after the prune has passed them: only a sheet that was in no
+block for longer than that could have a used stamp taken again. `bgw-link`
+and `bgw-site` keep their records the same way.
+
 The ECDSA backend is go-sdk's default, the decred verifier (`-backend
 decred`), or the BSV node's native secp256k1 through GoBDK (`-backend bdk`,
 built with `-tags bdk`, cgo only). The measured cost of the check is in

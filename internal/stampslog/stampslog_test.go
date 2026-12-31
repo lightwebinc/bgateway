@@ -22,9 +22,9 @@ func (noTip) CurrentHeight(context.Context) (uint32, error) { return 0, errors.N
 
 func op(b byte) postage.Outpoint { return postage.NewOutpoint([32]byte{b}, 0) }
 
-func open(t *testing.T) *postage.Log {
+func open(t *testing.T) *Record {
 	t.Helper()
-	l, err := postage.OpenLog(filepath.Join(t.TempDir(), "stamps.log"))
+	l, err := Open(filepath.Join(t.TempDir(), "stamps.log"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,5 +154,105 @@ func TestForgetLowestTip(t *testing.T) {
 	tp.h.Store(42)
 	if lo, err := Low(context.Background(), tp); lo != 42 || err != nil {
 		t.Fatalf("one source: %d %v", lo, err)
+	}
+}
+
+// TestUsedStampOutlivesAMove: once a stamp of a sheet was used, no carrier
+// gets that stamp again however far a reorg moves the sheet and however long
+// it was in no block; its unused stamps are taken until the sheet's first
+// height is under the floor. A sheet nothing of which was used is judged by
+// its own height alone.
+func TestUsedStampOutlivesAMove(t *testing.T) {
+	const age = 144
+	ctx := context.Background()
+	used, unused := postage.NewOutpoint([32]byte{7}, 0), postage.NewOutpoint([32]byte{7}, 1)
+	for _, reopened := range []bool{false, true} {
+		for _, later := range []uint32{890, 900, 903, 1000, 1044, 1200, 5000} {
+			path := filepath.Join(t.TempDir(), "stamps.log")
+			l, err := Open(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := l.Add(used, [32]byte{1}, 900); err != nil {
+				t.Fatal(err)
+			}
+			if err := l.Add(unused, [32]byte{2}, later); err != nil { // young, wherever it lies
+				t.Fatal(err)
+			}
+			tp := &tip{}
+			for h := uint32(901); h <= later+age; h++ {
+				tp.h.Store(h)
+				if _, err := Forget(ctx, l, tp, age); err != nil {
+					t.Fatal(err)
+				}
+				if reopened && h%100 == 0 {
+					if err := l.Close(); err != nil {
+						t.Fatal(err)
+					}
+					if l, err = Open(path); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if h < later {
+					continue
+				}
+				if c, ok := l.Lookup(used); ok && c == [32]byte{1} {
+					continue
+				}
+				if err := l.Add(used, [32]byte{3}, later); !errors.Is(err, postage.ErrBelowFloor) {
+					t.Fatalf("mined again at %d, tip %d: the used stamp is taken again (%v)", later, h, err)
+				}
+			}
+			if err := l.Add(op(9), [32]byte{4}, later); err != nil {
+				t.Fatalf("a sheet of which nothing was used: %v", err)
+			}
+			_ = l.Close()
+		}
+	}
+}
+
+// TestHeightsFromARecordAlone: a record written before the heights were kept
+// beside it, or whose file of them is lost, is as good.
+func TestHeightsFromARecordAlone(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "stamps.log")
+	old, err := postage.OpenLog(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, h := range []uint32{905, 900} {
+		if err := old.Add(postage.NewOutpoint([32]byte{7}, uint32(i)), [32]byte{1}, h); err != nil { //nolint:gosec // small
+			t.Fatal(err)
+		}
+	}
+	if err := old.Close(); err != nil {
+		t.Fatal(err)
+	}
+	l, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	if n, err := l.Prune(902); n != 1 || err != nil {
+		t.Fatal(n, err)
+	}
+	if err := l.Add(postage.NewOutpoint([32]byte{7}, 1), [32]byte{2}, 910); !errors.Is(err, postage.ErrBelowFloor) {
+		t.Fatalf("a used stamp is taken again: %v", err)
+	}
+}
+
+// TestHeightsAreForgottenLater: the file of the sheets' heights does not
+// grow for the life of a gateway either.
+func TestHeightsAreForgottenLater(t *testing.T) {
+	l := open(t)
+	if err := l.Add(op(1), [32]byte{1}, 900); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		floor uint32
+		kept  int
+	}{{902, 1}, {900 + markKeep, 1}, {901 + markKeep, 0}} {
+		if _, err := l.Prune(c.floor); err != nil || l.mined.Len() != c.kept {
+			t.Fatalf("floor %d: %d kept, %v", c.floor, l.mined.Len(), err)
+		}
 	}
 }

@@ -102,6 +102,7 @@ import (
 	"github.com/lightwebinc/bgateway/internal/park"
 	"github.com/lightwebinc/bgateway/internal/policy"
 	"github.com/lightwebinc/bgateway/internal/stamp"
+	"github.com/lightwebinc/bgateway/internal/stampslog"
 	"github.com/lightwebinc/bgateway/internal/treesource"
 	"github.com/lightwebinc/bgateway/internal/version"
 )
@@ -386,11 +387,11 @@ func build(c config, stderr io.Writer) (*Router, error) {
 // used.
 func openIntake(r *Router, c config, tracker chaintracker.ChainTracker, src treesource.TreeSource, known func([33]byte) bool, maxObj int) error {
 	var seen postage.Seen = &memSeen{m: map[postage.Outpoint][32]byte{}}
-	var lg *postage.Log
+	var lg *stampslog.Record
 	var sheets string
 	if c.stampsLog != "" {
 		var err error
-		if lg, err = postage.OpenLog(c.stampsLog); err != nil {
+		if lg, err = stampslog.Open(c.stampsLog); err != nil {
 			return fmt.Errorf("-stamps-log: %w", err)
 		}
 		seen, sheets = lg, c.stampsLog+sheetsFile

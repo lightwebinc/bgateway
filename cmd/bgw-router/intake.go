@@ -92,7 +92,7 @@ type intake struct {
 	maxRec       int
 	fetchTimeout time.Duration
 	attempts     int
-	log          *postage.Log // nil: stamps used are kept in memory only
+	log          *stampslog.Record // nil: stamps used are kept in memory only
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -141,7 +141,7 @@ func (*memSeen) Floor() uint32 { return 0 }
 // intakeOptions configure newIntake.
 type intakeOptions struct {
 	Verifier     *postage.Verifier
-	Log          *postage.Log
+	Log          *stampslog.Record
 	Source       treesource.TreeSource
 	Known        func([33]byte) bool
 	MaxObject    int
