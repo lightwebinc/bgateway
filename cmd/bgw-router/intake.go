@@ -66,12 +66,6 @@ const sheetsFile = ".sheets"
 // checked by then is left out, and shown again by its publisher.
 const sheetsLoad = 10 * time.Second
 
-// fetchSlots is how many sheets are fetched at once.
-const fetchSlots = 8
-
-// minSheetBackoff is the wait before a sheet fetch's first retry; it doubles.
-const minSheetBackoff = 10 * time.Millisecond
-
 // held is one delivery record waiting for its sheet.
 type held struct {
 	rec, obj []byte
@@ -97,22 +91,18 @@ type intake struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
-	slots  chan struct{}
-	mu     sync.Mutex
-	busy   map[chainhash.Hash]struct{}
-	closed bool
+	fetch  fetcher
 
 	refused                            [fabric.NReasons]atomic.Uint64
 	refDelivery, refParkFull, refPanic atomic.Uint64
 
-	provenMu                                 sync.RWMutex
-	proven                                   map[[33]byte]struct{}
-	fetches, fetched, fetchErrors, fetchBusy atomic.Uint64
-	fetchRefused, syncErrors                 atomic.Uint64
-	stampsPruned, pruneErrors                atomic.Uint64
-	sheetsLoaded, sheetsDropped, saveErrors  atomic.Uint64
-	prune                                    func() // stops the record's prune
-	sheetsPath                               string // "": the sheets held are not kept
+	provenMu                                sync.RWMutex
+	proven                                  map[[33]byte]struct{}
+	syncErrors                              atomic.Uint64
+	stampsPruned, pruneErrors               atomic.Uint64
+	sheetsLoaded, sheetsDropped, saveErrors atomic.Uint64
+	prune                                   func() // stops the record's prune
+	sheetsPath                              string // "": the sheets held are not kept
 }
 
 // memSeen is a record of stamps used that lives as long as the process.
@@ -166,8 +156,9 @@ func newIntake(r *Router, o intakeOptions) (*intake, error) {
 		r: r, src: o.Source, known: o.Known, log: o.Log,
 		maxRec:       objfmt.BEEFDeliveryHeaderSize + objfmt.BEEFRecordMaxEnvelope + o.MaxObject,
 		fetchTimeout: o.FetchTimeout, attempts: o.Attempts,
-		slots: make(chan struct{}, fetchSlots), busy: map[chainhash.Hash]struct{}{}, proven: map[[33]byte]struct{}{},
+		proven: map[[33]byte]struct{}{},
 	}
+	in.fetch.jobs = map[chainhash.Hash]*fetchJob{}
 	if in.attempts <= 0 {
 		in.attempts = DefaultFetchAttempts
 	}
@@ -425,7 +416,7 @@ func (in *intake) parkFor(h *held, rf *fabric.Refusal) {
 		in.release(rf.Sheet)
 		return
 	}
-	in.fetch(rf.Sheet, rf.Claim)
+	in.ask(rf.Sheet, rf.Claim)
 }
 
 func (in *intake) release(sheet chainhash.Hash) {
@@ -434,80 +425,6 @@ func (in *intake) release(sheet chainhash.Hash) {
 		in.guarded(h.rec, func() { ok = in.check(in.ctx, h, true) })
 		in.park.Released(ok)
 	})
-}
-
-// fetch asks the source for sheet while batches wait for it: one fetch per
-// sheet at a time, fetchSlots at once. With every slot busy the sheet is
-// not fetched now; the next batch that parks for it asks again. The sheet is
-// held in the name of a publisher whose waiting batch is on it.
-func (in *intake) fetch(sheet chainhash.Hash, by *fabric.Claim) {
-	if in.src == nil {
-		return
-	}
-	in.mu.Lock()
-	if _, ok := in.busy[sheet]; ok || in.closed {
-		in.mu.Unlock()
-		return
-	}
-	select {
-	case in.slots <- struct{}{}:
-	default:
-		in.mu.Unlock()
-		in.fetchBusy.Add(1)
-		return
-	}
-	in.busy[sheet] = struct{}{}
-	in.wg.Add(1)
-	in.mu.Unlock()
-	go func() {
-		defer in.wg.Done()
-		defer func() { _ = recover() }() // a panic ends this fetch; its batches expire
-		defer func() {
-			in.mu.Lock()
-			delete(in.busy, sheet)
-			in.mu.Unlock()
-			<-in.slots
-		}()
-		backoff := max(minSheetBackoff, in.park.Options().MaxAge/8)
-		for i := 0; i < in.attempts && in.park.Waiting(sheet); i++ {
-			if i > 0 {
-				select {
-				case <-in.ctx.Done():
-					return
-				case <-time.After(backoff):
-				}
-				backoff *= 2
-			}
-			in.fetches.Add(1)
-			ctx, cancel := context.WithTimeout(in.ctx, in.fetchTimeout)
-			tx, err := in.src.FetchTree(ctx, sheet, by.Publisher)
-			cancel()
-			if err != nil {
-				in.fetchErrors.Add(1)
-				if errors.Is(err, treesource.ErrTreeNotFound) {
-					return // the source does not have it: asking again will not help
-				}
-				continue
-			}
-			proof, err := tx.AtomicBEEF(false)
-			if err != nil {
-				in.fetchErrors.Add(1)
-				return
-			}
-			claims := []*fabric.Claim{by}
-			for _, h := range in.park.Values(sheet) {
-				claims = append(claims, h.claim)
-			}
-			if id, rf := in.chk.AddSheet(in.ctx, proof, claims...); rf != nil || id != sheet {
-				// The batches waiting are refused as they expire.
-				in.fetchRefused.Add(1)
-				return
-			}
-			in.fetched.Add(1)
-			in.release(sheet)
-			return
-		}
-	}()
 }
 
 // refuseReason meters a refusal of the checker's. It is counted under no
@@ -539,11 +456,7 @@ func (in *intake) drain(ctx context.Context) error { return in.park.Wait(ctx) }
 // ctx) for the goroutines, and makes the record of stamps used durable.
 // A second call does nothing.
 func (in *intake) close(ctx context.Context) error {
-	in.mu.Lock()
-	was := in.closed
-	in.closed = true
-	in.mu.Unlock()
-	if was {
+	if in.stopFetch() {
 		return nil
 	}
 	in.cancel()
@@ -599,11 +512,11 @@ func (in *intake) writeMetrics(w io.Writer) {
 	counter("bgw_router_park_expired_total", "Parked batches refused as sheet_miss: the sheet did not arrive in time.", st.Expired)
 	gauge("bgw_router_park_batches", "Batches parked now.", int64(st.Len))
 	gauge("bgw_router_park_bytes", "Bytes the parked batches hold.", st.Bytes)
-	counter("bgw_router_sheet_fetches_total", "Sheet fetches started, retries included.", in.fetches.Load())
-	counter("bgw_router_sheet_fetched_total", "Sheets fetched, checked and held.", in.fetched.Load())
-	counter("bgw_router_sheet_fetch_errors_total", "Sheet fetches that failed or found nothing.", in.fetchErrors.Load())
-	counter("bgw_router_sheet_fetch_refused_total", "Fetched sheets the check refused.", in.fetchRefused.Load())
-	counter("bgw_router_sheet_fetch_busy_total", "Sheet fetches not started because every slot was busy.", in.fetchBusy.Load())
+	counter("bgw_router_sheet_fetches_total", "Sheet fetches begun, retries and those past the rate included.", in.fetch.fetches.Load())
+	counter("bgw_router_sheet_fetched_total", "Sheets fetched, checked and held.", in.fetch.fetched.Load())
+	counter("bgw_router_sheet_fetch_errors_total", "Sheet fetches that failed or found nothing.", in.fetch.errors.Load())
+	counter("bgw_router_sheet_fetch_refused_total", "Fetched sheets the check refused.", in.fetch.refused.Load())
+	counter("bgw_router_sheet_fetch_busy_total", "Sheets not asked for because too many wait for their turn already.", in.fetch.busy.Load())
 	counter("bgw_router_stamps_sync_errors_total", "Failures to make the record of stamps used durable.", in.syncErrors.Load())
 	counter("bgw_router_stamps_pruned_total", "Records of stamps used dropped as older than -stamps-max-age.", in.stampsPruned.Load())
 	counter("bgw_router_stamps_prune_errors_total", "Failures to prune the record of stamps used.", in.pruneErrors.Load())

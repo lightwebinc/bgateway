@@ -243,9 +243,12 @@ as Atomic BEEF (the form `bgw-pub -tree-listen` serves). Every fetch is
 bounded: the response by `-limit`, the time by `-tree-fetch-timeout`, one
 request in flight per txid, a negative cache for misses, a rate per listed
 publisher, one shared rate for every other publisher, and a global rate. At
-most 8 sheets are fetched at once; a fetch that fails for a reason other
-than a definite miss is retried after a backoff that doubles, up to
-`-tree-fetch-attempts` (default 3). The source is not trusted: a fetched
+most 8 sheets are fetched at once, 2 of them for publishers the policy does
+not list, and the others wait their turn, listed publishers' first. A fetch
+that fails for a reason other than a definite miss gives its slot back and
+is retried after a backoff that doubles, up to `-tree-fetch-attempts`
+(default 3). A listed publisher whose batch waits for a sheet pays for its
+fetch, even when a stranger named the sheet first. The source is not trusted: a fetched
 sheet gets the full sheet check before it is held.
 
 ## Policy B

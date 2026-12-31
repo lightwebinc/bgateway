@@ -100,11 +100,18 @@ is refused.
   unused; a batch that passes the check and is then dropped by policy has
   used its stamp. Batches of one sheet may be emitted out of arrival order
   across a park.
-- At most 8 sheets are fetched at once (built in). With every slot busy,
-  the next batch that parks for the sheet asks again. A fetch that fails is
-  tried again after an eighth of `-park-max-age` (at least 10 ms), then
-  double that; a sheet the source does not have is not asked for again
-  in that wait.
+- At most 8 sheets are fetched at once (built in), and at most 2 of them
+  for publishers the policy does not list. A sheet past that waits its turn,
+  those of listed publishers first; past `-park-max` sheets in turn a new one
+  is not asked for (`bgw_router_sheet_fetch_busy_total`). A fetch that fails
+  is tried again after an eighth of `-park-max-age` (at least 10 ms), then
+  double that, and takes no slot while it waits. One held back by a rate
+  below is tried again after the first of these waits and does not count
+  against `-tree-fetch-attempts`. A sheet the source does not have is not
+  asked for again in that wait.
+- When batches of several publishers wait for one sheet, its fetch counts
+  against a listed publisher's rate, each in turn, whoever named the sheet
+  first.
 - The HTTP fetch sends one request per txid at a time, remembers misses
   for 5 s, and is rate limited per publisher the policy lists (4 per
   second, burst 8), across all other publishers together (2 per second,

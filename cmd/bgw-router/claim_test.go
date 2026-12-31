@@ -3,7 +3,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -20,6 +22,7 @@ import (
 
 	"github.com/lightwebinc/bgateway/internal/carrier"
 	"github.com/lightwebinc/bgateway/internal/fabric"
+	"github.com/lightwebinc/bgateway/internal/stamp"
 )
 
 var plainPkt = udp6("[2001:db8:1::10]:4000", "[2001:db8:2::20]:5000", 64, "a batch")
@@ -355,4 +358,141 @@ func TestUsedStampStaysUsedAcrossAReorg(t *testing.T) {
 		closeIntake(r, c)
 		_ = r.out.Close()
 	}
+}
+
+// anyPolicy admits every publisher and lists listed.
+func anyPolicy(t *testing.T, listed *pub2) string {
+	t.Helper()
+	return writeFile(t, filepath.Join(t.TempDir(), "any.json"), []byte(fmt.Sprintf(`{
+  "publisher": {"any_funded": true, "allow": [%q]},
+  "topic": [%q],
+  "inner_src": [{"prefix": "2001:db8:1::/48"}],
+  "inner_dst": {"prefixes": ["2001:db8:2::/48"]}
+}`, hex.EncodeToString(listed.id[:]), topic)))
+}
+
+// invented is a batch a stranger signs with a key of its own on a sheet no
+// one mined.
+func invented(t *testing.T, seed byte) []byte {
+	t.Helper()
+	q := newPub2(t, seed)
+	return q.delivery(t, q.sheet(t, 1), 0, false, plainPkt)
+}
+
+// naming is a batch q signs in full, claim and carrier, on a stamp it says
+// lies on sheet, which is not its own.
+func (p *pub2) naming(t testing.TB, sheet *chainhash.Hash) []byte {
+	t.Helper()
+	st := p.sheet(t, 1)
+	tx, _, _, err := carrier.DecodeBEEFWithID(p.object(t, st, 0, topic, false, plainPkt), carrier.MaxObjectOpen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := tx.Inputs[0]
+	in.SourceTXID, in.SourceTransaction, in.UnlockingScript = sheet, nil, nil
+	in.SetSourceTxOutput(st.Sheet.Outputs[0])
+	in.UnlockingScriptTemplate = stamp.Params(st.Key).FundingDerivation().Unlocker(context.Background(), p.w, "bgateway")
+	if err := tx.Sign(); err != nil {
+		t.Fatal(err)
+	}
+	obj, err := carrier.BEEFTxidOnly(tx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return deliver(t, obj)
+}
+
+// TestStrangersLeaveFetchesToTheListed: keys that cost nothing, each naming
+// a sheet that does not exist, do not keep the listed publisher's sheet from
+// being fetched, whether the source is slow or their rate is spent.
+func TestStrangersLeaveFetchesToTheListed(t *testing.T) {
+	for _, slow := range []bool{false, true} {
+		p := newPub2(t, 0x33)
+		st := p.sheet(t, 8)
+		proof, err := st.Sheet.AtomicBEEF(false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
+			if q.URL.Path == "/tree/"+st.Sheet.TxID().String() {
+				_, _ = w.Write(proof)
+				return
+			}
+			if slow {
+				select {
+				case <-q.Context().Done():
+				case <-time.After(20 * time.Second):
+				}
+			}
+			http.Error(w, "busy", http.StatusBadGateway)
+		}))
+		r, recv := router2(t, p, func(c *config) {
+			c.policy, c.treeFetchURL = anyPolicy(t, p), srv.URL
+			c.parkMaxAge, c.treeFetchTimeout = 20*time.Second, 20*time.Second
+		})
+		ctx := context.Background()
+		for i := range 60 {
+			r.Handle(ctx, invented(t, byte(0x40+i)))
+		}
+		r.Handle(ctx, p.delivery(t, st, 0, false, plainPkt))
+		wait2(t, r, "bgw_router_accepted_total 1", "bgw_router_sheet_fetched_total 1")
+		recv(1)
+		_ = r.in.close(ctx)
+		srv.CloseClientConnections()
+		srv.Close()
+	}
+}
+
+// TestListedPaysForASheetAStrangerNamed: a stranger that names the listed
+// publisher's sheet first does not leave the sheet to the strangers' rate.
+func TestListedPaysForASheetAStrangerNamed(t *testing.T) {
+	p := newPub2(t, 0x34)
+	st := p.sheet(t, 8)
+	url, _ := counted(t, st)
+	r, recv := router2(t, p, func(c *config) {
+		c.policy, c.treeFetchURL, c.parkMaxAge = anyPolicy(t, p), url, 20*time.Second
+	})
+	ctx := context.Background()
+	for i := range 10 { // the strangers' rate is spent
+		r.Handle(ctx, invented(t, byte(0x40+i)))
+	}
+	r.Handle(ctx, newPub2(t, 0x7a).naming(t, st.Sheet.TxID()))
+	time.Sleep(20 * time.Millisecond) // its fetch is refused for the rate, and waits
+	began := time.Now()
+	r.Handle(ctx, p.delivery(t, st, 0, false, plainPkt))
+	recv(1)
+	wait2(t, r, "bgw_router_sheet_fetched_total 1")
+	if d := time.Since(began); d > 2*time.Second {
+		t.Fatalf("the listed publisher waited %v on the strangers' rate", d)
+	}
+}
+
+// TestFetchedSheetTakesAnyWaitingClaim: the batch that asked for the sheet
+// first may be a stranger's on it; the sheet is held for the publisher that
+// has a stamp on it, whichever batch asked.
+func TestFetchedSheetTakesAnyWaitingClaim(t *testing.T) {
+	p := newPub2(t, 0x35)
+	st := p.sheet(t, 8)
+	proof, err := st.Sheet.AtomicBEEF(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	asked, answer := make(chan struct{}), make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		close(asked)
+		<-answer
+		_, _ = w.Write(proof)
+	}))
+	defer srv.Close()
+	r, recv := router2(t, p, func(c *config) {
+		c.policy, c.treeFetchURL, c.treeFetchAttempts = anyPolicy(t, p), srv.URL, 1
+		c.parkMaxAge, c.treeFetchTimeout = 20*time.Second, 20*time.Second
+	})
+	ctx := context.Background()
+	r.Handle(ctx, newPub2(t, 0x7b).naming(t, st.Sheet.TxID()))
+	<-asked
+	r.Handle(ctx, p.delivery(t, st, 0, false, plainPkt))
+	close(answer)
+	recv(1)
+	wait2(t, r, "bgw_router_accepted_total 1", "bgw_router_sheet_fetched_total 1", "bgw_router_sheets_held 1", "bgw_router_sheet_fetch_refused_total 0")
 }
