@@ -19,6 +19,7 @@ import (
 	"github.com/bsv-blockchain/go-sdk/chainhash"
 	"github.com/bsv-blockchain/go-sdk/script"
 	"github.com/bsv-blockchain/go-sdk/transaction"
+	"github.com/bsv-blockchain/go-sdk/transaction/chaintracker"
 
 	"github.com/lightwebinc/bgateway/internal/carrier"
 	"github.com/lightwebinc/bgateway/internal/fabric"
@@ -498,6 +499,32 @@ func (s *stuck) FetchTree(ctx context.Context, txid chainhash.Hash, by [33]byte)
 	return nil, ctx.Err()
 }
 
+// sourced is a router for p, which it lists, that fetches from src and asks
+// hs about blocks (nil: its headers file).
+func sourced(t *testing.T, p *pub2, src treesource.TreeSource, hs chaintracker.ChainTracker, set func(*config)) *Router {
+	t.Helper()
+	c := restarted(t, p)
+	c.policy, c.parkMaxAge = anyPolicy(t, p), 20*time.Second
+	if set != nil {
+		set(&c)
+	}
+	r, err := build(c, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeIntake(r, c)
+	if hs == nil {
+		if hs, err = loadHeaders(c.headers); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := openIntake(r, c, hs, src, func(id [33]byte) bool { return id == p.id }, carrier.MaxObjectOpen); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { closeIntake(r, c); _ = r.out.Close() })
+	return r
+}
+
 // TestStrangersHoldTwoSlots: whatever the source's own rates, publishers
 // the policy does not list hold two fetches at once, and one that ends gives
 // its slot to the next sheet in turn.
@@ -508,22 +535,8 @@ func TestStrangersHoldTwoSlots(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := restarted(t, p)
-	c.policy, c.treeFetchTimeout, c.parkMaxAge = anyPolicy(t, p), 200*time.Millisecond, 20*time.Second
-	r, err := build(c, io.Discard)
-	if err != nil {
-		t.Fatal(err)
-	}
-	closeIntake(r, c)
-	hs, err := loadHeaders(c.headers)
-	if err != nil {
-		t.Fatal(err)
-	}
 	src := &stuck{listed: p.id, proof: proof}
-	if err := openIntake(r, c, hs, src, func(id [33]byte) bool { return id == p.id }, carrier.MaxObjectOpen); err != nil {
-		t.Fatal(err)
-	}
-	defer func() { closeIntake(r, c); _ = r.out.Close() }()
+	r := sourced(t, p, src, nil, func(c *config) { c.treeFetchTimeout = 200 * time.Millisecond })
 	ctx := context.Background()
 	for i := range 20 {
 		r.Handle(ctx, invented(t, byte(0x40+i)))
@@ -535,4 +548,122 @@ func TestStrangersHoldTwoSlots(t *testing.T) {
 	if n := src.most.Load(); n != strangerSlots {
 		t.Fatalf("strangers held %d slots", n)
 	}
+}
+
+// scripted is a sheet source that answers its nth request, counted from 1,
+// as the test says.
+type scripted struct {
+	n      atomic.Int64
+	answer func(ctx context.Context, n int64, by [33]byte) error
+	proof  []byte
+}
+
+func (s *scripted) FetchTree(ctx context.Context, txid chainhash.Hash, by [33]byte) (*transaction.Transaction, error) {
+	if err := s.answer(ctx, s.n.Add(1), by); err != nil {
+		return nil, err
+	}
+	return treesource.DecodeTreeBEEF(s.proof, txid, len(s.proof))
+}
+
+// proofOf is a sheet as a source serves it.
+func proofOf(t *testing.T, st fabric.Stamp) []byte {
+	t.Helper()
+	b, err := st.Sheet.AtomicBEEF(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// asked is a header source that runs do at the first question about a root.
+type asked struct {
+	chaintracker.ChainTracker
+	once sync.Once
+	do   func()
+}
+
+func (a *asked) IsValidRootForHeight(ctx context.Context, root *chainhash.Hash, height uint32) (bool, error) {
+	a.once.Do(a.do)
+	return a.ChainTracker.IsValidRootForHeight(ctx, root, height)
+}
+
+// TestBatchThatParksAsItsFetchEnds: the sheet came and only a stranger, with
+// no stamp on it, waited; the publisher's batch parks while the sheet is
+// checked. It is not left without a fetch.
+func TestBatchThatParksAsItsFetchEnds(t *testing.T) {
+	p := newPub2(t, 0x37)
+	st := p.sheet(t, 8)
+	file, err := loadHeaders(p.headersFile(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := &scripted{proof: proofOf(t, st), answer: func(context.Context, int64, [33]byte) error { return nil }}
+	ctx := context.Background()
+	late := p.delivery(t, st, 0, false, plainPkt)
+	var r *Router
+	hs := &asked{ChainTracker: file, do: func() { r.Handle(ctx, late) }}
+	r = sourced(t, p, src, hs, func(c *config) { c.parkMaxAge = 2 * time.Second })
+	r.Handle(ctx, newPub2(t, 0x7c).naming(t, st.Sheet.TxID()))
+	wait2(t, r, "bgw_router_accepted_total 1", "bgw_router_sheet_fetched_total 1", "bgw_router_sheet_fetch_refused_total 1")
+	if n := src.n.Load(); n != 2 {
+		t.Fatalf("asked %d times, want 2", n)
+	}
+}
+
+// TestRateIsNoAttempt: a fetch the rate holds back is tried again however
+// few attempts there are.
+func TestRateIsNoAttempt(t *testing.T) {
+	p := newPub2(t, 0x38)
+	st := p.sheet(t, 8)
+	src := &scripted{proof: proofOf(t, st), answer: func(_ context.Context, n int64, _ [33]byte) error {
+		return []error{treesource.ErrRateLimited, treesource.ErrGlobalLimit, treesource.ErrRateLimited, nil}[min(n, 4)-1]
+	}}
+	r := sourced(t, p, src, nil, func(c *config) { c.treeFetchAttempts, c.parkMaxAge = 1, 2*time.Second })
+	r.Handle(context.Background(), p.delivery(t, st, 0, false, plainPkt))
+	wait2(t, r, "bgw_router_accepted_total 1", "bgw_router_sheet_fetches_total 4")
+}
+
+// TestAttemptsEnd: a source that fails is asked -tree-fetch-attempts times.
+func TestAttemptsEnd(t *testing.T) {
+	p := newPub2(t, 0x39)
+	st := p.sheet(t, 8)
+	src := &scripted{answer: func(context.Context, int64, [33]byte) error { return errors.New("down") }}
+	r := sourced(t, p, src, nil, func(c *config) { c.treeFetchAttempts, c.parkMaxAge = 2, time.Second })
+	r.Handle(context.Background(), p.delivery(t, st, 0, false, plainPkt))
+	wait2(t, r, "bgw_router_park_expired_total 1", "bgw_router_sheet_fetches_total 2")
+}
+
+// TestStrangersFailureIsNotTheListeds: a stranger's attempt that fails after
+// the listed publisher's batch joined does not use up the attempts.
+func TestStrangersFailureIsNotTheListeds(t *testing.T) {
+	p := newPub2(t, 0x3a)
+	st := p.sheet(t, 8)
+	began, end := make(chan struct{}), make(chan struct{})
+	src := &scripted{proof: proofOf(t, st), answer: func(_ context.Context, _ int64, by [33]byte) error {
+		if by == p.id {
+			return nil
+		}
+		close(began)
+		<-end
+		return errors.New("down")
+	}}
+	r := sourced(t, p, src, nil, func(c *config) { c.treeFetchAttempts, c.parkMaxAge = 1, 2*time.Second })
+	ctx := context.Background()
+	r.Handle(ctx, newPub2(t, 0x7d).naming(t, st.Sheet.TxID()))
+	<-began
+	r.Handle(ctx, p.delivery(t, st, 0, false, plainPkt))
+	close(end)
+	wait2(t, r, "bgw_router_accepted_total 1", "bgw_router_sheet_fetches_total 2")
+}
+
+// TestFetchesInTurnAreBounded: no more sheets are being asked for, or wait
+// to be, than batches can park.
+func TestFetchesInTurnAreBounded(t *testing.T) {
+	p := newPub2(t, 0x3b)
+	src := &scripted{answer: func(ctx context.Context, _ int64, _ [33]byte) error { <-ctx.Done(); return ctx.Err() }}
+	r := sourced(t, p, src, nil, func(c *config) { c.parkMax, c.treeFetchTimeout = 4, 20*time.Second })
+	for range 7 {
+		r.Handle(context.Background(), p.delivery(t, p.sheet(t, 1), 0, false, plainPkt))
+	}
+	wait2(t, r, "bgw_router_sheet_fetch_busy_total 3", "bgw_router_sheet_fetches_total 4")
 }

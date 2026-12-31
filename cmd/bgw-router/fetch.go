@@ -40,6 +40,9 @@ type fetchJob struct {
 	state jobState
 	// listed is set once a publisher the policy lists waits for the sheet.
 	listed bool
+	// asked is set when a batch parked for the sheet after this turn last
+	// read which wait for it.
+	asked bool
 	// tries counts the attempts that reached the source and failed, turns
 	// all of them.
 	tries, turns int
@@ -95,6 +98,7 @@ func (in *intake) ask(sheet chainhash.Hash, by *fabric.Claim) {
 		f.jobs[sheet] = j
 		f.open[j.class()]++
 	case listed && !j.listed:
+		j.asked = true
 		f.open[j.class()]--
 		j.listed, j.tries, j.backoff = true, 0, 0
 		f.open[j.class()]++
@@ -105,6 +109,7 @@ func (in *intake) ask(sheet chainhash.Hash, by *fabric.Claim) {
 			j.timer.Stop()
 		}
 	default:
+		j.asked = true
 		return
 	}
 	in.queueLocked(j)
@@ -165,6 +170,7 @@ const (
 	fetchDone    fetchOutcome = iota // held, or asking again will not help
 	fetchFailed                      // the source was asked in vain
 	fetchLimited                     // the rate is spent: the source was not asked
+	fetchRefused                     // a sheet came, and was not held for any batch that waits
 )
 
 // runFetch is one turn of j, in a slot of class.
@@ -185,7 +191,11 @@ func (in *intake) runFetch(j *fetchJob, class, turn int) {
 			j.backoff = max(base, 2*j.backoff)
 			wait = j.backoff
 		}
-		if out == fetchDone || f.closed || j.tries >= in.attempts {
+		// A sheet no waiting batch had a claim on is worth another turn only
+		// for a batch that parked too late to be looked at. Each turn needs a
+		// new one, and waits as a retry does.
+		over := out == fetchDone || out == fetchRefused && !j.asked
+		if over || f.closed || j.tries >= in.attempts {
 			in.endLocked(j)
 		} else {
 			j.state = jobBackoff
@@ -201,13 +211,14 @@ func (in *intake) runFetch(j *fetchJob, class, turn int) {
 		}
 		in.dispatchLocked()
 	}()
-	out = in.fetchSheet(j.sheet, turn)
+	out = in.fetchSheet(j, turn)
 }
 
-// fetchSheet asks the source once for sheet, and holds what comes in the
+// fetchSheet asks the source once for j's sheet, and holds what comes in the
 // name of a publisher whose waiting batch is on it. A listed publisher
 // among those that wait pays for the request, each in its turn.
-func (in *intake) fetchSheet(sheet chainhash.Hash, turn int) fetchOutcome {
+func (in *intake) fetchSheet(j *fetchJob, turn int) fetchOutcome {
+	sheet := j.sheet
 	claims := in.claims(sheet)
 	if len(claims) == 0 {
 		return fetchDone
@@ -244,10 +255,13 @@ func (in *intake) fetchSheet(sheet chainhash.Hash, turn int) fetchOutcome {
 		f.errors.Add(1)
 		return fetchDone
 	}
+	f.mu.Lock()
+	j.asked = false // whoever parked before this is among the claims read next
+	f.mu.Unlock()
 	if id, rf := in.chk.AddSheet(in.ctx, proof, append(claims, in.claims(sheet)...)...); rf != nil || id != sheet {
 		// The batches waiting are refused as they expire.
 		f.refused.Add(1)
-		return fetchDone
+		return fetchRefused
 	}
 	f.fetched.Add(1)
 	in.release(sheet)

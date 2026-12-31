@@ -390,6 +390,30 @@ func TestReplaysMoveNoSheet(t *testing.T) {
 	}
 }
 
+// TestOnlyRoomIsJudgedAsItIsHeld: room that was there when it was looked for
+// may be gone when the sheet is held; then nothing is dropped for it.
+func TestOnlyRoomIsJudgedAsItIsHeld(t *testing.T) {
+	tr := &goldentest.Tracker{Roots: map[uint32]string{}, Tip: 1000}
+	p := newPub(t, tr, 0x61)
+	c := newChecker(t, tr, func(cfg *Config) { cfg.MaxSheets = 4 }) // one for one publisher
+	var held [2]*postage.Sheet
+	for i := range held {
+		b, err := p.sheet(t, 2).Sheet.AtomicBEEF(false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if held[i], _, _ = c.checkSheet(context.Background(), b); held[i] == nil {
+			t.Fatal("a good sheet refused")
+		}
+	}
+	by := &Claim{Publisher: p.id}
+	c.hold(held[0], by, 100, false)
+	c.hold(held[1], by, 100, true)
+	if !c.Holds(held[0].ID()) || c.Holds(held[1].ID()) || c.Counters.Evicted.Load() != 0 {
+		t.Fatal("a sheet was dropped for one that may take only what is free")
+	}
+}
+
 // TestWholeByteBound: publishers each inside their own share are held to
 // the byte bound together.
 func TestWholeByteBound(t *testing.T) {

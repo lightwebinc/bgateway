@@ -197,6 +197,17 @@ func TestParkBounds(t *testing.T) {
 			}
 		}
 	})
+	t.Run("per tree, the newcomer counted", func(t *testing.T) {
+		var d dropRec
+		p := New(Options{MaxAge: time.Hour, MaxPerTree: 4}, d.drop)
+		for i, pub := range []byte{2, 2, 1, 1} {
+			p.Put(nextID(), hashN(1), pubN(pub), true, 1, i)
+		}
+		p.Put(nextID(), hashN(1), pubN(1), true, 1, 4)
+		if !slices.Equal(d.ord, []int{2}) {
+			t.Fatalf("evicted %v, want the newcomer's own oldest", d.ord)
+		}
+	})
 	t.Run("per tree, unknown claims first", func(t *testing.T) {
 		var d dropRec
 		p := New(Options{MaxAge: time.Hour, MaxPerTree: 4, MaxUnknownEntries: 100}, d.drop)

@@ -111,7 +111,9 @@ is refused.
   asked for again in that wait.
 - When batches of several publishers wait for one sheet, its fetch counts
   against a listed publisher's rate, each in turn, whoever named the sheet
-  first.
+  first. A sheet on which none of them has a stamp is not held
+  (`bgw_router_sheet_fetch_refused_total`); it is fetched again only for a
+  batch that parked meanwhile.
 - The HTTP fetch sends one request per txid at a time, remembers misses
   for 5 s, and is rate limited per publisher the policy lists (4 per
   second, burst 8), across all other publishers together (2 per second,
