@@ -113,6 +113,9 @@ func TestSwap(t *testing.T) {
 	wait(t, "the stream to cross after the swaps", func() bool { return lost.Load() || sent.Load() >= crossed+10*DefaultBatch })
 	close(stop)
 	<-done
+	// The sender counts a batch once its send has returned, which may be
+	// after b delivered it.
+	wait(t, "a to count its last batch", func() bool { return a.n.Counters.OutUnicast.Load() >= sent.Load() })
 	if got, want := b.n.Counters.InDelivered.Load(), sent.Load(); lost.Load() || got != want || a.n.Counters.OutUnicast.Load() != want {
 		t.Fatalf("the stream lost packets across the swap: sent %d, sealed %d, delivered %d\na: %v\nb: %v",
 			want, a.n.Counters.OutUnicast.Load(), got, a.n.Snapshot(), b.n.Snapshot())
