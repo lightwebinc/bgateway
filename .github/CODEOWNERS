@@ -1,0 +1,13 @@
+# Code that moves money or keys (builds or signs a spend, draws or checks
+# stamps, holds a wallet or a group secret) is reviewed by the second owner;
+# the last matching line decides. Every change is reviewed by the maintainer.
+* @jefflightweb
+
+/internal/realtree/ @lightweb-inc
+/internal/carrier/ @lightweb-inc
+/internal/stamp/ @lightweb-inc
+/internal/stampslog/ @lightweb-inc
+/internal/certspend/ @lightweb-inc
+/internal/chain/ @lightweb-inc
+/internal/seal/ @lightweb-inc
+/cmd/bgw-pub/ @lightweb-inc
