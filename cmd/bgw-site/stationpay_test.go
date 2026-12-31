@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +14,8 @@ import (
 	"time"
 
 	ec "github.com/bsv-blockchain/go-sdk/primitives/ec"
+
+	"github.com/lightwebinc/bgateway/internal/transit"
 )
 
 func stationKey(seed byte) string {
@@ -26,7 +29,7 @@ func TestStationPayConfig(t *testing.T) {
 	ch := func(c byte) string { return strings.Repeat(string("0123456789abcdef"[c]), 64) }
 	base := func() *stationConfig {
 		return &stationConfig{Topic: "tm_pt_" + strings.Repeat("ab", 32) + "_0", TopicProof: "p", Home: "h", State: "s", Listen: "[::1]:8770",
-			Neighbors: []stationNeighbor{{Key: a, Channel: ch(1), Networks: []string{"tm_x"}}, {Key: b, Channel: ch(2), Networks: []string{"tm_x"}}},
+			Neighbors: []stationNeighbor{{Key: a, Channel: ch(1), Networks: []string{"tm_x"}, SendCap: &sendCap{bytes: 1 << 20}}, {Key: b, Channel: ch(2), Networks: []string{"tm_x"}, SendCap: &sendCap{unlimited: true}}},
 			Meter:     &stationMeter{Listen: "127.0.0.1:0"},
 			Funded:    &stationFunded{Feed: "http://127.0.0.1:9601/v1/funded"}}
 	}
@@ -58,7 +61,15 @@ func TestStationPayConfig(t *testing.T) {
 		"no networks":          {func(c *stationConfig) { c.Neighbors[1].Networks = nil }, `each neighbor's "networks"`},
 		"a network twice":      {func(c *stationConfig) { c.Neighbors[1].Networks = []string{"tm_x", "tm_x"} }, "named twice"},
 		"a network empty":      {func(c *stationConfig) { c.Neighbors[1].Networks = []string{""} }, "empty"},
-		"a segment size":       {func(c *stationConfig) { v := 100; c.MSS = &v }, `"mss"`},
+		"no send cap":          {func(c *stationConfig) { c.Neighbors[1].SendCap = nil }, `needs each neighbor's "send_cap"`},
+		"a share uncapped":     {func(c *stationConfig) { c.Neighbors[1].SenderShare = 10 }, `"sender_share" without`},
+		"a share over 100":     {func(c *stationConfig) { c.Neighbors[0].SenderShare = 101 }, "1 to 100 percent"},
+		"a cap too small":      {func(c *stationConfig) { c.Neighbors[0].SendCap.bytes = 200 << 10 }, "less than 131072"},
+		"a cap without meter": {func(c *stationConfig) {
+			c.Funded, c.Meter = nil, nil
+			c.Neighbors[0].Channel, c.Neighbors[1].Channel = "", ""
+		}, `"send_cap" needs "meter"`},
+		"a segment size": {func(c *stationConfig) { v := 100; c.MSS = &v }, `"mss"`},
 		"too many links": {func(c *stationConfig) {
 			for i := range 1023 {
 				c.Neighbors[1].Networks = append(c.Neighbors[1].Networks, fmt.Sprintf("tm_n%d", i))
@@ -70,6 +81,28 @@ func TestStationPayConfig(t *testing.T) {
 		if err := c.check(func(*string) {}); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Fatalf("%s: %v, want %q", name, err, tc.want)
 		}
+	}
+}
+
+// A send cap is a whole number of bytes, or "unlimited", and nothing else.
+func TestSendCapJSON(t *testing.T) {
+	var n stationNeighbor
+	for _, bad := range []string{`0`, `-1`, `1.5`, `1e6`, `"1000"`, `"none"`, `true`, `9007199254740992`, `99999999999999999999`} {
+		if err := json.Unmarshal([]byte(`{"send_cap":`+bad+`}`), &n); err == nil {
+			t.Fatalf("send_cap %s taken", bad)
+		}
+	}
+	if err := json.Unmarshal([]byte(`{"send_cap":300000,"sender_share":60}`), &n); err != nil || n.SendCap.bytes != 300000 || n.SenderShare != 60 {
+		t.Fatalf("%+v %v", n, err)
+	}
+	if err := json.Unmarshal([]byte(`{"send_cap":"unlimited"}`), &n); err != nil || !n.SendCap.unlimited {
+		t.Fatalf("%+v %v", n, err)
+	}
+	// The share's default, as the station gets it.
+	s := &stationConfig{Meter: &stationMeter{}}
+	var sn transit.StationNeighbor
+	if err := s.capOf(&stationNeighbor{SendCap: &sendCap{bytes: 1 << 20}}, &sn); err != nil || sn.Cap == nil || *sn.Cap != (transit.Cap{Bytes: 1 << 20, Share: 50}) {
+		t.Fatalf("%+v %v", sn.Cap, err)
 	}
 }
 

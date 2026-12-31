@@ -1330,6 +1330,12 @@ func describe(w io.Writer, r *ready, now time.Time, meter bool) {
 			fmt.Fprintf(w, "    meter: out %s, in %s\n", flowtap.LinkID(r.network, r.id, p.Key), flowtap.LinkID(r.network, p.Key, r.id))
 		}
 	}
+	if meter {
+		for _, t := range r.cfg.Transit {
+			k, _ := parseKey(t.Station)
+			_, _ = fmt.Fprintf(w, "  hop link with station %s\n    meter: out %s, in %s\n", t.Station, flowtap.LinkID(r.network, r.id, k), flowtap.LinkID(r.network, k, r.id))
+		}
+	}
 	// The site: every gateway of it delivers the site's topic traffic.
 	if site := r.fwd.Site(); len(site) > 0 {
 		_, _ = fmt.Fprintf(w, "  site %q\n", site)
@@ -1552,7 +1558,7 @@ func serve(ctx context.Context, path string, check bool, stats time.Duration, me
 		// at most flowtap.MaxLinks.
 		links := 0
 		for _, r := range up {
-			links += 2 * len(r.fwd.Peers())
+			links += 2 * (len(r.fwd.Peers()) + len(r.cfg.Transit))
 		}
 		if links > flowtap.MaxLinks {
 			return fmt.Errorf("meter: the networks have %d directed links and the meter holds at most %d", links, flowtap.MaxLinks)

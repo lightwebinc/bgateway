@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/lightwebinc/bcommon/postage"
 	"github.com/lightwebinc/shard-common/objfmt"
 
+	"github.com/lightwebinc/bgateway/internal/flowtap"
 	"github.com/lightwebinc/bgateway/internal/fwd"
 	"github.com/lightwebinc/bgateway/internal/grants"
 	"github.com/lightwebinc/bgateway/internal/link"
@@ -74,6 +76,7 @@ func (w *world) startVia(g *gw, tab *grants.Table, st *gw, limit uint8) {
 	g.n = w.network(g, tab, false)
 	g.n.cfg.Transit = []TransitStation{{Key: st.id, Network: objfmt.TopicID(transitTopic)}}
 	g.n.cfg.HopLimit = limit
+	g.n.cfg.Meter = w.meters[g]
 	if err := g.n.newHops(); err != nil {
 		w.t.Fatal(err)
 	}
@@ -212,11 +215,16 @@ func hopBody(t *testing.T, h *record.Hop) []byte {
 // stationOf runs a station on g's link listener with the neighbors given.
 func (w *world) stationOf(g *gw, ns ...transit.StationNeighbor) *transit.Station {
 	w.t.Helper()
+	return w.runStation(g, nil, ns...)
+}
+
+func (w *world) runStation(g *gw, meter *flowtap.Tap, ns ...transit.StationNeighbor) *transit.Station {
+	w.t.Helper()
 	s, err := transit.NewStation(transit.StationConfig{
 		Links: transit.Config{Wallet: g.w, Originator: orig, Identity: g.id, Verifier: w.verifier(g), Stamps: g.st, Retry: time.Second},
 		Origin: &postage.Verifier{Headers: w.tr, MaxBytes: stamp.MaxProof,
 			Policy: postage.Policy{MinValue: 1, MaxAge: 144, MinConf: 1, Seen: &memSeen{m: map[postage.Outpoint][32]byte{}}}},
-		Neighbors: ns})
+		Neighbors: ns, Meter: meter})
 	if err != nil {
 		w.t.Fatal(err)
 	}
@@ -799,4 +807,98 @@ func TestTransitDataOnce(t *testing.T) {
 	if got := drain(b.dev); len(got) != 0 {
 		t.Fatalf("the packet was delivered %d times more", len(got))
 	}
+}
+
+// A capped neighbor is sent no more than its send cap in a meter period,
+// and one sender no more than its share: a sender that floods is refused
+// past it before its stamp is used, while another still gets through. What
+// does not verify uses none of the cap.
+func TestStationSendCap(t *testing.T) {
+	w := &world{t: t, tr: &goldentest.Tracker{Roots: map[uint32]string{}, Tip: 1000}, height: 900}
+	a, b, x, st := w.gateway(0xe1, "tm_site_e2e"), w.gateway(0xe2, "tm_site_e2e"), w.gateway(0xe3, "tm_site_e2e"), w.gateway(0xe4, transitTopic)
+	var clock atomic.Int64
+	clock.Store(1_800_000_000)
+	tap, err := flowtap.New(flowtap.Config{Period: time.Hour, Now: func() time.Time { return time.Unix(clock.Load(), 0) }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	paid := func(g *gw) transit.StationNeighbor {
+		n := neighbor(g)
+		n.Networks = [][record.NetworkSize]byte{objfmt.TopicID("tm_site_e2e")}
+		return n
+	}
+	nb := paid(b)
+	nb.Cap = &transit.Cap{Bytes: 256 << 10, Share: 50}
+	down := w.gateway(0xe5, "tm_site_e2e") // never connects
+	nd := paid(down)
+	nd.Cap = &transit.Cap{Bytes: 256 << 10, Share: 50}
+	s := w.runStation(st, tap, paid(a), nb, paid(x), nd)
+	ra, rx, rb := w.raw(a, st), w.raw(x, st), w.raw(b, st)
+	wait(t, "the hop links", func() bool { return s.Up(a.id) && s.Up(b.id) && s.Up(x.id) })
+	// A sealed batch of 40,000 bytes: three fit a share of 131,072.
+	batch := func(g *gw) []byte {
+		stamp, _ := nextStamp(t, g)
+		ref := make([]byte, record.KeyRefSuite1)
+		copy(ref, g.id[:])
+		return mint(t, g, g.id, stamp, &record.Batch{Network: objfmt.TopicID("tm_site_e2e"), Seq: uint64(stamp.Vout) + 1,
+			Type: record.TypeIPPackets, Suite: record.SuiteOneTime, KeyRef: ref, Body: bytes.Repeat([]byte{7}, 40_000)})
+	}
+	hop := func(g *gw, kind uint8, obj []byte) record.Hop {
+		return record.Hop{Limit: 4, Origin: g.id, Destination: b.id, Previous: g.id, Stream: 1, Kind: kind, Object: obj}
+	}
+	for _, r := range []*raw{ra, rx} {
+		_, sheet := nextStamp(t, r.g)
+		r.send(t, st, hop(r.g, record.HopSheet, sheet))
+	}
+	wait(t, "the sheets held", func() bool { return s.Counters.Sheets.Load() == 2 })
+	for i := range 4 { // forged: a whole share and more, none of it used
+		bent := batch(a)
+		bent[len(bent)-40] ^= 1
+		ra.send(t, st, hop(a, record.HopCarrier, bent))
+		wait(t, "a forged carrier refused", func() bool { return s.Counters.RefusedOrigin.Load() == uint64(i+1) })
+	}
+	carriers := func() (n int) {
+		for _, h := range rb.took() {
+			if h.Kind == record.HopCarrier {
+				n++
+			}
+		}
+		return n
+	}
+	var last []byte
+	for range 5 {
+		last = batch(a)
+		ra.send(t, st, hop(a, record.HopCarrier, last))
+	}
+	wait(t, "a held to its share", func() bool { return s.Counters.RefusedCap.Load() == 2 && carriers() == 3 })
+	// The refused carrier's stamp is not used: the cap again, not a
+	// duplicate.
+	ra.send(t, st, hop(a, record.HopCarrier, last))
+	wait(t, "the same carrier refused for the cap again", func() bool { return s.Counters.RefusedCap.Load() == 3 })
+	for range 3 {
+		rx.send(t, st, hop(x, record.HopCarrier, batch(x)))
+	}
+	wait(t, "x gets through", func() bool { return carriers() == 6 && s.Counters.MeteredOut.Load() == 6 })
+	if n := s.Counters.MeteredOutBytes.Load(); n > 256<<10 || s.Counters.RefusedDuplicate.Load() != 0 {
+		t.Fatalf("%d bytes metered out, %d duplicates", n, s.Counters.RefusedDuplicate.Load())
+	}
+	if in, out := s.Counters.MeteredInBytes.Load(), s.Counters.MeteredOutBytes.Load(); in != out {
+		t.Fatalf("metered in %d, out %d: a refused carrier was billed", in, out)
+	}
+	// What could not be sent uses none of the cap: more than a share of it.
+	for i := range 5 {
+		h := hop(a, record.HopCarrier, batch(a))
+		h.Destination = down.id
+		ra.send(t, st, h)
+		wait(t, "a carrier with no path", func() bool { return s.Counters.RefusedNoPath.Load() == uint64(i+1) })
+	}
+	if n := s.Counters.RefusedCap.Load(); n != 3 {
+		t.Fatalf("refused for the cap %d times: a carrier not sent used it", n)
+	}
+	// A new period: a has its whole share again, and no more.
+	clock.Add(3600)
+	for range 4 {
+		ra.send(t, st, hop(a, record.HopCarrier, batch(a)))
+	}
+	wait(t, "a's share in the next period", func() bool { return carriers() == 9 && s.Counters.RefusedCap.Load() == 4 })
 }

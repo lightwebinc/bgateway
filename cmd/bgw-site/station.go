@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -102,6 +103,60 @@ type stationNeighbor struct {
 	// one at least, and a carrier on a network not named for both its
 	// neighbors is refused before it is metered.
 	Networks []string `json:"networks"`
+	// SendCap is the most the station sends the neighbor in a meter
+	// period, in bytes, or "unlimited"; with "funded" every neighbor has
+	// one. SenderShare is the most any one other neighbor may use of it, in
+	// percent (0 is defaultSenderShare).
+	SendCap     *sendCap `json:"send_cap"`
+	SenderShare uint64   `json:"sender_share"`
+}
+
+// defaultSenderShare is "sender_share" when it is not set.
+const defaultSenderShare = 50
+
+// sendCap is a "send_cap": a number of bytes, or "unlimited".
+type sendCap struct {
+	bytes     uint64
+	unlimited bool
+}
+
+func (c *sendCap) UnmarshalJSON(b []byte) error {
+	if string(b) == `"unlimited"` {
+		*c = sendCap{unlimited: true}
+		return nil
+	}
+	n, err := strconv.ParseUint(string(b), 10, 64)
+	if err != nil || n == 0 || n > transit.MaxCapBytes {
+		return fmt.Errorf(`"send_cap" is 1 to %d bytes a meter period, or "unlimited"`, uint64(transit.MaxCapBytes))
+	}
+	*c = sendCap{bytes: n}
+	return nil
+}
+
+// capOf sets a neighbor's send cap from its configuration.
+func (s *stationConfig) capOf(nb *stationNeighbor, sn *transit.StationNeighbor) error {
+	c := nb.SendCap
+	switch {
+	case c != nil && s.Meter == nil:
+		return errors.New(`"send_cap" needs "meter": it counts what the meter bills`)
+	case c == nil && s.Funded != nil:
+		return errors.New(`"funded" needs each neighbor's "send_cap" (bytes a meter period, or "unlimited"): its channel is billed for what the station sends it`)
+	case (c == nil || c.unlimited) && nb.SenderShare != 0:
+		return errors.New(`"sender_share" without a "send_cap" in bytes`)
+	case c == nil:
+		return nil
+	case c.unlimited:
+		sn.Uncapped = true
+		return nil
+	}
+	sn.Cap = &transit.Cap{Bytes: c.bytes, Share: nb.SenderShare}
+	if sn.Cap.Share == 0 {
+		sn.Cap.Share = defaultSenderShare
+	}
+	if err := sn.Cap.Check(); err != nil {
+		return fmt.Errorf(`"send_cap": %w`, err)
+	}
+	return nil
 }
 
 func parseKey(s string) ([33]byte, error) {
@@ -277,6 +332,9 @@ func (s *stationConfig) neighbors() ([]transit.StationNeighbor, error) {
 			}
 			seen[n] = true
 			sn.Networks = append(sn.Networks, objfmt.TopicID(n))
+		}
+		if err := s.capOf(&nb, &sn); err != nil {
+			return nil, fmt.Errorf(`"transit": "neighbors": %s: %w`, nb.Key, err)
 		}
 		links += 2 * len(nb.Networks)
 		out = append(out, sn)

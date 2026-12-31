@@ -28,9 +28,7 @@
 // The /v1/usage lines carry no period bounds: a reader that needs them
 // reads the tap document.
 //
-// bflow does not read flow5-v1 taps yet: its bgw tap reader takes gateway-v1
-// leaves, and a flow5-v1 reader is coming in bflow. Until then the tap is
-// evidence a station can fetch, not one it settles from.
+// bflow reads the tap as flow5-tap:, and settles from it.
 //
 // Periods are whole seconds aligned to the unix epoch (a period starts at
 // a unix second that is a multiple of its length), and only move forward.
@@ -330,10 +328,11 @@ func (t *Tap) Totals(l *Link) Totals {
 }
 
 // Add counts one batch the link carried: its inner packets' bytes and
-// count. A nil Link or tap counts nothing.
-func (t *Tap) Add(l *Link, bytes, packets uint64) {
+// count. It returns the start of the period they were counted in, in unix
+// seconds. A nil Link or tap counts nothing and returns 0.
+func (t *Tap) Add(l *Link, bytes, packets uint64) int64 {
 	if t == nil || l == nil || packets == 0 {
-		return
+		return 0
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -341,8 +340,7 @@ func (t *Tap) Add(l *Link, bytes, packets uint64) {
 	t.rollLocked(now)
 	sec := max(now.Unix(), 0)
 	if t.cur.IsZero() {
-		p := int64(t.period / time.Second)
-		t.cur = time.Unix(sec-sec%p, 0).UTC()
+		t.cur = time.Unix(t.startLocked(now), 0).UTC()
 	}
 	s := t.links[l.idx]
 	if s.cum.packets == 0 {
@@ -353,6 +351,27 @@ func (t *Tap) Add(l *Link, bytes, packets uint64) {
 	s.delta.packets += packets
 	s.cum.bytes += bytes
 	s.cum.packets += packets
+	return t.cur.Unix()
+}
+
+// Now returns the start of the period a count made now goes in, in unix
+// seconds.
+func (t *Tap) Now() int64 {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	now := t.nowLocked()
+	t.rollLocked(now)
+	return t.startLocked(now)
+}
+
+// startLocked is the start of the open period, or with none open of the
+// one now is in.
+func (t *Tap) startLocked(now time.Time) int64 {
+	if !t.cur.IsZero() {
+		return t.cur.Unix()
+	}
+	sec := max(now.Unix(), 0)
+	return sec - sec%int64(t.period/time.Second)
 }
 
 // nowLocked reads the clock, never before the end of the last closed period.

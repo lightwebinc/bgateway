@@ -49,7 +49,7 @@ func TestConfigPathsFromItsDirectory(t *testing.T) {
 		feedURL:          feedURL,
 	} {
 		s := &stationConfig{Topic: "tm_pt_" + strings.Repeat("ab", 32) + "_0", TopicProof: "p", Home: "h", State: "s", Listen: "[::1]:8770",
-			Neighbors: []stationNeighbor{{Key: stationKey(1), Channel: strings.Repeat("1", 64), Networks: []string{"tm_x"}}, {Key: stationKey(2), Channel: strings.Repeat("2", 64), Networks: []string{"tm_x"}}},
+			Neighbors: []stationNeighbor{{Key: stationKey(1), Channel: strings.Repeat("1", 64), Networks: []string{"tm_x"}, SendCap: &sendCap{unlimited: true}}, {Key: stationKey(2), Channel: strings.Repeat("2", 64), Networks: []string{"tm_x"}, SendCap: &sendCap{unlimited: true}}},
 			Meter:     &stationMeter{Listen: "127.0.0.1:0"},
 			Funded:    &stationFunded{Feed: feed}}
 		if err := s.check(abs); err != nil {

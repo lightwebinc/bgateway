@@ -43,7 +43,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: lightwebinc/bflow
-          ref: 14bc5379740eea116f915d35f8ae21a357d984ba # v0.10.2
+          ref: c3c4f8c8749037ec8017c6e21a070a3b9ce45688 # v0.11.0
           path: bflow-src
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0

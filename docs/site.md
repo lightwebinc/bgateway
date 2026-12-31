@@ -197,7 +197,7 @@ and is read as a rate over the window.
 | Records from the shared listener | `in_queued` / (2 x `bound_deliver_queue`) | `in_queue_full_total` | `topic_framing_total`, `topic_refused_malformed_total` | | | |
 | Its own delivery connections | `topic_conns` / `plane.max_connections` | `topic_evicted_total` | `topic_framing_total` | | | |
 | Links | `links_up` / `links` | `links_held_total` | `links_dead_total`, `links_stalled_total`, `link_opening_stalled_total`, `link_errors_total` | | | |
-| Usage leaves | sum of the network's leaves against `out_unicast_total` (and what arrived on links) | | `meter_records_dropped_total` (the gateway's) | | | |
+| Usage leaves | sum of the network's leaves, without those of its links with transit stations, against `out_unicast_total` (and what arrived on links) | | `meter_records_dropped_total` (the gateway's) | | | |
 
 And once for the gateway, the same for every tenant:
 
@@ -690,13 +690,40 @@ station's: a prepay neighbor whose payment falls behind its meter lapses
 periods in lapse is escalated to `delinquency_action` (bflow-station
 `escalations`).
 
-A neighbor's channel is billed for what the station sends it as well as
-for what it sends: a funded neighbor that sends another neighbor more
-than that neighbor paid for drives the receiver's channel into lapse,
-and then a stop, though the receiver sent nothing. The station has no
-receiver-side protection yet (no per-receiver cap, no receiver consent);
-a neighbor that only receives should hold headroom for what others may
-send it, and an operator watches `transit_metered_out_bytes` per link.
+**The send cap.** A neighbor's channel is billed for what the station
+sends it as well as for what it sends. So the station bounds what it sends
+each neighbor in a meter period, in the bytes the channel is billed for:
+
+| Setting of a neighbor | Meaning |
+|---|---|
+| `send_cap` | the most the station sends it in one period, in bytes, or `"unlimited"`. With `funded` every neighbor has one, or the station does not start |
+| `sender_share` | the most any one other neighbor may use of that cap, in percent (default 50) |
+
+One sender that floods a neighbor uses up its own share and no more, so the
+others still get through while its channel is funded (a slowed neighbor's
+bucket is one for all of them). Senders that flood together can still fill the
+cap: 100 / `sender_share` of them, two at the default. A lower share takes
+more of them, and leaves each less. A carrier past the cap or the share is
+refused (`transit_refused_cap`) before the origin's stamp is used here and
+before it is metered, so nobody is billed for it. A forged carrier, and one
+dropped on its way out, uses none of the cap.
+
+A share must come to at least 131,072 bytes a period, room for one full
+batch. A carrier larger than the share never crosses. Where a station has
+only two neighbors, set `sender_share` to 100: there is one sender. The
+periods are the meter's. A restart starts the count again, so a station
+that restarts can send up to one more cap in that period. If the host's
+clock jumps ahead and is set back, the open period lasts until the clock
+reaches its end, and a cap used up stays used up: restart the station.
+
+The offers and probes of an end-to-end link are carriers too, and count.
+Once a sender's share is used up its links to that neighbor through this
+station go quiet and are opened again, on new stamps, until the period
+turns: set the cap well above what the neighbor normally receives.
+
+Choose a cap the neighbor's channel can pay for: at most what its prepaid
+headroom covers in one period. `"unlimited"` leaves a funded neighbor free
+to drive this one's channel into lapse, and then a stop.
 
 ## The configuration file
 
@@ -711,7 +738,7 @@ from the file's own directory.
 | `min_value` | `1` | least face value of a stamp, in satoshis |
 | `max_age` | `144` | how many blocks below the tip a sheet may lie; 0 is any. At start and every 10 minutes the record of stamps used forgets stamps older than this, counted from the lowest tip the header sources report, so it stays bounded; with 0 it is never pruned |
 | `networks` | required | 1 to 64 networks; none with `transit` |
-| `transit` | none | runs this host as a transit station and no network: `topic` and `topic_proof` (the transit topic, owned by the home's identity), `home`, `state`, `listen` (where neighbors open hop links), `mss` (the hop links' TCP segment size, as `link.mss`), `neighbors` (1 to 64: `key`; `address` where the station opens the link itself, to another station; `reach`, the gateways beyond that neighbor; `channel`, the channel id the neighbor pays on, with `funded`; `networks`, the topics of the networks carried for the neighbor, at least one each with `meter`), and `period`, `retry`, `probe` as under `link`. `meter` (`listen`, a loopback address; `period`; `ring`, as the top-level `meter`) meters what it carries; `funded` (`feed`, the bflow station's `/v1/funded` at a loopback address, or a file; `poll`, default `1s`, at most `1m`; `credit_window_ms` and `throttle` as the router's funded rule) gates each neighbor on its channel and needs `meter` and a `channel` for every neighbor. Not with the top-level `plane`, `meter` or `interest` ([Transit](#transit), [Transit paid](#transit-paid)) |
+| `transit` | none | runs this host as a transit station and no network: `topic` and `topic_proof` (the transit topic, owned by the home's identity), `home`, `state`, `listen` (where neighbors open hop links), `mss` (the hop links' TCP segment size, as `link.mss`), `neighbors` (1 to 64: `key`; `address` where the station opens the link itself, to another station; `reach`, the gateways beyond that neighbor; `channel`, the channel id the neighbor pays on, with `funded`; `send_cap` and `sender_share`, the most the station sends it in a meter period, required with `funded`; `networks`, the topics of the networks carried for the neighbor, at least one each with `meter`), and `period`, `retry`, `probe` as under `link`. `meter` (`listen`, a loopback address; `period`; `ring`, as the top-level `meter`) meters what it carries; `funded` (`feed`, the bflow station's `/v1/funded` at a loopback address, or a file; `poll`, default `1s`, at most `1m`; `credit_window_ms` and `throttle` as the router's funded rule) gates each neighbor on its channel and needs `meter` and a `channel` for every neighbor. Not with the top-level `plane`, `meter` or `interest` ([Transit](#transit), [Transit paid](#transit-paid)) |
 | `plane.deliver` | none | one delivery listener for the whole gateway: each record goes to the network whose `plane.topic` (or `topic`) it names, or whose control topic it names. For a plane that brings every topic down one connection. Its TCP segment size is the smallest `link.mss` of the networks it serves ([Path MTU](#path-mtu)) |
 | `plane.max_connections` | `256` | connections held at the gateway's `plane.deliver`, 1 to 4096, with the same share for one source as a network's own |
 | `meter.listen` | none | the link meter's loopback address (an IP literal and a port): what each link carried, both ways, per network, as bflow `flow5-v1` leaves ([bflow-seam.md](bflow-seam.md#the-link-meter-flow5-v1)) |

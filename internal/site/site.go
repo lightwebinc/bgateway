@@ -305,7 +305,9 @@ type Config struct {
 	// Meter, when set, counts what each link carries, both ways
 	// (package flowtap): the inner packets of every batch a link took to
 	// the peer, and those of every checked batch from the peer that pass
-	// the shape, source and destination checks.
+	// the shape, source and destination checks. With Transit it also counts
+	// each hop link, both ways, as the station bills it: the carriers of
+	// the end-to-end links that cross it (hopMeter).
 	// Several networks of a gateway share one.
 	Meter *flowtap.Tap
 	// Group, when set, is the network's group as this gateway reads it
@@ -663,12 +665,13 @@ type Network struct {
 	// Transit (transit.go): the hop links, the stations' transit topics,
 	// and the end-to-end streams through them; hopRun, under vmu, is set
 	// while Run runs.
-	hops     *transit.Links
-	stations map[[33]byte][32]byte
-	vmu      sync.Mutex
-	vconns   map[streamKey]*vconn
-	vpend    map[streamKey]*waiting
-	hopRun   *hopRun
+	hops      *transit.Links
+	stations  map[[33]byte][32]byte
+	hopMeters map[[33]byte]hopMeter // by station, with a meter; read only after newHops
+	vmu       sync.Mutex
+	vconns    map[streamKey]*vconn
+	vpend     map[streamKey]*waiting
+	hopRun    *hopRun
 }
 
 // waiter is one stream still awaited, and where it came from.
@@ -893,7 +896,7 @@ func (n *Network) newPeer(tp fwd.Peer) (*peer, error) {
 	deliver := func(pkts [][]byte) { n.deliverFrom(tp.Key, pkts, p.in, true) }
 	g, err := link.New(link.Config{
 		Wallet: cfg.Wallet, Originator: cfg.Originator, Identity: cfg.Identity, Peer: tp.Key, Network: n.network,
-		Verifier: cfg.Verifier, Stamps: n.stamps, Turn: n.turn, Guard: n.guard, Answer: p.answer, Period: time.Duration(n.period.Load()), Seq: &n.seq, Now: cfg.Now,
+		Verifier: cfg.Verifier, Stamps: n.stamps, Turn: n.turn, Took: n.tookVia, Guard: n.guard, Answer: p.answer, Period: time.Duration(n.period.Load()), Seq: &n.seq, Now: cfg.Now,
 		// The end that opens offers once more when the peer's offer is
 		// taken, so both ends hold proof; a write the peer does not
 		// take in time ends the stream, and the link is then down.
@@ -1637,6 +1640,9 @@ func (n *Network) serve(ctx context.Context, p *peer, conn net.Conn, held [][2][
 		return errors.New("site: the table no longer names this gateway")
 	}
 	n.Counters.LinkStreams.Add(1)
+	if v, ok := conn.(*vconn); ok {
+		ctx = context.WithValue(ctx, viaKey{}, v.k.station)
+	}
 	pr, pw := io.Pipe()
 	done := make(chan struct{})
 	go func() {

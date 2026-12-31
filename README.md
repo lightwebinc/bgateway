@@ -148,14 +148,14 @@ make docker-build docker-smoke
 The namespace tests of `cmd/bgw-site` run real routing tables, TUN devices
 and VLAN sub-interfaces in network namespaces of their own, and only with
 `BGW_NETNS=1`. CI runs `TestNetns`, `TestNetnsRecords`, `TestNetnsTransit`,
-`TestNetnsPathMTU` and `TestNetnsTransitPaid` (with bflow v0.10.2 built from
+`TestNetnsPathMTU` and `TestNetnsTransitPaid` (with bflow v0.11.0 built from
 source). The others skip, even with `BGW_NETNS=1`, until what they need is
 given, and so does `TestNetnsTransitPaid` outside CI:
 
 | Test | What it covers | It also needs |
 |---|---|---|
 | `TestNetnsInternet` | the Internet border: FRR, origin validation, revoked evidence | `BGW_INTERNET=1`; `BGW_BVPC_DIR`, a bvpc checkout (v0.9.0 or later: the protocol id `ip gateway`); FRR in `/usr/lib/frr` (or `FRR_LIB`); Routinator and rpki-client on `PATH`; python3 with cryptography; rsync; subordinate IDs for `unshare --map-auto` |
-| `TestNetnsTransitPaid` | paid transit: a lapsed payer slowed, then stopped | `BGW_BFLOW_BIN`, a directory with `bflow-sim`, `bflow-station` and `bflow-payer` (tested with bflow v0.10.2) |
+| `TestNetnsTransitPaid` | paid transit: a lapsed payer slowed, then stopped | `BGW_BFLOW_BIN`, a directory with `bflow-sim`, `bflow-station` and `bflow-payer` (tested with bflow v0.11.0) |
 | `TestNetnsTransitCost` | the CPU cost of a batch, direct and through a station | `BGW_COST=1` |
 | `TestNetnsLinkDelay` | a link measured under added delay | `BGW_DELAY=1` |
 
