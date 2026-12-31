@@ -382,6 +382,28 @@ func TestOutletLetGoWhileWriting(t *testing.T) {
 	}
 }
 
+// TestOutletLetGoBeforeWriting: a record let go after the loop took it and
+// before it began to write it is counted as lost, so it is not written.
+func TestOutletLetGoBeforeWriting(t *testing.T) {
+	was := outletMaxBytes
+	t.Cleanup(func() { outletMaxBytes = was })
+	outletMaxBytes = 10
+	o := &outlet{q: make(chan []byte, 4)}
+	o.offer(make([]byte, 10))
+	o.hold(<-o.q, 4)
+	p := o.next()
+	if d, ok := o.offer(make([]byte, 10)); d != 1 || !ok {
+		t.Fatalf("dropped %d, queued %v", d, ok)
+	}
+	if o.begin(p) {
+		t.Fatal("a record counted as lost is written")
+	}
+	o.hold(<-o.q, 4)
+	if !o.begin(o.next()) {
+		t.Fatal("the record after it is not written")
+	}
+}
+
 // TestResetNotSound: a stream ended by a reset, with no silence before it,
 // does not start the count of deaths again, so resets cannot buy a move
 // at once each time; one ended after a silence it lived sound before does.

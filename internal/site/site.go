@@ -623,6 +623,15 @@ func (o *outlet) next() *pending {
 	return nil
 }
 
+// begin marks p as being written, and reports whether it still is to be: a
+// record let go before that is lost and counted, and is not written.
+func (o *outlet) begin(p *pending) bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	p.writing = !p.gone
+	return p.writing
+}
+
 // trim lets go of the held records written up to acked (all of the written
 // ones with known unset) and returns how many are left.
 func (o *outlet) trim(acked uint64, known bool) int {
@@ -1504,10 +1513,13 @@ func (n *Network) routes(ctx context.Context) {
 	}
 }
 
+// recheckEvery is fabric.RecheckEvery; a test makes it shorter.
+var recheckEvery = fabric.RecheckEvery
+
 // sheetsLoop asks the headers again about the topic's sheets held near the
 // tip, and drops one whose block left the chain.
 func (n *Network) sheetsLoop(ctx context.Context) {
-	t := time.NewTicker(fabric.RecheckEvery)
+	t := time.NewTicker(recheckEvery)
 	defer t.Stop()
 	for {
 		select {
@@ -2492,9 +2504,9 @@ func (n *Network) outletLoop(ctx context.Context, o *outlet) {
 		wait, failed = outletRetry, o.unwrite() > 0
 	}
 	write := func(p *pending) bool {
-		o.mu.Lock()
-		p.writing = true
-		o.mu.Unlock()
+		if !o.begin(p) {
+			return true // let go since the loop took it, and counted then
+		}
 		_ = conn.SetWriteDeadline(time.Now().Add(recordTimeout))
 		_, err := conn.Write(p.b)
 		o.mu.Lock()
@@ -2561,7 +2573,7 @@ func (n *Network) outletLoop(ctx context.Context, o *outlet) {
 			conn, wrote, last, wait, failed = c, 0, time.Now(), 0, false
 			again := true
 			for p := o.next(); p != nil && again; p = o.next() {
-				if again = write(p); again && resend {
+				if again = write(p); again && resend && p.end > 0 {
 					n.Counters.TopicResent.Add(1)
 				}
 			}
