@@ -1,0 +1,23 @@
+# golangci-lint v2. The default linters: errcheck, govet, ineffassign,
+# staticcheck, unused.
+version: "2"
+
+linters:
+  settings:
+    errcheck:
+      exclude-functions:
+        # Usage and report text to a terminal or a buffer.
+        - fmt.Fprint
+        - fmt.Fprintf
+        - fmt.Fprintln
+  exclusions:
+    rules:
+      # A deferred Close or Flush on the way out: there is nothing left to
+      # do with its error.
+      - linters: [errcheck]
+        source: '^\s*defer \S+\.(Close|Flush)\(\)$'
+
+issues:
+  # Every finding is shown: none is hidden behind a count.
+  max-issues-per-linter: 0
+  max-same-issues: 0

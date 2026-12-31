@@ -15,6 +15,9 @@ on:
         type: boolean
         default: false
 
+# Nothing by default: the one job below asks for what it needs.
+permissions: {}
+
 jobs:
   publish:
     if: inputs.confirm == 'RELEASE'

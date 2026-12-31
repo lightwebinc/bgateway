@@ -225,7 +225,7 @@ func TestFundFromWallet(t *testing.T) {
 	// block for it. A wallet that answers no txid is named by its
 	// transaction all the same.
 	w.noTxid = true
-	res, err = h.FundFromWallet(ctx, n, w, hc, 20000, p)
+	_, err = h.FundFromWallet(ctx, n, w, hc, 20000, p)
 	if !errors.As(err, &pending) || strings.Trim(pending.Txid, "0") == "" || h.PendingFunds()[0] != pending.Txid {
 		t.Fatalf("a wallet that answers no txid: %v, waiting %v", err, h.PendingFunds())
 	}
@@ -260,7 +260,7 @@ func TestFundFromWallet(t *testing.T) {
 	// A wallet that names one transaction and answers another: both names
 	// are kept, so the one that was broadcast cannot be paid for twice.
 	w.wrongTx = true
-	res, err = h.FundFromWallet(ctx, n, w, hc, 20000, p)
+	_, err = h.FundFromWallet(ctx, n, w, hc, 20000, p)
 	w.wrongTx = false
 	if err == nil || len(h.PendingFunds()) != 1 || h.PendingFunds()[0] != w.last {
 		t.Fatalf("two names: %v, waiting %v, paid in %s", err, h.PendingFunds(), w.last)

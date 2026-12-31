@@ -132,7 +132,7 @@ func TestNPTv6ChecksumNeutral(t *testing.T) {
 			// 0x0000 and 0xFFFF are the same one's complement value; the
 			// translator writes 0x0000, so only that difference is allowed.
 			ba := back.As16()
-			if !(binary.BigEndian.Uint16(ia[6:]) == 0 && binary.BigEndian.Uint16(ba[6:]) == 0xffff) {
+			if binary.BigEndian.Uint16(ia[6:]) != 0 || binary.BigEndian.Uint16(ba[6:]) != 0xffff {
 				t.Fatalf("iteration %d: round trip %s -> %s -> %s", i, inside, got, back)
 			}
 		}
@@ -153,7 +153,7 @@ func icmp6Echo(src, dst netip.Addr, payload []byte) []byte {
 	copy(b[8:], s[:])
 	copy(b[24:], d[:])
 	copy(b[40:], l4)
-	var ps uint32 = packet.Checksum16(0, b[8:40])
+	ps := packet.Checksum16(0, b[8:40])
 	ps += uint32(len(l4)) + packet.ProtoICMPv6
 	c := ^uint16(packet.Checksum16(ps, l4))
 	binary.BigEndian.PutUint16(b[42:], c)

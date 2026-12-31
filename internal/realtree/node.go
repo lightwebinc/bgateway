@@ -110,7 +110,7 @@ func (n Node) getRaw(ctx context.Context, path string, limit int64) ([]byte, err
 			return nil, err
 		}
 		body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
-		resp.Body.Close()
+		_ = resp.Body.Close()
 		if err != nil {
 			return nil, err
 		}

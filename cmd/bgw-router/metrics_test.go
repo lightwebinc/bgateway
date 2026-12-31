@@ -184,10 +184,10 @@ func TestMeterPerPublisher(t *testing.T) {
 		fmt.Sprintf(`bgw_router_seq_gaps_total{publisher="%s",topic="%s"} 3`, al, topic),
 		"bgw_router_meter_publisher_slots 1",
 	)
-	// Regression: the family once carried an unlabelled total beside the
+	// Regression: the family once carried an unlabeled total beside the
 	// labeled split, so a sum over it counted every gap twice.
 	if strings.Contains(text, "\nbgw_router_seq_gaps_total ") {
-		t.Fatal("the seq gap family carries an unlabelled total sample")
+		t.Fatal("the seq gap family carries an unlabeled total sample")
 	}
 	if got := familySum(t, text, "bgw_router_seq_gaps_total"); got != 3 {
 		t.Fatalf("seq gap family sums to %d, want 3", got)
@@ -237,7 +237,7 @@ func TestMeterTopNBounded(t *testing.T) {
 	r := &Router{meter: m}
 	bw := newBufWriter(&buf)
 	r.writeMeter(bw)
-	bw.Flush()
+	_ = bw.Flush()
 	labels := map[string]bool{}
 	topics := map[string]bool{}
 	for _, mt := range regexp.MustCompile(`publisher="([^"]*)"`).FindAllStringSubmatch(buf.String(), -1) {
