@@ -26,6 +26,7 @@ type path struct {
 	cut     atomic.Bool
 	accepts atomic.Int64
 	last    atomic.Int64 // when the last connection came, unix nanoseconds
+	heard   atomic.Int64 // when it last passed anything back to the end that dialed
 }
 
 func newPath(t *testing.T, to string) *path {
@@ -56,7 +57,7 @@ func pathOn(t *testing.T, ln net.Listener, dial func() (net.Conn, error)) *path 
 			_ = c.Close()
 		}
 	})
-	pass := func(dst, src net.Conn) {
+	pass := func(dst, src net.Conn, back bool) {
 		defer func() { _ = dst.Close() }()
 		buf := make([]byte, 64<<10)
 		for {
@@ -66,6 +67,9 @@ func pathOn(t *testing.T, ln net.Listener, dial func() (net.Conn, error)) *path 
 			}
 			if p.cut.Load() {
 				continue
+			}
+			if back {
+				p.heard.Store(time.Now().UnixNano())
 			}
 			if _, err := dst.Write(buf[:n]); err != nil {
 				return
@@ -95,8 +99,8 @@ func pathOn(t *testing.T, ln net.Listener, dial func() (net.Conn, error)) *path 
 			mu.Lock()
 			open = append(open, far)
 			mu.Unlock()
-			go pass(far, c)
-			go pass(c, far)
+			go pass(far, c, false)
+			go pass(c, far, true)
 		}
 	}()
 	return p
@@ -189,6 +193,16 @@ func lowProbe(t *testing.T) {
 	t.Cleanup(func() { probeFloor = was })
 }
 
+// deadIn fails unless the link went from one path to the other no sooner
+// than two probe intervals after the first last brought anything, and no
+// later than one turn of the housekeeping past them.
+func deadIn(t *testing.T, was, now *path, probe time.Duration) {
+	t.Helper()
+	if d := time.Duration(now.last.Load() - was.heard.Load()); d < 2*probe || d > 2*probe+probe/4 {
+		t.Fatalf("the link moved %s after its path last brought anything: want %s to %s", d, 2*probe, 2*probe+probe/4)
+	}
+}
+
 // A link whose path is cut moves to the next locator within two probe
 // intervals and one turn of the housekeeping (a quarter interval here),
 // with no wait: the table did not end the link, so nothing holds the next
@@ -234,6 +248,7 @@ func testLocatorFailover(t *testing.T, m *memNet) {
 	if took := time.Unix(0, second.last.Load()).Sub(cut); took > bound {
 		t.Fatalf("the link moved after %s: the bound is %s", took, bound)
 	}
+	deadIn(t, first, second, probe)
 	snap = dial.n.Snapshot()
 	if snap["links_dead"] != 1 || snap["failovers"] != 1 || snap["links_held"] != 0 || snap["links_removed"] != 0 || first.accepts.Load() != 1 {
 		t.Fatalf("after the move: dead %d, failovers %d, held %d, removed %d, tries at the cut locator %d",
@@ -302,6 +317,7 @@ func testLocatorFailoverAfterEarlyFailures(t *testing.T, m *memNet) {
 	if took, bound := time.Unix(0, other.last.Load()).Sub(cut), 2*probe+probe/4; took > bound {
 		t.Fatalf("the link moved %s after the cut: the bound is %s", took, bound)
 	}
+	deadIn(t, used, other, probe)
 	if d, f := dial.n.Counters.LinksDead.Load(), dial.n.Counters.Failovers.Load(); d != 1 || f != 1 {
 		t.Fatalf("after the move: links_dead %d, failovers %d, want 1 and 1", d, f)
 	}

@@ -6,6 +6,7 @@ import (
 	"context"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/bsv-blockchain/go-sdk/chainhash"
@@ -24,6 +25,9 @@ type heldSheet struct {
 	// n numbers the sheets in the order they were first held.
 	n  uint64
 	el *list.Element
+	// used is when a batch on it last passed, as sheets.uses counts; 0 is
+	// never.
+	used *atomic.Uint64
 }
 
 // holder is one publisher's sheets, oldest first.
@@ -44,6 +48,8 @@ type sheets struct {
 	n     uint64
 	// changes counts what was held and dropped, for a save to see.
 	changes uint64
+	// uses counts the batches that passed.
+	uses atomic.Uint64
 }
 
 func newSheets(maxSheets int, maxBytes int64) sheets {
@@ -68,9 +74,10 @@ const (
 	anyRoom  makeRoom = iota // whatever the bounds say goes first
 	onlyRoom                 // nothing: the sheet is held where there is room
 	// newerRoom is sheets of the same publisher from lower blocks than the
-	// sheet's own, lowest first, and nothing else. A sheet shown again is
-	// no newer than it was, so copies of old carriers move none of the
-	// publisher's later sheets, whoever shows them.
+	// sheet's own, lowest first, and nothing else: never one of those in
+	// use (inUseLocked). Anyone can show a publisher's old carriers again,
+	// so what they bring moves no later sheet and none the publisher's
+	// batches are on.
 	newerRoom
 )
 
@@ -113,7 +120,7 @@ func (h *sheets) hold(s *postage.Sheet, by *Claim, size int64, m makeRoom) (ok, 
 		h.by[by.Publisher] = p
 	}
 	h.n++
-	e := &heldSheet{s: s, by: by, size: size, n: h.n}
+	e := &heldSheet{s: s, by: by, size: size, n: h.n, used: new(atomic.Uint64)}
 	e.el = p.l.PushBack(e)
 	p.bytes += size
 	h.bytes += size
@@ -153,9 +160,10 @@ func (h *sheets) roomLocked(id chainhash.Hash, pub [33]byte, size int64, height 
 	if m != newerRoom || p == nil {
 		return nil, false
 	}
+	inUse := h.inUseLocked(p)
 	var older []*heldSheet
 	for el := p.l.Front(); el != nil; el = el.Next() {
-		if e := el.Value.(*heldSheet); e.s.Height() < height {
+		if e := el.Value.(*heldSheet); e.s.Height() < height && !inUse[e] {
 			older = append(older, e)
 		}
 	}
@@ -167,6 +175,42 @@ func (h *sheets) roomLocked(id chainhash.Hash, pub [33]byte, size int64, height 
 		}
 	}
 	return nil, false
+}
+
+// passed notes that a batch on sheet id passed.
+func (h *sheets) passed(id chainhash.Hash) {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	if e := h.held[id]; e != nil {
+		e.used.Store(h.uses.Add(1))
+	}
+}
+
+// inUseLocked is the sheets of one publisher that batches passed on last, as
+// many as are at most half its share in number and in bytes: the other half
+// is always there for its next sheets.
+func (h *sheets) inUseLocked(p *holder) map[*heldSheet]bool {
+	type use struct {
+		e *heldSheet
+		n uint64
+	}
+	var l []use
+	for el := p.l.Front(); el != nil; el = el.Next() {
+		e := el.Value.(*heldSheet)
+		if n := e.used.Load(); n > 0 {
+			l = append(l, use{e, n})
+		}
+	}
+	slices.SortFunc(l, func(a, b use) int { return cmp.Compare(b.n, a.n) })
+	out := map[*heldSheet]bool{}
+	var size int64
+	for _, u := range l {
+		if size += u.e.size; len(out) >= h.maxPub/2 || size > h.maxPubBytes/2 {
+			break
+		}
+		out[u.e] = true
+	}
+	return out
 }
 
 // mostLocked is the oldest sheet of the publisher that holds the most, in

@@ -423,10 +423,10 @@ func (c *Checker) remember(proof [32]byte, lag bool) {
 // here already moves no other sheet out: its sheet is held only where there
 // is room, and where there is none the record of stamps used refuses it
 // without a look at the sheet. One whose stamp is never judged (noKey) takes
-// the place only of sheets of the same publisher from lower blocks
-// (newerRoom): a publisher at its share has its next sheet held before its
-// key comes, and an old carrier shown again brings no later sheet than it
-// did.
+// the place only of sheets of the same publisher from lower blocks that its
+// batches are not on (newerRoom): a publisher at its share has its next
+// sheet held before its key comes, and an old carrier shown again moves
+// neither a later sheet nor one in use.
 func (c *Checker) takeSheet(ctx context.Context, o *postage.Object, noKey bool) (*postage.Sheet, Reason, string) {
 	proof, err := o.SheetProof()
 	if err != nil {
@@ -639,6 +639,7 @@ func (c *Checker) Check(ctx context.Context, obj []byte, network [32]byte) (*Bat
 			return nil, rf
 		}
 	}
+	c.sheets.passed(o.Sheet)
 	c.Counters.Accepted.Add(1)
 	c.Counters.Packets.Add(uint64(len(pkts)))
 	return &Batch{Publisher: rec.Publisher, Network: rec.Network, Seq: rec.Seq, Created: rec.Created,

@@ -434,6 +434,112 @@ func TestNoKeySheetTakesAnOlderOnesPlace(t *testing.T) {
 	}
 }
 
+// TestReplaysMoveNoSheetInUse: batches no key is held for, on sheets from
+// higher blocks, shown again and again do not move the sheet from a lower
+// block that the publisher's batches pass on, and its next sheet still
+// finds a place.
+func TestReplaysMoveNoSheetInUse(t *testing.T) {
+	ctx := context.Background()
+	tr := &goldentest.Tracker{Roots: map[uint32]string{}, Tip: 1000}
+	p := newPub(t, tr, 0x61)
+	var count atomic.Uint64
+	s, err := seal.NewTopicSender(p.id, net1, &count)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := newChecker(t, tr, func(cfg *Config) {
+		cfg.MaxSheets = 8 // two for one publisher
+		cfg.Key = func([33]byte, [record.KeyRefSuite2]byte) Opener { return nil }
+	})
+	live := p.sheet(t, 20)
+	pass := func(withSheet bool) {
+		t.Helper()
+		if _, r := c.Check(ctx, p.mint(t, live, net1, packets(1, 60), withSheet), net1); r != nil {
+			t.Fatalf("a batch on the sheet in use: %v", r)
+		}
+		live.Vout++
+	}
+	pass(true)
+	var old [][]byte
+	var last chainhash.Hash
+	for range 3 {
+		st := p.sheet(t, 1)
+		old, last = append(old, sealedObj(t, p, s, st, net1, packets(1, 60), true)), *st.Sheet.TxID()
+	}
+	for range 6 {
+		for _, obj := range old {
+			_, _ = c.Check(ctx, obj, net1)
+		}
+		pass(false)
+	}
+	if !c.Holds(last) {
+		t.Fatal("the publisher's next sheet found no place")
+	}
+}
+
+// asks counts the questions about blocks.
+type asks struct {
+	*goldentest.Tracker
+	n int
+}
+
+func (a *asks) IsValidRootForHeight(ctx context.Context, root *chainhash.Hash, height uint32) (bool, error) {
+	a.n++
+	return a.Tracker.IsValidRootForHeight(ctx, root, height)
+}
+
+// TestOldSheetIsNotChecked: a sheet no key is held for, from no higher a
+// block than those held, is turned away by the height it states.
+func TestOldSheetIsNotChecked(t *testing.T) {
+	ctx := context.Background()
+	tr := &goldentest.Tracker{Roots: map[uint32]string{}, Tip: 1000}
+	p := newPub(t, tr, 0x61)
+	var count atomic.Uint64
+	s, err := seal.NewTopicSender(p.id, net1, &count)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hs := &asks{Tracker: tr}
+	c := newChecker(t, tr, func(cfg *Config) {
+		cfg.MaxSheets = 4 // one for one publisher
+		cfg.Verifier.Headers = hs
+		cfg.Key = func([33]byte, [record.KeyRefSuite2]byte) Opener { return nil }
+	})
+	old := sealedObj(t, p, s, p.sheet(t, 1), net1, packets(1, 60), true)
+	if _, r := c.Check(ctx, sealedObj(t, p, s, p.sheet(t, 1), net1, packets(1, 60), true), net1); r == nil || r.Reason != NoKey || hs.n == 0 {
+		t.Fatalf("%v after %d questions", r, hs.n)
+	}
+	hs.n = 0
+	if _, r := c.Check(ctx, old, net1); r == nil || r.Reason != NoKey || hs.n != 0 {
+		t.Fatalf("an old sheet: %v after %d questions about its block", r, hs.n)
+	}
+}
+
+// TestNewerRoomOrder: the sheet from the lowest block goes, whichever was
+// held first, and none for a sheet from the same block.
+func TestNewerRoomOrder(t *testing.T) {
+	tr := &goldentest.Tracker{Roots: map[uint32]string{}, Tip: 1000}
+	p := newPub(t, tr, 0x61)
+	c := newChecker(t, tr, func(cfg *Config) { cfg.MaxSheets = 8 }) // two for one publisher
+	var s [3]*postage.Sheet
+	for i := range s {
+		b, err := p.sheet(t, 2).Sheet.AtomicBEEF(false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s[i], _, _ = c.checkSheet(context.Background(), b)
+	}
+	by := &Claim{Publisher: p.id}
+	c.hold(s[1], by, 100, anyRoom)
+	c.hold(s[0], by, 100, anyRoom)
+	if c.sheets.room(chainhash.Hash{1}, p.id, 100, s[0].Height(), newerRoom) {
+		t.Fatal("a sheet would go for one from the same block")
+	}
+	if !c.hold(s[2], by, 100, newerRoom) || c.Holds(s[0].ID()) || !c.Holds(s[1].ID()) {
+		t.Fatal("not the sheet from the lowest block went")
+	}
+}
+
 // TestNewerRoomInBytes: as many of the publisher's sheets from lower blocks
 // go as the bytes need, and none when all of them would not be enough.
 func TestNewerRoomInBytes(t *testing.T) {

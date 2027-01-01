@@ -101,10 +101,12 @@ is refused.
   used its stamp. Batches of one sheet may be emitted out of arrival order
   across a park.
 - At most 8 sheets are fetched at once (built in), and at most 2 of them
-  for publishers the policy does not list. One listed publisher holds at
-  most 4. A sheet past that waits its turn, those of listed publishers
-  first, and among these the publisher with the fewest under way; past `-park-max` sheets in turn a new one
-  is not asked for (`bgw_router_sheet_fetch_busy_total`). A fetch that fails
+  for publishers the policy does not list. One listed publisher has at most
+  4 while another listed one waits, and 6 while none does; the last free
+  slot is only for a listed publisher that has none. A sheet past that waits
+  its turn, those of listed publishers first, and among these the publisher
+  with the fewest under way; past `-park-max` sheets in turn a new one is not
+  asked for (`bgw_router_sheet_fetch_busy_total`). A fetch that fails
   is tried again after an eighth of `-park-max-age` (at least 10 ms), then
   double that, and takes no slot while it waits. One held back by a rate
   below is tried again after the first of these waits and does not count
@@ -136,7 +138,8 @@ is refused.
   travel. One publisher holds at most a quarter of each, 1024 sheets and
   32 MiB: past it that publisher's own oldest sheet goes. A batch no key is
   held for brings its sheet in at that bound only in place of the same
-  publisher's sheets from lower blocks. When all of them
+  publisher's sheets from lower blocks, and never of those its batches
+  passed on last, up to half the share. When all of them
   together pass a bound, the oldest sheet of the publisher that holds the
   most goes. Batches on a sheet that went wait for it to be shown again (in
   a batch or by a fetch), and the record of stamps used still refuses a

@@ -1491,7 +1491,7 @@ func (r *running) peerRecords() map[string]uint64 {
 	out := map[string]uint64{}
 	for _, w := range r.watch {
 		for k, v := range w.Snapshot() {
-			if strings.HasPrefix(k, "records_refused_") || k == "records_conflicts" || k == "records_host_errors" || k == "records_disk_errors" {
+			if strings.HasPrefix(k, "records_refused_") || k == "records_skipped" || k == "records_conflicts" || k == "records_host_errors" || k == "records_disk_errors" {
 				out["peer_"+k] += v
 			}
 		}
