@@ -101,7 +101,7 @@ func TestNestingIsCountedFromOne(t *testing.T) {
 		for range level - 2 {
 			v = cbArray(v)
 		}
-		_, err := DecodeBatch(cbMap(withPair(basePairs(t), 40, v)...))
+		_, err := DecodeBatch(cbMap(plus(basePairs(t), pair{cbUint(40), v})...))
 		for what, err := range map[string]error{"read": err, "written": checkUnknown(v)} {
 			if level <= 8 && err != nil || level > 8 && !errors.Is(err, ErrBounds) {
 				t.Errorf("%s, a value at level %d: %v", what, level, err)
