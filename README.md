@@ -97,7 +97,7 @@ section 3), and every record a gateway reads goes through bvpc's own check
 | A regtest chain you run | a Teranode regtest node with its JSON-RPC and asset API, and an arcade or the node's `sendrawtransaction`, to fund a home and mint its sheets |
 | Block headers | a headers file (`bgw-pub chain headers` writes one), or for `bgw-site` the header daemon on the same host |
 | The BEEF object plane | [BSV Layered Multicast](https://github.com/lightwebinc/bsv-multicast), for the one-to-many path. A link needs no fabric |
-| [bcommon](https://github.com/lightwebinc/bcommon) v0.70.0 | postage, carriers, certified addresses, provable topics, the home's wallet; go-sdk is pinned at v1.7.11 |
+| [bcommon](https://github.com/lightwebinc/bcommon) v0.71.1 | postage, carriers, certified addresses, provable topics, the home's wallet; go-sdk is pinned at v1.7.11 |
 | [bvpc](https://github.com/lightwebinc/bvpc) v0.10.3 | the records, their check, the lookup client and the evidence check, for a network on records; its overlay hosts hold the records |
 | [borg](https://github.com/lightwebinc/borg) v0.17.0 | reading the group that says who is a member of a network |
 | [shard-common](https://github.com/lightwebinc/shard-common) v0.34.0 | the topic interest client |
