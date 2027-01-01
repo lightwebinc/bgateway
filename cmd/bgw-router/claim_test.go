@@ -578,6 +578,9 @@ func (s *oneSheet) FetchTree(ctx context.Context, txid chainhash.Hash, _ [33]byt
 // keep another listed publisher's sheet waiting, also when it named that
 // sheet first and the sheet waits among its own. Alone it has loneSlots.
 func TestOneListedLeavesSlots(t *testing.T) {
+	if loneSlots != 6 || listedSlots != 4 {
+		t.Fatalf("slots %d and %d: see docs/configuration.md", loneSlots, listedSlots)
+	}
 	for _, shared := range []bool{false, true} {
 		p, q := newPub2(t, 0x3d), newPub2(t, 0x3e)
 		q.roots = p.roots // one headers file
@@ -702,7 +705,7 @@ func TestSlotsAreGivenBack(t *testing.T) {
 func TestDeadJobsBehindALiveOne(t *testing.T) {
 	p := newPub2(t, 0x45)
 	src := &oneSheet{}
-	const most = loneSlots + 2
+	const most = loneSlots + 4
 	r := sourced(t, p, src, nil, func(c *config) {
 		c.parkMax, c.parkMaxAge, c.treeFetchTimeout = most, 3*time.Second, 20*time.Second
 	})
@@ -716,7 +719,9 @@ func TestDeadJobsBehindALiveOne(t *testing.T) {
 	}
 	waitFor(t, "p's fetches", func() bool { return src.holding.Load() == loneSlots })
 	time.Sleep(1500 * time.Millisecond)
-	r.Handle(ctx, p.delivery(t, sheets[loneSlots], 1, false, plainPkt)) // the first in the queue
+	// A batch more, on the second in the queue: it takes the room of the
+	// oldest, whose slot then goes to the first.
+	r.Handle(ctx, p.delivery(t, sheets[loneSlots+1], 1, false, plainPkt))
 	wait2(t, r, "bgw_router_park_batches 1")
 	r.Handle(ctx, p.delivery(t, sheets[most], 0, false, plainPkt))
 	wait2(t, r, "bgw_router_park_batches 2", "bgw_router_sheet_fetch_busy_total 0")
