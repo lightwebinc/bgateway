@@ -8,8 +8,8 @@ github.com/decred/dcrd/crypto/blake256 v1.1.0 h1:zPMNGQCm0g4QTY27fOCorQW7EryeQ/U
 github.com/decred/dcrd/crypto/blake256 v1.1.0/go.mod h1:2OfgNZ5wDpcsFmHmCK5gZTPcCXqlm2ArzUIkw9czNJo=
 github.com/decred/dcrd/dcrec/secp256k1/v4 v4.4.1 h1:5RVFMOWjMyRy8cARdy79nAmgYw3hK/4HUq48LQ6Wwqo=
 github.com/decred/dcrd/dcrec/secp256k1/v4 v4.4.1/go.mod h1:ZXNYxsqcloTdSy/rNShjYzMhyjf0LaoftYK0p+A3h40=
-github.com/lightwebinc/bcommon v0.70.0 h1:kdTeytkDKoVq1DjS64medTYvOYJTormvsNP/hJ5PY0Q=
-github.com/lightwebinc/bcommon v0.70.0/go.mod h1:a6jaR8uWUbD5TxKvLdxd/tJlP47w9VFWQwL/GZj4CQw=
+github.com/lightwebinc/bcommon v0.71.1 h1:4eKvExCPZyr4ejZJ9pAHKPwhpjAaPW4OTMaTYPtKkdA=
+github.com/lightwebinc/bcommon v0.71.1/go.mod h1:a6jaR8uWUbD5TxKvLdxd/tJlP47w9VFWQwL/GZj4CQw=
 github.com/lightwebinc/borg v0.17.0 h1:OoJRrH8LAMXsxvlhUN6gR1A/KHxGrVPggZngPoyOGcU=
 github.com/lightwebinc/borg v0.17.0/go.mod h1:V1ChP4DmWEghCWR95ScTrMD94PMhJwTOkE5x/tF+q3o=
 github.com/lightwebinc/bvpc v0.10.3 h1:d9T5cj1bEwxNdmptdS8zkFUb3qoQ4Ese5usZq8Fu5EU=
