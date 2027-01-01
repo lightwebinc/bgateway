@@ -15,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/bsv-blockchain/go-sdk/chainhash"
@@ -439,7 +440,12 @@ func TestListedPaysForASheetAStrangerNamed(t *testing.T) {
 		r.Handle(ctx, invented(t, byte(0x40+i)))
 	}
 	r.Handle(ctx, newPub2(t, 0x7a).naming(t, st.Sheet.TxID()))
-	time.Sleep(20 * time.Millisecond) // its fetch is refused for the rate, and waits
+	waitFor(t, "its fetch to be refused for the rate, and to wait", func() bool {
+		r.in.fetch.mu.Lock()
+		defer r.in.fetch.mu.Unlock()
+		j := r.in.fetch.jobs[*st.Sheet.TxID()]
+		return j != nil && j.state == jobBackoff
+	})
 	began := time.Now()
 	r.Handle(ctx, p.delivery(t, st, 0, false, plainPkt))
 	recv(1)
@@ -577,7 +583,9 @@ func (s *oneSheet) FetchTree(ctx context.Context, txid chainhash.Hash, _ [33]byt
 // than there are slots, from a source that answers none of them, does not
 // keep another listed publisher's sheet waiting, also when it named that
 // sheet first and the sheet waits among its own. Alone it has loneSlots.
-func TestOneListedLeavesSlots(t *testing.T) {
+func TestOneListedLeavesSlots(t *testing.T) { synctest.Test(t, testOneListedLeavesSlots) }
+
+func testOneListedLeavesSlots(t *testing.T) {
 	if loneSlots != 6 || listedSlots != 4 {
 		t.Fatalf("slots %d and %d: see docs/configuration.md", loneSlots, listedSlots)
 	}
@@ -595,7 +603,10 @@ func TestOneListedLeavesSlots(t *testing.T) {
 		for _, b := range busy {
 			r.Handle(ctx, b)
 		}
-		waitFor(t, "p's fetches", func() bool { return src.holding.Load() == loneSlots })
+		synctest.Wait()
+		if n := src.holding.Load(); n != loneSlots {
+			t.Fatalf("shared %v: one publisher alone holds %d of %d slots, want %d", shared, n, fetchSlots, loneSlots)
+		}
 		if shared {
 			r.Handle(ctx, p.naming(t, st.Sheet.TxID()))
 		}
@@ -609,7 +620,9 @@ func TestOneListedLeavesSlots(t *testing.T) {
 
 // TestSlotsOfThoseThatWait: a publisher whose batches expired holds no slot
 // for the sheets another one still waits for, and has the spare one.
-func TestSlotsOfThoseThatWait(t *testing.T) {
+func TestSlotsOfThoseThatWait(t *testing.T) { synctest.Test(t, testSlotsOfThoseThatWait) }
+
+func testSlotsOfThoseThatWait(t *testing.T) {
 	p, q := newPub2(t, 0x3f), newPub2(t, 0x41)
 	p.roots = q.roots
 	st := q.sheet(t, 8)
@@ -626,16 +639,54 @@ func TestSlotsOfThoseThatWait(t *testing.T) {
 	for _, b := range first {
 		r.Handle(ctx, b)
 	}
-	time.Sleep(2 * time.Second)
+	time.Sleep(2 * time.Second) // on the test's clock, as every wait here
 	for _, b := range named {
 		r.Handle(ctx, b)
 	}
+	time.Sleep(2500 * time.Millisecond)
+	synctest.Wait()
 	wait2(t, r, "bgw_router_park_expired_total 12", "bgw_router_park_batches 12")
+	if n := src.holding.Load(); n >= fetchSlots {
+		t.Fatalf("%d of %d slots are held, none for the publisher whose batches expired", n, fetchSlots)
+	}
 	r.Handle(ctx, last)
 	wait2(t, r, "bgw_router_accepted_total 1", "bgw_router_park_batches 12")
 	if n := src.most.Load(); n != fetchSlots-spareSlots {
 		t.Fatalf("%d slots held by sheets that do not come, want %d", n, fetchSlots-spareSlots)
 	}
+}
+
+// slowSheets is a source that has its sheets and takes a while for each.
+type slowSheets struct {
+	proofs map[chainhash.Hash][]byte
+	takes  time.Duration
+}
+
+func (s *slowSheets) FetchTree(_ context.Context, txid chainhash.Hash, _ [33]byte) (*transaction.Transaction, error) {
+	time.Sleep(s.takes)
+	return treesource.DecodeTreeBEEF(s.proofs[txid], txid, len(s.proofs[txid]))
+}
+
+// TestLoneListedPublisher: while no other listed publisher waits, 16 sheets
+// from a source that takes 600 ms for each come within the 2 s a batch
+// parks.
+func TestLoneListedPublisher(t *testing.T) { synctest.Test(t, testLoneListedPublisher) }
+
+func testLoneListedPublisher(t *testing.T) {
+	p := newPub2(t, 0x46)
+	src := &slowSheets{proofs: map[chainhash.Hash][]byte{}, takes: 600 * time.Millisecond}
+	var recs [][]byte
+	for range 16 {
+		st := p.sheet(t, 1)
+		src.proofs[*st.Sheet.TxID()] = proofOf(t, st)
+		recs = append(recs, p.delivery(t, st, 0, false, plainPkt))
+	}
+	r := sourced(t, p, src, nil, func(c *config) { c.parkMaxAge = 2 * time.Second })
+	for _, b := range recs {
+		r.Handle(context.Background(), b)
+	}
+	time.Sleep(3 * time.Second)
+	wait2(t, r, "bgw_router_accepted_total 16", "bgw_router_park_expired_total 0")
 }
 
 // gated is a sheet source that has no sheet: it notes who pays for each
@@ -662,7 +713,9 @@ func (g *gated) began() [][33]byte { g.mu.Lock(); defer g.mu.Unlock(); return sl
 
 // TestFewestSlotsFirst: a slot that comes free goes to the listed publisher
 // that holds the fewest, though the other's sheets have waited longer.
-func TestFewestSlotsFirst(t *testing.T) {
+func TestFewestSlotsFirst(t *testing.T) { synctest.Test(t, testFewestSlotsFirst) }
+
+func testFewestSlotsFirst(t *testing.T) {
 	p, q := newPub2(t, 0x42), newPub2(t, 0x43)
 	q.roots = p.roots
 	src := &gated{gate: map[[33]byte]chan struct{}{p.id: make(chan struct{}), q.id: make(chan struct{})}}
@@ -689,7 +742,9 @@ func TestFewestSlotsFirst(t *testing.T) {
 
 // TestSlotsAreGivenBack: every sheet of a publisher with more of them than
 // slots has all its attempts, though each fails.
-func TestSlotsAreGivenBack(t *testing.T) {
+func TestSlotsAreGivenBack(t *testing.T) { synctest.Test(t, testSlotsAreGivenBack) }
+
+func testSlotsAreGivenBack(t *testing.T) {
 	p := newPub2(t, 0x44)
 	src := &scripted{answer: func(context.Context, int64, [33]byte) error { return errors.New("down") }}
 	r := sourced(t, p, src, nil, func(c *config) { c.treeFetchAttempts, c.parkMaxAge = 2, 8*time.Second })
@@ -702,7 +757,9 @@ func TestSlotsAreGivenBack(t *testing.T) {
 // TestDeadJobsBehindALiveOne: a sheet no batch waits for any more takes no
 // place among those asked for, also when one that is waited for is ahead of
 // it in the queue.
-func TestDeadJobsBehindALiveOne(t *testing.T) {
+func TestDeadJobsBehindALiveOne(t *testing.T) { synctest.Test(t, testDeadJobsBehindALiveOne) }
+
+func testDeadJobsBehindALiveOne(t *testing.T) {
 	p := newPub2(t, 0x45)
 	src := &oneSheet{}
 	const most = loneSlots + 4
