@@ -1,6 +1,7 @@
 package site
 
 import (
+	"context"
 	"io"
 	"math/rand/v2"
 	"net"
@@ -33,6 +34,17 @@ func newPath(t *testing.T, to string) *path {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return pathOn(t, ln, func() (net.Conn, error) { return net.Dial("tcp", to) })
+}
+
+// path is newPath in memory.
+func (m *memNet) path(t *testing.T, to string) *path {
+	t.Helper()
+	return pathOn(t, m.listen(), func() (net.Conn, error) { return m.dial(context.Background(), to) })
+}
+
+func pathOn(t *testing.T, ln net.Listener, dial func() (net.Conn, error)) *path {
+	t.Helper()
 	p := &path{ln: ln}
 	var mu sync.Mutex
 	var open []net.Conn
@@ -75,7 +87,7 @@ func newPath(t *testing.T, to string) *path {
 				go func() { _, _ = io.Copy(io.Discard, c) }()
 				continue
 			}
-			far, err := net.Dial("tcp", to)
+			far, err := dial()
 			if err != nil {
 				_ = c.Close()
 				continue
@@ -183,13 +195,15 @@ func lowProbe(t *testing.T) {
 // one back. A second death straight after is not followed at once: the
 // link waits its retry, as after a stream left unanswered. Probes cross
 // the quiet link meanwhile and none reaches the device.
-func TestLocatorFailover(t *testing.T) {
+func TestLocatorFailover(t *testing.T) { onClock(t, testLocatorFailover) }
+
+func testLocatorFailover(t *testing.T, m *memNet) {
 	lowProbe(t)
 	const probe = 1500 * time.Millisecond
-	w := &world{t: t, tr: &goldentest.Tracker{Roots: map[uint32]string{}, Tip: 1000}, height: 900, retry: 2 * time.Second, probe: probe}
+	w := &world{t: t, mem: m, tr: &goldentest.Tracker{Roots: map[uint32]string{}, Tip: 1000}, height: 900, retry: 2 * time.Second, probe: probe}
 	var first, second, third *path
 	dial, ans, tab := reached(t, "tm_site_failover", 0x30, w, func(to string) []grants.Locator {
-		first, second, third = newPath(t, to), newPath(t, to), newPath(t, to)
+		first, second, third = m.path(t, to), m.path(t, to), m.path(t, to)
 		return []grants.Locator{third.locator(3, 1), second.locator(2, 1), first.locator(1, 1)}
 	})
 	w.start(ans, tab, false)
@@ -217,8 +231,8 @@ func TestLocatorFailover(t *testing.T) {
 	first.cut.Store(true)
 	wait(t, "the link at the second locator", func() bool { return second.accepts.Load() == 1 && dial.peer(t).up() })
 	bound := 2*probe + probe/4
-	if took := time.Unix(0, second.last.Load()).Sub(cut); took > bound+time.Second {
-		t.Fatalf("the link moved after %s: the bound is %s, and a second is allowed for the test's own delays", took, bound)
+	if took := time.Unix(0, second.last.Load()).Sub(cut); took > bound {
+		t.Fatalf("the link moved after %s: the bound is %s", took, bound)
 	}
 	snap = dial.n.Snapshot()
 	if snap["links_dead"] != 1 || snap["failovers"] != 1 || snap["links_held"] != 0 || snap["links_removed"] != 0 || first.accepts.Load() != 1 {
@@ -236,7 +250,7 @@ func TestLocatorFailover(t *testing.T) {
 	had := tries()
 	wait(t, "the next try", func() bool { return tries() > had })
 	next := time.Unix(0, max(first.last.Load(), second.last.Load(), third.last.Load()))
-	if took := next.Sub(died); took < w.retry-200*time.Millisecond {
+	if took := next.Sub(died); took < w.retry-10*time.Millisecond { // wait looks every 10 ms
 		t.Fatalf("the link was opened again %s after its second death in a row: it waits its retry of %s", took, w.retry)
 	}
 	// The move after the wait is a failover too: the stream opened at
@@ -249,12 +263,16 @@ func TestLocatorFailover(t *testing.T) {
 // when its path is cut, and the move is counted: the failures before it
 // do not hold the move back.
 func TestLocatorFailoverAfterEarlyFailures(t *testing.T) {
+	onClock(t, testLocatorFailoverAfterEarlyFailures)
+}
+
+func testLocatorFailoverAfterEarlyFailures(t *testing.T, m *memNet) {
 	lowProbe(t)
 	const probe = 1500 * time.Millisecond
-	w := &world{t: t, tr: &goldentest.Tracker{Roots: map[uint32]string{}, Tip: 1000}, height: 900, retry: time.Second, probe: probe}
+	w := &world{t: t, mem: m, tr: &goldentest.Tracker{Roots: map[uint32]string{}, Tip: 1000}, height: 900, retry: time.Second, probe: probe}
 	var first, second *path
 	dial, ans, tab := reached(t, "tm_site_early_dead", 0x80, w, func(to string) []grants.Locator {
-		first, second = newPath(t, to), newPath(t, to)
+		first, second = m.path(t, to), m.path(t, to)
 		return []grants.Locator{first.locator(1, 1), second.locator(2, 1)}
 	})
 	w.start(ans, tab, false)
@@ -281,8 +299,8 @@ func TestLocatorFailoverAfterEarlyFailures(t *testing.T) {
 	cut := time.Now()
 	used.cut.Store(true)
 	wait(t, "the link at the other locator", func() bool { return other.accepts.Load() > had && dial.peer(t).up() })
-	if took, bound := time.Unix(0, other.last.Load()).Sub(cut), 2*probe+probe/4; took > bound+time.Second {
-		t.Fatalf("the link moved %s after the cut: the bound is %s, and a second is allowed for the test's own delays", took, bound)
+	if took, bound := time.Unix(0, other.last.Load()).Sub(cut), 2*probe+probe/4; took > bound {
+		t.Fatalf("the link moved %s after the cut: the bound is %s", took, bound)
 	}
 	if d, f := dial.n.Counters.LinksDead.Load(), dial.n.Counters.Failovers.Load(); d != 1 || f != 1 {
 		t.Fatalf("after the move: links_dead %d, failovers %d, want 1 and 1", d, f)
@@ -292,20 +310,21 @@ func TestLocatorFailoverAfterEarlyFailures(t *testing.T) {
 // A stream that dies sooner than the retry after it opened is not followed
 // sooner than the retry: a move costs a stamp, and a peer that goes silent
 // cannot make this gateway spend them faster than its retry allows.
-func TestLocatorFailoverFloor(t *testing.T) {
+func TestLocatorFailoverFloor(t *testing.T) { onClock(t, testLocatorFailoverFloor) }
+
+func testLocatorFailoverFloor(t *testing.T, m *memNet) {
 	lowProbe(t)
 	const probe = 1500 * time.Millisecond
-	w := &world{t: t, tr: &goldentest.Tracker{Roots: map[uint32]string{}, Tip: 1000}, height: 900, retry: 5 * time.Second, probe: probe}
+	w := &world{t: t, mem: m, tr: &goldentest.Tracker{Roots: map[uint32]string{}, Tip: 1000}, height: 900, retry: 5 * time.Second, probe: probe}
 	var first, second *path
 	dial, ans, tab := reached(t, "tm_site_floor", 0x40, w, func(to string) []grants.Locator {
-		first, second = newPath(t, to), newPath(t, to)
+		first, second = m.path(t, to), m.path(t, to)
 		return []grants.Locator{first.locator(1, 1), second.locator(2, 1)}
 	})
 	w.start(ans, tab, false)
 	w.start(dial, tab, false)
 	linked(t, dial, ans)
-	// Measured from the dead stream's own opening, so a slow start on a
-	// busy runner does not count against the bound.
+	// Measured from the dead stream's own opening.
 	opened := time.Unix(0, first.last.Load())
 	cut := time.Now()
 	first.cut.Store(true) // dead two intervals later, well inside the retry
@@ -318,8 +337,8 @@ func TestLocatorFailoverFloor(t *testing.T) {
 	if dead := cut.Add(2*probe + probe/4); dead.After(due) {
 		due = dead
 	}
-	if took < w.retry || at.Sub(due) > 1500*time.Millisecond {
-		t.Fatalf("the next locator was tried %s after the stream that died opened, %s past due: want the retry of %s, and no more than 1.5s over", took, at.Sub(due), w.retry)
+	if took < w.retry || at.After(due) {
+		t.Fatalf("the next locator was tried %s after the stream that died opened, %s past due: want the retry of %s, and no more", took, at.Sub(due), w.retry)
 	}
 	if n := dial.n.Counters.Failovers.Load(); n != 1 {
 		t.Fatalf("%d moves, want 1", n)
@@ -384,19 +403,18 @@ func TestLocatorWaitDoubles(t *testing.T) {
 // A move goes to a locator that is not waiting, or to none: when the only
 // other locator does not connect, the dead one is not opened again at once,
 // which would cost a stamp at the locator that has just failed.
-func TestLocatorMoveNotBackAtOnce(t *testing.T) {
+func TestLocatorMoveNotBackAtOnce(t *testing.T) { onClock(t, testLocatorMoveNotBackAtOnce) }
+
+func testLocatorMoveNotBackAtOnce(t *testing.T, m *memNet) {
 	lowProbe(t)
 	const probe = 1500 * time.Millisecond
-	w := &world{t: t, tr: &goldentest.Tracker{Roots: map[uint32]string{}, Tip: 1000}, height: 900, retry: 2 * time.Second, probe: probe}
-	gone, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
+	w := &world{t: t, mem: m, tr: &goldentest.Tracker{Roots: map[uint32]string{}, Tip: 1000}, height: 900, retry: 2 * time.Second, probe: probe}
+	gone := m.listen()
 	away := netip.MustParseAddrPort(gone.Addr().String())
 	_ = gone.Close() // nothing answers there
 	var first *path
 	dial, ans, tab := reached(t, "tm_site_noback", 0x50, w, func(to string) []grants.Locator {
-		first = newPath(t, to)
+		first = m.path(t, to)
 		return []grants.Locator{first.locator(1, 1), {Addr: away, Priority: 2, Weight: 1, Transport: grants.TransportLink}}
 	})
 	w.start(ans, tab, false)

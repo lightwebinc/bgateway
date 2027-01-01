@@ -92,6 +92,24 @@ func TestHandBuiltBatchDecodes(t *testing.T) {
 	}
 }
 
+// TestNestingIsCountedFromOne: the record's map is level 1, and a value may
+// lie at level 8 and no deeper, whether the record is read or an unknown
+// value is written.
+func TestNestingIsCountedFromOne(t *testing.T) {
+	for level := 2; level <= 10; level++ {
+		v := cbUint(1) // at level, inside arrays from level 2 on
+		for range level - 2 {
+			v = cbArray(v)
+		}
+		_, err := DecodeBatch(cbMap(withPair(basePairs(t), 40, v)...))
+		for what, err := range map[string]error{"read": err, "written": checkUnknown(v)} {
+			if level <= 8 && err != nil || level > 8 && !errors.Is(err, ErrBounds) {
+				t.Errorf("%s, a value at level %d: %v", what, level, err)
+			}
+		}
+	}
+}
+
 // TestDecodeBatchRefusals: every refusal path of DecodeBatch, each with the
 // sentinel it wraps.
 func TestDecodeBatchRefusals(t *testing.T) {

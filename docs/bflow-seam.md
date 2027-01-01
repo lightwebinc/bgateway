@@ -184,7 +184,9 @@ counted on either side.
 
 The station's gate still runs on the station's own meter. The payer pays
 what the two meters agree on and some headroom, so whatever the station
-counted in and the gateway did not stays owed there, and adds up. A gap
+counted in and the gateway did not stays owed there, and adds up. The gate
+does not simply follow the lower count: a neighbor whose meter says little
+or nothing would then be carried for free, with no end. A gap
 past the headroom slows the neighbor and then stops it, though the lower
 count is what settles. Other than loss, a gap comes from carriers that pass
 the station and that this gateway drops: a sender the station funds can
