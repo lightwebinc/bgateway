@@ -429,30 +429,31 @@ func TestStrangersLeaveFetchesToTheListed(t *testing.T) {
 // TestListedPaysForASheetAStrangerNamed: a stranger that names the listed
 // publisher's sheet first does not leave the sheet to the strangers' rate.
 func TestListedPaysForASheetAStrangerNamed(t *testing.T) {
+	synctest.Test(t, testListedPaysForASheetAStrangerNamed)
+}
+
+func testListedPaysForASheetAStrangerNamed(t *testing.T) {
 	p := newPub2(t, 0x34)
 	st := p.sheet(t, 8)
-	url, _ := counted(t, st)
-	r, recv := router2(t, p, func(c *config) {
-		c.policy, c.treeFetchURL, c.parkMaxAge = anyPolicy(t, p), url, 20*time.Second
-	})
+	src := &scripted{proof: proofOf(t, st), answer: func(_ context.Context, _ int64, by [33]byte) error {
+		if by != p.id {
+			return treesource.ErrRateLimited // the strangers' rate is spent
+		}
+		return nil
+	}}
+	r := sourced(t, p, src, nil, nil)
 	ctx := context.Background()
-	for i := range 10 { // the strangers' rate is spent
-		r.Handle(ctx, invented(t, byte(0x40+i)))
-	}
 	r.Handle(ctx, newPub2(t, 0x7a).naming(t, st.Sheet.TxID()))
-	waitFor(t, "its fetch to be refused for the rate, and to wait", func() bool {
-		r.in.fetch.mu.Lock()
-		defer r.in.fetch.mu.Unlock()
-		j := r.in.fetch.jobs[*st.Sheet.TxID()]
-		return j != nil && j.state == jobBackoff
-	})
-	began := time.Now()
-	r.Handle(ctx, p.delivery(t, st, 0, false, plainPkt))
-	recv(1)
-	wait2(t, r, "bgw_router_sheet_fetched_total 1")
-	if d := time.Since(began); d > 2*time.Second {
-		t.Fatalf("the listed publisher waited %v on the strangers' rate", d)
+	synctest.Wait() // its fetch is refused for the rate, and waits
+	if n := src.n.Load(); n != 1 {
+		t.Fatalf("the stranger's batch had the source asked %d times, want once", n)
 	}
+	r.Handle(ctx, p.delivery(t, st, 0, false, plainPkt))
+	synctest.Wait() // with no time passed
+	if n := r.in.fetch.fetched.Load(); n != 1 {
+		t.Fatal("the listed publisher's sheet waits on the strangers' rate")
+	}
+	wait2(t, r, "bgw_router_accepted_total 1")
 }
 
 // TestFetchedSheetTakesAnyWaitingClaim: the batch that asked for the sheet
