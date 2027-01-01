@@ -91,11 +91,18 @@ func NewParty(t testing.TB, seed byte, height uint32) *Party {
 // party's next stamp.
 func (p *Party) Carry(t testing.TB, r vrec.Record) []byte {
 	t.Helper()
-	ctx := context.Background()
-	env, err := vrec.Sign(ctx, p.W, p.Orig, r)
+	env, err := vrec.Sign(context.Background(), p.W, p.Orig, r)
 	if err != nil {
 		t.Fatal(err)
 	}
+	return p.CarryEnvelope(t, env)
+}
+
+// CarryEnvelope returns the stamp proof of an envelope as it is given, on
+// the party's next stamp: a test bends the envelope first.
+func (p *Party) CarryEnvelope(t testing.TB, env []byte) []byte {
+	t.Helper()
+	ctx := context.Background()
 	if p.next >= Stamps {
 		t.Fatal("rectest: the sheet is used up")
 	}
