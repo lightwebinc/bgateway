@@ -540,6 +540,37 @@ func TestNewerRoomOrder(t *testing.T) {
 	}
 }
 
+// TestHalfTheShareIsKept: of the sheets a publisher's batches pass on, those
+// used last are kept from newerRoom up to half its share, in number and in
+// bytes, and the rest make room.
+func TestHalfTheShareIsKept(t *testing.T) {
+	for name, tune := range map[string]func(*Config){
+		"number": func(c *Config) { c.MaxSheets = 8 },       // two for one publisher
+		"bytes":  func(c *Config) { c.MaxSheetBytes = 800 }, // 200
+	} {
+		tr := &goldentest.Tracker{Roots: map[uint32]string{}, Tip: 1000}
+		p := newPub(t, tr, 0x61)
+		c := newChecker(t, tr, tune)
+		var s [3]*postage.Sheet
+		for i := range s {
+			b, err := p.sheet(t, 2).Sheet.AtomicBEEF(false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s[i], _, _ = c.checkSheet(context.Background(), b)
+		}
+		by := &Claim{Publisher: p.id}
+		for _, i := range []int{0, 1} {
+			c.hold(s[i], by, 100, anyRoom)
+			c.sheets.passed(s[i].ID())
+		}
+		c.sheets.passed(s[0].ID()) // the last used is the one from the lowest block
+		if !c.hold(s[2], by, 100, newerRoom) || !c.Holds(s[0].ID()) || c.Holds(s[1].ID()) {
+			t.Fatalf("%s: held %v %v %v, want the last used and the new one", name, c.Holds(s[0].ID()), c.Holds(s[1].ID()), c.Holds(s[2].ID()))
+		}
+	}
+}
+
 // TestNewerRoomInBytes: as many of the publisher's sheets from lower blocks
 // go as the bytes need, and none when all of them would not be enough.
 func TestNewerRoomInBytes(t *testing.T) {

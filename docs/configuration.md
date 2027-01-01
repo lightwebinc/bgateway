@@ -102,8 +102,9 @@ is refused.
   across a park.
 - At most 8 sheets are fetched at once (built in), and at most 2 of them
   for publishers the policy does not list. One listed publisher has at most
-  4 while another listed one waits, and 6 while none does; the last free
-  slot is only for a listed publisher that has none. A sheet past that waits
+  6, and the last free slot is only for a listed publisher that has none. A
+  fetch under way holds its slot until it ends, also when the batches that
+  waited for it have expired. A sheet past that waits
   its turn, those of listed publishers first, and among these the publisher
   with the fewest under way; past `-park-max` sheets in turn a new one is not
   asked for (`bgw_router_sheet_fetch_busy_total`). A fetch that fails

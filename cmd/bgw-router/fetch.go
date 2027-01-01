@@ -22,9 +22,8 @@ const (
 	// costs nothing.
 	strangerSlots = 2
 	// listedSlots is how many of them one publisher the policy lists may
-	// hold while another listed one waits, and loneSlots while none does.
-	listedSlots = 4
-	loneSlots   = 6
+	// hold.
+	listedSlots = 6
 	// spareSlots is how many are kept for a listed publisher that holds
 	// none, so that one whose sheets do not come leaves room for the
 	// others.
@@ -81,8 +80,7 @@ func (j *fetchJob) wants(pub [33]byte) {
 
 // fetcher asks the source for the sheets that batches wait for: one job a
 // sheet, fetchSlots at once, strangerSlots of them for sheets no listed
-// publisher waits for and listedSlots or loneSlots for any one that is
-// listed. A job waits its turn when every slot it may take is held, and
+// publisher waits for and listedSlots for any one that is listed. A job waits its turn when every slot it may take is held, and
 // gives its slot back while it waits to be tried again.
 type fetcher struct {
 	mu    sync.Mutex
@@ -217,24 +215,23 @@ func (f *fetcher) fewestLocked(j *fetchJob) (pub [33]byte, n int) {
 }
 
 // chargeLocked counts the slots each listed publisher holds. A fetch whose
-// publisher no longer waits for it is another's that does, or nobody's.
+// publisher no longer waits for it is another's that does. When none does
+// it stays its publisher's: it holds its slot until it ends.
 func (in *intake) chargeLocked() {
 	f := &in.fetch
 	clear(f.slots)
 	var moved []*fetchJob
 	for _, j := range f.running {
 		in.claimedLocked(j)
-		if slices.Contains(j.by, j.payer) {
+		if len(j.by) == 0 || slices.Contains(j.by, j.payer) {
 			f.slots[j.payer]++
 		} else {
 			moved = append(moved, j)
 		}
 	}
 	for _, j := range moved {
-		if len(j.by) > 0 {
-			j.payer, _ = f.fewestLocked(j)
-			f.slots[j.payer]++
-		}
+		j.payer, _ = f.fewestLocked(j)
+		f.slots[j.payer]++
 	}
 }
 
@@ -271,7 +268,7 @@ func (in *intake) nextLocked(class int) *fetchJob {
 			next, j.payer, least = j, pub, n
 		}
 	}
-	if next == nil || !in.mayLocked(next.payer, least, taken) {
+	if next == nil || least >= listedSlots || least > 0 && taken >= fetchSlots-spareSlots {
 		return nil
 	}
 	f.queue[0] = slices.DeleteFunc(f.queue[0], func(j *fetchJob) bool { return j == next })
@@ -293,29 +290,6 @@ func (in *intake) liveLocked(j *fetchJob) bool {
 	f.open[1]++
 	f.queue[1] = append(f.queue[1], j)
 	return false
-}
-
-// mayLocked reports whether the listed publisher with the fewest slots of
-// those that wait, n of taken, may have one more.
-func (in *intake) mayLocked(pub [33]byte, n, taken int) bool {
-	switch {
-	case n == 0:
-		return true
-	case taken >= fetchSlots-spareSlots || n >= loneSlots:
-		return false
-	case n < listedSlots:
-		return true
-	}
-	for i := 0; i < len(in.fetch.queue[0]); i++ {
-		j := in.fetch.queue[0][i]
-		if slices.ContainsFunc(j.by, func(p [33]byte) bool { return p != pub }) && in.waitsLocked(j, 0) {
-			in.claimedLocked(j)
-			if slices.ContainsFunc(j.by, func(p [33]byte) bool { return p != pub }) {
-				return false
-			}
-		}
-	}
-	return true
 }
 
 // dispatchLocked gives the free slots to the jobs that wait, the listed
