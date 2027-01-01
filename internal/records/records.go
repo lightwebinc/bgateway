@@ -798,16 +798,18 @@ func (s *Source) ask(ctx context.Context, h host) *answer {
 		defer limit.Stop()
 		if s.cfg.PeerOf != nil {
 			// A peer network's records: only its owner's peering record
-			// about this gateway's network, asked for by name. It is checked
-			// here as any record is (take), and the host's mark stays.
+			// about this gateway's network, asked for by name. The answer is
+			// handed on unchecked, as a page is, and checked once, in take:
+			// a refusal is counted there, and a record held already costs a
+			// comparison. The host's mark stays.
 			a.last = vlook.Context{Mark: h.mark, Host: h.id}
-			kept, _, err := s.cl.PeerRecord(hctx, vlook.PeerRequest{Network: s.cfg.Network, OwnerProof: s.cfg.OwnerProof,
-				About: *s.cfg.PeerOf, Hosts: []string{h.base}})
-			if a.err = err; err != nil || kept == nil || len(kept.Proof) == 0 {
+			items, err := s.cl.Ask(hctx, h.base, vlook.Question{Q: vlook.QPeering, Network: hex.EncodeToString(s.cfg.Network[:]),
+				Peer: hex.EncodeToString(s.cfg.PeerOf[:]), Limit: 1})
+			if a.err = err; err != nil || len(items) == 0 {
 				return
 			}
 			select {
-			case a.pages <- []vlook.Item{{Proof: kept.Proof}}:
+			case a.pages <- items:
 			case <-hctx.Done():
 				a.err = hctx.Err()
 			}

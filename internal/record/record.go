@@ -38,10 +38,16 @@ const (
 	// maxMapPairs bounds every CBOR map in the record (the ten known keys
 	// leave room for unknown ones).
 	maxMapPairs = 64
-	// maxNestedLevels bounds nesting. It is below the CBOR decoder's own
-	// bound (cbor.MaxDepth).
+	// maxNestedLevels bounds nesting as the record's specification counts
+	// it: the record's map is level 1, a value directly inside it level 2.
+	// The CBOR decoder counts from 0 (cbor.MaxDepth), so its depth 7 is
+	// level 8 here; this bound is the lower one.
 	maxNestedLevels = 8
 )
+
+// The decoder must read all that the guard admits: a negative constant does
+// not compile here.
+const _ uint = cbor.MaxDepth - (maxNestedLevels - 1)
 
 // Errors. Every refusal wraps exactly one of these.
 var (

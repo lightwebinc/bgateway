@@ -159,7 +159,7 @@ func newIntake(r *Router, o intakeOptions) (*intake, error) {
 		fetchTimeout: o.FetchTimeout, attempts: o.Attempts,
 		proven: map[[33]byte]struct{}{},
 	}
-	in.fetch.jobs = map[chainhash.Hash]*fetchJob{}
+	in.fetch.jobs, in.fetch.slots = map[chainhash.Hash]*fetchJob{}, map[[33]byte]int{}
 	if in.attempts <= 0 {
 		in.attempts = DefaultFetchAttempts
 	}

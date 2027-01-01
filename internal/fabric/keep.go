@@ -152,7 +152,7 @@ func (c *Checker) LoadSheets(ctx context.Context, path string) (held, refused in
 			continue
 		}
 		held++
-		c.hold(list[i].s, list[i].by, len(list[i].proof), false)
+		c.hold(list[i].s, list[i].by, len(list[i].proof), anyRoom)
 	}
 	return held, refused, err
 }

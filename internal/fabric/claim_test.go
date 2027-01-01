@@ -390,6 +390,224 @@ func TestReplaysMoveNoSheet(t *testing.T) {
 	}
 }
 
+// TestNoKeySheetTakesAnOlderOnesPlace: a publisher at its share brings a
+// batch no key is held for with its next sheet. The sheet is held, and the
+// publisher's sheet from the lowest block goes; no other publisher's does,
+// and the old batch shown again does not bring its sheet back.
+func TestNoKeySheetTakesAnOlderOnesPlace(t *testing.T) {
+	ctx := context.Background()
+	tr := &goldentest.Tracker{Roots: map[uint32]string{}, Tip: 1000}
+	p, q := newPub(t, tr, 0x61), newPub(t, tr, 0x62)
+	var count atomic.Uint64
+	s, err := seal.NewTopicSender(p.id, net1, &count)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := newChecker(t, tr, func(cfg *Config) {
+		cfg.MaxSheets = 8 // two for one publisher
+		cfg.Key = func([33]byte, [record.KeyRefSuite2]byte) Opener { return nil }
+	})
+	other := q.sheet(t, 2) // from the lowest block of all
+	if _, r := c.Check(ctx, q.mint(t, other, net1, packets(1, 60), true), net1); r != nil {
+		t.Fatal(r)
+	}
+	var ids []chainhash.Hash
+	var objs [][]byte
+	sealed := func() {
+		t.Helper()
+		st := p.sheet(t, 2)
+		ids, objs = append(ids, *st.Sheet.TxID()), append(objs, sealedObj(t, p, s, st, net1, packets(1, 60), true))
+		if _, r := c.Check(ctx, objs[len(objs)-1], net1); r == nil || r.Reason != NoKey {
+			t.Fatalf("a batch no key is held for: %v", r)
+		}
+	}
+	for range 3 {
+		sealed()
+	}
+	if !c.Holds(ids[2]) || !c.Holds(ids[1]) || c.Holds(ids[0]) || !c.Holds(*other.Sheet.TxID()) || c.Counters.Evicted.Load() != 1 {
+		t.Fatalf("held %v %v %v, the other publisher's %v, %d evicted", c.Holds(ids[0]), c.Holds(ids[1]), c.Holds(ids[2]),
+			c.Holds(*other.Sheet.TxID()), c.Counters.Evicted.Load())
+	}
+	checked := c.Counters.Evicted.Load()
+	if _, r := c.Check(ctx, objs[0], net1); r == nil || r.Reason != NoKey || c.Holds(ids[0]) || c.Counters.Evicted.Load() != checked {
+		t.Fatalf("an old batch shown again moved a later sheet: %v", r)
+	}
+}
+
+// TestReplaysMoveNoSheetInUse: batches no key is held for, on sheets from
+// higher blocks, shown again and again do not move the sheet from a lower
+// block that the publisher's batches pass on, and its next sheet still
+// finds a place.
+func TestReplaysMoveNoSheetInUse(t *testing.T) {
+	ctx := context.Background()
+	tr := &goldentest.Tracker{Roots: map[uint32]string{}, Tip: 1000}
+	p := newPub(t, tr, 0x61)
+	var count atomic.Uint64
+	s, err := seal.NewTopicSender(p.id, net1, &count)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := newChecker(t, tr, func(cfg *Config) {
+		cfg.MaxSheets = 8 // two for one publisher
+		cfg.Key = func([33]byte, [record.KeyRefSuite2]byte) Opener { return nil }
+	})
+	live := p.sheet(t, 20)
+	pass := func(withSheet bool) {
+		t.Helper()
+		if _, r := c.Check(ctx, p.mint(t, live, net1, packets(1, 60), withSheet), net1); r != nil {
+			t.Fatalf("a batch on the sheet in use: %v", r)
+		}
+		live.Vout++
+	}
+	pass(true)
+	var old [][]byte
+	var last chainhash.Hash
+	for range 3 {
+		st := p.sheet(t, 1)
+		old, last = append(old, sealedObj(t, p, s, st, net1, packets(1, 60), true)), *st.Sheet.TxID()
+	}
+	for range 6 {
+		for _, obj := range old {
+			_, _ = c.Check(ctx, obj, net1)
+		}
+		pass(false)
+	}
+	if !c.Holds(last) {
+		t.Fatal("the publisher's next sheet found no place")
+	}
+}
+
+// asks counts the questions about blocks.
+type asks struct {
+	*goldentest.Tracker
+	n int
+}
+
+func (a *asks) IsValidRootForHeight(ctx context.Context, root *chainhash.Hash, height uint32) (bool, error) {
+	a.n++
+	return a.Tracker.IsValidRootForHeight(ctx, root, height)
+}
+
+// TestOldSheetIsNotChecked: a sheet no key is held for, from no higher a
+// block than those held, is turned away by the height it states.
+func TestOldSheetIsNotChecked(t *testing.T) {
+	ctx := context.Background()
+	tr := &goldentest.Tracker{Roots: map[uint32]string{}, Tip: 1000}
+	p := newPub(t, tr, 0x61)
+	var count atomic.Uint64
+	s, err := seal.NewTopicSender(p.id, net1, &count)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hs := &asks{Tracker: tr}
+	c := newChecker(t, tr, func(cfg *Config) {
+		cfg.MaxSheets = 4 // one for one publisher
+		cfg.Verifier.Headers = hs
+		cfg.Key = func([33]byte, [record.KeyRefSuite2]byte) Opener { return nil }
+	})
+	old := sealedObj(t, p, s, p.sheet(t, 1), net1, packets(1, 60), true)
+	if _, r := c.Check(ctx, sealedObj(t, p, s, p.sheet(t, 1), net1, packets(1, 60), true), net1); r == nil || r.Reason != NoKey || hs.n == 0 {
+		t.Fatalf("%v after %d questions", r, hs.n)
+	}
+	hs.n = 0
+	if _, r := c.Check(ctx, old, net1); r == nil || r.Reason != NoKey || hs.n != 0 {
+		t.Fatalf("an old sheet: %v after %d questions about its block", r, hs.n)
+	}
+}
+
+// TestNewerRoomOrder: the sheet from the lowest block goes, whichever was
+// held first, and none for a sheet from the same block.
+func TestNewerRoomOrder(t *testing.T) {
+	tr := &goldentest.Tracker{Roots: map[uint32]string{}, Tip: 1000}
+	p := newPub(t, tr, 0x61)
+	c := newChecker(t, tr, func(cfg *Config) { cfg.MaxSheets = 8 }) // two for one publisher
+	var s [3]*postage.Sheet
+	for i := range s {
+		b, err := p.sheet(t, 2).Sheet.AtomicBEEF(false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s[i], _, _ = c.checkSheet(context.Background(), b)
+	}
+	by := &Claim{Publisher: p.id}
+	c.hold(s[1], by, 100, anyRoom)
+	c.hold(s[0], by, 100, anyRoom)
+	if c.sheets.room(chainhash.Hash{1}, p.id, 100, s[0].Height(), newerRoom) {
+		t.Fatal("a sheet would go for one from the same block")
+	}
+	if !c.hold(s[2], by, 100, newerRoom) || c.Holds(s[0].ID()) || !c.Holds(s[1].ID()) {
+		t.Fatal("not the sheet from the lowest block went")
+	}
+}
+
+// TestHalfTheShareIsKept: of the sheets a publisher's batches pass on, those
+// used last are kept from newerRoom up to half its share, in number and in
+// bytes, and the rest make room.
+func TestHalfTheShareIsKept(t *testing.T) {
+	for name, tune := range map[string]func(*Config){
+		"number": func(c *Config) { c.MaxSheets = 8 },       // two for one publisher
+		"bytes":  func(c *Config) { c.MaxSheetBytes = 800 }, // 200
+	} {
+		tr := &goldentest.Tracker{Roots: map[uint32]string{}, Tip: 1000}
+		p := newPub(t, tr, 0x61)
+		c := newChecker(t, tr, tune)
+		var s [3]*postage.Sheet
+		for i := range s {
+			b, err := p.sheet(t, 2).Sheet.AtomicBEEF(false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s[i], _, _ = c.checkSheet(context.Background(), b)
+		}
+		by := &Claim{Publisher: p.id}
+		for _, i := range []int{0, 1} {
+			c.hold(s[i], by, 100, anyRoom)
+			c.sheets.passed(s[i].ID())
+		}
+		c.sheets.passed(s[0].ID()) // the last used is the one from the lowest block
+		if !c.hold(s[2], by, 100, newerRoom) || !c.Holds(s[0].ID()) || c.Holds(s[1].ID()) {
+			t.Fatalf("%s: held %v %v %v, want the last used and the new one", name, c.Holds(s[0].ID()), c.Holds(s[1].ID()), c.Holds(s[2].ID()))
+		}
+	}
+}
+
+// TestNewerRoomInBytes: as many of the publisher's sheets from lower blocks
+// go as the bytes need, and none when all of them would not be enough.
+func TestNewerRoomInBytes(t *testing.T) {
+	tr := &goldentest.Tracker{Roots: map[uint32]string{}, Tip: 1000}
+	p, q := newPub(t, tr, 0x61), newPub(t, tr, 0x62)
+	c := newChecker(t, tr, func(cfg *Config) { cfg.MaxSheetBytes = 4000 }) // 1000 for one publisher
+	sheet := func() *postage.Sheet {
+		t.Helper()
+		b, err := p.sheet(t, 2).Sheet.AtomicBEEF(false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s, _, why := c.checkSheet(context.Background(), b)
+		if s == nil {
+			t.Fatal(why)
+		}
+		return s
+	}
+	low, mid, next, high := sheet(), sheet(), sheet(), sheet()
+	by := &Claim{Publisher: p.id}
+	for _, s := range []*postage.Sheet{high, mid, low} { // held in another order than mined
+		c.hold(s, by, 300, anyRoom)
+	}
+	if c.hold(next, by, 900, newerRoom) || c.Counters.Evicted.Load() != 0 {
+		t.Fatal("a sheet went for one that does not fit all the same")
+	}
+	if !c.hold(next, by, 500, newerRoom) || c.Holds(low.ID()) || c.Holds(mid.ID()) || !c.Holds(high.ID()) || c.Counters.Evicted.Load() != 2 {
+		t.Fatalf("held: low %v, mid %v, high %v, %d evicted", c.Holds(low.ID()), c.Holds(mid.ID()), c.Holds(high.ID()), c.Counters.Evicted.Load())
+	}
+	// The bound of all publishers together: another's sheets never go.
+	c.hold(low, &Claim{Publisher: q.id}, 3200, anyRoom)
+	evicted := c.Counters.Evicted.Load()
+	if c.hold(mid, &Claim{Publisher: [33]byte{9}}, 300, newerRoom) || c.Counters.Evicted.Load() != evicted {
+		t.Fatal("another publisher's sheet went")
+	}
+}
+
 // TestOnlyRoomIsJudgedAsItIsHeld: room that was there when it was looked for
 // may be gone when the sheet is held; then nothing is dropped for it.
 func TestOnlyRoomIsJudgedAsItIsHeld(t *testing.T) {
@@ -407,8 +625,8 @@ func TestOnlyRoomIsJudgedAsItIsHeld(t *testing.T) {
 		}
 	}
 	by := &Claim{Publisher: p.id}
-	c.hold(held[0], by, 100, false)
-	c.hold(held[1], by, 100, true)
+	c.hold(held[0], by, 100, anyRoom)
+	c.hold(held[1], by, 100, onlyRoom)
 	if !c.Holds(held[0].ID()) || c.Holds(held[1].ID()) || c.Counters.Evicted.Load() != 0 {
 		t.Fatal("a sheet was dropped for one that may take only what is free")
 	}

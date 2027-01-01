@@ -144,6 +144,7 @@ func (d *device) Close() error {
 }
 
 type world struct {
+	mem    *memNet              // the network the gateways are on; nil is real sockets
 	meters map[*gw]*flowtap.Tap // a gateway's own meter, for startVia
 	t      *testing.T
 	tr     *goldentest.Tracker
@@ -225,6 +226,10 @@ func (w *world) gateway(seed byte, topic string) *gw {
 	}
 	g.st = &stamps{sheet: sheets[0], more: sheets[1:], per: per, key: key, n: n}
 	for _, l := range []*net.Listener{&g.ll, &g.dl} {
+		if w.mem != nil {
+			*l = w.mem.listen()
+			continue
+		}
 		if *l, err = net.Listen("tcp", "127.0.0.1:0"); err != nil {
 			w.t.Fatal(err)
 		}

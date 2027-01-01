@@ -2,12 +2,16 @@ package records
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/lightwebinc/bcommon/postage"
 	"github.com/lightwebinc/bvpc/vrec"
 
 	"github.com/lightwebinc/bgateway/internal/fwd"
@@ -351,4 +355,67 @@ func TestPeerWatch(t *testing.T) {
 	if s.Peering(x) != nil {
 		t.Fatal("a withdrawn record was taken again")
 	}
+}
+
+// A peer network's record that is refused is counted under its reason, as
+// any record is, at every poll that meets it; one that is held is compared
+// and not checked again.
+func TestPeerRecordRefusedIsCounted(t *testing.T) {
+	p := newPeered(t)
+	x := p.net.ID
+	of := func(seq uint64) *vrec.Peering {
+		return rectest.Peering(p.y.ID, x, []string{p.pa}, []string{impY}, [][33]byte{p.b.ID}, seq, p.later)
+	}
+	ctx := context.Background()
+	bent, err := vrec.Sign(ctx, p.oy.W, p.oy.Orig, of(3))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bent[len(bent)-1] ^= 1 // in the signature, the envelope's last part
+	var mu sync.Mutex
+	proof := p.a.Carry(t, of(2)) // signed by a party that is not Y's owner
+	serve := func(b []byte) { mu.Lock(); proof = b; mu.Unlock() }
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"type": "output-list", "outputs": []any{map[string]any{"beef": proof, "outputIndex": 0}}})
+	}))
+	defer srv.Close()
+	s, err := New(Config{Network: p.y.ID, OwnerProof: p.y.Proof, PeerOf: &x, Hosts: []string{srv.URL}, AllowOneHost: true, Headers: p.tr, MinValue: 1,
+		Dir: t.TempDir(), Self: p.a.ID, Every: time.Hour, Timeout: 5 * time.Second, Coalesce: -1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	checks := 0
+	s.check = func(ctx context.Context, v *postage.Verifier, proof []byte, st *vrec.State) (*vrec.Carried, error) {
+		checks++
+		return vrec.CheckCarrier(ctx, v, proof, st)
+	}
+	if err := s.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	want(t, s, "records_refused_host_"+vrec.ReasonSigner, 1)
+	s.Poll(ctx)
+	want(t, s, "records_refused_host_"+vrec.ReasonSigner, 2)
+	serve(p.oy.CarryEnvelope(t, bent))
+	s.Poll(ctx)
+	want(t, s, "records_refused_host_"+vrec.ReasonSignature, 1)
+	if s.Peering(x) != nil {
+		t.Fatal("a refused record is held")
+	}
+
+	serve(p.oy.Carry(t, of(1)))
+	s.Poll(ctx)
+	if s.Peering(x) == nil {
+		t.Fatal("the owner's own record is not held")
+	}
+	checks = 0
+	for range 3 {
+		s.Poll(ctx)
+	}
+	if checks != 0 {
+		t.Fatalf("a record that is held was checked %d times", checks)
+	}
+	want(t, s, "records_same_host", 3)
 }

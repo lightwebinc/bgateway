@@ -170,9 +170,15 @@ The checker holds at most 4,096 sheets and 128 MiB of them, each in the
 name of the publisher whose proven batch it came with or was fetched for.
 One publisher holds at most a quarter of each bound, its own oldest going
 first; past the whole bound the oldest sheet of the publisher that holds
-the most goes. A batch whose stamp was used here already, or whose key is
-not held, has the sheet it brings held only where there is room: old
-batches shown again do not push the current sheets out. A sheet that was refused is remembered for a moment, so
+the most goes. A batch whose stamp was used here already has the sheet it
+brings held only where there is room. One whose key is not held has it held
+where there is room, or in place of the same publisher's sheets from lower
+blocks, the lowest first. So the next sheet is held before its key comes.
+The sheets that publisher's batches passed on last are kept from this, up to
+half its share in number and in bytes: old batches shown again move none of
+them and none from a later block. They can move a sheet from a lower block
+that no batch has passed on yet, or one past that half; its batches then
+wait for it as for any sheet not held. A sheet that was refused is remembered for a moment, so
 copies of an object with a bad sheet do not each cost a sheet check. The
 memory is of the sheet with its Merkle path, so a false path shown first
 does not keep the true one out. In `bgw-site` the headers are asked again
@@ -270,7 +276,12 @@ bounded: the response by `-limit`, the time by `-tree-fetch-timeout`, one
 request in flight per txid, a negative cache for misses, a rate per listed
 publisher, one shared rate for every other publisher, and a global rate. At
 most 8 sheets are fetched at once, 2 of them for publishers the policy does
-not list, and the others wait their turn, listed publishers' first. A fetch
+not list and at most 6 for any one it lists. The last free slot is only for
+a listed publisher that has none, so one whose sheets do not come leaves room for the rest.
+The others wait their turn, listed publishers' first, and among these the
+publisher with the fewest under way. A fetch whose publisher's
+batches have expired counts against another one that waits for the sheet,
+and when none does it stays that publisher's until it ends. A fetch
 that fails for a reason other than a definite miss gives its slot back and
 is retried after a backoff that doubles, up to `-tree-fetch-attempts`
 (default 3). A listed publisher whose batch waits for a sheet pays for its

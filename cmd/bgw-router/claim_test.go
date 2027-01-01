@@ -11,9 +11,11 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/bsv-blockchain/go-sdk/chainhash"
@@ -427,25 +429,31 @@ func TestStrangersLeaveFetchesToTheListed(t *testing.T) {
 // TestListedPaysForASheetAStrangerNamed: a stranger that names the listed
 // publisher's sheet first does not leave the sheet to the strangers' rate.
 func TestListedPaysForASheetAStrangerNamed(t *testing.T) {
+	synctest.Test(t, testListedPaysForASheetAStrangerNamed)
+}
+
+func testListedPaysForASheetAStrangerNamed(t *testing.T) {
 	p := newPub2(t, 0x34)
 	st := p.sheet(t, 8)
-	url, _ := counted(t, st)
-	r, recv := router2(t, p, func(c *config) {
-		c.policy, c.treeFetchURL, c.parkMaxAge = anyPolicy(t, p), url, 20*time.Second
-	})
+	src := &scripted{proof: proofOf(t, st), answer: func(_ context.Context, _ int64, by [33]byte) error {
+		if by != p.id {
+			return treesource.ErrRateLimited // the strangers' rate is spent
+		}
+		return nil
+	}}
+	r := sourced(t, p, src, nil, nil)
 	ctx := context.Background()
-	for i := range 10 { // the strangers' rate is spent
-		r.Handle(ctx, invented(t, byte(0x40+i)))
-	}
 	r.Handle(ctx, newPub2(t, 0x7a).naming(t, st.Sheet.TxID()))
-	time.Sleep(20 * time.Millisecond) // its fetch is refused for the rate, and waits
-	began := time.Now()
-	r.Handle(ctx, p.delivery(t, st, 0, false, plainPkt))
-	recv(1)
-	wait2(t, r, "bgw_router_sheet_fetched_total 1")
-	if d := time.Since(began); d > 2*time.Second {
-		t.Fatalf("the listed publisher waited %v on the strangers' rate", d)
+	synctest.Wait() // its fetch is refused for the rate, and waits
+	if n := src.n.Load(); n != 1 {
+		t.Fatalf("the stranger's batch had the source asked %d times, want once", n)
 	}
+	r.Handle(ctx, p.delivery(t, st, 0, false, plainPkt))
+	synctest.Wait() // with no time passed
+	if n := r.in.fetch.fetched.Load(); n != 1 {
+		t.Fatal("the listed publisher's sheet waits on the strangers' rate")
+	}
+	wait2(t, r, "bgw_router_accepted_total 1")
 }
 
 // TestFetchedSheetTakesAnyWaitingClaim: the batch that asked for the sheet
@@ -499,9 +507,9 @@ func (s *stuck) FetchTree(ctx context.Context, txid chainhash.Hash, by [33]byte)
 	return nil, ctx.Err()
 }
 
-// sourced is a router for p, which it lists, that fetches from src and asks
-// hs about blocks (nil: its headers file).
-func sourced(t *testing.T, p *pub2, src treesource.TreeSource, hs chaintracker.ChainTracker, set func(*config)) *Router {
+// sourced is a router for p, which it lists with also, that fetches from src
+// and asks hs about blocks (nil: its headers file).
+func sourced(t *testing.T, p *pub2, src treesource.TreeSource, hs chaintracker.ChainTracker, set func(*config), also ...*pub2) *Router {
 	t.Helper()
 	c := restarted(t, p)
 	c.policy, c.parkMaxAge = anyPolicy(t, p), 20*time.Second
@@ -518,7 +526,9 @@ func sourced(t *testing.T, p *pub2, src treesource.TreeSource, hs chaintracker.C
 			t.Fatal(err)
 		}
 	}
-	if err := openIntake(r, c, hs, src, func(id [33]byte) bool { return id == p.id }, carrier.MaxObjectOpen); err != nil {
+	if err := openIntake(r, c, hs, src, func(id [33]byte) bool {
+		return id == p.id || slices.ContainsFunc(also, func(q *pub2) bool { return q.id == id })
+	}, carrier.MaxObjectOpen); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { closeIntake(r, c); _ = r.out.Close() })
@@ -548,6 +558,345 @@ func TestStrangersHoldTwoSlots(t *testing.T) {
 	if n := src.most.Load(); n != strangerSlots {
 		t.Fatalf("strangers held %d slots", n)
 	}
+}
+
+// oneSheet is a sheet source that has one sheet and holds every other
+// request until it ends.
+type oneSheet struct {
+	id            chainhash.Hash
+	proof         []byte
+	holding, most atomic.Int64
+}
+
+func (s *oneSheet) FetchTree(ctx context.Context, txid chainhash.Hash, _ [33]byte) (*transaction.Transaction, error) {
+	if txid == s.id {
+		return treesource.DecodeTreeBEEF(s.proof, txid, len(s.proof))
+	}
+	n := s.holding.Add(1)
+	defer s.holding.Add(-1)
+	for m := s.most.Load(); n > m && !s.most.CompareAndSwap(m, n); m = s.most.Load() {
+	}
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// TestOneListedLeavesSlots: one listed publisher with more sheets to fetch
+// than there are slots, from a source that answers none of them, does not
+// keep another listed publisher's sheet waiting, also when it named that
+// sheet first and the sheet waits among its own. It holds listedSlots.
+func TestOneListedLeavesSlots(t *testing.T) { synctest.Test(t, testOneListedLeavesSlots) }
+
+func testOneListedLeavesSlots(t *testing.T) {
+	if listedSlots != 6 {
+		t.Fatalf("%d slots for one publisher: see docs/configuration.md", listedSlots)
+	}
+	for _, shared := range []bool{false, true} {
+		p, q := newPub2(t, 0x3d), newPub2(t, 0x3e)
+		q.roots = p.roots // one headers file
+		st := q.sheet(t, 8)
+		src := &oneSheet{id: *st.Sheet.TxID(), proof: proofOf(t, st)}
+		var busy [][]byte
+		for range 12 {
+			busy = append(busy, p.delivery(t, p.sheet(t, 1), 0, false, plainPkt))
+		}
+		r := sourced(t, p, src, nil, func(c *config) { c.treeFetchTimeout = 20 * time.Second }, q)
+		ctx := context.Background()
+		for _, b := range busy {
+			r.Handle(ctx, b)
+		}
+		synctest.Wait()
+		if n := src.holding.Load(); n != listedSlots {
+			t.Fatalf("shared %v: one publisher alone holds %d of %d slots, want %d", shared, n, fetchSlots, listedSlots)
+		}
+		if shared {
+			r.Handle(ctx, p.naming(t, st.Sheet.TxID()))
+		}
+		r.Handle(ctx, q.delivery(t, st, 0, false, plainPkt))
+		wait2(t, r, "bgw_router_accepted_total 1", "bgw_router_sheet_fetched_total 1")
+		if n := src.most.Load(); n != listedSlots {
+			t.Fatalf("shared %v: one publisher held %d slots, want %d", shared, n, listedSlots)
+		}
+	}
+}
+
+// TestSlotsOfThoseThatWait: a publisher whose batches expired holds no slot
+// for the sheets another one still waits for, and has the spare one.
+func TestSlotsOfThoseThatWait(t *testing.T) { synctest.Test(t, testSlotsOfThoseThatWait) }
+
+func testSlotsOfThoseThatWait(t *testing.T) {
+	p, q := newPub2(t, 0x3f), newPub2(t, 0x41)
+	p.roots = q.roots
+	st := q.sheet(t, 8)
+	src := &oneSheet{id: *st.Sheet.TxID(), proof: proofOf(t, st)}
+	var first, named [][]byte
+	for range 12 {
+		s := q.sheet(t, 1)
+		first = append(first, q.delivery(t, s, 0, false, plainPkt))
+		named = append(named, p.naming(t, s.Sheet.TxID()))
+	}
+	last := q.delivery(t, st, 0, false, plainPkt)
+	r := sourced(t, p, src, nil, func(c *config) { c.parkMaxAge, c.treeFetchTimeout = 4*time.Second, 20*time.Second }, q)
+	ctx := context.Background()
+	for _, b := range first {
+		r.Handle(ctx, b)
+	}
+	time.Sleep(2 * time.Second) // on the test's clock, as every wait here
+	for _, b := range named {
+		r.Handle(ctx, b)
+	}
+	time.Sleep(2500 * time.Millisecond)
+	synctest.Wait()
+	wait2(t, r, "bgw_router_park_expired_total 12", "bgw_router_park_batches 12")
+	if n := src.holding.Load(); n >= fetchSlots {
+		t.Fatalf("%d of %d slots are held, none for the publisher whose batches expired", n, fetchSlots)
+	}
+	r.Handle(ctx, last)
+	wait2(t, r, "bgw_router_accepted_total 1", "bgw_router_park_batches 12")
+	if n := src.most.Load(); n != fetchSlots-spareSlots {
+		t.Fatalf("%d slots held by sheets that do not come, want %d", n, fetchSlots-spareSlots)
+	}
+}
+
+// TestExpiredFetchKeepsItsSlot: a fetch whose batches have all expired is
+// still its publisher's, which gets no slot more for it: one that sends a
+// batch on a new sheet each time the last has expired, to a source that
+// does not answer, leaves room for another publisher.
+func TestExpiredFetchKeepsItsSlot(t *testing.T) { synctest.Test(t, testExpiredFetchKeepsItsSlot) }
+
+func testExpiredFetchKeepsItsSlot(t *testing.T) {
+	p, q := newPub2(t, 0x47), newPub2(t, 0x48)
+	q.roots = p.roots
+	st := q.sheet(t, 8)
+	var recs [][]byte
+	for range 9 {
+		recs = append(recs, p.delivery(t, p.sheet(t, 1), 0, false, plainPkt))
+	}
+	src := &oneSheet{id: *st.Sheet.TxID(), proof: proofOf(t, st)}
+	r := sourced(t, p, src, nil, func(c *config) { c.parkMaxAge, c.treeFetchTimeout = 2*time.Second, 20*time.Second }, q)
+	ctx := context.Background()
+	for _, b := range recs {
+		r.Handle(ctx, b)
+		time.Sleep(2100 * time.Millisecond)
+	}
+	if n := src.holding.Load(); n != listedSlots {
+		t.Fatalf("one publisher holds %d of %d slots, want %d", n, fetchSlots, listedSlots)
+	}
+	r.Handle(ctx, q.delivery(t, st, 0, false, plainPkt))
+	synctest.Wait()
+	if n := r.in.fetch.fetched.Load(); n != 1 {
+		t.Fatal("the other publisher's sheet was not fetched")
+	}
+	// Once those fetches have ended the slots are free again, all of them.
+	time.Sleep(21 * time.Second)
+	r.in.fetch.mu.Lock()
+	taken, running := r.in.fetch.taken, len(r.in.fetch.running)
+	r.in.fetch.mu.Unlock()
+	if taken != [2]int{} || running != 0 {
+		t.Fatalf("slots still held: %v, %d running", taken, running)
+	}
+}
+
+// TestFetchIsOfWhoStillWaits: fetches of a publisher whose batches expired
+// count against the one that still waits for the sheets, which gets no more
+// beside them.
+func TestFetchIsOfWhoStillWaits(t *testing.T) { synctest.Test(t, testFetchIsOfWhoStillWaits) }
+
+func testFetchIsOfWhoStillWaits(t *testing.T) {
+	p, q := newPub2(t, 0x49), newPub2(t, 0x4a)
+	p.roots = q.roots
+	var first, named, more [][]byte
+	for range listedSlots {
+		s := q.sheet(t, 1)
+		first, named = append(first, q.delivery(t, s, 0, false, plainPkt)), append(named, p.naming(t, s.Sheet.TxID()))
+	}
+	for range 2 {
+		more = append(more, p.delivery(t, p.sheet(t, 1), 0, false, plainPkt))
+	}
+	src := &oneSheet{}
+	r := sourced(t, p, src, nil, func(c *config) { c.parkMaxAge, c.treeFetchTimeout = 4*time.Second, 20*time.Second }, q)
+	ctx := context.Background()
+	for _, b := range first {
+		r.Handle(ctx, b)
+	}
+	time.Sleep(2 * time.Second)
+	for _, b := range named {
+		r.Handle(ctx, b)
+	}
+	time.Sleep(2500 * time.Millisecond) // q's have expired
+	for _, b := range more {
+		r.Handle(ctx, b)
+	}
+	synctest.Wait()
+	if n := src.holding.Load(); n != listedSlots {
+		t.Fatalf("%d fetches run, all for one publisher, want %d", n, listedSlots)
+	}
+}
+
+// TestSheetOnlyStrangersWaitFor: a sheet queued for a listed publisher whose
+// batch expired goes to the strangers' queue when one of them waits for it,
+// and the strangers leave the spare slot free.
+func TestSheetOnlyStrangersWaitFor(t *testing.T) { synctest.Test(t, testSheetOnlyStrangersWaitFor) }
+
+func testSheetOnlyStrangersWaitFor(t *testing.T) {
+	p := newPub2(t, 0x4b)
+	var recs [][]byte
+	var last fabric.Stamp
+	for range listedSlots + 1 {
+		last = p.sheet(t, 1)
+		recs = append(recs, p.delivery(t, last, 0, false, plainPkt))
+	}
+	named := newPub2(t, 0x7b).naming(t, last.Sheet.TxID())
+	next := p.delivery(t, p.sheet(t, 1), 0, false, plainPkt)
+	src := &oneSheet{}
+	r := sourced(t, p, src, nil, func(c *config) { c.parkMaxAge, c.treeFetchTimeout = 4*time.Second, 20*time.Second })
+	ctx := context.Background()
+	for _, b := range recs {
+		r.Handle(ctx, b)
+	}
+	time.Sleep(2 * time.Second)
+	r.Handle(ctx, named)
+	time.Sleep(2500 * time.Millisecond) // p's have expired
+	r.Handle(ctx, next)                 // has the queue looked at
+	synctest.Wait()
+	r.in.fetch.mu.Lock()
+	taken := r.in.fetch.taken
+	r.in.fetch.mu.Unlock()
+	if taken != [2]int{listedSlots, 1} {
+		t.Fatalf("slots held: %v, want %d and the stranger's 1", taken, listedSlots)
+	}
+	r.Handle(ctx, invented(t, 0x7c))
+	synctest.Wait()
+	if n := src.holding.Load(); n != fetchSlots-spareSlots {
+		t.Fatalf("%d slots held, want %d: strangers took the spare one", n, fetchSlots-spareSlots)
+	}
+}
+
+// slowSheets is a source that has its sheets and takes a while for each.
+type slowSheets struct {
+	proofs map[chainhash.Hash][]byte
+	takes  time.Duration
+}
+
+func (s *slowSheets) FetchTree(_ context.Context, txid chainhash.Hash, _ [33]byte) (*transaction.Transaction, error) {
+	time.Sleep(s.takes)
+	return treesource.DecodeTreeBEEF(s.proofs[txid], txid, len(s.proofs[txid]))
+}
+
+// TestLoneListedPublisher: while no other listed publisher waits, 16 sheets
+// from a source that takes 600 ms for each come within the 2 s a batch
+// parks.
+func TestLoneListedPublisher(t *testing.T) { synctest.Test(t, testLoneListedPublisher) }
+
+func testLoneListedPublisher(t *testing.T) {
+	p := newPub2(t, 0x46)
+	src := &slowSheets{proofs: map[chainhash.Hash][]byte{}, takes: 600 * time.Millisecond}
+	var recs [][]byte
+	for range 16 {
+		st := p.sheet(t, 1)
+		src.proofs[*st.Sheet.TxID()] = proofOf(t, st)
+		recs = append(recs, p.delivery(t, st, 0, false, plainPkt))
+	}
+	r := sourced(t, p, src, nil, func(c *config) { c.parkMaxAge = 2 * time.Second })
+	for _, b := range recs {
+		r.Handle(context.Background(), b)
+	}
+	time.Sleep(3 * time.Second)
+	wait2(t, r, "bgw_router_accepted_total 16", "bgw_router_park_expired_total 0")
+}
+
+// gated is a sheet source that has no sheet: it notes who pays for each
+// request, and answers a publisher's when told to.
+type gated struct {
+	mu    sync.Mutex
+	order [][33]byte
+	gate  map[[33]byte]chan struct{}
+}
+
+func (g *gated) FetchTree(ctx context.Context, _ chainhash.Hash, by [33]byte) (*transaction.Transaction, error) {
+	g.mu.Lock()
+	g.order = append(g.order, by)
+	g.mu.Unlock()
+	select {
+	case <-g.gate[by]:
+		return nil, treesource.ErrTreeNotFound
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (g *gated) began() [][33]byte { g.mu.Lock(); defer g.mu.Unlock(); return slices.Clone(g.order) }
+
+// TestFewestSlotsFirst: a slot that comes free goes to the listed publisher
+// that holds the fewest, though the other's sheets have waited longer.
+func TestFewestSlotsFirst(t *testing.T) { synctest.Test(t, testFewestSlotsFirst) }
+
+func testFewestSlotsFirst(t *testing.T) {
+	p, q := newPub2(t, 0x42), newPub2(t, 0x43)
+	q.roots = p.roots
+	src := &gated{gate: map[[33]byte]chan struct{}{p.id: make(chan struct{}), q.id: make(chan struct{})}}
+	r := sourced(t, p, src, nil, func(c *config) { c.treeFetchTimeout = 20 * time.Second }, q)
+	ctx := context.Background()
+	for range 12 {
+		r.Handle(ctx, p.delivery(t, p.sheet(t, 1), 0, false, plainPkt))
+	}
+	waitFor(t, "p's fetches", func() bool { return len(src.began()) == listedSlots })
+	for range 3 {
+		r.Handle(ctx, q.delivery(t, q.sheet(t, 1), 0, false, plainPkt))
+	}
+	for n := listedSlots + 1; ; n++ {
+		waitFor(t, "the next fetch", func() bool { return len(src.began()) == n })
+		if by := src.began()[n-1]; by != q.id {
+			t.Fatalf("fetch %d was p's, with q's waiting", n)
+		}
+		if n == listedSlots+3 {
+			break
+		}
+		src.gate[p.id] <- struct{}{}
+	}
+}
+
+// TestSlotsAreGivenBack: every sheet of a publisher with more of them than
+// slots has all its attempts, though each fails.
+func TestSlotsAreGivenBack(t *testing.T) { synctest.Test(t, testSlotsAreGivenBack) }
+
+func testSlotsAreGivenBack(t *testing.T) {
+	p := newPub2(t, 0x44)
+	src := &scripted{answer: func(context.Context, int64, [33]byte) error { return errors.New("down") }}
+	r := sourced(t, p, src, nil, func(c *config) { c.treeFetchAttempts, c.parkMaxAge = 2, 8*time.Second })
+	for range 12 {
+		r.Handle(context.Background(), p.delivery(t, p.sheet(t, 1), 0, false, plainPkt))
+	}
+	wait2(t, r, "bgw_router_sheet_fetches_total 24")
+}
+
+// TestDeadJobsBehindALiveOne: a sheet no batch waits for any more takes no
+// place among those asked for, also when one that is waited for is ahead of
+// it in the queue.
+func TestDeadJobsBehindALiveOne(t *testing.T) { synctest.Test(t, testDeadJobsBehindALiveOne) }
+
+func testDeadJobsBehindALiveOne(t *testing.T) {
+	p := newPub2(t, 0x45)
+	src := &oneSheet{}
+	const most = listedSlots + 4
+	r := sourced(t, p, src, nil, func(c *config) {
+		c.parkMax, c.parkMaxAge, c.treeFetchTimeout = most, 3*time.Second, 20*time.Second
+	})
+	var sheets []fabric.Stamp
+	for range most + 1 {
+		sheets = append(sheets, p.sheet(t, 2))
+	}
+	ctx := context.Background()
+	for _, st := range sheets[:most] {
+		r.Handle(ctx, p.delivery(t, st, 0, false, plainPkt))
+	}
+	waitFor(t, "p's fetches", func() bool { return src.holding.Load() == listedSlots })
+	time.Sleep(1500 * time.Millisecond)
+	// A batch more, on the second in the queue: it takes the room of the
+	// oldest, whose slot then goes to the first.
+	r.Handle(ctx, p.delivery(t, sheets[listedSlots+1], 1, false, plainPkt))
+	wait2(t, r, "bgw_router_park_batches 1")
+	r.Handle(ctx, p.delivery(t, sheets[most], 0, false, plainPkt))
+	wait2(t, r, "bgw_router_park_batches 2", "bgw_router_sheet_fetch_busy_total 0")
 }
 
 // scripted is a sheet source that answers its nth request, counted from 1,

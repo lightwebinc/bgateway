@@ -3,6 +3,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -12,6 +15,7 @@ import (
 	"github.com/lightwebinc/bvpc/vrec"
 	"github.com/lightwebinc/shard-common/objfmt"
 
+	"github.com/lightwebinc/bgateway/internal/records"
 	"github.com/lightwebinc/bgateway/internal/records/rectest"
 	"github.com/lightwebinc/bgateway/internal/site"
 )
@@ -131,7 +135,13 @@ func TestPeeringGateways(t *testing.T) {
 	file := func(name string, blocks ...m) string {
 		return x.write(name+".json", m{"headers": headers, "max_age": 0, "networks": blocks})
 	}
-	cfgM := file("m", block("mx", tx, proofX, homeM, lm, "2001:db8:a::2", 1001, urls(hx), m{"topic": ty, "topic_proof": proofY, "hosts": urls(hy)}))
+	// One of the hosts m asks for Y's record answers what is no record.
+	junk := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"type":"output-list","outputs":[{"beef":[1,2,3],"outputIndex":0}]}`)
+	}))
+	defer junk.Close()
+	cfgM := file("m", block("mx", tx, proofX, homeM, lm, "2001:db8:a::2", 1001, urls(hx), m{"topic": ty, "topic_proof": proofY, "hosts": append(urls(hy), junk.URL)}))
 	cfgN := file("n", block("ny", ty, proofY, homeN, ln, "2001:db8:c::2", 1002, urls(hy), m{"topic": tx, "topic_proof": proofX, "hosts": urls(hx)}))
 	cfgB := file("b", block("bx", tx, proofX, homeBX, lbx, "2001:db8:b0::2", 1003, urls(hx)),
 		block("by", ty, proofY, homeBY, lby, "2001:db8:b1::2", 1004, urls(hy)))
@@ -158,7 +168,8 @@ func TestPeeringGateways(t *testing.T) {
 	}}
 	go func() { b.done <- run(ctx, []string{"-config", cfgB}, &b.out, &b.errs, e) }()
 	t.Cleanup(func() { b.stop() })
-	gm, gn := start(t, cfgM), start(t, cfgN)
+	_, mport, _ := strings.Cut(freePort(t), ":")
+	gm, gn := start(t, cfgM, "-metrics", mport), start(t, cfgN)
 
 	if !hops(gm, gn, "2001:db8:a::10", "2001:db8:c::10", 30*time.Second) {
 		t.Fatalf("no packet crossed from X to Y\nm: %s\nb: %s\nn: %s", gm.errs.String(), b.errs.String(), gn.errs.String())
@@ -205,5 +216,47 @@ func TestPeeringGateways(t *testing.T) {
 	until(t, "X's member to lose the route", 30*time.Second, func() bool { return noPeering(gm, "mx") > mBefore })
 	if hops(gm, gn, "2001:db8:a::11", "2001:db8:c::10", 200*time.Millisecond) {
 		t.Fatal("a packet crosses with the route gone")
+	}
+
+	// What came of the peer's records is in both forms of the counters.
+	resp, err := http.Get("http://127.0.0.1:" + mport + "/metrics")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if s := string(text); !strings.Contains(s, `bgw_site_peer_records_skipped_total{network="mx"} `) || strings.Contains(s, `bgw_site_peer_records_skipped_total{network="mx"} 0`+"\n") ||
+		!strings.Contains(s, `bgw_site_peer_records_refused_host_wrong_signer_total{network="mx"} `) {
+		t.Fatalf("the metrics lack what came of the peer's records:\n%s", s)
+	}
+	gm.stop()
+	line := gm.counters(t)
+	if n, _ := line["peer_records_skipped"].(float64); n == 0 || line["peer_records_refused_host_wrong_signer"] == nil {
+		t.Fatalf("the counters lack what came of the peer's records: %v", line)
+	}
+}
+
+// TestPeerRecordsCounted: what is refused of a peer network's records is in
+// the network's own counters, named apart from its own records'.
+func TestPeerRecordsCounted(t *testing.T) {
+	owner, other, self := rectest.NewParty(t, 0x71, 100), rectest.NewParty(t, 0x72, 101), rectest.NewParty(t, 0x73, 102)
+	x, y := rectest.NewNet(t, self, 0, 103), rectest.NewNet(t, owner, 1, 104)
+	tr := rectest.Tracker(owner, other, self, x, y)
+	w, err := records.New(records.Config{Network: y.ID, OwnerProof: y.Proof, PeerOf: &x.ID, Hosts: []string{"http://[::1]:1"}, AllowOneHost: true,
+		Headers: tr, MinValue: 1, Dir: t.TempDir(), Self: self.ID, Every: time.Hour, Timeout: time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	w.Take(context.Background(), other.Carry(t, rectest.Peering(y.ID, x.ID, []string{"2001:db8:a::/48"}, []string{"2001:db8:c::/48"},
+		[][33]byte{self.ID}, 1, time.Now().Add(time.Hour)))) // not by y's owner
+	got := (&running{ready: &ready{watch: []*records.Source{w, w}}}).peerRecords()
+	if got["peer_records_refused_topic_"+vrec.ReasonSigner] != 2 || got["peer_records_host_errors"] == 0 {
+		t.Fatalf("the peer's refusals: %v", got)
+	}
+	if got := (&running{ready: &ready{}}).peerRecords(); len(got) != 0 {
+		t.Fatalf("a network with no peers counts %v", got)
 	}
 }
