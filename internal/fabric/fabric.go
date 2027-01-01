@@ -34,6 +34,7 @@ import (
 	"github.com/bsv-blockchain/go-sdk/transaction"
 	"github.com/bsv-blockchain/go-sdk/wallet"
 	bcarrier "github.com/lightwebinc/bcommon/carrier"
+	"github.com/lightwebinc/bcommon/guard"
 	"github.com/lightwebinc/bcommon/postage"
 	"github.com/lightwebinc/bcommon/verify"
 
@@ -359,7 +360,7 @@ func (c *Checker) AddSheet(ctx context.Context, proof []byte, claims ...*Claim) 
 		}
 		owner = claims[i]
 	}
-	c.hold(s, owner, len(proof), false)
+	c.hold(s, owner, len(proof), anyRoom)
 	return s.ID(), nil
 }
 
@@ -379,12 +380,13 @@ func (c *Checker) checkSheet(ctx context.Context, proof []byte) (*postage.Sheet,
 	return s, OK, ""
 }
 
-func (c *Checker) hold(s *postage.Sheet, by *Claim, size int, onlyRoom bool) {
-	added, evicted := c.sheets.hold(s, by, int64(size), onlyRoom)
+func (c *Checker) hold(s *postage.Sheet, by *Claim, size int, m makeRoom) bool {
+	ok, added, evicted := c.sheets.hold(s, by, int64(size), m)
 	if added {
 		c.Counters.Sheets.Add(1)
 	}
 	c.Counters.Evicted.Add(uint64(evicted)) //nolint:gosec // a count
+	return ok
 }
 
 // refused reports whether a sheet proof was refused a moment ago.
@@ -418,10 +420,13 @@ func (c *Checker) remember(proof [32]byte, lag bool) {
 // in that publisher's name.
 //
 // Anyone can show a publisher's old carriers again. One whose stamp was used
-// here already, or whose stamp is never judged (noKey), therefore moves no
-// other sheet out: its sheet is held only where there is room. Where there is
-// none, the record of stamps used refuses the first kind without a look at
-// the sheet.
+// here already moves no other sheet out: its sheet is held only where there
+// is room, and where there is none the record of stamps used refuses it
+// without a look at the sheet. One whose stamp is never judged (noKey) takes
+// the place only of sheets of the same publisher from lower blocks
+// (newerRoom): a publisher at its share has its next sheet held before its
+// key comes, and an old carrier shown again brings no later sheet than it
+// did.
 func (c *Checker) takeSheet(ctx context.Context, o *postage.Object, noKey bool) (*postage.Sheet, Reason, string) {
 	proof, err := o.SheetProof()
 	if err != nil {
@@ -436,8 +441,20 @@ func (c *Checker) takeSheet(ctx context.Context, o *postage.Object, noKey bool) 
 	if cl == nil {
 		return nil, r, why
 	}
-	onlyRoom := used || noKey
-	if onlyRoom && !c.sheets.room(o.Sheet, cl.Publisher, int64(len(proof))) {
+	m := anyRoom
+	var height uint32
+	switch {
+	case used:
+		m = onlyRoom
+	case noKey:
+		m = newerRoom
+		if !c.sheets.room(o.Sheet, cl.Publisher, int64(len(proof)), 0, onlyRoom) {
+			// The block the sheet says it is in, not proven yet: enough
+			// to turn old copies away before a check of the sheet.
+			height = claimedHeight(proof)
+		}
+	}
+	if m != anyRoom && !c.sheets.room(o.Sheet, cl.Publisher, int64(len(proof)), height, m) {
 		switch {
 		case !used:
 			return nil, NoKey, "no room for its sheet"
@@ -456,8 +473,20 @@ func (c *Checker) takeSheet(ctx context.Context, o *postage.Object, noKey bool) 
 	if !cl.on(s) {
 		return nil, BadSheet, "the sheet that came does not have the stamp the carrier is signed for"
 	}
-	c.hold(s, cl, len(proof), onlyRoom)
+	if !c.hold(s, cl, len(proof), m) && m == newerRoom {
+		return nil, NoKey, "no room for its sheet"
+	}
 	return s, OK, ""
+}
+
+// claimedHeight is the height a sheet's proof says its block is at, and 0
+// when it says none.
+func claimedHeight(proof []byte) uint32 {
+	_, tx, _, err := guard.ParseBEEF(proof, len(proof))
+	if err != nil || tx == nil || tx.MerklePath == nil {
+		return 0
+	}
+	return tx.MerklePath.BlockHeight
 }
 
 // missed judges an object whose sheet is neither held nor with it: what the

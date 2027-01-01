@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -499,9 +500,9 @@ func (s *stuck) FetchTree(ctx context.Context, txid chainhash.Hash, by [33]byte)
 	return nil, ctx.Err()
 }
 
-// sourced is a router for p, which it lists, that fetches from src and asks
-// hs about blocks (nil: its headers file).
-func sourced(t *testing.T, p *pub2, src treesource.TreeSource, hs chaintracker.ChainTracker, set func(*config)) *Router {
+// sourced is a router for p, which it lists with also, that fetches from src
+// and asks hs about blocks (nil: its headers file).
+func sourced(t *testing.T, p *pub2, src treesource.TreeSource, hs chaintracker.ChainTracker, set func(*config), also ...*pub2) *Router {
 	t.Helper()
 	c := restarted(t, p)
 	c.policy, c.parkMaxAge = anyPolicy(t, p), 20*time.Second
@@ -518,7 +519,9 @@ func sourced(t *testing.T, p *pub2, src treesource.TreeSource, hs chaintracker.C
 			t.Fatal(err)
 		}
 	}
-	if err := openIntake(r, c, hs, src, func(id [33]byte) bool { return id == p.id }, carrier.MaxObjectOpen); err != nil {
+	if err := openIntake(r, c, hs, src, func(id [33]byte) bool {
+		return id == p.id || slices.ContainsFunc(also, func(q *pub2) bool { return q.id == id })
+	}, carrier.MaxObjectOpen); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { closeIntake(r, c); _ = r.out.Close() })
@@ -547,6 +550,57 @@ func TestStrangersHoldTwoSlots(t *testing.T) {
 	waitFor(t, "the next sheets in turn", func() bool { return r.in.fetch.fetches.Load() > 7 })
 	if n := src.most.Load(); n != strangerSlots {
 		t.Fatalf("strangers held %d slots", n)
+	}
+}
+
+// oneSheet is a sheet source that has one sheet and holds every other
+// request until it ends.
+type oneSheet struct {
+	id            chainhash.Hash
+	proof         []byte
+	holding, most atomic.Int64
+}
+
+func (s *oneSheet) FetchTree(ctx context.Context, txid chainhash.Hash, _ [33]byte) (*transaction.Transaction, error) {
+	if txid == s.id {
+		return treesource.DecodeTreeBEEF(s.proof, txid, len(s.proof))
+	}
+	n := s.holding.Add(1)
+	defer s.holding.Add(-1)
+	for m := s.most.Load(); n > m && !s.most.CompareAndSwap(m, n); m = s.most.Load() {
+	}
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// TestOneListedLeavesSlots: one listed publisher with more sheets to fetch
+// than there are slots, from a source that answers none of them, does not
+// keep another listed publisher's sheet waiting, also when it named that
+// sheet first and the sheet waits among its own.
+func TestOneListedLeavesSlots(t *testing.T) {
+	for _, shared := range []bool{false, true} {
+		p, q := newPub2(t, 0x3d), newPub2(t, 0x3e)
+		q.roots = p.roots // one headers file
+		st := q.sheet(t, 8)
+		src := &oneSheet{id: *st.Sheet.TxID(), proof: proofOf(t, st)}
+		var busy [][]byte
+		for range 12 {
+			busy = append(busy, p.delivery(t, p.sheet(t, 1), 0, false, plainPkt))
+		}
+		r := sourced(t, p, src, nil, func(c *config) { c.treeFetchTimeout = 20 * time.Second }, q)
+		ctx := context.Background()
+		for _, b := range busy {
+			r.Handle(ctx, b)
+		}
+		waitFor(t, "p's fetches", func() bool { return src.holding.Load() >= listedSlots })
+		if shared {
+			r.Handle(ctx, p.naming(t, st.Sheet.TxID()))
+		}
+		r.Handle(ctx, q.delivery(t, st, 0, false, plainPkt))
+		wait2(t, r, "bgw_router_accepted_total 1", "bgw_router_sheet_fetched_total 1")
+		if n := src.most.Load(); n != listedSlots {
+			t.Fatalf("shared %v: one publisher held %d slots, want %d", shared, n, listedSlots)
+		}
 	}
 }
 

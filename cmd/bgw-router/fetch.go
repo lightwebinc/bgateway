@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -20,6 +21,10 @@ const (
 	// may hold together: under a policy that admits any publisher a key
 	// costs nothing.
 	strangerSlots = 2
+	// listedSlots is how many of them one publisher the policy lists may
+	// hold, so that one whose source does not answer leaves room for the
+	// others.
+	listedSlots = 4
 	// minSheetBackoff is the wait before a sheet fetch's first retry; it
 	// doubles.
 	minSheetBackoff = 10 * time.Millisecond
@@ -40,6 +45,8 @@ type fetchJob struct {
 	state jobState
 	// listed is set once a publisher the policy lists waits for the sheet.
 	listed bool
+	// by are the listed publishers that waited for it, each once.
+	by [][33]byte
 	// asked is set when a batch parked for the sheet after this turn last
 	// read which wait for it.
 	asked bool
@@ -58,16 +65,25 @@ func (j *fetchJob) class() int {
 	return 1
 }
 
+// wants notes a listed publisher that waits for the job's sheet.
+func (j *fetchJob) wants(pub [33]byte) {
+	if !slices.Contains(j.by, pub) {
+		j.by = append(j.by, pub)
+	}
+}
+
 // fetcher asks the source for the sheets that batches wait for: one job a
 // sheet, fetchSlots at once, strangerSlots of them for sheets no listed
-// publisher waits for. A job waits its turn when every slot it may take is
-// held, and gives its slot back while it waits to be tried again.
+// publisher waits for and listedSlots for any one that is listed. A job
+// waits its turn when every slot it may take is held, and gives its slot
+// back while it waits to be tried again.
 type fetcher struct {
 	mu     sync.Mutex
 	jobs   map[chainhash.Hash]*fetchJob
-	queue  [2][]*fetchJob // listed first; a job that moved leaves its old place behind
-	open   [2]int         // jobs of each class
-	taken  [2]int         // slots held by each class
+	queue  [2][]*fetchJob   // listed first; a job that moved leaves its old place behind
+	open   [2]int           // jobs of each class
+	taken  [2]int           // slots held by each class
+	slots  map[[33]byte]int // slots each listed publisher holds
 	closed bool
 
 	fetches, fetched, errors, busy, refused atomic.Uint64
@@ -90,7 +106,13 @@ func (in *intake) ask(sheet chainhash.Hash, by *fabric.Claim) {
 	switch {
 	case j == nil:
 		j = &fetchJob{sheet: sheet, listed: listed}
+		if listed {
+			j.wants(by.Publisher)
+		}
 		in.trimLocked(j.class())
+		if f.open[j.class()] >= in.park.Options().MaxEntries {
+			in.sweepLocked(j.class())
+		}
 		if f.open[j.class()] >= in.park.Options().MaxEntries {
 			f.busy.Add(1)
 			return
@@ -99,6 +121,7 @@ func (in *intake) ask(sheet chainhash.Hash, by *fabric.Claim) {
 		f.open[j.class()]++
 	case listed && !j.listed:
 		j.asked = true
+		j.wants(by.Publisher)
 		f.open[j.class()]--
 		j.listed, j.tries, j.backoff = true, 0, 0
 		f.open[j.class()]++
@@ -110,6 +133,12 @@ func (in *intake) ask(sheet chainhash.Hash, by *fabric.Claim) {
 		}
 	default:
 		j.asked = true
+		if listed {
+			j.wants(by.Publisher)
+			if j.state == jobQueued {
+				in.dispatchLocked() // a slot may be free for this publisher
+			}
+		}
 		return
 	}
 	in.queueLocked(j)
@@ -125,15 +154,67 @@ func (in *intake) queueLocked(j *fetchJob) {
 // more, and the places of jobs that moved.
 func (in *intake) trimLocked(class int) {
 	f := &in.fetch
-	for q := f.queue[class]; len(q) > 0; q = f.queue[class] {
-		if j := q[0]; j.class() == class && j.state == jobQueued && f.jobs[j.sheet] == j {
-			if in.park.Waiting(j.sheet) {
-				return
-			}
-			in.endLocked(j)
-		}
+	for q := f.queue[class]; len(q) > 0 && !in.waitsLocked(q[0], class); q = f.queue[class] {
 		q[0] = nil
 		f.queue[class] = q[1:]
+	}
+}
+
+// sweepLocked is trimLocked of a whole queue: behind a job that waits for
+// its publisher's turn there may be many no batch waits for.
+func (in *intake) sweepLocked(class int) {
+	f := &in.fetch
+	f.queue[class] = slices.DeleteFunc(f.queue[class], func(j *fetchJob) bool { return !in.waitsLocked(j, class) })
+}
+
+// waitsLocked reports whether a place in a queue is a job's that waits
+// there, and ends a job no batch waits for.
+func (in *intake) waitsLocked(j *fetchJob, class int) bool {
+	if j.class() != class || j.state != jobQueued || in.fetch.jobs[j.sheet] != j {
+		return false
+	}
+	if !in.park.Waiting(j.sheet) {
+		in.endLocked(j)
+		return false
+	}
+	return true
+}
+
+// nextLocked takes the next job out of a queue, and the publisher whose slot
+// it is to use: the first in the queue, but among listed publishers' jobs
+// that of the publisher with the fewest slots, and none of one that holds
+// listedSlots. A sheet several of them wait for uses the slot of the one
+// with the fewest. nil is no job that may run now.
+func (in *intake) nextLocked(class int) (*fetchJob, [33]byte) {
+	f := &in.fetch
+	for {
+		in.trimLocked(class)
+		q := f.queue[class]
+		at, least := -1, listedSlots
+		var payer [33]byte
+		if class == 1 && len(q) > 0 {
+			at = 0
+		}
+		for i := 0; class == 0 && i < len(q) && least > 0; i++ {
+			for _, pub := range q[i].by {
+				if n := f.slots[pub]; n < least {
+					at, least, payer = i, n, pub
+				}
+			}
+		}
+		if at < 0 {
+			return nil, payer
+		}
+		j := q[at]
+		if at == 0 {
+			q[0] = nil
+			f.queue[class] = q[1:]
+		} else {
+			f.queue[class] = slices.Delete(q, at, at+1)
+		}
+		if in.waitsLocked(j, class) {
+			return j, payer
+		}
 	}
 }
 
@@ -143,22 +224,22 @@ func (in *intake) endLocked(j *fetchJob) {
 }
 
 // dispatchLocked gives the free slots to the jobs that wait, the listed
-// publishers' first.
+// publishers' first and among these in turn (nextLocked).
 func (in *intake) dispatchLocked() {
 	f := &in.fetch
 	for class := range f.queue {
 		for !f.closed && f.taken[0]+f.taken[1] < fetchSlots && (class == 0 || f.taken[1] < strangerSlots) {
-			in.trimLocked(class)
-			if len(f.queue[class]) == 0 {
+			j, payer := in.nextLocked(class)
+			if j == nil {
 				break
 			}
-			j := f.queue[class][0]
-			f.queue[class][0] = nil
-			f.queue[class] = f.queue[class][1:]
 			j.state = jobRunning
 			f.taken[class]++
+			if class == 0 {
+				f.slots[payer]++
+			}
 			in.wg.Add(1)
-			go in.runFetch(j, class, j.turns)
+			go in.runFetch(j, class, j.turns, payer)
 		}
 	}
 }
@@ -173,8 +254,8 @@ const (
 	fetchRefused                     // a sheet came, and was not held for any batch that waits
 )
 
-// runFetch is one turn of j, in a slot of class.
-func (in *intake) runFetch(j *fetchJob, class, turn int) {
+// runFetch is one turn of j, in a slot of class, payer's when it is listed.
+func (in *intake) runFetch(j *fetchJob, class, turn int, payer [33]byte) {
 	defer in.wg.Done()
 	out := fetchDone // a panic ends the job; its batches expire
 	defer func() {
@@ -183,6 +264,11 @@ func (in *intake) runFetch(j *fetchJob, class, turn int) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		f.taken[class]--
+		if class == 0 {
+			if f.slots[payer]--; f.slots[payer] == 0 {
+				delete(f.slots, payer)
+			}
+		}
 		j.turns++
 		base := max(minSheetBackoff, in.park.Options().MaxAge/8)
 		wait := base

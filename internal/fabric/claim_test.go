@@ -390,6 +390,87 @@ func TestReplaysMoveNoSheet(t *testing.T) {
 	}
 }
 
+// TestNoKeySheetTakesAnOlderOnesPlace: a publisher at its share brings a
+// batch no key is held for with its next sheet. The sheet is held, and the
+// publisher's sheet from the lowest block goes; no other publisher's does,
+// and the old batch shown again does not bring its sheet back.
+func TestNoKeySheetTakesAnOlderOnesPlace(t *testing.T) {
+	ctx := context.Background()
+	tr := &goldentest.Tracker{Roots: map[uint32]string{}, Tip: 1000}
+	p, q := newPub(t, tr, 0x61), newPub(t, tr, 0x62)
+	var count atomic.Uint64
+	s, err := seal.NewTopicSender(p.id, net1, &count)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := newChecker(t, tr, func(cfg *Config) {
+		cfg.MaxSheets = 8 // two for one publisher
+		cfg.Key = func([33]byte, [record.KeyRefSuite2]byte) Opener { return nil }
+	})
+	other := q.sheet(t, 2) // from the lowest block of all
+	if _, r := c.Check(ctx, q.mint(t, other, net1, packets(1, 60), true), net1); r != nil {
+		t.Fatal(r)
+	}
+	var ids []chainhash.Hash
+	var objs [][]byte
+	sealed := func() {
+		t.Helper()
+		st := p.sheet(t, 2)
+		ids, objs = append(ids, *st.Sheet.TxID()), append(objs, sealedObj(t, p, s, st, net1, packets(1, 60), true))
+		if _, r := c.Check(ctx, objs[len(objs)-1], net1); r == nil || r.Reason != NoKey {
+			t.Fatalf("a batch no key is held for: %v", r)
+		}
+	}
+	for range 3 {
+		sealed()
+	}
+	if !c.Holds(ids[2]) || !c.Holds(ids[1]) || c.Holds(ids[0]) || !c.Holds(*other.Sheet.TxID()) || c.Counters.Evicted.Load() != 1 {
+		t.Fatalf("held %v %v %v, the other publisher's %v, %d evicted", c.Holds(ids[0]), c.Holds(ids[1]), c.Holds(ids[2]),
+			c.Holds(*other.Sheet.TxID()), c.Counters.Evicted.Load())
+	}
+	checked := c.Counters.Evicted.Load()
+	if _, r := c.Check(ctx, objs[0], net1); r == nil || r.Reason != NoKey || c.Holds(ids[0]) || c.Counters.Evicted.Load() != checked {
+		t.Fatalf("an old batch shown again moved a later sheet: %v", r)
+	}
+}
+
+// TestNewerRoomInBytes: as many of the publisher's sheets from lower blocks
+// go as the bytes need, and none when all of them would not be enough.
+func TestNewerRoomInBytes(t *testing.T) {
+	tr := &goldentest.Tracker{Roots: map[uint32]string{}, Tip: 1000}
+	p, q := newPub(t, tr, 0x61), newPub(t, tr, 0x62)
+	c := newChecker(t, tr, func(cfg *Config) { cfg.MaxSheetBytes = 4000 }) // 1000 for one publisher
+	sheet := func() *postage.Sheet {
+		t.Helper()
+		b, err := p.sheet(t, 2).Sheet.AtomicBEEF(false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s, _, why := c.checkSheet(context.Background(), b)
+		if s == nil {
+			t.Fatal(why)
+		}
+		return s
+	}
+	low, mid, next, high := sheet(), sheet(), sheet(), sheet()
+	by := &Claim{Publisher: p.id}
+	for _, s := range []*postage.Sheet{high, mid, low} { // held in another order than mined
+		c.hold(s, by, 300, anyRoom)
+	}
+	if c.hold(next, by, 900, newerRoom) || c.Counters.Evicted.Load() != 0 {
+		t.Fatal("a sheet went for one that does not fit all the same")
+	}
+	if !c.hold(next, by, 500, newerRoom) || c.Holds(low.ID()) || c.Holds(mid.ID()) || !c.Holds(high.ID()) || c.Counters.Evicted.Load() != 2 {
+		t.Fatalf("held: low %v, mid %v, high %v, %d evicted", c.Holds(low.ID()), c.Holds(mid.ID()), c.Holds(high.ID()), c.Counters.Evicted.Load())
+	}
+	// The bound of all publishers together: another's sheets never go.
+	c.hold(low, &Claim{Publisher: q.id}, 3200, anyRoom)
+	evicted := c.Counters.Evicted.Load()
+	if c.hold(mid, &Claim{Publisher: [33]byte{9}}, 300, newerRoom) || c.Counters.Evicted.Load() != evicted {
+		t.Fatal("another publisher's sheet went")
+	}
+}
+
 // TestOnlyRoomIsJudgedAsItIsHeld: room that was there when it was looked for
 // may be gone when the sheet is held; then nothing is dropped for it.
 func TestOnlyRoomIsJudgedAsItIsHeld(t *testing.T) {
@@ -407,8 +488,8 @@ func TestOnlyRoomIsJudgedAsItIsHeld(t *testing.T) {
 		}
 	}
 	by := &Claim{Publisher: p.id}
-	c.hold(held[0], by, 100, false)
-	c.hold(held[1], by, 100, true)
+	c.hold(held[0], by, 100, anyRoom)
+	c.hold(held[1], by, 100, onlyRoom)
 	if !c.Holds(held[0].ID()) || c.Holds(held[1].ID()) || c.Counters.Evicted.Load() != 0 {
 		t.Fatal("a sheet was dropped for one that may take only what is free")
 	}

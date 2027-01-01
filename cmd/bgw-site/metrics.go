@@ -89,6 +89,9 @@ func writeMetrics(w io.Writer, up []*running, skipped []string, lane *site.Lane,
 			for k, v := range r.src.Snapshot() {
 				snap[k] = v
 			}
+			for k, v := range r.peerRecords() {
+				snap[k] = v
+			}
 		}
 		if r.grp != nil {
 			for k, v := range r.grp.Snapshot() {

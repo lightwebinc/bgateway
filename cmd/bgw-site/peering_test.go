@@ -12,6 +12,7 @@ import (
 	"github.com/lightwebinc/bvpc/vrec"
 	"github.com/lightwebinc/shard-common/objfmt"
 
+	"github.com/lightwebinc/bgateway/internal/records"
 	"github.com/lightwebinc/bgateway/internal/records/rectest"
 	"github.com/lightwebinc/bgateway/internal/site"
 )
@@ -205,5 +206,30 @@ func TestPeeringGateways(t *testing.T) {
 	until(t, "X's member to lose the route", 30*time.Second, func() bool { return noPeering(gm, "mx") > mBefore })
 	if hops(gm, gn, "2001:db8:a::11", "2001:db8:c::10", 200*time.Millisecond) {
 		t.Fatal("a packet crosses with the route gone")
+	}
+}
+
+// TestPeerRecordsCounted: what is refused of a peer network's records is in
+// the network's own counters, named apart from its own records'.
+func TestPeerRecordsCounted(t *testing.T) {
+	owner, other, self := rectest.NewParty(t, 0x71, 100), rectest.NewParty(t, 0x72, 101), rectest.NewParty(t, 0x73, 102)
+	x, y := rectest.NewNet(t, self, 0, 103), rectest.NewNet(t, owner, 1, 104)
+	tr := rectest.Tracker(owner, other, self, x, y)
+	w, err := records.New(records.Config{Network: y.ID, OwnerProof: y.Proof, PeerOf: &x.ID, Hosts: []string{"http://[::1]:1"}, AllowOneHost: true,
+		Headers: tr, MinValue: 1, Dir: t.TempDir(), Self: self.ID, Every: time.Hour, Timeout: time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	w.Take(context.Background(), other.Carry(t, rectest.Peering(y.ID, x.ID, []string{"2001:db8:a::/48"}, []string{"2001:db8:c::/48"},
+		[][33]byte{self.ID}, 1, time.Now().Add(time.Hour)))) // not by y's owner
+	got := (&running{ready: &ready{watch: []*records.Source{w, w}}}).peerRecords()
+	if got["peer_records_refused_topic_"+vrec.ReasonSigner] != 2 || got["peer_records_host_errors"] == 0 {
+		t.Fatalf("the peer's refusals: %v", got)
+	}
+	if got := (&running{ready: &ready{}}).peerRecords(); len(got) != 0 {
+		t.Fatalf("a network with no peers counts %v", got)
 	}
 }
