@@ -2,6 +2,17 @@
 
 Changes that alter what an operator sees, newest first.
 
+## v0.3.1
+
+Since v0.3.0.
+
+| Command | Change |
+| --- | --- |
+| `bgw-router` | One publisher listed in the policy holds at most 6 of the 8 sheet fetches, and the last free one is only for a listed publisher that holds none. A free fetch goes to the waiting publisher with the fewest. A publisher whose 6 fetches all hang starts no new one until one of them times out |
+| `bgw-router`, `bgw-site` | When the sheets one publisher holds are at their share, a new sheet of a batch no key is held for takes the place of its own sheets from lower blocks only. Sheets its batches passed on last stay, up to half the share, and no other publisher's sheet goes |
+| `bgw-site` | A refused peering record of a network in `records.peers`, and an answer that is not the record asked for, are counted in the new `peer_records_*` counters ([site.md](site.md)). A record already held is not checked again at each poll |
+| all | bcommon v0.71.1 |
+
 ## v0.3.0
 
 Since v0.2.0.
